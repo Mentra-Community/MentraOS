@@ -1,7 +1,8 @@
 /* eslint-disable react-native/no-raw-text -- BodyText and PercentText are local Text wrappers. */
-import React, {useMemo} from "react"
+import React, {useEffect, useMemo, useRef} from "react"
 import {
   ActivityIndicator,
+  BackHandler,
   Platform,
   Pressable,
   ScrollView,
@@ -47,12 +48,17 @@ export type MentraLiveOtaFlowProps = {
   initialPage?: MentraLiveOtaFlowPage
   /** Start the OTA-only projections. Full Engine hosts should pass false. */
   initializeRuntime?: boolean
-  /** Called after the final check or when the user leaves an optional update. */
+  /** Called after the final check or when the user leaves an update, or its failure. */
   onFinished: () => void
   /** Host-owned Wi-Fi setup for glasses that do not support hotspot OTA. */
   onOpenWifiSetup: () => void
   /** Lets a host coordinate its global connection overlay with OTA progress and firmware restarts. */
   onFirmwareRestartingChange?: (restarting: boolean, progressActive: boolean) => void
+  /**
+   * Whether Android Back is this flow's own: on Update Failed it leaves, as Later does. A host that
+   * shows other screens over the flow, such as its Wi-Fi setup, passes false while they cover it.
+   */
+  handlesBack?: boolean
   /** Enables the existing developer-only escape hatches. */
   allowDevSkip?: boolean
   /** Enables the existing super-mode interrupted-session escape hatch. */
@@ -183,6 +189,7 @@ function defaultTranslate(key: string, options?: Record<string, string>): string
 export function MentraLiveOtaFlow({
   allowDevSkip = typeof __DEV__ !== "undefined" && __DEV__,
   deviceName = "Mentra Live",
+  handlesBack = true,
   initialPage = "check",
   initializeRuntime = true,
   onFinished,
@@ -195,12 +202,25 @@ export function MentraLiveOtaFlow({
 }: MentraLiveOtaFlowProps) {
   const colors = useMemo(() => ({...DEFAULT_THEME, ...theme}), [theme])
   const controller = useMentraLiveOta({
+    allowDevSkip,
     initialPage,
     initializeRuntime,
     onFinished,
     onFirmwareRestartingChange,
     onOpenWifiSetup,
   })
+  const leavesOnBack = handlesBack && controller.state.screen === "failed" && controller.state.canDismiss
+  const dismissRef = useRef(controller.dismiss)
+  dismissRef.current = controller.dismiss
+  useEffect(() => {
+    if (!leavesOnBack) return
+    // Android Back leaves a failed update as its Later does; the app's host otherwise locks Back here.
+    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+      dismissRef.current()
+      return true
+    })
+    return () => subscription.remove()
+  }, [leavesOnBack])
 
   return <OtaFlowFrame {...{allowDevSkip, colors, controller, deviceName, style, superMode, translate}} />
 }
@@ -603,7 +623,7 @@ function OtaFlowContent({
             {state.canOpenWifiSetup ? (
               <FlowButton colors={colors} label="Change Wi-Fi" onPress={controller.openWifiSetup} secondary />
             ) : null}
-            {/* A required update offers only Retry; an optional one can be left, as its offer's Later does. */}
+            {/* Later leaves for Home, as the offer's Later does: for an optional update, or any in a developer build. */}
             {state.canDismiss ? (
               <FlowButton colors={colors} label={translate("ota:updateLater")} onPress={controller.dismiss} secondary />
             ) : null}

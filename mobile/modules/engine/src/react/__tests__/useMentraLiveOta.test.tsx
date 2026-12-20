@@ -181,16 +181,16 @@ let renderedScreens: string[] = []
 
 const onFinished = mock(() => {})
 
-function Probe({initialPage = "progress"}: {initialPage?: "check" | "progress"}) {
-  latestController = useMentraLiveOta({initialPage, initializeRuntime: false, onFinished})
+function Probe({initialPage = "progress", allowDevSkip}: {initialPage?: "check" | "progress"; allowDevSkip?: boolean}) {
+  latestController = useMentraLiveOta({allowDevSkip, initialPage, initializeRuntime: false, onFinished})
   renderedScreens.push(latestController.state.screen)
   return null
 }
 
-async function renderProbe(initialPage: "check" | "progress" = "progress") {
+async function renderProbe(initialPage: "check" | "progress" = "progress", allowDevSkip = false) {
   let renderer: TestRenderer.ReactTestRenderer
   await act(async () => {
-    renderer = TestRenderer.create(<Probe initialPage={initialPage} />)
+    renderer = TestRenderer.create(<Probe allowDevSkip={allowDevSkip} initialPage={initialPage} />)
   })
   return renderer!
 }
@@ -352,8 +352,9 @@ describe("useMentraLiveOta", () => {
     await act(async () => renderer.unmount())
   })
 
-  test("offers only Retry after a required update fails", async () => {
+  test("offers only Retry after a required update fails in production", async () => {
     onFinished.mockClear()
+    finish.mockClear()
     const renderer = await renderProbe()
     installSnapshot = {...installSnapshot, displayState: "failed", errorMsg: "Network lost"}
     await act(async () => {
@@ -370,6 +371,27 @@ describe("useMentraLiveOta", () => {
     await act(async () => latestController.dismiss())
     expect(finish).not.toHaveBeenCalled()
     expect(onFinished).not.toHaveBeenCalled()
+    await act(async () => renderer.unmount())
+  })
+
+  test("lets a developer build leave a failed required update for Home", async () => {
+    onFinished.mockClear()
+    finish.mockClear()
+    const renderer = await renderProbe("progress", true)
+    installSnapshot = {...installSnapshot, displayState: "failed", errorMsg: "Network lost"}
+    await act(async () => {
+      installListeners.forEach((listener) => listener())
+    })
+
+    expect(latestController.state).toMatchObject({
+      screen: "failed",
+      updateRequired: true,
+      canRetry: true,
+      canDismiss: true,
+    })
+    await act(async () => latestController.dismiss())
+    expect(finish).toHaveBeenCalledTimes(1)
+    expect(onFinished).toHaveBeenCalledTimes(1)
     await act(async () => renderer.unmount())
   })
 

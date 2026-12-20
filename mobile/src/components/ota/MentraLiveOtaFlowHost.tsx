@@ -1,3 +1,4 @@
+import {useIsFocused} from "expo-router/react-navigation"
 import {SETTINGS, useSetting} from "@mentra/engine"
 import {MentraLiveOtaFlow, type MentraLiveOtaFlowPage} from "@mentra/engine/ota"
 import {useCallback, useEffect} from "react"
@@ -17,6 +18,8 @@ export function MentraLiveOtaFlowHost({initialPage = "check"}: {initialPage?: Me
   const [onboardingLiveCompleted] = useSetting(SETTINGS.onboarding_live_completed.key)
   const [onboardingOsCompleted] = useSetting(SETTINGS.onboarding_os_completed.key)
   const [superMode] = useSetting(SETTINGS.super_mode.key)
+  // Change Wi-Fi pushes its screens over this one, which stays mounted: their Back is theirs.
+  const focused = useIsFocused()
 
   // Every page of this flow — download, install, "Restarting Mentra Live" —
   // is one-way and renders no back affordance. Leaving mid-update strands the
@@ -62,6 +65,7 @@ export function MentraLiveOtaFlowHost({initialPage = "check"}: {initialPage?: Me
     <MentraLiveOtaFlow
       allowDevSkip={__DEV__}
       deviceName={defaultWearable || "Glasses"}
+      handlesBack={focused}
       initialPage={initialPage}
       initializeRuntime={false}
       onFinished={handleFinished}

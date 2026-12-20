@@ -190,24 +190,24 @@ describe('custom OTA presentation', () => {
     expect(presentation.message).toBe('Download failed');
   });
 
-  test('offers Later after an optional update fails, and only Retry after a required one', () => {
-    const optional = otaPresentation(otaState({
+  test('offers Later after an update fails, and only Retry when Engine says it cannot be left', () => {
+    const leavable = otaPresentation(otaState({
       canDismiss: true,
       canRetry: true,
       error: {code: 'install_failed', message: 'Download failed'},
       screen: 'failed',
     }));
-    expect(optional.primary?.action).toBe('retryInstall');
-    expect(optional.secondary).toEqual({action: 'dismiss', label: 'Later'});
+    expect(leavable.primary?.action).toBe('retryInstall');
+    expect(leavable.secondary).toEqual({action: 'dismiss', label: 'Later'});
 
-    const required = otaPresentation(otaState({
+    const held = otaPresentation(otaState({
       canDismiss: false,
       canRetry: true,
       error: {code: 'install_failed', message: 'Download failed'},
       screen: 'failed',
     }));
-    expect(required.primary?.action).toBe('retryInstall');
-    expect(required.secondary).toBeUndefined();
+    expect(held.primary?.action).toBe('retryInstall');
+    expect(held.secondary).toBeUndefined();
   });
 
   test('does not expose Finish when Engine has no valid failure action', () => {

@@ -26,23 +26,34 @@ class WifiDirectExistingGroupTest {
     }
 
     @Test
-    fun `the join goes on only after the OS reports the group gone`() {
+    fun `the join goes on once the OS's broadcast announces the group gone`() {
         val order = mutableListOf<String>()
         WifiDirectJoin.removeThenConfirm(
-            remove = { order += "remove"; true },
-            awaitGone = { order += "gone" },
-            groupLeft = { order += "checked"; false },
+            remove = { order += "remove" },
+            awaitGone = { order += "gone"; true },
+            groupLeft = { order += "checked"; true },
         )
-        assertThat(order).containsExactly("remove", "gone", "checked")
+        // A question asked after the broadcast can still list the group the OS is tearing down.
+        assertThat(order).containsExactly("remove", "gone")
     }
 
     @Test
-    fun `a group still there, or a refused removal, fails the join`() {
-        assertThatThrownBy { WifiDirectJoin.removeThenConfirm({ true }, {}, { true }) }
+    fun `a group that ends on its own while the phone removes it does not fail the join`() {
+        // The lab's Mentra Live 2 run of 2026-12-20: the glasses ended the old group as the phone asked to
+        // remove it, so the OS refused the removal of a group it no longer had, then announced it gone.
+        var refused = false
+        WifiDirectJoin.removeThenConfirm(
+            remove = { refused = true },
+            awaitGone = { true },
+            groupLeft = { error("asked after the broadcast") },
+        )
+        assertThat(refused).isTrue()
+    }
+
+    @Test
+    fun `without a broadcast in time, the OS's state decides`() {
+        WifiDirectJoin.removeThenConfirm({}, { false }, { false })
+        assertThatThrownBy { WifiDirectJoin.removeThenConfirm({}, { false }, { true }) }
             .hasMessageContaining("wifi_direct_other_group_not_removed")
-        var waited = false
-        assertThatThrownBy { WifiDirectJoin.removeThenConfirm({ false }, { waited = true }, { false }) }
-            .hasMessageContaining("wifi_direct_other_group_not_removed")
-        assertThat(waited).isFalse()
     }
 }

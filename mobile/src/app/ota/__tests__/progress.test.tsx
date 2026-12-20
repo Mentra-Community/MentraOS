@@ -1,4 +1,5 @@
 import React from "react"
+import {BackHandler} from "react-native"
 import {render, act, fireEvent, waitFor} from "@testing-library/react-native"
 
 import {useGlassesStore} from "../../../../modules/engine/src/stores/glasses"
@@ -37,6 +38,10 @@ jest.mock("expo-router", () => ({
     replace: jest.fn(),
   },
 }))
+
+// Change Wi-Fi pushes its screens over this one, which stays mounted but loses focus.
+let mockFocused = true
+jest.mock("expo-router/react-navigation", () => ({useIsFocused: () => mockFocused}))
 
 jest.mock("@/contexts/NavigationHistoryContext", () => ({
   focusEffectLockScreen: jest.fn(),
@@ -405,6 +410,58 @@ describe("progress.tsx display states", () => {
     expect(getByText("Retry")).toBeDefined()
   })
 
+  it("in a developer build, leaves a failed update for Home on Back, but not from the Wi-Fi screens Change Wi-Fi opens", async () => {
+    setGlassesConnected()
+    const handlers = new Set<Parameters<typeof BackHandler.addEventListener>[1]>()
+    const addListener = jest.spyOn(BackHandler, "addEventListener").mockImplementation((_event, handler) => {
+      handlers.add(handler)
+      return {remove: () => handlers.delete(handler)}
+    })
+    const pushSpy = jest.spyOn(useNavigationStore.getState(), "push")
+    const homeSpy = jest.spyOn(useNavigationStore.getState(), "clearHistoryAndGoHome")
+    // Home, or the next onboarding page while onboarding lasts.
+    const replaceSpy = jest.spyOn(useNavigationStore.getState(), "replace")
+    const left = () => homeSpy.mock.calls.length + replaceSpy.mock.calls.length > 0
+    const pressBack = () => [...handlers].reverse().some((handler) => handler({} as never))
+    try {
+      mockFocused = true
+      const {getByText, rerender} = render(<OtaProgressScreen />)
+      act(() => {
+        useGlassesStore.getState().setOtaStatus({
+          sessionId: "s1",
+          totalSteps: 1,
+          currentStep: 1,
+          stepType: "apk",
+          phase: "download",
+          stepPercent: 0,
+          overallPercent: 0,
+          status: "failed",
+          error: "no_internet",
+        })
+      })
+
+      fireEvent.press(getByText("Change Wi-Fi"))
+      expect(pushSpy).toHaveBeenCalledWith("/wifi/scan")
+      mockFocused = false
+      rerender(<OtaProgressScreen />)
+      pressBack()
+      await act(async () => {})
+      expect(left()).toBe(false)
+      expect(getByText("Update Failed")).toBeDefined()
+
+      mockFocused = true
+      rerender(<OtaProgressScreen />)
+      expect(pressBack()).toBe(true)
+      await waitFor(() => expect(left()).toBe(true))
+    } finally {
+      mockFocused = true
+      addListener.mockRestore()
+      pushSpy.mockRestore()
+      homeSpy.mockRestore()
+      replaceSpy.mockRestore()
+    }
+  })
+
   it("stops automatic chaining when leaving a failed pass to change WiFi", () => {
     setGlassesConnected()
     beginOtaAutoChain("initial-offer", false, AUTO_CHAIN_RELEASE_RANGE)
@@ -436,7 +493,7 @@ describe("progress.tsx display states", () => {
     }
   })
 
-  it("offers only Retry when a required update fails", async () => {
+  const failRequiredUpdate = () => {
     setGlassesConnected()
     const {getByText, queryByText} = render(<OtaProgressScreen />)
 
@@ -457,7 +514,21 @@ describe("progress.tsx display states", () => {
     expect(getByText("Update Failed")).toBeDefined()
     expect(getByText("Retry")).toBeDefined()
     expect(queryByText("Done")).toBeNull()
-    expect(queryByText("Later")).toBeNull()
+    return queryByText
+  }
+
+  it("offers only Retry when a required update fails in production", () => {
+    const dev = (global as {__DEV__?: boolean}).__DEV__
+    ;(global as {__DEV__?: boolean}).__DEV__ = false
+    try {
+      expect(failRequiredUpdate()("Later")).toBeNull()
+    } finally {
+      ;(global as {__DEV__?: boolean}).__DEV__ = dev
+    }
+  })
+
+  it("offers Later, which leaves for Home, when a required update fails in a developer build", () => {
+    expect(failRequiredUpdate()("Later")).not.toBeNull()
   })
 
   it("restores overlay suppression when retrying after WiFi setup", () => {

@@ -314,7 +314,7 @@ export function otaPresentation(
           : state.canFinish
             ? {action: 'finish', label: 'Done'}
             : undefined,
-        // A required update offers only Retry; an optional one can be left, as its offer's Later does.
+        // Later leaves a failed update for Home, as its offer's Later does.
         secondary: state.canOpenWifiSetup
           ? {action: 'openWifiSetup', label: 'Change WiFi'}
           : state.canDismiss

@@ -10,6 +10,7 @@ import android.net.NetworkInfo
 import android.net.wifi.WifiManager
 import android.net.wifi.p2p.WifiP2pConfig
 import android.net.wifi.p2p.WifiP2pGroup
+import android.net.wifi.p2p.WifiP2pInfo
 import android.net.wifi.p2p.WifiP2pManager
 import android.os.Build
 import android.os.Looper
@@ -269,7 +270,7 @@ internal class WifiDirectJoin(context: Context) {
 
     @Suppress("DEPRECATION")
     private fun ensureChannel(
-        onInfo: (android.net.wifi.p2p.WifiP2pInfo) -> Unit,
+        onInfo: (WifiP2pInfo) -> Unit,
         onState: (String) -> Unit,
     ): Pair<WifiP2pManager, WifiP2pManager.Channel> {
         val m = manager ?: (context.getSystemService(Context.WIFI_P2P_SERVICE) as? WifiP2pManager)
@@ -295,11 +296,18 @@ internal class WifiDirectJoin(context: Context) {
                             m.requestNetworkInfo(c) { info -> info?.detailedState?.let { onState(it.name) } }
                         }
                     }
+                    // The group this broadcast announces, likewise: asked for later, a group the OS is
+                    // removing can still be listed.
+                    val handle = { info: WifiP2pInfo ->
+                        onInfo(info)
+                        if (!info.groupFormed) lost()
+                    }
                     runCatching {
-                        m.requestConnectionInfo(c) { info ->
-                            if (info == null) return@requestConnectionInfo
-                            onInfo(info)
-                            if (!info.groupFormed) lost()
+                        val announced = p2pInfo(intent)
+                        if (announced != null) {
+                            handle(announced)
+                        } else {
+                            m.requestConnectionInfo(c) { info -> info?.let(handle) }
                         }
                     }
                 }
@@ -339,20 +347,15 @@ internal class WifiDirectJoin(context: Context) {
         try {
             removeThenConfirm(
                 remove = {
-                    val accepted = arrayOf(false)
-                    val answered = CountDownLatch(1)
                     m.removeGroup(
                         c,
                         object : WifiP2pManager.ActionListener {
-                            override fun onSuccess() {
-                                accepted[0] = true
-                                answered.countDown()
-                            }
+                            override fun onSuccess() = Unit
 
-                            override fun onFailure(reason: Int) = answered.countDown()
+                            override fun onFailure(reason: Int) =
+                                SoftApTrace.stage("wifi_direct_other_group_removal_refused", "reason" to reason)
                         },
                     )
-                    answered.await(OS_ANSWER_TIMEOUT_MS, TimeUnit.MILLISECONDS) && accepted[0]
                 },
                 awaitGone = { gone.await(OS_ANSWER_TIMEOUT_MS, TimeUnit.MILLISECONDS) },
                 groupLeft = { groupNow(m, c) != null },
@@ -443,18 +446,29 @@ internal class WifiDirectJoin(context: Context) {
             return info?.detailedState?.name
         }
 
+        /** The P2P connection info a connection-changed broadcast carries, or null if it has none. */
+        fun p2pInfo(intent: Intent): WifiP2pInfo? =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableExtra(WifiP2pManager.EXTRA_WIFI_P2P_INFO, WifiP2pInfo::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(WifiP2pManager.EXTRA_WIFI_P2P_INFO)
+            }
+
         /**
-         * The group named [ssid] joined as a client is the glasses' group being joined: keep it. Any
-         * other group, or one this phone owns, has to go before the phone can connect.
+         * Removes the phone's group: [remove] asks the OS to, [awaitGone] waits for the OS's
+         * connection-changed broadcast to announce no group and says whether it did, and [groupLeft]
+         * asks the OS whether one is still there. The join goes on once none is; otherwise its connect
+         * would be refused.
+         *
+         * The removal's own answer is no verdict: the group can end on its own meanwhile, its owner
+         * leaving, and the OS then refuses to remove a group it no longer has. Once the broadcast has
+         * announced the group gone, a later question can still find it listed while the OS tears it
+         * down, so it is asked only when no broadcast came in time.
          */
-        /**
-         * Removes the phone's group: [remove] asks the OS and says whether it took the request,
-         * [awaitGone] waits for the OS to report no group, and [groupLeft] asks whether one is still
-         * there. The join goes on only once none is; otherwise its connect would be refused.
-         */
-        fun removeThenConfirm(remove: () -> Boolean, awaitGone: () -> Unit, groupLeft: () -> Boolean) {
-            if (!remove()) throw ScopedNetworkError.RequestFailed("wifi_direct_other_group_not_removed")
-            awaitGone()
+        fun removeThenConfirm(remove: () -> Unit, awaitGone: () -> Boolean, groupLeft: () -> Boolean) {
+            remove()
+            if (awaitGone()) return
             if (groupLeft()) throw ScopedNetworkError.RequestFailed("wifi_direct_other_group_not_removed")
         }
 
@@ -470,6 +484,10 @@ internal class WifiDirectJoin(context: Context) {
         const val ACTION_TETHER_STATE_CHANGED = "android.net.conn.TETHER_STATE_CHANGED"
         const val EXTRA_ACTIVE_TETHER = "tetherArray"
 
+        /**
+         * The group named [ssid] joined as a client is the glasses' group being joined: keep it. Any
+         * other group, or one this phone owns, has to go before the phone can connect.
+         */
         fun existingGroup(name: String?, isOwner: Boolean, ssid: String): ExistingGroup =
             when {
                 name == null -> ExistingGroup.NONE

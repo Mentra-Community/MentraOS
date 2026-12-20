@@ -155,6 +155,8 @@ export type UseMentraLiveOtaOptions = {
   onOpenWifiSetup?: () => void
   /** Lets a host coordinate its connection overlay with OTA firmware restarts. */
   onFirmwareRestartingChange?: (restarting: boolean, progressActive: boolean) => void
+  /** Developer builds: a failed required update can be left too. In production it can't. */
+  allowDevSkip?: boolean
 }
 
 export type MentraLiveOtaController = {
@@ -164,7 +166,7 @@ export type MentraLiveOtaController = {
   install: () => void
   retryInstall: () => void
   finish: () => void
-  /** Leaves the update screens after a failed optional update, as the offer's Later does. */
+  /** Leaves the update screens after a failed optional update (any, in developer builds), as the offer's Later does. */
   dismiss: () => void
   discard: () => void
   openWifiSetup: () => void
@@ -246,6 +248,7 @@ function progressScreen(snapshot: OtaInstallSnapshot): MentraLiveOtaScreen {
  */
 export function useMentraLiveOta(options: UseMentraLiveOtaOptions = {}): MentraLiveOtaController {
   const {
+    allowDevSkip = false,
     initialPage = "check",
     initializeRuntime = true,
     onFinished,
@@ -735,12 +738,12 @@ export function useMentraLiveOta(options: UseMentraLiveOtaOptions = {}): MentraL
 
   const dismiss = useCallback(async () => {
     if (deviceRevision !== otaDeviceSessionRevision()) return
-    if (page !== "progress" || installSnapshot.displayState !== "failed" || isUpdateRequired) return
+    if (page !== "progress" || installSnapshot.displayState !== "failed" || (isUpdateRequired && !allowDevSkip)) return
     stopOtaAutoChain()
     await ota.installSession.finish()
     if (deviceRevision !== otaDeviceSessionRevision()) return
     onFinishedRef.current?.()
-  }, [deviceRevision, installSnapshot.displayState, isUpdateRequired, page])
+  }, [allowDevSkip, deviceRevision, installSnapshot.displayState, isUpdateRequired, page])
 
   const discard = useCallback(async () => {
     if (deviceRevision !== otaDeviceSessionRevision()) return
@@ -967,8 +970,9 @@ export function useMentraLiveOta(options: UseMentraLiveOtaOptions = {}): MentraL
       canInstall: false,
       canRetry: screen === "failed" && !requiresGlassesReboot,
       canFinish: screen === "complete" || (screen === "failed" && requiresGlassesReboot),
-      // Upgrades are required; an optional one (a downgrade, or for developers) can be left after a failure.
-      canDismiss: screen === "failed" && !requiresGlassesReboot && !isUpdateRequired,
+      // Upgrades are required, so in production their failure offers only Retry; an optional one (a
+      // downgrade), or any in a developer build, can be left for Home, which offers it again.
+      canDismiss: screen === "failed" && !requiresGlassesReboot && (!isUpdateRequired || allowDevSkip),
       canDiscard: screen === "disconnected",
       canOpenWifiSetup: screen === "failed" && !hotspotSupported && showChangeWifi,
       continueDisabled: installSnapshot.continueButtonDisabled,
@@ -978,6 +982,7 @@ export function useMentraLiveOta(options: UseMentraLiveOtaOptions = {}): MentraL
       glassesPackageName: null,
     }
   }, [
+    allowDevSkip,
     unofficialClientPackage,
     checkState,
     batteryBlocked,
