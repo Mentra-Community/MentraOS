@@ -7,15 +7,14 @@ import {OptionList} from "@/components/ui/Options"
 import {useAppTheme} from "@/contexts/ThemeContext"
 import {translate} from "@/i18n"
 import {useNavigationStore} from "@/stores/navigation"
-import {languageCode, languageName, languagesByName, searchFinds, searchFindsLanguage} from "@/utils/languageNames"
+import {languageCode, languageName, languagesByName, searchFindsLanguage} from "@/utils/languageNames"
 import {SETTINGS, useSetting} from "@mentra/engine"
 import {phoneLanguage, registryLanguage} from "@mentra/engine-host-internal"
 
-const PHONE = "phone"
-
 /**
- * The person's language: the phone's, or one they choose. Choosing one goes back to Speech. A search pinned at the top
- * finds a language by its own name or its English name; the phone's language stays first when it is found.
+ * The person's language, each shown by its name only. Until they choose one it follows the phone's, which shows as
+ * chosen; choosing the phone's language keeps following the phone. Choosing one goes back to Speech. A search pinned at
+ * the top finds a language by its own name or its English name.
  */
 export default function LanguageSettingsScreen() {
   const {theme} = useAppTheme()
@@ -25,14 +24,10 @@ export default function LanguageSettingsScreen() {
   // Android keeps the keyboard up after the search's page is gone, over Speech and Settings: close it on leaving.
   useFocusEffect(useCallback(() => () => Keyboard.dismiss(), []))
 
-  const phone = phoneLanguage()
-  const phoneLabel = translate("settings:phoneLanguage", {name: languageName(phone)})
-  const options = [
-    ...(searchFinds(query, [phoneLabel]) || searchFindsLanguage(query, phone) ? [{key: PHONE, label: phoneLabel}] : []),
-    ...languagesByName()
-      .filter((code) => searchFindsLanguage(query, code))
-      .map((code) => ({key: code, label: languageName(code)})),
-  ]
+  const phone = languageCode(phoneLanguage()) ?? "en"
+  const options = languagesByName()
+    .filter((code) => searchFindsLanguage(query, code))
+    .map((code) => ({key: code, label: languageName(code)}))
 
   return (
     <Screen preset="fixed">
@@ -73,9 +68,9 @@ export default function LanguageSettingsScreen() {
         <Text text={translate("settings:languageFooter")} size="xs" style={{marginBottom: theme.spacing.s4}} />
         {options.length > 0 ? (
           <OptionList
-            selected={(registryLanguage(preferred) && languageCode(preferred)) || PHONE}
+            selected={(registryLanguage(preferred) && languageCode(preferred)) || phone}
             onSelect={(key) => {
-              void setPreferred(key === PHONE ? "" : (registryLanguage(key) ?? ""))
+              void setPreferred(key === phone ? "" : (registryLanguage(key) ?? ""))
               goBack()
             }}
             options={options}

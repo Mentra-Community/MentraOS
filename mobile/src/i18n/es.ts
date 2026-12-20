@@ -896,7 +896,6 @@ const es: LocaleTranslations = {
     transcriptionSettings: "Transcripción",
     speechSettings: "Voz",
     language: "Idioma",
-    phoneLanguage: "Idioma del teléfono ({{name}})",
     languageSearch: "Buscar idiomas",
     languageNoMatch: "Ningún idioma coincide con “{{query}}”",
     languageFooter: "Las miniapps usan este idioma para escuchar, hablar y mostrar sus pantallas.",

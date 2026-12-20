@@ -867,7 +867,6 @@ const uk: LocaleTranslations = {
     transcriptionSettings: "Транскрипція",
     speechSettings: "Мовлення",
     language: "Мова",
-    phoneLanguage: "Мова телефону ({{name}})",
     languageSearch: "Пошук мов",
     languageNoMatch: "Жодна мова не відповідає «{{query}}»",
     languageFooter: "Мінізастосунки використовують цю мову, щоб слухати, говорити й показувати свої екрани.",

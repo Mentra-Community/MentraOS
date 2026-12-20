@@ -160,11 +160,7 @@ export default function SpeechSettingsScreen() {
       <ScrollView className="pt-6 px-6 -mx-6">
         <RouteButton
           label={translate("settings:language")}
-          subtitle={
-            registryLanguage(preferred)
-              ? languageName(preferred)
-              : translate("settings:phoneLanguage", {name: languageName(phoneLanguage())})
-          }
+          subtitle={languageName(language)}
           onPress={() => push("/miniapps/settings/language")}
         />
         <Text text={translate("settings:languageFooter")} size="xs" style={{marginTop: theme.spacing.s2}} />
