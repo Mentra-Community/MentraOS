@@ -1,7 +1,7 @@
 import type {CaptionsScenario} from "./captions"
 
 /** The header's language button, whatever it shows. */
-const LANGUAGE_BUTTON = /Same as my language|Auto|English|Español|French|Français/
+const LANGUAGE_BUTTON = /Auto detect|English|Español|French|Français/
 
 /** The transcript list before anything is said. */
 const EMPTY = /^Captions appear here as people speak/
@@ -11,15 +11,16 @@ const VERSION = /^Version \d/
 
 export const SCENARIOS: CaptionsScenario[] = [
   {
-    name: "my-language-spanish",
-    about: 'A Spanish speaker\'s captions follow their language, shown as "Same as my language"',
+    name: "auto-detect-spanish",
+    about: "A Spanish speaker's captions are Auto detect by default, which captions any language spoken",
     language: "es-ES",
     steps: [
       {open: ""},
       {say: "Hola, ¿cómo estás?"},
-      {see: "Same as my language"},
+      {see: "Auto detect"},
       {shot: "home"},
       {tap: LANGUAGE_BUTTON},
+      {see: "Any language spoken"},
       {see: "Español"},
       {shot: "language"},
     ],

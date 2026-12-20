@@ -3,13 +3,11 @@ import type {CSSProperties} from "react"
 import {useState} from "react"
 import {MiniappColumn} from "@mentra/miniapp/ui"
 
-import {AVAILABLE_LANGUAGES, getFlagEmoji, getLanguageName, myLanguageChoice} from "../lib/languages"
+import {AUTO_DETECT, AVAILABLE_LANGUAGES, getFlagEmoji, getLanguageName} from "../lib/languages"
 
 interface LanguageSelectorProps {
   currentLanguage: string
   currentHints: string[]
-  /** The person's language in the Mentra App, which "auto" follows. */
-  myLanguage: string | null
   accentColor?: string
   accentForeground?: string
   onSave: (language: string, hints: string[]) => Promise<void>
@@ -19,7 +17,6 @@ interface LanguageSelectorProps {
 export function LanguageSelector({
   currentLanguage,
   currentHints,
-  myLanguage,
   accentColor = "#6DAEA6",
   accentForeground = "#FFFFFF",
   onSave,
@@ -41,7 +38,7 @@ export function LanguageSelector({
         setTempLanguage(newPrimary)
         setTempHints((prev) => prev.slice(1))
       } else {
-        // Deselecting the last language - back to the person's language
+        // Deselecting the last language - back to Auto detect
         setTempLanguage("auto")
       }
     } else if (tempHints.includes(code)) {
@@ -56,8 +53,7 @@ export function LanguageSelector({
     }
   }
 
-  const mine = myLanguageChoice(myLanguage)
-  const followMine = () => {
+  const autoDetect = () => {
     setTempLanguage("auto")
     setTempHints([])
   }
@@ -104,8 +100,8 @@ export function LanguageSelector({
             <div
               className="px-3 py-1.5 rounded-full flex items-center gap-2 shadow-sm"
               style={{backgroundColor: accentColor, color: accentForeground}}>
-              <span className="text-lg">{mine.flag}</span>
-              <span className="text-sm font-semibold font-['Inter']">{mine.label}</span>
+              <span className="text-lg">{AUTO_DETECT.flag}</span>
+              <span className="text-sm font-semibold font-['Inter']">{AUTO_DETECT.label}</span>
             </div>
           )}
 
@@ -144,15 +140,15 @@ export function LanguageSelector({
       <div className="flex-1 overflow-y-auto min-h-0">
         <MiniappColumn className="px-6 pb-4">
           <button
-            onClick={followMine}
+            onClick={autoDetect}
             className="w-full mb-3 px-5 py-4 flex items-center justify-between bg-white dark:bg-zinc-900 rounded-2xl shadow-sm hover:bg-gray-50 dark:hover:bg-zinc-800 transition-colors">
             <div className="flex items-center gap-4">
-              <span className="text-2xl overflow-hidden">{mine.flag}</span>
+              <span className="text-2xl overflow-hidden">{AUTO_DETECT.flag}</span>
               <div className="flex flex-col items-start">
-                <span className="text-base font-bold text-gray-900 dark:text-zinc-50 font-['Inter']">{mine.label}</span>
-                {mine.detail && (
-                  <span className="text-sm text-gray-500 dark:text-zinc-400 font-['Inter']">{mine.detail}</span>
-                )}
+                <span className="text-base font-bold text-gray-900 dark:text-zinc-50 font-['Inter']">
+                  {AUTO_DETECT.label}
+                </span>
+                <span className="text-sm text-gray-500 dark:text-zinc-400 font-['Inter']">{AUTO_DETECT.detail}</span>
               </div>
             </div>
             {tempLanguage === "auto" && <Check className="w-5 h-5" style={{color: accentColor}} />}

@@ -137,7 +137,6 @@ export function App() {
           <LanguageSelector
             currentLanguage={settings.language}
             currentHints={settings.languageHints}
-            myLanguage={settings.myLanguage}
             accentColor={presentation.accentColor}
             accentForeground={presentation.accentForeground}
             onSave={handleSaveLanguage}

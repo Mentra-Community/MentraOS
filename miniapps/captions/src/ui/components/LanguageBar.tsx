@@ -1,7 +1,7 @@
 import {MiniappColumn} from "@mentra/miniapp/ui"
 
 import {CaptionSettings} from "../hooks/useSettings"
-import {getFlagEmoji, getLanguageName, myLanguageChoice} from "../lib/languages"
+import {AUTO_DETECT, getFlagEmoji, getLanguageName} from "../lib/languages"
 
 interface LanguageBarProps {
   connected: boolean
@@ -45,10 +45,10 @@ export function LanguageBar({connected, accentColor, accentForeground, settings,
               className="flex items-center gap-2 px-3 py-1.5 rounded-full flex-shrink-0"
               style={{backgroundColor: accentColor, color: accentForeground}}>
               <span className="text-base">
-                {language === "auto" ? myLanguageChoice(settings?.myLanguage).flag : getFlagEmoji(language)}
+                {language === "auto" ? AUTO_DETECT.flag : getFlagEmoji(language)}
               </span>
               <span className="text-sm font-semibold font-['Inter']">
-                {language === "auto" ? myLanguageChoice(settings?.myLanguage).label : getLanguageName(language)}
+                {language === "auto" ? AUTO_DETECT.label : getLanguageName(language)}
               </span>
             </div>
 

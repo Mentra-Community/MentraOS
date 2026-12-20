@@ -80,7 +80,6 @@ const DEFAULT_SETTINGS: CaptionSettings = {
   captionPosition: "top",
   wordBreaking: false,
   captionTimeoutSeconds: DEFAULT_CAPTION_TIMEOUT_SECONDS,
-  myLanguage: null,
 }
 
 const STORAGE_KEYS = {
@@ -152,14 +151,6 @@ export class CaptionsController {
 
     // Load persisted settings, then subscribe to transcription accordingly.
     await this.loadSettings()
-    // "auto" is the person's language: transcription already follows it, the screen shows which one it is.
-    this.settings.myLanguage = this.session.language
-    this.unsubs.push(
-      this.session.onLanguageChange((language) => {
-        this.settings.myLanguage = language
-        this.broadcastSettings()
-      }),
-    )
     this.applySettingsToDisplay()
     this.subscribeTranscription()
     this.subscribeCloudStatus()
@@ -458,7 +449,7 @@ export class CaptionsController {
       }
 
       if (language === "auto") {
-        // The person's language: name none, and the platform favors it (and still hears any other).
+        // Auto detect: name no language, so whatever language is spoken is captioned.
         this.transcriptionCleanup = this.session.transcription.on(handler, options)
       } else {
         // The SDK owns language validation now: bare registry codes from the

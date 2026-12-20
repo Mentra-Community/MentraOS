@@ -97,23 +97,8 @@ export function getFlagEmoji(code: string): string {
   return AVAILABLE_LANGUAGES.find((l) => l.code === code)?.flag || "🏳️"
 }
 
-/** The listed language for a BCP-47 tag ("es-ES" -> Spanish), if any. */
-export function listedLanguage(tag: string | null | undefined): Language | undefined {
-  if (!tag) return undefined
-  return AVAILABLE_LANGUAGES.find((l) => l.code === tag) ?? AVAILABLE_LANGUAGES.find((l) => l.code === tag.split("-")[0])
-}
-
 /**
- * How "auto" shows: "Same as my language", with the person's language from the Mentra App as its flag and detail, named in
- * its own language as the Mentra App's Language page names it. A
- * Mentra App that sends none leaves recognition to the platform, so there is no language to name.
+ * How "auto" shows: Auto detect, the choice that names no language, so Captions captions whichever one is spoken, and
+ * follows a person who switches between languages.
  */
-export function myLanguageChoice(myLanguage: string | null | undefined): {flag: string; label: string; detail?: string} {
-  const mine = listedLanguage(myLanguage)
-  if (!myLanguage) return {flag: "🏳️", label: "Same as my language"}
-  return {
-    flag: mine?.flag ?? "🏳️",
-    label: "Same as my language",
-    detail: mine ? mine.nativeName : myLanguage,
-  }
-}
+export const AUTO_DETECT = {flag: "🌐", label: "Auto detect", detail: "Any language spoken"} as const

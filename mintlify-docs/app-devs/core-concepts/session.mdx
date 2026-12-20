@@ -223,7 +223,9 @@ Every Mentra miniapp handles the language the same way:
 - **A language setting of your own** (a caption, translation or answer language) defaults to the person's: its first
   choice is "Same as my language", which stores no language and follows `session.language`, with that language named
   beside it in its own name (`languageNames(session.language)?.nativeName`, as the Mentra App's Language page names
-  it). A language picked there overrides it.
+  it). A language picked there overrides it. A setting for the language people speak to you (a caption language)
+  is different: its first choice is "Auto detect", which names no language to `transcription.on`, so a person who
+  switches between languages is followed; Captions does this.
 - **Records stay as written.** Free text a miniapp keeps for the person (notes, report fields) isn't translated.
 
 ## Testing without glasses
