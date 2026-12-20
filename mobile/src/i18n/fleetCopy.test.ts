@@ -9,7 +9,7 @@ const BOARD = {
     "Ridgeline Field Services invited you to join their workspace",
     {workspace: "Ridgeline Field Services"},
   ],
-  "fleet:invitationTerms": ["If you join, they manage your device and can install miniapps on your phone."],
+  "fleet:invitationTerms": ["If you join, they manage your device and can add miniapps to your phone."],
   "fleet:invitationJoin": ["Join"],
   "fleet:invitationDecline": ["Decline"],
   "fleet:invitationTermsKept": [

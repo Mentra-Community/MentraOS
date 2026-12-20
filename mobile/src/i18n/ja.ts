@@ -241,7 +241,7 @@ const ja = {
   },
   miniappInstall: {
     fromLocalNetwork: "ローカルネットワークから\n{{address}}",
-    install: "インストール",
+    install: "開く",
     from: "{{host}}から",
     nameWithRating: "{{name}} · {{rating}}",
     replaces: "今お使いの{{name}}と置き換わります。",

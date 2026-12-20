@@ -232,7 +232,7 @@ const ko = {
   },
   miniappInstall: {
     fromLocalNetwork: "로컬 네트워크에서\n{{address}}",
-    install: "설치",
+    install: "열기",
     from: "{{host}}에서",
     nameWithRating: "{{name}} · {{rating}}",
     replaces: "지금 사용 중인 {{name}}을(를) 대체합니다.",

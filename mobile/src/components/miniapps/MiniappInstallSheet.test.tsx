@@ -147,13 +147,13 @@ describe("the install sheet on the real alert sheet", () => {
     return () => answer
   }
 
-  it("shows the icon, the name and where it comes from, with Install as the main action", async () => {
+  it("shows the icon, the name and where it comes from, with Open as the main action", async () => {
     await open(preview())
     expect(screen!.getByText("From notes.example.com")).toBeTruthy()
     expect(screen!.getByTestId("miniappInstall.icon").props.accessibilityLabel).toBe(
       "https://notes.example.com/icon.png",
     )
-    expect(buttons(screen!)).toEqual(["Install", "Cancel"])
+    expect(buttons(screen!)).toEqual(["Open", "Cancel"])
     expect(systemAlert).not.toHaveBeenCalled()
   })
 
@@ -175,7 +175,7 @@ describe("the install sheet on the real alert sheet", () => {
   it("installs only on Install", async () => {
     const answer = await open(preview())
     await act(async () => {
-      fireEvent.press(screen!.getByText("Install"))
+      fireEvent.press(screen!.getByText("Open"))
     })
     await expect(act(async () => answer())).resolves.toBe(true)
   })
@@ -199,7 +199,7 @@ describe("the install sheet on the real alert sheet", () => {
     screen = render(<ModalProvider>{null}</ModalProvider>)
     expect(await screen.findByText("Notes")).toBeTruthy()
     await act(async () => {
-      fireEvent.press(screen!.getByText("Install"))
+      fireEvent.press(screen!.getByText("Open"))
     })
     await expect(act(async () => answer)).resolves.toBe(true)
   })

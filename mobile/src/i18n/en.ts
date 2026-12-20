@@ -427,7 +427,7 @@ const en = {
     osExpandTrayDescription: "Tap the tray to see all running miniapps. Swipe up on a miniapp to close it.",
     osMiniappDrawerTitle: "The miniapp drawer",
     osTapGridTitle: "Tap the grid icon",
-    osTapGridDescription: "See every miniapp you have installed.",
+    osTapGridDescription: "See every miniapp you have.",
     osSearchTitle: "Search",
     osSearchDescription: "Type to find any miniapp.",
     learnAboutOs: "Learn about MentraOS",
@@ -731,7 +731,6 @@ const en = {
     glassesRequired: "Glasses Required",
     glassesRequiredMessage: "Connect your glasses to use {{app}}.",
     activeAppsCount: "{{count}} Apps active",
-    noAppsInstalled: "No apps installed",
     swipeToView: "Swipe to view {{target}}",
     backgroundApps: "Background Apps",
     backgroundAppsDescription: "Multiple background apps can be active at once.",
@@ -1016,7 +1015,7 @@ const en = {
     miniappScanPermissionDeniedBody: "Please enable camera access in Settings to scan QR codes.",
     miniappScanCheckingPermission: "Checking camera permission\u2026",
     miniappScanLoading: "Loading miniapp…",
-    miniappScanInstalledTitle: "Installed",
+    miniappScanInstalledTitle: "Added",
     miniappScanInstalledBody: "{{name}} v{{version}} is on your home screen.",
     miniappScanPermissionsRequiredTitle: "Required permissions denied",
     miniappScanPermissionsRequiredBody:
@@ -1567,7 +1566,7 @@ const en = {
   fleet: {
     // Words from the Fleet design board (round 2, UPDATE-2026-10-20.md): the invitation, the notice, Settings.
     invitationTitle: "{{workspace}} invited you to join their workspace",
-    invitationTerms: "If you join, they manage your device and can install miniapps on your phone.",
+    invitationTerms: "If you join, they manage your device and can add miniapps to your phone.",
     invitationJoin: "Join",
     invitationDecline: "Decline",
     // Not drawn on the board: a person may belong to several workspaces, and only the first real one manages the phone.
@@ -1679,7 +1678,7 @@ const en = {
   },
   miniappInstall: {
     fromLocalNetwork: "From your local network\n{{address}}",
-    install: "Install",
+    install: "Open",
     from: "From {{host}}",
     nameWithRating: "{{name}} · {{rating}}",
     replaces: "It replaces the {{name}} you have now.",
@@ -1710,7 +1709,7 @@ const en = {
     failed: "Something went wrong. Try again.",
   },
   appInfo: {
-    notInstalled: "App not installed",
+    notInstalled: "App not found",
     share: "Share",
     addToHome: "Add to Home",
     removeFromHome: "Remove from Home",
@@ -1722,15 +1721,6 @@ const en = {
     settings: "Info",
     feedback: "Feedback",
     shareMessage: "Share {{appName}}",
-  },
-  lmaInstaller: {
-    installedVersions: "Installed versions",
-    miniAppInstaller: "Miniapp installer",
-    installMiniApp: "Install miniapp",
-    uninstallMiniApp: "Uninstall miniapp",
-    uninstallMiniAppConfirm: "Are you sure you want to uninstall {{appName}}?",
-    uninstallMiniAppError: "Error uninstalling miniapp: {{error}}",
-    uninstallMiniAppSuccess: "{{appName}} has been uninstalled successfully",
   },
   lmaLoader: {
     miniAppLoader: "Miniapp loader",

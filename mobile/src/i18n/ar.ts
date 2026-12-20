@@ -230,7 +230,7 @@ const ar = {
   },
   miniappInstall: {
     fromLocalNetwork: "من شبكتك المحلية\n{{address}}",
-    install: "تثبيت",
+    install: "فتح",
     from: "من {{host}}",
     nameWithRating: "{{name}} · {{rating}}",
     replaces: "سيحلّ محل {{name}} الموجود لديك الآن.",

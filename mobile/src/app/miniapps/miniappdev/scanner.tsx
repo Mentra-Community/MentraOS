@@ -132,14 +132,14 @@ export default function MiniappDeveloperScannerScreen() {
 
         const res = await installMiniappFromJsonUrl(baseUrl)
         if (res.is_error()) {
-          showAlert("Install failed", res.error.message ?? String(res.error), [
+          showAlert("Couldn't open", res.error.message ?? String(res.error), [
             {text: "OK", onPress: () => setScanned(false)},
           ])
           return
         }
         await openInstalledRelease(res.value)
       } catch (err) {
-        showAlert("Install failed", String(err), [{text: "OK", onPress: () => setScanned(false)}])
+        showAlert("Couldn't open", String(err), [{text: "OK", onPress: () => setScanned(false)}])
       }
       return
     }

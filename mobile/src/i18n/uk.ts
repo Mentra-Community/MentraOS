@@ -439,7 +439,7 @@ const uk: LocaleTranslations = {
       "Торкніться панелі, щоб побачити всі запущені мінізастосунки. Проведіть угору по мінізастосунку, щоб закрити його.",
     osMiniappDrawerTitle: "Шухляда мінізастосунків",
     osTapGridTitle: "Торкніться значка сітки",
-    osTapGridDescription: "Перегляньте всі встановлені мінізастосунки.",
+    osTapGridDescription: "Перегляньте всі ваші мінізастосунки.",
     osSearchTitle: "Пошук",
     osSearchDescription: "Почніть вводити, щоб знайти будь-який мінізастосунок.",
     learnAboutOs: "Дізнатися про MentraOS",
@@ -740,7 +740,6 @@ const uk: LocaleTranslations = {
     glassesRequired: "Потрібні окуляри",
     glassesRequiredMessage: "Підключіть окуляри, щоб користуватися {{app}}.",
     activeAppsCount: "Активних застосунків: {{count}}",
-    noAppsInstalled: "Немає встановлених застосунків",
     swipeToView: "Проведіть, щоб переглянути: {{target}}",
     backgroundApps: "Фонові застосунки",
     backgroundAppsDescription: "Одночасно можуть бути активні кілька фонових застосунків.",
@@ -1029,7 +1028,7 @@ const uk: LocaleTranslations = {
     miniappScanPermissionDeniedBody: "Увімкніть доступ до камери в Налаштуваннях, щоб сканувати QR-коди.",
     miniappScanCheckingPermission: "Перевірка дозволу на камеру…",
     miniappScanLoading: "Завантаження мінізастосунку…",
-    miniappScanInstalledTitle: "Встановлено",
+    miniappScanInstalledTitle: "Додано",
     miniappScanInstalledBody: "{{name}} v{{version}} є на вашому головному екрані.",
     miniappScanPermissionsRequiredTitle: "Потрібні дозволи відхилено",
     miniappScanPermissionsRequiredBody:
@@ -1569,8 +1568,7 @@ const uk: LocaleTranslations = {
   },
   fleet: {
     invitationTitle: "{{workspace}} запрошує вас приєднатися до свого робочого простору",
-    invitationTerms:
-      "Якщо ви приєднаєтеся, вони керуватимуть вашим пристроєм і зможуть встановлювати мінізастосунки на ваш телефон.",
+    invitationTerms: "Якщо ви приєднаєтеся, вони керуватимуть вашим пристроєм і зможуть додавати мінізастосунки на ваш телефон.",
     invitationJoin: "Приєднатися",
     invitationDecline: "Відхилити",
     invitationTermsKept:
@@ -1669,7 +1667,7 @@ const uk: LocaleTranslations = {
   },
   miniappInstall: {
     fromLocalNetwork: "З вашої локальної мережі\n{{address}}",
-    install: "Встановити",
+    install: "Відкрити",
     from: "З {{host}}",
     nameWithRating: "{{name}} · {{rating}}",
     replaces: "Він замінить ваш поточний {{name}}.",
@@ -1700,7 +1698,7 @@ const uk: LocaleTranslations = {
     failed: "Щось пішло не так. Спробуйте ще раз.",
   },
   appInfo: {
-    notInstalled: "Застосунок не встановлено",
+    notInstalled: "Застосунок не знайдено",
     share: "Поділитися",
     addToHome: "Додати на головний екран",
     removeFromHome: "Прибрати з головного екрана",
@@ -1712,15 +1710,6 @@ const uk: LocaleTranslations = {
     settings: "Інформація",
     feedback: "Відгук",
     shareMessage: "Поділитися {{appName}}",
-  },
-  lmaInstaller: {
-    installedVersions: "Встановлені версії",
-    miniAppInstaller: "Встановлювач мінізастосунків",
-    installMiniApp: "Встановити мінізастосунок",
-    uninstallMiniApp: "Видалити мінізастосунок",
-    uninstallMiniAppConfirm: "Ви впевнені, що хочете видалити {{appName}}?",
-    uninstallMiniAppError: "Помилка видалення мінізастосунку: {{error}}",
-    uninstallMiniAppSuccess: "{{appName}} успішно видалено",
   },
   lmaLoader: {
     miniAppLoader: "Завантажувач мінізастосунків",

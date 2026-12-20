@@ -246,7 +246,7 @@ const fr = {
   },
   miniappInstall: {
     fromLocalNetwork: "Depuis votre réseau local\n{{address}}",
-    install: "Installer",
+    install: "Ouvrir",
     from: "Depuis {{host}}",
     nameWithRating: "{{name}} · {{rating}}",
     replaces: "Elle remplace la {{name}} que vous avez actuellement.",

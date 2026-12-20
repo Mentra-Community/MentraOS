@@ -452,7 +452,7 @@ const es: LocaleTranslations = {
       "Toca la bandeja para ver todas las miniapps en ejecución. Desliza hacia arriba sobre una miniapp para cerrarla.",
     osMiniappDrawerTitle: "El cajón de miniapps",
     osTapGridTitle: "Toca el ícono de cuadrícula",
-    osTapGridDescription: "Ve todas las miniapps que tienes instaladas.",
+    osTapGridDescription: "Ve todas las miniapps que tienes.",
     osSearchTitle: "Buscar",
     osSearchDescription: "Escribe para encontrar cualquier miniapp.",
     learnAboutOs: "Conoce MentraOS",
@@ -770,7 +770,6 @@ const es: LocaleTranslations = {
     glassesRequired: "Se requieren gafas",
     glassesRequiredMessage: "Conecta tus gafas para usar {{app}}.",
     activeAppsCount: "{{count}} apps activas",
-    noAppsInstalled: "No hay apps instaladas",
     swipeToView: "Desliza para ver {{target}}",
     backgroundApps: "Apps en segundo plano",
     backgroundAppsDescription: "Varias apps en segundo plano pueden estar activas a la vez.",
@@ -1066,7 +1065,7 @@ const es: LocaleTranslations = {
     miniappScanPermissionDeniedBody: "Activa el acceso a la cámara en Configuración para escanear códigos QR.",
     miniappScanCheckingPermission: "Comprobando el permiso de la cámara…",
     miniappScanLoading: "Cargando miniapp…",
-    miniappScanInstalledTitle: "Instalada",
+    miniappScanInstalledTitle: "Añadida",
     miniappScanInstalledBody: "{{name}} v{{version}} está en tu pantalla de inicio.",
     miniappScanPermissionsRequiredTitle: "Permisos necesarios denegados",
     miniappScanPermissionsRequiredBody:
@@ -1617,7 +1616,7 @@ const es: LocaleTranslations = {
   },
   fleet: {
     invitationTitle: "{{workspace}} te invitó a unirte a su espacio de trabajo",
-    invitationTerms: "Si te unes, administrarán tu dispositivo y podrán instalar miniapps en tu teléfono.",
+    invitationTerms: "Si te unes, administrarán tu dispositivo y podrán añadir miniapps a tu teléfono.",
     invitationJoin: "Unirme",
     invitationDecline: "Rechazar",
     invitationTermsKept:
@@ -1717,7 +1716,7 @@ const es: LocaleTranslations = {
   },
   miniappInstall: {
     fromLocalNetwork: "Desde tu red local\n{{address}}",
-    install: "Instalar",
+    install: "Abrir",
     from: "Desde {{host}}",
     nameWithRating: "{{name}} · {{rating}}",
     replaces: "Reemplaza la versión de {{name}} que tienes ahora.",
@@ -1749,7 +1748,7 @@ const es: LocaleTranslations = {
     failed: "Algo salió mal. Inténtalo de nuevo.",
   },
   appInfo: {
-    notInstalled: "App no instalada",
+    notInstalled: "App no encontrada",
     share: "Compartir",
     addToHome: "Agregar a Inicio",
     removeFromHome: "Quitar de Inicio",
@@ -1761,15 +1760,6 @@ const es: LocaleTranslations = {
     settings: "Información",
     feedback: "Comentarios",
     shareMessage: "Compartir {{appName}}",
-  },
-  lmaInstaller: {
-    installedVersions: "Versiones instaladas",
-    miniAppInstaller: "Instalador de miniapps",
-    installMiniApp: "Instalar miniapp",
-    uninstallMiniApp: "Desinstalar miniapp",
-    uninstallMiniAppConfirm: "¿Seguro que quieres desinstalar {{appName}}?",
-    uninstallMiniAppError: "Error al desinstalar la miniapp: {{error}}",
-    uninstallMiniAppSuccess: "{{appName}} se desinstaló correctamente",
   },
   lmaLoader: {
     miniAppLoader: "Cargador de miniapps",

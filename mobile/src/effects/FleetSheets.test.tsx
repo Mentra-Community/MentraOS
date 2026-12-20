@@ -220,7 +220,7 @@ describe("the invitation sheet", () => {
 
     expect(await screen.findByText("Ridgeline Field Services invited you to join their workspace")).toBeTruthy()
     for (const text of [
-      "If you join, they manage your device and can install miniapps on your phone.",
+      "If you join, they manage your device and can add miniapps to your phone.",
       "Your workspace can see",
       "Your glasses and phones",
       "Miniapps you use",
@@ -417,7 +417,7 @@ describe("an invitation while in a workspace", () => {
     // It won't manage the phone, so it says nothing of what it would see.
     expect(screen.queryByTestId("fleet.seeLists")).toBeNull()
     expect(
-      screen.queryByText("If you join, they manage your device and can install miniapps on your phone."),
+      screen.queryByText("If you join, they manage your device and can add miniapps to your phone."),
     ).toBeNull()
     expect(buttons(screen)).toEqual(["Join", "Decline"])
     expect(mockDrag.enabled).toBe(true)
@@ -440,7 +440,7 @@ describe("an invitation while in a workspace", () => {
 
     await screen.findByText("Ridgeline Field Services invited you to join their workspace")
     expect(
-      screen.getByText("If you join, they manage your device and can install miniapps on your phone."),
+      screen.getByText("If you join, they manage your device and can add miniapps to your phone."),
     ).toBeTruthy()
     expect(screen.getByTestId("fleet.seeLists")).toBeTruthy()
     expect(buttons(screen)).toEqual(["Join", "Decline"])

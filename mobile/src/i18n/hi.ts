@@ -239,7 +239,7 @@ const hi = {
   },
   miniappInstall: {
     fromLocalNetwork: "आपके लोकल नेटवर्क से\n{{address}}",
-    install: "इंस्टॉल करें",
+    install: "खोलें",
     from: "{{host}} से",
     nameWithRating: "{{name}} · {{rating}}",
     replaces: "यह आपके मौजूदा {{name}} की जगह लेगा।",
