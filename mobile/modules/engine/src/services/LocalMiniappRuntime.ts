@@ -7853,9 +7853,10 @@ class LocalMiniappRuntime {
   }
 
   /**
-   * `session.miniapps.openSettingsPage`: show one page of the Mentra App's Settings by route. A page of the Settings
-   * screen is queued by the host and Settings comes to the front as `openHostScreen("settings")` brings it; a page
-   * outside it (a miniapp's own settings page) the host shows itself. Answers `{route}`.
+   * `session.miniapps.openSettingsPage`: show one page of a Mentra App screen by route (Settings, Gallery, any hosted
+   * built-in app). A page of a hosted screen is queued by the host and that screen comes to the front as
+   * `openHostScreen` brings it; a page outside them (a miniapp's own settings page) the host shows itself. Answers
+   * `{route}`.
    */
   private async handleSettingsPageOpen(
     packageName: string,
@@ -7873,7 +7874,7 @@ class LocalMiniappRuntime {
       fail(MiniappErrorCode.NOT_IMPLEMENTED, "This Mentra App can't open a settings page by route")
       return
     }
-    let how: "hosted" | "shown" | false
+    let how: Awaited<ReturnType<typeof open>>
     try {
       how = route ? await open(route) : false
     } catch (e) {
@@ -7892,7 +7893,7 @@ class LocalMiniappRuntime {
     }
     await this.handleMiniappsStart(
       packageName,
-      {packageName: HOST_SCREEN_PACKAGES.settings, foreground: true},
+      {packageName: how.hosted, foreground: true},
       requestId,
       {route},
     )

@@ -204,8 +204,9 @@ export class MiniappsModule {
   }
 
   /**
-   * Show one page of the Mentra App's Settings by its route: `"/miniapps/settings/privacy"`, or a miniapp's own
-   * settings page `"/applet/settings?packageName=<package>"`. SYSTEM-only. Rejects with INVALID_ARGUMENT for a route
+   * Show one page of a Mentra App screen by its route: a Settings page `"/miniapps/settings/privacy"`, a Gallery page
+   * `"/asg/gallery-settings"` (any hosted built-in screen's route alike), or a miniapp's own settings page
+   * `"/applet/settings?packageName=<package>"`. SYSTEM-only. Rejects with INVALID_ARGUMENT for a route
    * that is no settings page, and with `NeedsNewerMentraAppError` on a Mentra App that predates this request.
    */
   async openSettingsPage(route: string): Promise<void> {

@@ -98,12 +98,13 @@ export interface AppStoreHooks {
   /** A system miniapp asked to show the host's Home screen. Without this hook the engine clears the foreground. */
   showHome?: () => void | Promise<void>
   /**
-   * A system miniapp asked for one page of the Mentra App's Settings by route (`miniapp_settings_page_open`). The host answers how: `"hosted"`, a page of the Settings screen, which the
-   * host queued to show once Settings comes to the front (the engine then opens Settings as usual); `"shown"`, a page
-   * outside it (a miniapp's own settings page, the glasses' Wi-Fi) that the host has already shown; or `false`, a route
-   * that is no settings page. Without this hook the request answers NOT_IMPLEMENTED.
+   * A system miniapp asked for one page of a Mentra App screen by route (`miniapp_settings_page_open`): Settings',
+   * Gallery's, any hosted built-in app's alike. The host answers how: `{hosted}`, a page of that hosted screen (its
+   * package), which the host queued to show once the screen comes to the front (the engine then opens it as usual);
+   * `"shown"`, a page outside them (a miniapp's own settings page, the glasses' Wi-Fi) that the host has already shown;
+   * or `false`, a route that is no such page. Without this hook the request answers NOT_IMPLEMENTED.
    */
-  openSettingsPage?: (route: string) => "hosted" | "shown" | false | Promise<"hosted" | "shown" | false>
+  openSettingsPage?: (route: string) => HostPageOpen | Promise<HostPageOpen>
 }
 
 let hostHooks: AppStoreHooks = {}
@@ -985,3 +986,6 @@ export const useLocalMiniApps = () => {
   const apps = useApps()
   return useMemo(() => apps.filter((app) => app.local), [apps])
 }
+
+/** How the host showed a page asked for by route (`openSettingsPage`). */
+export type HostPageOpen = {hosted: string} | "shown" | false

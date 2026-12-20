@@ -55,7 +55,7 @@ interface Host {
 let hooks: {
   showBuiltInScreen?: (app: ClientApp) => void | Promise<void>
   showHome?: () => void | Promise<void>
-  openSettingsPage?: (route: string) => "hosted" | "shown" | false | Promise<"hosted" | "shown" | false>
+  openSettingsPage?: (route: string) => {hosted: string} | "shown" | false | Promise<{hosted: string} | "shown" | false>
 }
 let calls: string[]
 let notifications: Array<Record<string, unknown>>
@@ -256,7 +256,8 @@ describe("openHostScreen", () => {
 describe("openSettingsPage", () => {
   const pages = (route: string) => {
     calls.push(`page ${route}`)
-    if (route.startsWith("/miniapps/settings/")) return "hosted" as const
+    if (route.startsWith("/miniapps/settings/")) return {hosted: settings}
+    if (route.startsWith("/asg/")) return {hosted: gallery}
     if (route.startsWith("/applet/settings?")) return "shown" as const
     return false as const
   }
@@ -267,6 +268,14 @@ describe("openSettingsPage", () => {
     await h.host.handleSettingsPageOpen(ai, {route: "/miniapps/settings/privacy"}, "r1")
     expect(calls).toEqual(["page /miniapps/settings/privacy", `start ${settings}`, `show ${settings}`])
     expect(h.results).toEqual([{ok: true, data: {route: "/miniapps/settings/privacy"}, error: undefined}])
+  })
+
+  test("a page of another hosted screen (Gallery's settings) starts and shows that screen, like Settings", async () => {
+    hooks.openSettingsPage = pages
+    const h = harness([builtIn(settings, "Settings"), builtIn(gallery, "Gallery")])
+    await h.host.handleSettingsPageOpen(ai, {route: "/asg/gallery-settings"}, "r1")
+    expect(calls).toEqual(["page /asg/gallery-settings", `start ${gallery}`, `show ${gallery}`])
+    expect(h.results).toEqual([{ok: true, data: {route: "/asg/gallery-settings"}, error: undefined}])
   })
 
   test("a miniapp's own settings page is shown by the host, starting nothing", async () => {

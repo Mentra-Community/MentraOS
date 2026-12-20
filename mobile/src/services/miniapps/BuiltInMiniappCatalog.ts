@@ -133,17 +133,21 @@ class BuiltInMiniappCatalog {
   }
 
   /**
-   * One page of Settings, by route (`miniapp_settings_page_open`): a page of the hosted Settings screen is queued for
-   * <OfflineAppHost /> ("hosted"; the engine then brings Settings to the front), a miniapp's own settings page or the
-   * glasses' Wi-Fi is pushed on the app's own stack, over Home ("shown"). Anything else is no settings page (false).
+   * One page of a Mentra App screen, by route (`miniapp_settings_page_open`): a page of any hosted built-in screen
+   * (Settings, Gallery, ...) is queued for <OfflineAppHost /> ({hosted: its package}; the engine then brings that
+   * screen to the front), a miniapp's own settings page or the glasses' Wi-Fi is pushed on the app's own stack, over
+   * Home ("shown"). Anything else is no such page (false).
    */
-  private async openSettingsPage(route: string): Promise<"hosted" | "shown" | false> {
+  private async openSettingsPage(route: string): Promise<{hosted: string} | "shown" | false> {
     const [path, query = ""] = route.split("?")
     // Loaded here, not at the top: the registry imports every hosted screen (see offlineHostedPackages).
     const {offlineAppRegistry} = await import("@/components/miniapp/offlineAppRegistry")
-    if (offlineAppRegistry[settingsPackageName]?.routes[path]) {
-      useSettingsPageRequest.getState().ask(settingsPackageName, path)
-      return "hosted"
+    // Settings first (its routes are also the ones other screens link to), then every other hosted screen alike.
+    const hosts = [settingsPackageName, ...Object.keys(offlineAppRegistry).filter((pkg) => pkg !== settingsPackageName)]
+    const host = hosts.find((pkg) => offlineAppRegistry[pkg]?.routes[path])
+    if (host) {
+      useSettingsPageRequest.getState().ask(host, path)
+      return {hosted: host}
     }
     const nav = useNavigationStore.getState()
     if (path === "/applet/settings") {
