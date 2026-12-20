@@ -278,6 +278,19 @@ describe("useMentraLivePairing", () => {
     expect(onFinished).toHaveBeenCalledTimes(1)
   })
 
+  test("leaves the deadline to the ready wait, so a pairing waiting on the person's prompts never times out here", async () => {
+    await renderFlow()
+    await selectAndPair()
+    expect(fakePairing.waitForReady).toHaveBeenCalledWith(expect.not.objectContaining({timeoutMs: expect.anything()}))
+    // The person takes two minutes over Android's two pairing prompts.
+    await advance(120_000)
+    expect(controller.state.page).toBe("connecting")
+    targetReady = true
+    await act(async () => listeners.target.forEach((listener) => listener(true)))
+    await advance(1000)
+    expect(controller.state.page).toBe("success")
+  })
+
   test("opens Pair Audio when audio needs the person, then succeeds once audio connects", async () => {
     audioSetup = {state: "needs_user"}
     await renderFlow()

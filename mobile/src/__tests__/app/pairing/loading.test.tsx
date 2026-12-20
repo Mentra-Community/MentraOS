@@ -301,7 +301,6 @@ describe("pairing loading screen", () => {
       expect.objectContaining({
         deviceModel: "Mentra Live",
         deviceName: "MENTRA_LIVE_BLE_001",
-        timeoutMs: 35_000,
         route: "/pairing/loading",
         signal: expect.any(AbortSignal),
       }),
@@ -322,7 +321,6 @@ describe("pairing loading screen", () => {
       expect.objectContaining({
         deviceModel: "Mentra Live",
         deviceName: "MENTRA_LIVE_BLE_001",
-        timeoutMs: 35_000,
         route: "/pairing/loading",
         signal: expect.any(AbortSignal),
       }),

@@ -200,7 +200,6 @@ export default function GlassesPairingLoadingScreen() {
       .waitForReady({
         deviceModel,
         deviceName,
-        timeoutMs: 35_000,
         route: "/pairing/loading",
         signal: controller.signal,
       })

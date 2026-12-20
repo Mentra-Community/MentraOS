@@ -130,7 +130,6 @@ const RESCAN_INTERVAL_MS = 45_000
 /** A rescan empties the native list; the rows shown before it stay this long, until glasses advertise again. */
 const RESCAN_GRACE_MS = 5_000
 const KICKOFF_DELAY_MS = 2_000
-const READY_TIMEOUT_MS = 35_000
 const SUCCESS_DELAY_MS = 1_000
 const COULD_NOT_START = "errors:pairingCouldNotStart"
 /** `pair_failure.code` when iOS holds a stale Bluetooth pairing for the glasses: the person removes it in Settings. */
@@ -412,7 +411,6 @@ export function useMentraLivePairing(options: UseMentraLivePairingOptions): Ment
       .waitForReady({
         deviceModel: attempt.device.model,
         deviceName: attempt.device.name,
-        timeoutMs: READY_TIMEOUT_MS,
         route: "/pairing/loading",
         signal: controller.signal,
       })

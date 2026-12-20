@@ -18,6 +18,7 @@ import type {
   GlassesNotReadyEvent,
   ScanDiagnostic,
 } from "@mentra/bluetooth-sdk"
+import {AppState} from "react-native"
 import {useCoreStore} from "../stores/core"
 import {useGlassesStore} from "../stores/glasses"
 import {SETTINGS, useSettingsStore} from "../stores/settings"
@@ -45,12 +46,19 @@ export type {IdentitySnapshot} from "../services/PairingIdentity"
 export interface PairingReadyWaitOptions {
   deviceModel?: string
   deviceName?: string
+  /** How long the glasses may stay silent: see {@link PAIRING_SILENCE_TIMEOUT_MS}. */
   timeoutMs?: number
   route?: string
   signal?: AbortSignal
 }
 
-const DEFAULT_PAIRING_BOOT_TIMEOUT_MS = 35_000
+/**
+ * A pairing fails when the glasses don't answer, never while the person answers the phone's pairing
+ * prompts. This deadline runs from the start of the wait, stops while a prompt can be up (the glasses
+ * report Android bonding, or a system prompt covers the app), and starts over when it ends. A prompt the
+ * person declines or leaves until the phone gives up ends the pairing through `pair_failure`.
+ */
+const PAIRING_SILENCE_TIMEOUT_MS = 35_000
 const DEFAULT_BT_CLASSIC_TIMEOUT_MS = 1_000
 const DEFAULT_PAIRING_ROUTE = "/pairing/loading"
 const LOG_TAG = "PairingTimeoutReport"
@@ -110,6 +118,14 @@ function subscribeTargetReady(
   }
 }
 
+/** The phone may be showing a pairing prompt: Android is bonding, or a system prompt covers the app. */
+function pairingPromptPending(): boolean {
+  const appState = AppState.currentState
+  return (
+    useGlassesStore.getState().connection.state === "bonding" || appState === "inactive" || appState === "background"
+  )
+}
+
 async function waitForTargetReady(options: PairingReadyWaitOptions, timeoutMs: number): Promise<boolean> {
   return new Promise((resolve) => {
     if (options.signal?.aborted) {
@@ -123,25 +139,40 @@ async function waitForTargetReady(options: PairingReadyWaitOptions, timeoutMs: n
 
     let settled = false
     let timeout: ReturnType<typeof setTimeout> | null = null
-    let unsubscribe: (() => void) | null = null
-    let onAbort: (() => void) | null = null
+    const cleanups: (() => void)[] = []
     const finish = (ready: boolean) => {
       if (settled) return
       settled = true
       if (timeout) clearTimeout(timeout)
-      if (unsubscribe) unsubscribe()
-      if (onAbort && options.signal) options.signal.removeEventListener("abort", onAbort)
+      cleanups.forEach((cleanup) => cleanup())
       resolve(ready)
     }
-
-    unsubscribe = subscribeTargetReady(options, (ready) => {
-      if (ready) finish(true)
-    })
-    if (options.signal) {
-      onAbort = () => finish(false)
-      options.signal.addEventListener("abort", onAbort)
+    // The deadline: stopped while a prompt can be up, started over once it's gone.
+    const updateDeadline = () => {
+      if (settled) return
+      if (pairingPromptPending()) {
+        if (timeout) clearTimeout(timeout)
+        timeout = null
+      } else if (!timeout) {
+        timeout = setTimeout(() => finish(projectTargetReady(options)), timeoutMs)
+      }
     }
-    timeout = setTimeout(() => finish(projectTargetReady(options)), timeoutMs)
+
+    cleanups.push(
+      subscribeTargetReady(options, (ready) => {
+        if (ready) finish(true)
+      }),
+    )
+    cleanups.push(useGlassesStore.subscribe(updateDeadline))
+    const appStateSubscription = AppState.addEventListener("change", updateDeadline)
+    cleanups.push(() => appStateSubscription.remove())
+    if (options.signal) {
+      const signal = options.signal
+      const onAbort = () => finish(false)
+      signal.addEventListener("abort", onAbort)
+      cleanups.push(() => signal.removeEventListener("abort", onAbort))
+    }
+    updateDeadline()
   })
 }
 
@@ -186,7 +217,7 @@ export async function submitPairingBootTimeoutReport(params: {
 }
 
 async function waitForReadyDuringPairing(options: PairingReadyWaitOptions = {}): Promise<boolean> {
-  const timeoutMs = options.timeoutMs ?? DEFAULT_PAIRING_BOOT_TIMEOUT_MS
+  const timeoutMs = options.timeoutMs ?? PAIRING_SILENCE_TIMEOUT_MS
   let showGlassesBooting = false
   const notReadySub = BluetoothSdk.addListener("glasses_not_ready", () => {
     showGlassesBooting = true
@@ -456,7 +487,10 @@ export const pairing = {
     const sub = BluetoothSdk.addListener("glasses_not_ready", cb)
     return () => sub.remove()
   },
-  /** Wait for paired glasses to finish booting; engine files the timeout diagnostic. */
+  /**
+   * Wait for the selected glasses to be ready. False once they stay silent past the deadline, which never
+   * runs while the person answers the phone's pairing prompts; engine files the timeout diagnostic.
+   */
   waitForReady: waitForReadyDuringPairing,
   /** Wait briefly for Bluetooth Classic to come up after BLE pairing. */
   waitForBluetoothClassic,

@@ -324,13 +324,6 @@ enum MentraLiveConnectionAttemptPolicy {
         return remaining
     }
 
-    /// Readiness parked for the owner commit always has a deadline: an explicit secure attempt
-    /// arms the pairing wait, so a missing bond or owner commit fails the pair instead of leaving
-    /// it loading. Mirrors Android `MentraLiveOwnerLossPolicy.shouldRunSecureBondWait`.
-    static func shouldRunSecurePairingWait(explicitPairing: Bool, securePairingTarget: Bool) -> Bool {
-        explicitPairing && securePairingTarget
-    }
-
     /// How long readiness waits after `glasses_ready` for a `pairing_info` when the selected
     /// glasses' capability is unknown. No `pairing_info` by then means legacy firmware.
     static let unknownCapabilityPairingInfoWaitMs = 5_000
@@ -348,7 +341,7 @@ enum MentraLiveConnectionAttemptPolicy {
     enum Readiness: Equatable {
         /// Report ready now.
         case ready
-        /// Secure pairing: wait for `pairing_info.owner_committed`, with the pairing wait.
+        /// Secure pairing: wait for `pairing_info.owner_committed`. The pairing screen's deadline fails glasses that stop answering.
         case awaitOwnerCommit
         /// Unknown capability: wait `unknownCapabilityPairingInfoWaitMs` for a `pairing_info`.
         case awaitPairingInfo

@@ -1170,7 +1170,6 @@ class MentraLiveBase: NSObject, SGCManager {
     private var awaitingSecurePairingConfirmation = false
     /// pairing_info from secure firmware arrived on this BLE session.
     private var securePairingConfirmed = false
-    private var securePairingWaitWorkItem: DispatchWorkItem?
     /// glasses_ready arrived for an explicit pair whose capability is unknown; waiting for
     /// pairing_info to tell secure from legacy firmware.
     private var awaitingPairingInfoForUnknownCapability = false
@@ -1599,7 +1598,6 @@ class MentraLiveBase: NSObject, SGCManager {
     /// Drop the BLE link and every session flag without destroying the manager.
     private func leaveGlassesLink(reason: String) {
         cancelPendingReconnect(reason: reason)
-        cancelSecurePairingWait()
         if isScanning, !manualDiscoveryActive {
             centralManager?.stopScan()
             isScanning = false
@@ -1722,7 +1720,6 @@ class MentraLiveBase: NSObject, SGCManager {
     private func resetSecurePairingSession() {
         securePairingConfirmed = false
         awaitingSecurePairingConfirmation = false
-        cancelSecurePairingWait()
         cancelUnknownCapabilityWait()
         cancelSecureFirmwareRefresh()
         phoneHelloSentThisSession = false
@@ -3228,7 +3225,6 @@ class MentraLiveBase: NSObject, SGCManager {
                 if securePairingCapable {
                     pairFlow("readiness", "capability=unknown pairing_info=secure action=await_owner_commit")
                     awaitingSecurePairingConfirmation = true
-                    if !ownerCommitted { armSecurePairingWait() }
                 } else {
                     pairFlow("readiness", "capability=unknown pairing_info=legacy action=ready")
                     legacyReadiness = true
@@ -3238,7 +3234,6 @@ class MentraLiveBase: NSObject, SGCManager {
             // readable on the unencrypted window session.
             if MentraLiveConnectionAttemptPolicy.pairingInfoConfirmsOwner(ownerCommitted: ownerCommitted) {
                 securePairingConfirmed = true
-                cancelSecurePairingWait()
                 if awaitingSecurePairingConfirmation {
                     Bridge.log("LIVE: pairing_info owner_committed — reporting ready")
                     markFullyBooted()
@@ -4276,7 +4271,6 @@ class MentraLiveBase: NSObject, SGCManager {
         case .awaitOwnerCommit:
             Bridge.log("LIVE: glasses_ready before owner commit — waiting for pairing_info")
             awaitingSecurePairingConfirmation = true
-            armSecurePairingWait()
         case .awaitPairingInfo:
             pairFlow("readiness", "capability=unknown action=await_pairing_info waitMs=\(unknownCapabilityPairingInfoWaitMs)")
             armUnknownCapabilityWait()
@@ -4289,7 +4283,6 @@ class MentraLiveBase: NSObject, SGCManager {
         let explicitAttempt = isExplicitPairingAttempt()
         pairingStore.update("session_ready") { $0.onSessionReady(explicitAttempt: explicitAttempt) }
         awaitingSecurePairingConfirmation = false
-        cancelSecurePairingWait()
         cancelUnknownCapabilityWait()
         armSecureFirmwareRefresh()
         if !fullyBooted {
@@ -4354,33 +4347,6 @@ class MentraLiveBase: NSObject, SGCManager {
     private func cancelSecureFirmwareRefresh() {
         secureFirmwareRefreshWorkItem?.cancel()
         secureFirmwareRefreshWorkItem = nil
-    }
-
-    /// Bond confirmation has to arrive on its own. A dismissed pairing sheet, or a bond that
-    /// never finishes, must fail the attempt instead of leaving the loading screen up.
-    private func armSecurePairingWait() {
-        cancelSecurePairingWait()
-        // Every parked secure readiness gets this deadline, so the pair can never hang.
-        guard MentraLiveConnectionAttemptPolicy.shouldRunSecurePairingWait(
-            explicitPairing: isExplicitPairingAttempt(),
-            securePairingTarget: isSecurePairingTarget()
-        ) else { return }
-        let work = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            guard self.awaitingSecurePairingConfirmation, self.isExplicitPairingAttempt(),
-                  !self.securePairingConfirmed
-            else { return }
-            self.awaitingSecurePairingConfirmation = false
-            Bridge.log("LIVE: secure pairing bond wait expired")
-            Bridge.sendPairFailureEvent("errors:pairingCouldNotStart")
-        }
-        securePairingWaitWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 40, execute: work)
-    }
-
-    private func cancelSecurePairingWait() {
-        securePairingWaitWorkItem?.cancel()
-        securePairingWaitWorkItem = nil
     }
 
     private func isSecurePairingTarget() -> Bool {

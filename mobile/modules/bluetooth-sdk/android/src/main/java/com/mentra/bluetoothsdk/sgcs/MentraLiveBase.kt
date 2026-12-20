@@ -781,8 +781,6 @@ abstract class MentraLiveBase : SGCManager() {
     /** `phone_hello` / `pair_select` went out on this GATT session. */
     @Volatile private var phoneHelloSentThisSession = false
     @Volatile private var pairSelectSentThisSession = false
-    /** Fails an explicit secure pair if bonding never reaches a terminal state. */
-    private var secureBondWaitRunnable: Runnable? = null
     /**
      * glasses_ready arrived during an explicit secure pair but readiness is parked until the
      * glasses report `owner_committed` (and the BLE bond exists). Mirrors iOS
@@ -2119,7 +2117,6 @@ abstract class MentraLiveBase : SGCManager() {
         reconnectRetry.cancel()
         isReconnecting = false
         isConnecting = false
-        cancelSecureBondWait()
         if (connectionTimeoutRunnable != null) {
             connectionTimeoutHandler.removeCallbacks(connectionTimeoutRunnable!!)
             connectionTimeoutRunnable = null
@@ -5996,7 +5993,6 @@ abstract class MentraLiveBase : SGCManager() {
                         "queueSize=${sendQueue.size} ownerCommitted=$securePairingConfirmed"
                 )
                 awaitingSecurePairingConfirmation = true
-                armSecureBondWait()
                 return
             }
             MentraLivePairingReadinessPolicy.Readiness.READY -> Unit
@@ -7614,6 +7610,18 @@ abstract class MentraLiveBase : SGCManager() {
                                                 unbondReason
                                 )
 
+                                // Android's pairing prompts wait on the person while it bonds:
+                                // the pairing screen holds its deadline while this reads BONDING.
+                                if (!isKilled) {
+                                    MentraLivePairingReadinessPolicy.connectionStateForBond(
+                                                    explicitPairing = isExplicitPairingAttempt(),
+                                                    ready = DeviceStore.store.get("glasses", "fullyBooted") == true,
+                                                    bondState = bondState,
+                                                    currentState = connectionState,
+                                            )
+                                            ?.let { updateConnectionState(it) }
+                                }
+
                                 when (bondState) {
                                     BluetoothDevice.BOND_BONDED ->
                                             run {
@@ -7632,12 +7640,6 @@ abstract class MentraLiveBase : SGCManager() {
                                                 }
                                                 bondingRetryCount =
                                                         0 // Reset retry counter on success
-                                                // During an explicit secure pair the bond alone is
-                                                // not ownership: keep the failure timeout armed
-                                                // until pairing_info reports owner_committed.
-                                                if (!shouldGateReadyOnOwnerCommit(device)) {
-                                                    cancelSecureBondWait()
-                                                }
                                                 // Bond != audio profile. Explicitly open A2DP
                                                 // after createBond() completes (already-bonded
                                                 // path does this at GATT connect).
@@ -7684,7 +7686,6 @@ abstract class MentraLiveBase : SGCManager() {
                                                                     "queueSize=${sendQueue.size}"
                                                             )
                                                             awaitingSecurePairingConfirmation = true
-                                                            armSecureBondWait()
                                                         }
                                                         ReadinessOutcome.READY -> {
                                                             Bridge.log(
@@ -7772,32 +7773,32 @@ abstract class MentraLiveBase : SGCManager() {
                                         if (previousBondState == BluetoothDevice.BOND_BONDING &&
                                                         isExplicitPairingAttempt() &&
                                                         isSecurePairingTarget() &&
-                                                        !MentraLiveOwnerLossPolicy.isSecurePairingDeclined(
+                                                        !MentraLiveOwnerLossPolicy.endsSecurePairing(
                                                                 // AOSP's EXTRA_UNBOND_REASON key is
                                                                 // "extra.REASON".
                                                                 reason
                                                         )
                                         ) {
-                                            // Not a decline, such as Android removing a stale bond
-                                            // while it bonds again: no result yet. The owner commit
-                                            // and bond decide, within the secure bond wait.
+                                            // No result yet, such as Android removing a stale bond
+                                            // while it bonds again. The owner commit and bond decide;
+                                            // the pairing screen's deadline covers glasses that go
+                                            // silent.
                                             Bridge.log(
                                                     "LIVE: CTKD: secure pairing bond reset (reason=$reason), not declined — waiting for the bond"
                                             )
-                                            armSecureBondWait()
                                         } else if (previousBondState == BluetoothDevice.BOND_BONDING &&
                                                         isExplicitPairingAttempt() &&
                                                         isSecurePairingTarget()
                                         ) {
-                                            // The person declined Android's pairing request. Secure
-                                            // glasses own a phone only through this bond, and
-                                            // re-prompting only repeats the system dialog; let the
-                                            // pairing screen offer Try again.
+                                            // The person declined Android's pairing request, or left
+                                            // it until Android gave up. Secure glasses own a phone
+                                            // only through this bond, and re-prompting only repeats
+                                            // the system dialog; let the pairing screen offer Try
+                                            // again.
                                             Bridge.log(
-                                                    "LIVE: CTKD: secure pairing declined (reason=$reason) — reporting pairing failure"
+                                                    "LIVE: CTKD: secure pairing declined or timed out (reason=$reason) — reporting pairing failure"
                                             )
                                             bondingRetryCount = 0
-                                            cancelSecureBondWait()
                                             Bridge.sendPairFailureEvent("errors:pairingCouldNotStart")
                                         } else if (previousBondState == BluetoothDevice.BOND_BONDING) {
                                             // User cancelled or bonding failed - retry up to
@@ -8335,49 +8336,6 @@ abstract class MentraLiveBase : SGCManager() {
         )
     }
 
-    private fun armSecureBondWait() {
-        if (!MentraLiveOwnerLossPolicy.shouldRunSecureBondWait(
-                        isExplicitPairingAttempt(),
-                        isSecurePairingTarget(),
-                )
-        ) {
-            return
-        }
-        if (secureBondWaitRunnable != null) return
-        val runnable = Runnable {
-            secureBondWaitRunnable = null
-            if (isKilled || !isExplicitPairingAttempt()) return@Runnable
-            val alreadyBooted = DeviceStore.store.get("glasses", "fullyBooted") as? Boolean ?: false
-            if (alreadyBooted) return@Runnable
-            // A bond alone no longer ends the wait: the glasses must also have reported
-            // owner_committed. If both arrived, readiness is being finished by the bond or
-            // pairing_info handlers.
-            val device = connectedDevice
-            if (device != null &&
-                            !MentraLiveOwnerLossPolicy.shouldDeferReadyForBond(
-                                    isSecurePairingTarget(),
-                                    device.bondState,
-                                    securePairingConfirmed,
-                            )
-            ) {
-                return@Runnable
-            }
-            awaitingSecurePairingConfirmation = false
-            Bridge.log(
-                    "LIVE: secure pairing bond wait expired " +
-                            "(bond=${device?.bondState} ownerCommitted=$securePairingConfirmed)"
-            )
-            Bridge.sendPairFailureEvent("errors:pairingCouldNotStart")
-        }
-        secureBondWaitRunnable = runnable
-        handler.postDelayed(runnable, MentraLiveOwnerLossPolicy.SECURE_BOND_WAIT_MS)
-    }
-
-    private fun cancelSecureBondWait() {
-        secureBondWaitRunnable?.let { handler.removeCallbacks(it) }
-        secureBondWaitRunnable = null
-    }
-
     /** Forget the owner commit when the GATT session ends or a new one starts, like iOS. */
     private fun resetSecurePairingConfirmation() {
         securePairingConfirmed = false
@@ -8387,10 +8345,7 @@ abstract class MentraLiveBase : SGCManager() {
         unknownCapabilityWaitExpired = false
         phoneHelloSentThisSession = false
         pairSelectSentThisSession = false
-        // Also tear down any in-flight owner-commit wait so a leftover 40s timer can't fire
-        // pairingCouldNotStart on a later session after GATT drops mid-wait. The other
-        // session timers die with the session too.
-        cancelSecureBondWait()
+        // The session's timers die with it.
         cancelUnknownCapabilityPairingInfoWait()
         cancelSecureFirmwareRefresh()
     }
@@ -8426,9 +8381,8 @@ abstract class MentraLiveBase : SGCManager() {
     }
 
     /**
-     * Ends readiness parked for `pairing_info`. A secure report switches to the owner-commit rule
-     * (with the [armSecureBondWait] deadline); a legacy report, or none by the deadline, reports
-     * ready now.
+     * Ends readiness parked for `pairing_info`. A secure report switches to the owner-commit rule;
+     * a legacy report, or none by the deadline, reports ready now.
      */
     private fun resolveUnknownCapabilityReadiness(via: String) {
         awaitingPairingInfoForReadiness = false
@@ -8442,7 +8396,6 @@ abstract class MentraLiveBase : SGCManager() {
                 )
                 markPairingTiming("waiting_owner_commit", "queueSize=${sendQueue.size}")
                 awaitingSecurePairingConfirmation = true
-                armSecureBondWait()
             }
             MentraLivePairingReadinessPolicy.Readiness.AWAIT_PAIRING_INFO -> {
                 // Not reachable: pairing_info arrived or the wait expired. Keep a deadline anyway.
@@ -8515,7 +8468,6 @@ abstract class MentraLiveBase : SGCManager() {
         ) {
             ReadinessOutcome.ALREADY_READY -> {
                 awaitingSecurePairingConfirmation = false
-                cancelSecureBondWait()
                 return
             }
             ReadinessOutcome.AWAIT_OWNER_COMMIT -> {
@@ -8527,7 +8479,6 @@ abstract class MentraLiveBase : SGCManager() {
             ReadinessOutcome.READY -> Unit
         }
         awaitingSecurePairingConfirmation = false
-        cancelSecureBondWait()
         endPairingTiming("fully_connected", "via=$via queueSize=${sendQueue.size}")
         DeviceStore.apply("glasses", "fullyBooted", true)
         updateConnectionState(ConnTypes.CONNECTED)
@@ -8572,12 +8523,10 @@ abstract class MentraLiveBase : SGCManager() {
             ReadinessOutcome.AWAIT_OWNER_COMMIT -> {
                 Bridge.log("LIVE: A2DP up before BLE bond / owner commit — not marking paired")
                 awaitingSecurePairingConfirmation = true
-                armSecureBondWait()
             }
             // This path does not consult fullyBooted, so ALREADY_READY never comes back.
             ReadinessOutcome.ALREADY_READY, ReadinessOutcome.READY -> {
                 awaitingSecurePairingConfirmation = false
-                cancelSecureBondWait()
                 Bridge.log(
                         "LIVE: A2DP: Both audio and glasses_ready confirmed - marking as fully connected"
                 )

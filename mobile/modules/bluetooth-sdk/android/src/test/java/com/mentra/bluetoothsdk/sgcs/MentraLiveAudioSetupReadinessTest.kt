@@ -4,20 +4,20 @@ import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGattCallback
 import android.bluetooth.BluetoothGattCharacteristic
+import android.content.Intent
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import com.mentra.bluetoothsdk.Bridge
 import com.mentra.bluetoothsdk.DeviceManager
 import com.mentra.bluetoothsdk.DeviceStore
 import com.mentra.bluetoothsdk.GlassesStatus
+import com.mentra.bluetoothsdk.utils.ConnTypes
 import java.time.Duration
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -29,7 +29,8 @@ import org.robolectric.annotation.LooperMode
 /**
  * Drives [MentraLive]'s real BLE message handling and the shared status layer: audioSetup in
  * the ready snapshot, the unknown-capability readiness wait, the selected-row secure rule, the
- * secure firmware refresh, and the `classic_link` message.
+ * secure firmware refresh, Android's bond while its pairing prompts are up, and the `classic_link`
+ * message.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33], shadows = [G1PairingTest.ShadowLc3Cpp::class], instrumentedPackages = ["com.mentra.lc3Lib"])
@@ -79,7 +80,6 @@ class MentraLiveAudioSetupReadinessTest {
                 idle(200)
                 assertTrue(ready())
                 assertEquals(mapOf("state" to "not_applicable"), glassesSnapshot()["audioSetup"])
-                assertNull(get(live, "secureBondWaitRunnable"))
             }
 
     @Test fun `unknown capability with a secure pairing_info follows the owner commit rule`() =
@@ -87,15 +87,13 @@ class MentraLiveAudioSetupReadinessTest {
                 message(live, """{"type":"glasses_ready"}""")
                 message(live, pairingInfo(secure = true, ownerCommitted = false))
                 assertFalse(ready())
-                // The secure rule runs its own deadline instead of the 5 s legacy fallback.
-                assertNotNull(get(live, "secureBondWaitRunnable"))
+                // The secure rule waits for the owner commit instead of the 5 s legacy fallback.
                 idle(MentraLivePairingReadinessPolicy.UNKNOWN_CAPABILITY_PAIRING_INFO_WAIT_MS + 1_000)
                 assertFalse(ready())
 
                 shadowOf(device()).setBondState(BluetoothDevice.BOND_BONDED)
                 message(live, pairingInfo(secure = true, ownerCommitted = true))
                 assertTrue(ready())
-                assertNull(get(live, "secureBondWaitRunnable"))
             }
 
     @Test fun `unknown capability with a legacy pairing_info is ready at once`() =
@@ -112,10 +110,40 @@ class MentraLiveAudioSetupReadinessTest {
                 try {
                     message(live, """{"type":"glasses_ready"}""")
                     assertTrue(ready())
-                    assertNull(get(live, "secureBondWaitRunnable"))
                 } finally {
                     trailerMemory().onScanStart()
                 }
+            }
+
+    @Test fun `a bond left BONDING on the person's prompts past the old 40 s deadline still pairs`() =
+            withLive(selectedCapability = true) { live, events ->
+                DeviceStore.apply("glasses", "connectionState", ConnTypes.CONNECTING)
+                message(live, """{"type":"glasses_ready"}""")
+                assertFalse(ready())
+
+                bondChange(live, BluetoothDevice.BOND_BONDING, previous = BluetoothDevice.BOND_NONE)
+                // The pairing screen holds its deadline while the connection reads bonding.
+                assertEquals(ConnTypes.BONDING, DeviceStore.get("glasses", "connectionState"))
+                idle(120_000)
+                assertTrue(pairFailures(events).isEmpty())
+
+                shadowOf(device()).setBondState(BluetoothDevice.BOND_BONDED)
+                bondChange(live, BluetoothDevice.BOND_BONDED, previous = BluetoothDevice.BOND_BONDING)
+                assertEquals(ConnTypes.CONNECTING, DeviceStore.get("glasses", "connectionState"))
+                message(live, pairingInfo(secure = true, ownerCommitted = true))
+                assertTrue(ready())
+                assertTrue(pairFailures(events).isEmpty())
+            }
+
+    @Test fun `Android's own pairing timeout ends the pairing`() =
+            withLive(selectedCapability = true) { live, events ->
+                DeviceStore.apply("glasses", "connectionState", ConnTypes.CONNECTING)
+                message(live, """{"type":"glasses_ready"}""")
+                bondChange(live, BluetoothDevice.BOND_BONDING, previous = BluetoothDevice.BOND_NONE)
+                // UNBOND_REASON_AUTH_TIMEOUT: nobody answered the prompt.
+                bondChange(live, BluetoothDevice.BOND_NONE, previous = BluetoothDevice.BOND_BONDING, reason = 6)
+                assertEquals(listOf("errors:pairingCouldNotStart"), pairFailures(events))
+                assertEquals(ConnTypes.CONNECTING, DeviceStore.get("glasses", "connectionState"))
             }
 
     @Test fun `a ready session without pairing_info clears the secure firmware memory after 15 s`() =
@@ -200,6 +228,23 @@ class MentraLiveAudioSetupReadinessTest {
     private fun message(live: MentraLiveBase, json: String) {
         live.processJsonMessage(JSONObject(json))
     }
+
+    /** Android's bond-state broadcast for the pairing target. */
+    private fun bondChange(live: MentraLiveBase, state: Int, previous: Int, reason: Int = -1) {
+        val receiver = get(live, "bondingReceiver") as android.content.BroadcastReceiver
+        receiver.onReceive(
+                ApplicationProvider.getApplicationContext(),
+                Intent(BluetoothDevice.ACTION_BOND_STATE_CHANGED)
+                        .putExtra(BluetoothDevice.EXTRA_DEVICE, device())
+                        .putExtra(BluetoothDevice.EXTRA_BOND_STATE, state)
+                        .putExtra(BluetoothDevice.EXTRA_PREVIOUS_BOND_STATE, previous)
+                        .putExtra("android.bluetooth.device.extra.REASON", reason),
+        )
+        idle(0)
+    }
+
+    private fun pairFailures(events: List<Pair<String, Map<String, Any>>>): List<Any?> =
+            events.filter { it.first == "pair_failure" }.map { it.second["error"] }
 
     private fun pairingInfo(secure: Boolean, ownerCommitted: Boolean): String =
             """{"type":"pairing_info","secure_pairing_capable":$secure,"owner_committed":$ownerCommitted}"""

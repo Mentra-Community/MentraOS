@@ -203,15 +203,6 @@ class MentraLiveOwnerLossPolicyTest {
     }
 
     @Test
-    fun parkedSecureReadinessAlwaysHasABondWaitDeadline() {
-        // Nothing (no awaiting_confirm any more) suspends the wait on an explicit secure pair.
-        assertTrue(MentraLiveOwnerLossPolicy.shouldRunSecureBondWait(explicitPairing = true, securePairingTarget = true))
-        assertFalse(MentraLiveOwnerLossPolicy.shouldRunSecureBondWait(explicitPairing = false, securePairingTarget = true))
-        assertFalse(MentraLiveOwnerLossPolicy.shouldRunSecureBondWait(explicitPairing = true, securePairingTarget = false))
-        assertEquals(40_000L, MentraLiveOwnerLossPolicy.SECURE_BOND_WAIT_MS)
-    }
-
-    @Test
     fun explicitSecurePairDefersCtkdUntilPairingInfoArrives() {
         assertTrue(
                 MentraLiveOwnerLossPolicy.shouldDeferCtkdBond(
@@ -395,23 +386,23 @@ class MentraLiveOwnerLossPolicyTest {
             )
 
     @Test
-    fun onlyADeclineEndsASecurePairAtOnce() {
-        // auth failed (Samsung's Cancel), rejected, cancelled, remote auth cancelled
-        for (reason in listOf(1, 2, 3, 8)) {
-            assertTrue(MentraLiveOwnerLossPolicy.isSecurePairingDeclined(reason))
+    fun aDeclineOrAndroidsPairingTimeoutEndsASecurePairAtOnce() {
+        // auth failed (Samsung's Cancel), rejected, cancelled, timed out, remote auth cancelled
+        for (reason in listOf(1, 2, 3, 6, 8)) {
+            assertTrue(MentraLiveOwnerLossPolicy.endsSecurePairing(reason))
         }
     }
 
     @Test
-    fun aStaleBondRemovedWhileRebondingIsNotADecline() {
-        assertFalse(MentraLiveOwnerLossPolicy.isSecurePairingDeclined(9))
+    fun aStaleBondRemovedWhileRebondingIsNotAResult() {
+        assertFalse(MentraLiveOwnerLossPolicy.endsSecurePairing(9))
     }
 
     @Test
-    fun otherBondEndingsWaitForTheSecureBondWait() {
-        // remote device down, timeout, repeated attempts, no reason
-        for (reason in listOf(4, 6, 7, -1)) {
-            assertFalse(MentraLiveOwnerLossPolicy.isSecurePairingDeclined(reason))
+    fun otherBondEndingsAreNotAResult() {
+        // remote device down, repeated attempts, no reason
+        for (reason in listOf(4, 7, -1)) {
+            assertFalse(MentraLiveOwnerLossPolicy.endsSecurePairing(reason))
         }
     }
 }

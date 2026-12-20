@@ -229,32 +229,22 @@ internal object MentraLiveOwnerLossPolicy {
                             !pairingInfoConfirmsOwner(ownerCommitted))
 
     /**
-     * Android's hidden unbond reasons for a person declining a pairing request: auth failed (1),
-     * rejected (2), cancelled (3) and remote auth cancelled (8). Samsung reports Cancel on its
-     * pairing request as 1. Hidden constants with stable values; the bond-state broadcast carries
-     * them under `android.bluetooth.device.extra.REASON`.
+     * Android's hidden unbond reasons that end a pairing request: auth failed (1), rejected (2),
+     * cancelled (3), timed out (6: the person left the prompt until Android gave up) and remote auth
+     * cancelled (8). Samsung reports Cancel on its pairing request as 1. Hidden constants with
+     * stable values; the bond-state broadcast carries them under
+     * `android.bluetooth.device.extra.REASON`.
      */
-    private val DECLINE_UNBOND_REASONS = setOf(1, 2, 3, 8)
+    private val ENDING_UNBOND_REASONS = setOf(1, 2, 3, 6, 8)
 
     /**
-     * Whether a bond that went BONDING→NONE during an explicit secure pair was declined. Only a
-     * decline ends the attempt at once. Success comes from the glasses (`pairing_info`
-     * `owner_committed`) with the bond reaching BONDED. Any other reason, such as 9 (removed:
-     * Android dropping a stale bond while it bonds again), is not a result: the attempt stays
-     * bounded by [SECURE_BOND_WAIT_MS].
+     * Whether a bond that went BONDING→NONE during an explicit secure pair ends the attempt: the
+     * person declined Android's pairing request, or Android's own pairing timeout ran out. Success
+     * comes from the glasses (`pairing_info` `owner_committed`) with the bond reaching BONDED. Any
+     * other reason, such as 9 (removed: Android dropping a stale bond while it bonds again), is not
+     * a result; the pairing screen's deadline covers glasses that then go silent.
      */
-    fun isSecurePairingDeclined(unbondReason: Int): Boolean = unbondReason in DECLINE_UNBOND_REASONS
-
-    /** How long an explicit secure pair may wait for a bond result before the attempt fails. */
-    const val SECURE_BOND_WAIT_MS = 40_000L
-
-    /**
-     * Readiness parked by [shouldDeferReadyForBond] always has a deadline: an explicit secure
-     * attempt arms the bond wait, so a missing bond broadcast or owner commit fails the pair
-     * instead of leaving it loading. Mirrors iOS `shouldRunSecurePairingWait`.
-     */
-    fun shouldRunSecureBondWait(explicitPairing: Boolean, securePairingTarget: Boolean): Boolean =
-            explicitPairing && securePairingTarget
+    fun endsSecurePairing(unbondReason: Int): Boolean = unbondReason in ENDING_UNBOND_REASONS
 
     /**
      * An explicit secure pair must not call `createBond` before `pairing_info` arrives: the

@@ -369,15 +369,6 @@ final class MentraLivePairingAdvertisementTests: XCTestCase {
         XCTAssertEqual(Policy.persistedYieldRemainingMs(untilWallMs: now + 10, nowWallMs: now, pauseMs: 0), 0)
     }
 
-    func testParkedSecureReadinessAlwaysHasABondWaitDeadline() {
-        typealias Policy = MentraLiveConnectionAttemptPolicy
-        // glasses_ready parks exactly when the attempt is explicit and the target secure; the
-        // wait must then always run so the pair cannot hang.
-        XCTAssertTrue(Policy.shouldRunSecurePairingWait(explicitPairing: true, securePairingTarget: true))
-        XCTAssertFalse(Policy.shouldRunSecurePairingWait(explicitPairing: false, securePairingTarget: true))
-        XCTAssertFalse(Policy.shouldRunSecurePairingWait(explicitPairing: true, securePairingTarget: false))
-    }
-
     func testTheStaleBondCodeMatchesTheAppContract() {
         XCTAssertEqual(MentraLiveConnectionAttemptPolicy.iosForgetPairingCode, "ios_forget_pairing")
     }

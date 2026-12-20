@@ -1,6 +1,7 @@
 package com.mentra.bluetoothsdk.sgcs
 
 import android.bluetooth.BluetoothDevice
+import com.mentra.bluetoothsdk.utils.ConnTypes
 import com.mentra.bluetoothsdk.sgcs.MentraLivePairingReadinessPolicy.Readiness
 import com.mentra.bluetoothsdk.sgcs.MentraLivePairingReadinessPolicy.ReadinessOutcome
 import org.junit.Assert.assertEquals
@@ -107,27 +108,33 @@ class MentraLivePairingReadinessPolicyTest {
     }
 
     @Test
-    fun `readiness never waits without a deadline`() {
+    fun `the pairing_info wait is bounded`() {
         for (explicit in listOf(true, false)) for (selected in listOf(true, false, null)) {
-            for (session in listOf(true, false, null)) for (expired in listOf(true, false)) {
+            for (session in listOf(true, false, null)) {
                 for (bond in listOf(bonded, unbonded, BluetoothDevice.BOND_BONDING, null)) {
                     for (committed in listOf(true, false)) {
-                        val result = readiness(explicit, selected, session, expired, bond, committed)
-                        // The pairing_info wait is bounded: once it expired it never applies.
-                        if (expired) assertNotEquals(Readiness.AWAIT_PAIRING_INFO, result)
-                        // The owner-commit wait always runs the secure bond wait deadline.
-                        if (result == Readiness.AWAIT_OWNER_COMMIT) {
-                            assertTrue(
-                                    MentraLiveOwnerLossPolicy.shouldRunSecureBondWait(
-                                            explicit,
-                                            MentraLivePairingReadinessPolicy.isSecurePairingTarget(selected, session),
-                                    )
-                            )
-                        }
+                        // Once it expired it never applies.
+                        assertNotEquals(
+                                Readiness.AWAIT_PAIRING_INFO,
+                                readiness(explicit, selected, session, true, bond, committed),
+                        )
                     }
                 }
             }
         }
+    }
+
+    @Test
+    fun `an explicit pair reads bonding while Android's prompts wait on the person`() {
+        fun state(explicit: Boolean = true, ready: Boolean = false, bond: Int, current: String) =
+                MentraLivePairingReadinessPolicy.connectionStateForBond(explicit, ready, bond, current)
+        assertEquals(ConnTypes.BONDING, state(bond = BluetoothDevice.BOND_BONDING, current = ConnTypes.CONNECTING))
+        assertEquals(ConnTypes.CONNECTING, state(bond = bonded, current = ConnTypes.BONDING))
+        assertEquals(ConnTypes.CONNECTING, state(bond = unbonded, current = ConnTypes.BONDING))
+        assertNull(state(bond = bonded, current = ConnTypes.CONNECTING))
+        // Ready glasses and automatic reconnects keep their state.
+        assertNull(state(ready = true, bond = BluetoothDevice.BOND_BONDING, current = ConnTypes.CONNECTED))
+        assertNull(state(explicit = false, bond = BluetoothDevice.BOND_BONDING, current = ConnTypes.CONNECTING))
     }
 
     @Test

@@ -1,4 +1,5 @@
 import {act, waitFor} from "@testing-library/react-native"
+import {AppState, type AppStateStatus} from "react-native"
 
 import {pairing, submitPairingBootTimeoutReport} from "../../../modules/engine/src/facades/pairing"
 import {submitAutomaticReport} from "../../../modules/engine/src/facades/reports"
@@ -18,6 +19,11 @@ jest.mock("@mentra/bluetooth-sdk", () => {
 jest.mock("../../../modules/engine/src/facades/reports", () => ({
   submitAutomaticReport: jest.fn(),
 }))
+
+/** Lets a settled wait reach its callers. */
+async function flushPromises() {
+  for (let i = 0; i < 10; i++) await Promise.resolve()
+}
 
 describe("pairing ready timeout reports", () => {
   let logSpy: jest.SpyInstance
@@ -123,6 +129,90 @@ describe("pairing ready timeout reports", () => {
 
     await expect(readyPromise).resolves.toBe(true)
     expect(submitAutomaticReport).not.toHaveBeenCalled()
+  })
+
+  it("a pairing prompt left up past the deadline is not a failure: the deadline starts over when it ends", async () => {
+    const readyPromise = pairing.waitForReady({
+      deviceModel: "Mentra Live",
+      deviceName: "MENTRA_LIVE_BLE_001",
+      timeoutMs: 1000,
+    })
+    let result: boolean | undefined
+    void readyPromise.then((ready) => (result = ready))
+
+    act(() => {
+      jest.advanceTimersByTime(500)
+      // Android bonds: its "Pair with …?" and numeric-comparison prompts wait on the person.
+      useGlassesStore.getState().setGlassesInfo({connection: {state: "bonding"}})
+      jest.advanceTimersByTime(60_000)
+      useGlassesStore.getState().setGlassesInfo({connection: {state: "connecting"}})
+      jest.advanceTimersByTime(900)
+    })
+    await flushPromises()
+    expect(result).toBeUndefined()
+
+    act(() => {
+      void useSettingsStore.getState().setSetting(SETTINGS.default_wearable.key, "Mentra Live", false)
+      void useSettingsStore.getState().setSetting(SETTINGS.device_name.key, "MENTRA_LIVE_BLE_001", false)
+      useGlassesStore.getState().setGlassesInfo({connection: {state: "connected", fullyBooted: true}})
+    })
+    await expect(readyPromise).resolves.toBe(true)
+    expect(submitAutomaticReport).not.toHaveBeenCalled()
+  })
+
+  it("glasses that stop answering after the prompts still fail", async () => {
+    const readyPromise = pairing.waitForReady({
+      deviceModel: "Mentra Live",
+      deviceName: "MENTRA_LIVE_BLE_001",
+      timeoutMs: 1000,
+    })
+
+    act(() => {
+      useGlassesStore.getState().setGlassesInfo({connection: {state: "bonding"}})
+      jest.advanceTimersByTime(60_000)
+      useGlassesStore.getState().setGlassesInfo({connection: {state: "connecting"}})
+      jest.advanceTimersByTime(1000)
+    })
+
+    await expect(readyPromise).resolves.toBe(false)
+  })
+
+  it("a system prompt covering the app holds the deadline too, as the iPhone's pairing prompt does", async () => {
+    let appState: AppStateStatus = "active"
+    let onChange: ((state: AppStateStatus) => void) | undefined
+    const currentState = Object.getOwnPropertyDescriptor(AppState, "currentState")
+    try {
+      Object.defineProperty(AppState, "currentState", {configurable: true, get: () => appState})
+      jest.spyOn(AppState, "addEventListener").mockImplementation((_type, listener) => {
+        onChange = listener as (state: AppStateStatus) => void
+        return {remove: () => (onChange = undefined)}
+      })
+      const readyPromise = pairing.waitForReady({
+        deviceModel: "Mentra Live",
+        deviceName: "MENTRA_LIVE_BLE_001",
+        timeoutMs: 1000,
+      })
+      let result: boolean | undefined
+      void readyPromise.then((ready) => (result = ready))
+
+      act(() => {
+        appState = "inactive"
+        onChange?.(appState)
+        jest.advanceTimersByTime(60_000)
+        appState = "active"
+        onChange?.(appState)
+        jest.advanceTimersByTime(900)
+      })
+      await flushPromises()
+      expect(result).toBeUndefined()
+
+      act(() => {
+        jest.advanceTimersByTime(100)
+      })
+      await expect(readyPromise).resolves.toBe(false)
+    } finally {
+      if (currentState) Object.defineProperty(AppState, "currentState", currentState)
+    }
   })
 
   it("does not accept readiness from a different paired wearable", async () => {

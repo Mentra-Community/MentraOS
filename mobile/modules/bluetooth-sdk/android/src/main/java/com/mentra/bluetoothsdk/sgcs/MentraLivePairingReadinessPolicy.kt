@@ -1,11 +1,15 @@
 package com.mentra.bluetoothsdk.sgcs
 
+import android.bluetooth.BluetoothDevice
+import com.mentra.bluetoothsdk.utils.ConnTypes
+
 /**
  * Pure rules for when an explicit Mentra Live pair reports ready, and for the saved secure
  * firmware memory. [MentraLive] feeds them the selected scan row, this GATT session's
- * `pairing_info` and the bond state. Readiness never waits without a deadline: the owner-commit
- * wait has [MentraLiveOwnerLossPolicy.SECURE_BOND_WAIT_MS], the unknown-capability wait has
- * [UNKNOWN_CAPABILITY_PAIRING_INFO_WAIT_MS].
+ * `pairing_info` and the bond state. The unknown-capability wait has
+ * [UNKNOWN_CAPABILITY_PAIRING_INFO_WAIT_MS]. The owner-commit wait has no deadline here: the
+ * pairing screen's deadline fails glasses that stop answering, and never runs while Android's
+ * pairing prompts wait on the person (see [connectionStateForBond]).
  */
 internal object MentraLivePairingReadinessPolicy {
     /**
@@ -108,6 +112,25 @@ internal object MentraLivePairingReadinessPolicy {
      */
     fun secureFirmwareAfterReadySession(pairingInfoSeen: Boolean): Boolean? =
             if (pairingInfoSeen) null else false
+
+    /**
+     * The connection state an explicit pair shows when Android's bond changes before the glasses
+     * are ready: BONDING while Android bonds, since its pairing prompts are waiting on the person,
+     * and CONNECTING again once the bond settles. The pairing screen's deadline doesn't run while
+     * it reads BONDING, and starts over after. Null leaves the state alone.
+     */
+    fun connectionStateForBond(
+            explicitPairing: Boolean,
+            ready: Boolean,
+            bondState: Int,
+            currentState: String,
+    ): String? =
+            when {
+                !explicitPairing || ready -> null
+                bondState == BluetoothDevice.BOND_BONDING -> ConnTypes.BONDING
+                currentState == ConnTypes.BONDING -> ConnTypes.CONNECTING
+                else -> null
+            }
 }
 
 /**
