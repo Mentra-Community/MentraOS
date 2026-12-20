@@ -1,9 +1,9 @@
 {
   "product": "mentra-live-2",
   "bes_firmware": {
-    "version": "3.6.0.767",
-    "url": "https://firmwarecdn.mentraglass.com/live2/bes/live2_bes_firmware_3.6.0.767.bin",
-    "sha256": "e1adbf93afa5d17a246c02ec89d8c9eed0d5ad1d4d4eaa15c518107da04c537b"
+    "version": "3.6.0.777",
+    "url": "https://firmwarecdn.mentraglass.com/live2/bes/live2_bes_firmware_3.6.0.777.bin",
+    "sha256": "cb1d67eaeee8d8570c5343d67e36374e85e00c9cdf85882c6f092a860ef2af40"
   },
   "sw5100_patches": [
     {
