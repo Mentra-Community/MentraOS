@@ -822,7 +822,8 @@ final class MentraLiveNotificationIngress: @unchecked Sendable {
 class MentraLiveBase: NSObject, SGCManager {
     static let voiceActivityDetectionSwitchType = 8
     static let loudnessGateSwitchType = 10
-    static let autoPowerOffSwitchType = 11
+    static let wearDetectionSwitchType = 11
+    static let unwornPowerOffSwitchType = 12
 
     nonisolated let notificationIngress = MentraLiveNotificationIngress()
     private var receivingNotification: MentraLiveNotificationIngress.Token?
@@ -1196,6 +1197,9 @@ class MentraLiveBase: NSObject, SGCManager {
     /// Firmware understands cs_mictun / cs_micst / cs_micrms. Nothing mic-tuning
     /// related goes on the wire until this is seen.
     var peerMicTuning = false
+    /// Firmware has cs_swit type 12, the unworn power-off, apart from type 11,
+    /// wear detection. Without it type 11 also powers off unworn.
+    var peerUnwornPowerOff = false
     /// Firmware understands cs_weartun / cs_wearst. Wear reporting stays off
     /// until Super Mode asks for it; this flag only gates those commands.
     private var peerWearTuning = false
@@ -1436,7 +1440,9 @@ class MentraLiveBase: NSObject, SGCManager {
 
     /// The glasses' on/off switches.
     enum GlassesSwitch {
-        case voiceActivity, loudnessGate, autoPowerOff, touchReports
+        /// wearDetection is type 11: the put-on sound, no touch while unworn, pause and resume,
+        /// calls to the phone. unwornPowerOff is type 12: power off after 20 minutes unworn.
+        case voiceActivity, loudnessGate, wearDetection, unwornPowerOff, touchReports
     }
 
     /// Sets one of the glasses' switches: true once it is sent.
@@ -1489,6 +1495,10 @@ class MentraLiveBase: NSObject, SGCManager {
 
     /// Whether the BES has mic tuning.
     var hasMicTuning: Bool { modelStep() }
+
+    /// Whether the BES has switch type 12, the unworn power-off, apart from type 11, wear
+    /// detection. Older firmware's type 11 also powers off after 20 minutes unworn.
+    var hasUnwornPowerOffSwitch: Bool { modelStep() }
 
     /// The name the glasses read the wear poll's interval by.
     var wearIntervalKey: String { modelStep() }
@@ -3654,12 +3664,14 @@ class MentraLiveBase: NSObject, SGCManager {
             }
 
         case MessageType.setSwitch.rawValue:
-            // Every switch by name: the phone follows voice activity and auto power-off.
+            // Every switch by name: the phone follows voice activity and logs the wear switches.
             if let on = parsedBody?["voice_activity"] as? Bool {
                 handleVoiceActivityDetectionStatus(enabled: on)
             }
-            if let on = parsedBody?["auto_power_off"] as? Bool {
-                Bridge.log("LIVE: 🔋 auto power-off is \(on ? "on" : "off")")
+            for name in ["wear_detection", "unworn_power_off"] {
+                if let on = parsedBody?[name] as? Bool {
+                    Bridge.log("LIVE: 🔋 \(name) is \(on ? "on" : "off")")
+                }
             }
 
         case "sr_swit":
@@ -5964,10 +5976,10 @@ class MentraLiveBase: NSObject, SGCManager {
         switchType: Int, value: Int, timestamp: Int64, resultCode: Int = -1
     ) {
         Bridge.sendSwitchStatus(switchType: switchType, value: value, timestamp: timestamp)
-        if switchType == Self.autoPowerOffSwitchType {
+        if switchType == Self.wearDetectionSwitchType || switchType == Self.unwornPowerOffSwitchType {
             let ok = resultCode == 0
             Bridge.log(
-                "LIVE: 🔋 auto power-off sr_swit reply type=\(switchType) switch=\(value)"
+                "LIVE: 🔋 wear switch sr_swit reply type=\(switchType) switch=\(value)"
                     + " result=\(resultCode) ok=\(ok)"
             )
         }
@@ -6503,6 +6515,7 @@ extension MentraLiveBase {
         peerFilePayloadV2 = false
         peerWearTuning = false
         peerMicTuning = false
+        peerUnwornPowerOff = false
         micTuningGeneration = 0
         BleJsonCompact.resetSession()
     }
@@ -6613,6 +6626,18 @@ extension MentraLiveBase {
                 // would have skipped the tuning send.
                 Bridge.log("LIVE: wire_caps mic_tuning supported")
                 sendMicTuningSetting()
+            }
+        }
+        // "upo": switch type 12, the unworn power-off, apart from type 11 (short for sr_syvr's 512-byte limit).
+        if caps.keys.contains("upo"), !peerUnwornPowerOff {
+            let supported = (caps["upo"] as? Bool) == true
+                || ((caps["upo"] as? NSNumber)?.intValue ?? 0) != 0
+            if supported {
+                peerUnwornPowerOff = true
+                // The on-connect batch may have sent wear detection as old
+                // firmware takes it. Send both switches as they are now.
+                Bridge.log("LIVE: wire_caps upo (unworn power-off switch) supported")
+                sendWearSettings()
             }
         }
     }
@@ -7047,8 +7072,8 @@ extension MentraLiveBase {
         // Send glasses-side loudness / Barrier gate setting.
         sendLoudnessGateSetting()
 
-        // Send glasses-side auto power-off setting.
-        sendAutoPowerOffSetting()
+        // Send glasses-side wear detection and unworn power-off.
+        sendWearSettings()
 
         // Send mic tuning. With nothing authorized this sends a reset, which is
         // what returns a freshly connected pair of glasses to stock behaviour.
@@ -7522,15 +7547,29 @@ extension MentraLiveBase {
         setSwitch(.loudnessGate, enabled)
     }
 
-    func sendAutoPowerOffSetting() {
-        let enabled = DeviceStore.shared.get("bluetooth", "auto_power_off_enabled") as? Bool
-            ?? BluetoothSdkDefaults.autoPowerOffEnabled
-        Bridge.log("LIVE: 🔋 Sending auto power-off setting to glasses: enabled=\(enabled)")
+    /// Send wear detection (type 11) and the unworn power-off (type 12). The power-off goes first,
+    /// so turning wear detection on never starts a countdown the person turned off. Firmware
+    /// without type 12 powers off with type 11, so it gets type 11 on only when both are on.
+    func sendWearSettings() {
+        let wear = DeviceStore.shared.get("bluetooth", "wear_detection_enabled") as? Bool
+            ?? BluetoothSdkDefaults.wearDetectionEnabled
+        let powerOff = DeviceStore.shared.get("bluetooth", "unworn_power_off_enabled") as? Bool
+            ?? BluetoothSdkDefaults.unwornPowerOffEnabled
+        let split = hasUnwornPowerOffSwitch
+        Bridge.log(
+            "LIVE: 🔋 Sending wear switches to glasses: wear_detection=\(wear)"
+                + " unworn_power_off=\(powerOff) (firmware has type 12: \(split))"
+        )
         guard connectedPeripheral != nil, txCharacteristic != nil else {
-            Bridge.log("LIVE: Cannot send auto power-off setting - BLE write path not ready")
+            Bridge.log("LIVE: Cannot send wear switches - BLE write path not ready")
             return
         }
-        setSwitch(.autoPowerOff, enabled)
+        if !split {
+            setSwitch(.wearDetection, wear && powerOff)
+            return
+        }
+        setSwitch(.unwornPowerOff, powerOff)
+        setSwitch(.wearDetection, wear)
     }
 
     private func setTouchEventReporting(_ enable: Bool) {

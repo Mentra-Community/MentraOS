@@ -561,7 +561,7 @@ These are the supported React Native app developer entrypoints:
 | Camera and gallery | `capturePhoto`, `takePhoto`, `uploadPhoto`, `warmUpCamera`, `stopCameraWarmUp`, `holdCameraWarm`, `holdCameraLight`, `queryGalleryStatus`, `setGalleryModeEnabled`, `setPhotoCaptureDefaults` (deprecated), `setVideoRecordingDefaults`, `setMaxVideoRecordingDuration`, `setCameraFov`, `setCameraFovOverride`, `releaseCameraFovOverride`, `startVideoRecording`, `stopVideoRecording`, `queryVideoRecordingStatus` |
 | Streaming | `startStream`, `stopStream` |
 | Audio | `setMicState`, `setVoiceActivityDetectionEnabled`, `setLoudnessGateEnabled`, `setPreferredMic`, `setOwnAppAudioPlaying`, `getGlassesMediaVolume`, `setGlassesMediaVolume` |
-| Glasses behavior | `setAutoPowerOffEnabled`, `setTouchGestureDefaultBehaviorEnabled`, `setGalleryServerEnabled` (see [Glasses Behavior Settings](#glasses-behavior-settings)) |
+| Glasses behavior | `setWearDetectionEnabled`, `setUnwornPowerOffEnabled`, `setTouchGestureDefaultBehaviorEnabled`, `setGalleryServerEnabled` (see [Glasses Behavior Settings](#glasses-behavior-settings)) |
 | LED, version, and OTA | `rgbLedControl`, `requestVersionInfo`, `checkForOtaUpdate`, `startOtaUpdate` |
 
 React Native helper exports include `DeviceModels`, `WifiForgetResult`, `WifiForgetOutcome`, `SavedWifiNetworksResult`, `SavedWifiNetworksOutcome`, `isConnectedGlassesConnectionStatus`, `isReadyGlassesConnectionStatus`, `isBusyGlassesConnectionStatus`, and `isConnectedWifiStatus`. The React subpath exports `useMentraBluetooth`, `useBluetoothScan`, and `useBluetoothEvent`.
@@ -727,32 +727,36 @@ Use `setGalleryModeEnabled(true)` to enable local button capture, and `setGaller
 
 These settings change what Mentra Live does on its own, without your app asking each time.
 
+### Wear detection
+
+Mentra Live knows when it's on the user's head. With wear detection on, putting the glasses on plays a short sound, taps and swipes are ignored while nobody wears them, taking them off pauses media and putting them back on soon after resumes it, and calls move to the phone while they're off. **This is on by default in the Bluetooth SDK.** Call `setWearDetectionEnabled(false)` to turn it off: taps and swipes then work whether the glasses are worn or not.
+
 ### Power off when unworn
 
-Mentra Live powers itself off after it has been off the user's head for 20 minutes. **This is on by default in the Bluetooth SDK.** Call `setAutoPowerOffEnabled(false)` if glasses connected to your app should stay on when nobody wears them.
+Mentra Live can power itself off after it has been off the user's head for 20 minutes. **This is off by default in the Bluetooth SDK.** Call `setUnwornPowerOffEnabled(true)` to save battery on glasses left lying around. It needs firmware with the setting of its own: on older Mentra Live firmware, which powers off whenever wear detection is on, the SDK keeps wear detection off unless both are on.
 
 <Tabs>
   <Tab title="React Native">
 
 ```ts
-await BluetoothSdk.setAutoPowerOffEnabled(true)  // power off after 20 minutes unworn (the default)
-await BluetoothSdk.setAutoPowerOffEnabled(false) // stay on
+await BluetoothSdk.setWearDetectionEnabled(true)   // the default
+await BluetoothSdk.setUnwornPowerOffEnabled(false) // stay on when unworn (the default)
 ```
 
   </Tab>
   <Tab title="Android">
 
 ```kotlin
-sdk.setAutoPowerOffEnabled(true)
-sdk.setAutoPowerOffEnabled(false)
+sdk.setWearDetectionEnabled(true)
+sdk.setUnwornPowerOffEnabled(false)
 ```
 
   </Tab>
   <Tab title="iOS">
 
 ```swift
-try await sdk.setAutoPowerOffEnabled(true)
-try await sdk.setAutoPowerOffEnabled(false)
+try await sdk.setWearDetectionEnabled(true)
+try await sdk.setUnwornPowerOffEnabled(false)
 ```
 
   </Tab>

@@ -31,10 +31,14 @@ function statusLine(status: WearStateEvent | null): {worn: string; timer: string
   return {worn, timer: status.inhibited ? `Powers off in ${remaining} (held)` : `Powers off in ${remaining}`}
 }
 
-/** Super Mode control for the 20-minute unworn shutdown, plus a live readout. */
+/**
+ * Super Mode controls for wear detection and the 20-minute unworn shutdown, two settings the
+ * glasses keep apart (switch types 11 and 12), plus a live readout of the shutdown timer.
+ */
 export function UnwornPowerOffSetting() {
   const {theme} = useAppTheme()
-  const [enabled, setEnabled] = useSetting<boolean>(SETTINGS.auto_power_off_enabled.key)
+  const [wearDetection, setWearDetection] = useSetting<boolean>(SETTINGS.wear_detection_enabled.key)
+  const [powerOff, setPowerOff] = useSetting<boolean>(SETTINGS.unworn_power_off_enabled.key)
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
   const [status, setStatus] = useState<WearStateEvent | null>(null)
@@ -55,38 +59,50 @@ export function UnwornPowerOffSetting() {
     }
   }, [])
 
+  const save = async (set: (value: boolean) => ReturnType<typeof setPowerOff>, value: boolean) => {
+    setSaving(true)
+    setSaveError(null)
+    setStatus(null)
+    try {
+      const result = await set(value)
+      if (result.is_error()) throw result.error
+      await BluetoothSdk.queryWearState()
+    } catch {
+      setSaveError(translate("deviceSettings:wearSettingSaveError"))
+    } finally {
+      setSaving(false)
+    }
+  }
+
   return (
     <View className="gap-2">
       <ToggleSetting
-        testID={`glasses.autoPowerOff.${enabled ? "on" : "off"}`}
-        label={translate("deviceSettings:autoPowerOff")}
-        subtitle={translate("deviceSettings:autoPowerOffSubtitle")}
-        value={!!enabled}
+        testID={`glasses.wearDetection.${wearDetection ? "on" : "off"}`}
+        label={translate("deviceSettings:wearDetection")}
+        subtitle={translate("deviceSettings:wearDetectionSubtitle")}
+        value={!!wearDetection}
         disabled={saving}
-        onValueChange={async (value) => {
-          setSaving(true)
-          setSaveError(null)
-          setStatus(null)
-          try {
-            const result = await setEnabled(value)
-            if (result.is_error()) throw result.error
-            await BluetoothSdk.queryWearState()
-          } catch {
-            setSaveError(translate("deviceSettings:autoPowerOffSaveError"))
-          } finally {
-            setSaving(false)
-          }
-        }}
+        onValueChange={(value) => save(setWearDetection, value)}
+        isFirst
+      />
+      <ToggleSetting
+        testID={`glasses.unwornPowerOff.${powerOff ? "on" : "off"}`}
+        label={translate("deviceSettings:unwornPowerOff")}
+        subtitle={translate("deviceSettings:unwornPowerOffSubtitle")}
+        value={!!powerOff}
+        disabled={saving}
+        onValueChange={(value) => save(setPowerOff, value)}
+        isLast
       />
       <Text text={line.worn} className="text-text text-sm" />
       <Text
-        testID="glasses.autoPowerOff.status"
+        testID="glasses.unwornPowerOff.status"
         text={saveError ?? line.timer}
         style={{color: theme.colors.textDim}}
         className="text-sm"
       />
       <Text
-        text={translate("deviceSettings:autoPowerOffStatusHint")}
+        text={translate("deviceSettings:wearStatusHint")}
         style={{color: theme.colors.textDim}}
         className="text-xs"
       />

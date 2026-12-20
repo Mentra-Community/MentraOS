@@ -2,12 +2,18 @@ import {act, fireEvent, render} from "@testing-library/react-native"
 import {UnwornPowerOffSetting} from "./UnwornPowerOffSetting"
 
 let mockEnabled = true
+let mockWear = true
 let mockListener: (event: unknown) => void
 const mockSetEnabled = jest.fn()
+const mockSetWear = jest.fn()
 const mockQuery = jest.fn(async () => {})
 jest.mock("@mentra/engine", () => ({
-  SETTINGS: {auto_power_off_enabled: {key: "auto_power_off_enabled"}},
-  useSetting: () => [mockEnabled, mockSetEnabled],
+  SETTINGS: {
+    wear_detection_enabled: {key: "wear_detection_enabled"},
+    unworn_power_off_enabled: {key: "unworn_power_off_enabled"},
+  },
+  useSetting: (key: string) =>
+    key === "wear_detection_enabled" ? [mockWear, mockSetWear] : [mockEnabled, mockSetEnabled],
 }))
 jest.mock("@mentra/bluetooth-sdk-internal", () => ({
   __esModule: true,
@@ -39,13 +45,16 @@ beforeEach(() => {
   jest.useFakeTimers()
   jest.clearAllMocks()
   mockEnabled = true
+  mockWear = true
   mockSetEnabled.mockResolvedValue({is_error: () => false})
+  mockSetWear.mockResolvedValue({is_error: () => false})
 })
 afterEach(() => jest.useRealTimers())
 
 it("does not change a user preference when the controls mount", () => {
   const tree = render(<UnwornPowerOffSetting />)
   expect(mockSetEnabled).not.toHaveBeenCalled()
+  expect(mockSetWear).not.toHaveBeenCalled()
   expect(mockQuery).toHaveBeenCalledTimes(1)
   tree.unmount()
 })
@@ -53,24 +62,24 @@ it("does not change a user preference when the controls mount", () => {
 it("does not certify a save from an uncorrelated OFF device observation", async () => {
   const tree = render(<UnwornPowerOffSetting />)
   await act(async () => {mockListener({worn: false, enabled: false, elapsedMs: 0, timeoutMs: 1200000})})
-  await act(async () => {fireEvent.press(tree.getByTestId("glasses.autoPowerOff.on"))})
+  await act(async () => {fireEvent.press(tree.getByTestId("glasses.unwornPowerOff.on"))})
   expect(mockSetEnabled).toHaveBeenCalledWith(false)
-  expect(tree.queryByTestId("glasses.autoPowerOff.confirmedOff")).toBeNull()
+  expect(tree.queryByTestId("glasses.unwornPowerOff.confirmedOff")).toBeNull()
   await act(async () => {mockListener({worn: false, enabled: false, elapsedMs: 0, timeoutMs: 1200000})})
-  expect(tree.queryByTestId("glasses.autoPowerOff.confirmedOff")).toBeNull()
-  expect(tree.getByTestId("glasses.autoPowerOff.status")).toBeTruthy()
-  expect(tree.getByText("deviceSettings:autoPowerOffStatusHint")).toBeTruthy()
+  expect(tree.queryByTestId("glasses.unwornPowerOff.confirmedOff")).toBeNull()
+  expect(tree.getByTestId("glasses.unwornPowerOff.status")).toBeTruthy()
+  expect(tree.getByText("deviceSettings:wearStatusHint")).toBeTruthy()
   tree.unmount()
 })
 
 it("does not certify OFF if saving the preference fails", async () => {
   mockSetEnabled.mockResolvedValue({is_error: () => true, error: new Error("Storage failed")})
   const tree = render(<UnwornPowerOffSetting />)
-  await act(async () => {fireEvent.press(tree.getByTestId("glasses.autoPowerOff.on"))})
+  await act(async () => {fireEvent.press(tree.getByTestId("glasses.unwornPowerOff.on"))})
   await act(async () => {mockListener({worn: false, enabled: false, elapsedMs: 0, timeoutMs: 1200000})})
-  expect(tree.queryByTestId("glasses.autoPowerOff.confirmedOff")).toBeNull()
+  expect(tree.queryByTestId("glasses.unwornPowerOff.confirmedOff")).toBeNull()
   expect(tree.queryByText("Storage failed")).toBeNull()
-  expect(tree.getByText("deviceSettings:autoPowerOffSaveError")).toBeTruthy()
+  expect(tree.getByText("deviceSettings:wearSettingSaveError")).toBeTruthy()
   tree.unmount()
 })
 
@@ -78,8 +87,8 @@ it("does not certify OFF if saving the preference fails", async () => {
 it("never labels an old OFF observation confirmed while the saved app preference is ON", async () => {
   const tree = render(<UnwornPowerOffSetting />)
   await act(async () => {mockListener({worn: false, enabled: false})})
-  expect(tree.getByTestId("glasses.autoPowerOff.on")).toBeTruthy()
-  expect(tree.queryByTestId("glasses.autoPowerOff.confirmedOff")).toBeNull()
+  expect(tree.getByTestId("glasses.unwornPowerOff.on")).toBeTruthy()
+  expect(tree.queryByTestId("glasses.unwornPowerOff.confirmedOff")).toBeNull()
   tree.unmount()
 })
 
@@ -87,8 +96,19 @@ it("does not expose a raw native query error in the user-facing status", async (
   mockQuery.mockRejectedValueOnce(new Error("private native command error"))
   const tree = render(<UnwornPowerOffSetting />)
   mockQuery.mockRejectedValueOnce(new Error("private native command error"))
-  await act(async () => {fireEvent.press(tree.getByTestId("glasses.autoPowerOff.on"))})
+  await act(async () => {fireEvent.press(tree.getByTestId("glasses.unwornPowerOff.on"))})
   expect(tree.queryByText("private native command error")).toBeNull()
-  expect(tree.getByText("deviceSettings:autoPowerOffSaveError")).toBeTruthy()
+  expect(tree.getByText("deviceSettings:wearSettingSaveError")).toBeTruthy()
+  tree.unmount()
+})
+
+it("keeps wear detection and the unworn power-off as two settings", async () => {
+  mockEnabled = false
+  const tree = render(<UnwornPowerOffSetting />)
+  expect(tree.getByTestId("glasses.wearDetection.on")).toBeTruthy()
+  expect(tree.getByTestId("glasses.unwornPowerOff.off")).toBeTruthy()
+  await act(async () => {fireEvent.press(tree.getByTestId("glasses.wearDetection.on"))})
+  expect(mockSetWear).toHaveBeenCalledWith(false)
+  expect(mockSetEnabled).not.toHaveBeenCalled()
   tree.unmount()
 })

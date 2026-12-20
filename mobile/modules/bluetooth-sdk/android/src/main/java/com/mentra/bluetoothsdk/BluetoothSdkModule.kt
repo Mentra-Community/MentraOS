@@ -791,8 +791,12 @@ class BluetoothSdkModule : Module() {
             sdk?.setLoudnessGateEnabled(enabled)
         }
 
-        SdkAsyncFunction("setAutoPowerOffEnabled") { enabled: Boolean ->
-            sdk?.setAutoPowerOffEnabled(enabled)
+        SdkAsyncFunction("setWearDetectionEnabled") { enabled: Boolean ->
+            sdk?.setWearDetectionEnabled(enabled)
+        }
+
+        SdkAsyncFunction("setUnwornPowerOffEnabled") { enabled: Boolean ->
+            sdk?.setUnwornPowerOffEnabled(enabled)
         }
 
         @Suppress("DEPRECATION")

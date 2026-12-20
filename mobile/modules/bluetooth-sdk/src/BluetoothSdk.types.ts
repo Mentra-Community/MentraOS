@@ -1790,11 +1790,18 @@ export interface BluetoothSdkPublicModule {
   setVoiceActivityDetectionEnabled(enabled: boolean): Promise<void>
   setLoudnessGateEnabled(enabled: boolean): Promise<void>
   /**
-   * Mentra Live only. Power the glasses off after 20 minutes unworn. On by default; the SDK
+   * Mentra Live only. Wear detection: a sound when the glasses are put on, no taps or swipes while
+   * they aren't worn, media paused on removal and resumed on put-on, and calls moved to the phone.
+   * On by default; the SDK resends its value on every connection and forgets it when the app
+   * restarts. Resolves once queued, without waiting for the glasses to confirm.
+   */
+  setWearDetectionEnabled(enabled: boolean): Promise<void>
+  /**
+   * Mentra Live only. Power the glasses off after 20 minutes unworn. Off by default; the SDK
    * resends its value on every connection and forgets it when the app restarts. Resolves once
    * queued, without waiting for the glasses to confirm.
    */
-  setAutoPowerOffEnabled(enabled: boolean): Promise<void>
+  setUnwornPowerOffEnabled(enabled: boolean): Promise<void>
   /**
    * @deprecated Sticky action-button photo presets are deprecated. Prefer per-request
    * `uploadPhoto(...)` options (e.g. `mode: "text"` for text sensor size/crop, or explicit per-shot
@@ -2278,7 +2285,8 @@ export type BluetoothSettingsUpdate = Partial<{
   gallery_mode: boolean
   voice_activity_detection_enabled: boolean
   loudness_gate_enabled: boolean
-  auto_power_off_enabled: boolean
+  wear_detection_enabled: boolean
+  unworn_power_off_enabled: boolean
   /** Effective mic tuning only. `{}` means "reset to firmware defaults". */
   mic_tuning: MicTuning
   button_photo_size: ButtonPhotoSize

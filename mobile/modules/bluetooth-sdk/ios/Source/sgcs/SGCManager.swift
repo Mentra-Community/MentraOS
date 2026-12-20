@@ -235,9 +235,9 @@ protocol SGCManager {
 
     func sendLoudnessGateSetting()
 
-    // MARK: - Auto power-off when unworn
+    // MARK: - Wear detection and the unworn power-off
 
-    func sendAutoPowerOffSetting()
+    func sendWearSettings()
 
     // MARK: - Mic tuning (super-mode only)
 
@@ -481,9 +481,9 @@ extension SGCManager {
 
     func sendLoudnessGateSetting() {}
 
-    // MARK: - Auto power-off (default no-op — Mentra Live supports this)
+    // MARK: - Wear detection and the unworn power-off (default no-op — Mentra Live supports this)
 
-    func sendAutoPowerOffSetting() {}
+    func sendWearSettings() {}
 
     // MARK: - Mic tuning (default no-op — Mentra Live supports this)
 

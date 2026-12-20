@@ -32,6 +32,12 @@ internal class MentraLiveWireNegotiation(
         private set
     var wearTuning = false
         private set
+    /**
+     * The firmware has cs_swit type 12, the unworn power-off, apart from type 11, wear detection.
+     * Without it type 11 also powers the glasses off unworn.
+     */
+    var unwornPowerOff = false
+        private set
     private var peerBinary = false
     private var handshakeQueued = false
     private var handshakeAttempts = 0
@@ -41,7 +47,12 @@ internal class MentraLiveWireNegotiation(
     private var epoch = 0
 
     /** Capabilities `wire_caps` newly turned on. */
-    data class CapsChange(val k900Le: Boolean, val wearTuning: Boolean, val micTuning: Boolean)
+    data class CapsChange(
+            val k900Le: Boolean,
+            val wearTuning: Boolean,
+            val micTuning: Boolean,
+            val unwornPowerOff: Boolean = false,
+    )
 
     fun reset() {
         binaryActive = false
@@ -53,6 +64,7 @@ internal class MentraLiveWireNegotiation(
         filePayloadV2 = false
         wearTuning = false
         micTuning = false
+        unwornPowerOff = false
         handshakeSentEpoch = -1
     }
 
@@ -63,7 +75,7 @@ internal class MentraLiveWireNegotiation(
 
     /**
      * Applies a `wire_caps` object from version_info or glasses_ready. A capability it leaves out
-     * keeps its value; wear and mic tuning, once on, stay on for the epoch.
+     * keeps its value; wear and mic tuning and the unworn power-off, once on, stay on for the epoch.
      */
     fun applyCaps(caps: JSONObject): CapsChange {
         val k900LeOn = caps.optBoolean("k900_le", false) && !k900Le
@@ -81,7 +93,13 @@ internal class MentraLiveWireNegotiation(
             micTuning = K900Codec.jsonFlagOn(caps, "mic_tuning")
             micTuningOn = micTuning
         }
-        return CapsChange(k900LeOn, wearTuningOn, micTuningOn)
+        var unwornPowerOffOn = false
+        // "upo": switch type 12, the unworn power-off, apart from type 11 (short for sr_syvr's 512-byte limit).
+        if (caps.has("upo") && !unwornPowerOff) {
+            unwornPowerOff = K900Codec.jsonFlagOn(caps, "upo")
+            unwornPowerOffOn = unwornPowerOff
+        }
+        return CapsChange(k900LeOn, wearTuningOn, micTuningOn, unwornPowerOffOn)
     }
 
     /**

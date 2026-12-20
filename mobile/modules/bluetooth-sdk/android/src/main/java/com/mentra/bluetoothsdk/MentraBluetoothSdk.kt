@@ -783,11 +783,20 @@ class MentraBluetoothSdk private constructor(
     }
 
     /**
-     * Mentra Live only. Power the glasses off after 20 minutes unworn. On by default; the SDK
+     * Mentra Live only. Wear detection: a sound on put-on, no taps or swipes while unworn, media
+     * paused on removal and resumed on put-on, calls moved to the phone. On by default; the SDK
      * resends its value on every connection and forgets it when the app restarts.
      */
-    fun setAutoPowerOffEnabled(enabled: Boolean) {
-        DeviceStore.apply(ObservableStore.BLUETOOTH_CATEGORY, "auto_power_off_enabled", enabled)
+    fun setWearDetectionEnabled(enabled: Boolean) {
+        DeviceStore.apply(ObservableStore.BLUETOOTH_CATEGORY, "wear_detection_enabled", enabled)
+    }
+
+    /**
+     * Mentra Live only. Power the glasses off after 20 minutes unworn. Off by default; the SDK
+     * resends its value on every connection and forgets it when the app restarts.
+     */
+    fun setUnwornPowerOffEnabled(enabled: Boolean) {
+        DeviceStore.apply(ObservableStore.BLUETOOTH_CATEGORY, "unworn_power_off_enabled", enabled)
     }
 
     @Deprecated(

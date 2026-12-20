@@ -15,13 +15,16 @@ const es: LocaleTranslations = {
     advancedSettings: "Configuración avanzada",
     recommended: "Recomendado",
     autoBrightness: "Brillo automático",
-    autoPowerOff: "Detección de uso",
-    autoPowerOffSubtitle:
-      "Al ponerte las gafas, se reproduce un sonido. Al quitártelas, se pausa la reproducción multimedia, las llamadas pasan al teléfono y las gafas se apagan después de 20 minutos. La carga, las actualizaciones y las transferencias de la galería retrasan el apagado.",
-    autoPowerOffSaveError:
-      "No se pudo guardar ni comprobar esta opción. Revisa la conexión de las gafas e inténtalo de nuevo.",
-    autoPowerOffStatusHint:
-      "Este es el último estado de las gafas, no una confirmación del cambio. Se actualiza aproximadamente cada 10 segundos.",
+    wearDetection: "Detección de uso",
+    wearDetectionSubtitle:
+      "Reproduce un sonido al ponerte las gafas, ignora toques y deslizamientos mientras no las llevas puestas, pausa la reproducción al quitártelas y la reanuda al volver a ponértelas, y transfiere las llamadas al teléfono.",
+    unwornPowerOff: "Apagar cuando no se usen",
+    unwornPowerOffSubtitle:
+      "Apaga las gafas después de 20 minutos sin llevarlas puestas. La carga, las actualizaciones y las transferencias de la Galería retrasan el apagado.",
+    wearSettingSaveError:
+      "No se pudo guardar ni verificar este ajuste. Revisa la conexión de las gafas e inténtalo de nuevo.",
+    wearStatusHint:
+      "Este es el estado más reciente de las gafas, no una confirmación del cambio. Se actualiza aproximadamente cada 10 segundos.",
     brightness: "Brillo",
     display: "Pantalla",
     disconnectGlasses: "Desconectar gafas",

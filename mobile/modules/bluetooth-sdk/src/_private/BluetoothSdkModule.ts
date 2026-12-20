@@ -196,8 +196,10 @@ declare class BluetoothSdkNativeModule extends NativeModule<BluetoothSdkModuleEv
   setVoiceActivityDetectionEnabled(enabled: boolean): Promise<void>
   /** Mentra Live center-mic loudness / Barrier gate (cs_swit type 10). */
   setLoudnessGateEnabled(enabled: boolean): Promise<void>
-  /** Mentra Live power-off after ~20 min unworn (cs_swit type 11). */
-  setAutoPowerOffEnabled(enabled: boolean): Promise<void>
+  /** Mentra Live wear detection (cs_swit type 11). */
+  setWearDetectionEnabled(enabled: boolean): Promise<void>
+  /** Mentra Live power-off after 20 minutes unworn (cs_swit type 12). */
+  setUnwornPowerOffEnabled(enabled: boolean): Promise<void>
   /**
    * Mentra Live mic tuning. `null` clears every override and returns the
    * glasses to firmware defaults.
@@ -688,8 +690,12 @@ NativeBluetoothSdkModule.setLoudnessGateEnabled = function (enabled: boolean) {
   return this.updateBluetoothSettings({loudness_gate_enabled: enabled})
 }
 
-NativeBluetoothSdkModule.setAutoPowerOffEnabled = function (enabled: boolean) {
-  return this.updateBluetoothSettings({auto_power_off_enabled: enabled})
+NativeBluetoothSdkModule.setWearDetectionEnabled = function (enabled: boolean) {
+  return this.updateBluetoothSettings({wear_detection_enabled: enabled})
+}
+
+NativeBluetoothSdkModule.setUnwornPowerOffEnabled = function (enabled: boolean) {
+  return this.updateBluetoothSettings({unworn_power_off_enabled: enabled})
 }
 
 NativeBluetoothSdkModule.setMicTuning = function (tuning: MicTuning | null) {

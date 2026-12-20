@@ -578,6 +578,13 @@ open class MentraLive2 : MentraLiveBase() {
     override val hasMicTuning: Boolean
         get() = true
 
+    /**
+     * Every Mentra Live 2 BES that knows the name has it: older ones refuse the unknown names
+     * wear_detection and unworn_power_off, so their wear behavior stays as it was.
+     */
+    override val hasUnwornPowerOffSwitch: Boolean
+        get() = true
+
     override fun setSwitch(glassesSwitch: GlassesSwitch, on: Boolean): Boolean {
         setLive2Switch(glassesSwitch.live2Name, on)
         return true

@@ -398,19 +398,23 @@ open class MentraLive : MentraLiveBase() {
     override val hasMicTuning: Boolean
         get() = wire.micTuning
 
+    override val hasUnwornPowerOffSwitch: Boolean
+        get() = wire.unwornPowerOff
+
     override fun setSwitch(glassesSwitch: GlassesSwitch, on: Boolean): Boolean {
         val type =
                 when (glassesSwitch) {
                     GlassesSwitch.VOICE_ACTIVITY -> VOICE_ACTIVITY_DETECTION_SWITCH_TYPE
                     GlassesSwitch.LOUDNESS_GATE -> LOUDNESS_GATE_SWITCH_TYPE
-                    GlassesSwitch.AUTO_POWER_OFF -> AUTO_POWER_OFF_SWITCH_TYPE
+                    GlassesSwitch.WEAR_DETECTION -> WEAR_DETECTION_SWITCH_TYPE
+                    GlassesSwitch.UNWORN_POWER_OFF -> UNWORN_POWER_OFF_SWITCH_TYPE
                 }
         try {
             val body = JSONObject()
             body.put("type", type)
             body.put("switch", if (on) 1 else 0)
 
-            // Wake the MTK like iOS does on auto power-off: the ASG only sees the BES's mirror of
+            // Wake the MTK like iOS does on the wear switches: the ASG only sees the BES's mirror of
             // this write while it's awake, and a pair marked persist.mentra.wear_detection_off
             // undoes it there.
             val packedData =
@@ -418,7 +422,8 @@ open class MentraLive : MentraLiveBase() {
                             "cs_swit",
                             body.toString(),
                             v = 1,
-                            wake = glassesSwitch == GlassesSwitch.AUTO_POWER_OFF,
+                            wake = glassesSwitch == GlassesSwitch.WEAR_DETECTION ||
+                                    glassesSwitch == GlassesSwitch.UNWORN_POWER_OFF,
                             endian = k900LengthEndian(),
                     )
             if (packedData == null) {

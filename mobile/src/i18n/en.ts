@@ -11,11 +11,14 @@ const en = {
     advancedSettings: "Advanced settings",
     recommended: "Recommended",
     autoBrightness: "Auto brightness",
-    autoPowerOff: "Wear detection",
-    autoPowerOffSubtitle:
-      "Plays a sound when worn, pauses media and moves calls to your phone when removed, and powers down after 20 minutes. Charging, updates, and gallery transfers hold shutdown.",
-    autoPowerOffSaveError: "Could not save or check this setting. Check the glasses connection and try again.",
-    autoPowerOffStatusHint:
+    wearDetection: "Wear detection",
+    wearDetectionSubtitle:
+      "Plays a sound when you put the glasses on, ignores taps and swipes while they're off, pauses media when you take them off and resumes it when you put them back on, and moves calls to your phone.",
+    unwornPowerOff: "Power off when not worn",
+    unwornPowerOffSubtitle:
+      "Powers the glasses down after 20 minutes off your face. Charging, updates, and gallery transfers hold shutdown.",
+    wearSettingSaveError: "Could not save or check this setting. Check the glasses connection and try again.",
+    wearStatusHint:
       "This is the latest glasses status, not confirmation of your change. It refreshes about every 10 seconds.",
     brightness: "Brightness",
     display: "Display",

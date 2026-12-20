@@ -29,6 +29,15 @@ class MentraLiveWireNegotiationTest {
         assertTrue(wire.k900Le && wire.wearTuning && wire.micTuning)
     }
 
+    @Test fun `the unworn power-off switch is reported once and forgotten with the epoch`() {
+        assertFalse(wire.unwornPowerOff)
+        assertEquals(CapsChange(false, false, false, true), wire.applyCaps(caps("upo" to 1)))
+        assertEquals(CapsChange(false, false, false, false), wire.applyCaps(caps("upo" to true)))
+        assertTrue(wire.unwornPowerOff)
+        wire.reset()
+        assertFalse(wire.unwornPowerOff)
+    }
+
     @Test fun `left-out caps keep their value and file payload v2 follows the latest`() {
         wire.applyCaps(caps("file_payload_v2" to true))
         wire.applyCaps(caps("binary" to true))

@@ -18,7 +18,8 @@ describe("MENTRA_LIVE_SETTING_KEYS", () => {
   })
 
   test("syncs auto power-off, which the glasses cannot learn any other way", () => {
-    expect(MENTRA_LIVE_SETTING_KEYS).toContain("auto_power_off_enabled")
+    expect(MENTRA_LIVE_SETTING_KEYS).toContain("wear_detection_enabled")
+    expect(MENTRA_LIVE_SETTING_KEYS).toContain("unworn_power_off_enabled")
   })
 
   test("does not sync a phone-side takeover flag; the SDK owns the pairing state", () => {

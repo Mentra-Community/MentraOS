@@ -579,9 +579,14 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
             try await sdk.setLoudnessGateEnabled(enabled)
         }
 
-        AsyncFunction("setAutoPowerOffEnabled") { (enabled: Bool) in
+        AsyncFunction("setWearDetectionEnabled") { (enabled: Bool) in
             let sdk = await MainActor.run { self.bluetoothSdk() }
-            try await sdk.setAutoPowerOffEnabled(enabled)
+            try await sdk.setWearDetectionEnabled(enabled)
+        }
+
+        AsyncFunction("setUnwornPowerOffEnabled") { (enabled: Bool) in
+            let sdk = await MainActor.run { self.bluetoothSdk() }
+            try await sdk.setUnwornPowerOffEnabled(enabled)
         }
 
         AsyncFunction("setPhotoCaptureDefaults") { (params: [String: Any]) in

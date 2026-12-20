@@ -568,14 +568,26 @@ export const SETTINGS: Record<string, Setting> = {
     persist: true,
   },
   /*
-   * Mentra Live wear detection, audio/media policy, and ~20-minute unworn shutdown
-   * (cs_swit type 11). Off by default. Re-pushed on connect, so this default is
+   * Mentra Live wear detection (cs_swit type 11): the put-on sound, no taps or
+   * swipes while unworn, media paused on removal and resumed on put-on, calls
+   * moved to the phone. On by default. Re-pushed on connect, so this default is
    * what a new install sends to the glasses, and it overwrites a value saved on
    * the glasses. A pair marked persist.mentra.wear_detection_off=1 over adb
    * keeps it off whatever this says (lab and desk pairs).
    */
-  auto_power_off_enabled: {
-    key: "auto_power_off_enabled",
+  wear_detection_enabled: {
+    key: "wear_detection_enabled",
+    defaultValue: () => true,
+    writable: true,
+    saveOnServer: true,
+    persist: true,
+  },
+  /*
+   * Mentra Live powers off after 20 minutes unworn (cs_swit type 12). Off by
+   * default, and held off with wear detection by the same adb marker.
+   */
+  unworn_power_off_enabled: {
+    key: "unworn_power_off_enabled",
     defaultValue: () => false,
     writable: true,
     saveOnServer: true,
@@ -932,7 +944,8 @@ export const BLUETOOTH_SETTING_KEYS: string[] = [
   SETTINGS.power_saving_mode.key,
   SETTINGS.voice_activity_detection_enabled.key,
   SETTINGS.loudness_gate_enabled.key,
-  SETTINGS.auto_power_off_enabled.key,
+  SETTINGS.wear_detection_enabled.key,
+  SETTINGS.unworn_power_off_enabled.key,
   // Effective tuning only; mic_tuning_desired deliberately stays engine-side.
   SETTINGS.mic_tuning.key,
   SETTINGS.lc3_frame_size.key,
@@ -1381,16 +1394,22 @@ export const useSettingsStore = create<SettingsState>()(
           }
         }
 
-        // Wear detection is off by default for 3.5. Turn it off once for every install, including
-        // those migration:wear_detection_enabled_v4 turned on. A later explicit opt-in remains.
-        const WEAR_DEFAULT_OFF_KEY = "migration:wear_detection_disabled_v5"
-        const wearDefaultOffDone = storage.load<boolean>(WEAR_DEFAULT_OFF_KEY)
-        if (wearDefaultOffDone.is_error() || !wearDefaultOffDone.value) {
-          const result = await get().setSetting(SETTINGS.auto_power_off_enabled.key, false, true)
-          if (result.is_error()) {
-            console.log("SETTINGS: wear detection default-off migration failed:", result.error)
+        // Wear detection and the 20-minute unworn power-off were one setting, auto_power_off_enabled.
+        // Split them once: wear detection on for every install, the power-off kept as that setting
+        // was (off unless the person turned it on after migration:wear_detection_disabled_v5).
+        const WEAR_SPLIT_KEY = "migration:wear_split_v6"
+        const wearSplitDone = storage.load<boolean>(WEAR_SPLIT_KEY)
+        if (wearSplitDone.is_error() || !wearSplitDone.value) {
+          const old = storage.load<unknown>("auto_power_off_enabled")
+          const powerOff = !old.is_error() && old.value === true
+          const wear = await get().setSetting(SETTINGS.wear_detection_enabled.key, true, true)
+          const off = await get().setSetting(SETTINGS.unworn_power_off_enabled.key, powerOff, true)
+          if (wear.is_error()) {
+            console.log("SETTINGS: wear detection split migration failed:", wear.error)
+          } else if (off.is_error()) {
+            console.log("SETTINGS: wear detection split migration failed:", off.error)
           } else {
-            storage.save(WEAR_DEFAULT_OFF_KEY, true)
+            storage.save(WEAR_SPLIT_KEY, true)
           }
         }
 

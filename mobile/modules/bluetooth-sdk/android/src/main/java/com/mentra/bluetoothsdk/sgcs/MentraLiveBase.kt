@@ -113,7 +113,10 @@ import org.json.JSONObject
 enum class GlassesSwitch(val live2Name: String) {
     VOICE_ACTIVITY("voice_activity"),
     LOUDNESS_GATE("loudness_gate"),
-    AUTO_POWER_OFF("auto_power_off"),
+    /** Type 11: the put-on sound, no touch while unworn, pause and resume, calls to the phone. */
+    WEAR_DETECTION("wear_detection"),
+    /** Type 12: power off after 20 minutes unworn. */
+    UNWORN_POWER_OFF("unworn_power_off"),
 }
 
 /**
@@ -220,6 +223,12 @@ abstract class MentraLiveBase : SGCManager() {
     /** Whether the glasses take mic tuning. */
     internal abstract val hasMicTuning: Boolean
 
+    /**
+     * The glasses' firmware has switch type 12, the unworn power-off, apart from type 11, wear
+     * detection. Older firmware's type 11 also powers off after 20 minutes unworn.
+     */
+    internal abstract val hasUnwornPowerOffSwitch: Boolean
+
     /** Sets one of the BES's switches; false when it couldn't be sent. */
     internal abstract fun setSwitch(glassesSwitch: GlassesSwitch, on: Boolean): Boolean
 
@@ -240,7 +249,8 @@ abstract class MentraLiveBase : SGCManager() {
         private const val LC3_FRAME_SIZE = 40
         internal const val VOICE_ACTIVITY_DETECTION_SWITCH_TYPE = 8
         internal const val LOUDNESS_GATE_SWITCH_TYPE = 10
-        internal const val AUTO_POWER_OFF_SWITCH_TYPE = 11
+        internal const val WEAR_DETECTION_SWITCH_TYPE = 11
+        internal const val UNWORN_POWER_OFF_SWITCH_TYPE = 12
         // Mentra Live 2: the settings the ASG client answers as requests, by type, each with the
         // setting its settings_ack names.
         internal val MENTRA_LIVE_2_SETTINGS =
@@ -6146,10 +6156,12 @@ abstract class MentraLiveBase : SGCManager() {
                 }
             }
             MessageType.SET_SWITCH -> {
-                // Every switch by name: the phone follows voice activity and auto power-off.
+                // Every switch by name: the phone follows voice activity and logs the wear switches.
                 if (json.opt("voice_activity") is Boolean) handleVoiceActivityDetectionStatus(json.getBoolean("voice_activity"))
-                if (json.opt("auto_power_off") is Boolean) {
-                    Bridge.log("LIVE: 🔋 auto power-off is ${if (json.getBoolean("auto_power_off")) "on" else "off"}")
+                for (name in listOf("wear_detection", "unworn_power_off")) {
+                    if (json.opt(name) is Boolean) {
+                        Bridge.log("LIVE: 🔋 $name is ${if (json.getBoolean(name)) "on" else "off"}")
+                    }
                 }
             }
             "sr_swit" -> {
@@ -6551,10 +6563,10 @@ abstract class MentraLiveBase : SGCManager() {
             resultCode: Int = -1
     ) {
         Bridge.sendSwitchStatus(switchType, switchValue, timestamp)
-        if (switchType == AUTO_POWER_OFF_SWITCH_TYPE) {
+        if (switchType == WEAR_DETECTION_SWITCH_TYPE || switchType == UNWORN_POWER_OFF_SWITCH_TYPE) {
             val ok = resultCode == 0
             Bridge.log(
-                    "LIVE: 🔋 auto power-off sr_swit reply type=$switchType switch=$switchValue" +
+                    "LIVE: 🔋 wear switch sr_swit reply type=$switchType switch=$switchValue" +
                             " result=$resultCode ok=$ok"
             )
         }
@@ -9763,6 +9775,12 @@ abstract class MentraLiveBase : SGCManager() {
             Bridge.log("LIVE: wire_caps mic_tuning supported")
             sendMicTuningSetting()
         }
+        if (change.unwornPowerOff) {
+            // The on-connect batch may have sent wear detection as old firmware
+            // takes it. Send both switches as they are now.
+            Bridge.log("LIVE: wire_caps upo (unworn power-off switch) supported")
+            sendWearSettings()
+        }
     }
 
 
@@ -11611,8 +11629,8 @@ abstract class MentraLiveBase : SGCManager() {
         // Send glasses-side loudness / Barrier gate setting.
         sendLoudnessGateSetting()
 
-        // Send glasses-side auto power-off setting.
-        sendAutoPowerOffSetting()
+        // Send glasses-side wear detection and unworn power-off.
+        sendWearSettings()
 
         // Send mic tuning. With nothing authorized this sends a reset, which is
         // what returns a freshly connected pair of glasses to stock behaviour.
@@ -11774,22 +11792,33 @@ abstract class MentraLiveBase : SGCManager() {
         setSwitch(GlassesSwitch.LOUDNESS_GATE, enabled)
     }
 
-    override fun sendAutoPowerOffSetting() {
-        val value = DeviceStore.get("bluetooth", "auto_power_off_enabled")
-        val enabled =
-                if (value is Boolean) value
-                else BluetoothSdkDefaults.AUTO_POWER_OFF_ENABLED
+    /**
+     * Send wear detection (type 11) and the unworn power-off (type 12). The power-off goes first,
+     * so turning wear detection on never starts a countdown the person turned off. Firmware without
+     * type 12 powers off with type 11, so it gets type 11 on only when both are on.
+     */
+    override fun sendWearSettings() {
+        val wear = DeviceStore.get("bluetooth", "wear_detection_enabled") as? Boolean
+                ?: BluetoothSdkDefaults.WEAR_DETECTION_ENABLED
+        val powerOff = DeviceStore.get("bluetooth", "unworn_power_off_enabled") as? Boolean
+                ?: BluetoothSdkDefaults.UNWORN_POWER_OFF_ENABLED
+        val split = hasUnwornPowerOffSwitch
 
         Bridge.log(
-                "LIVE: 🔋 Sending auto power-off setting to glasses: enabled=$enabled" +
-                        " (cs_swit type=$AUTO_POWER_OFF_SWITCH_TYPE)"
+                "LIVE: 🔋 Sending wear switches to glasses: wear_detection=$wear" +
+                        " unworn_power_off=$powerOff (firmware has type 12: $split)"
         )
 
         if (!isConnected) {
-            Bridge.log("LIVE: Cannot send auto power-off setting - not connected")
+            Bridge.log("LIVE: Cannot send wear switches - not connected")
             return
         }
-        setSwitch(GlassesSwitch.AUTO_POWER_OFF, enabled)
+        if (!split) {
+            setSwitch(GlassesSwitch.WEAR_DETECTION, wear && powerOff)
+            return
+        }
+        setSwitch(GlassesSwitch.UNWORN_POWER_OFF, powerOff)
+        setSwitch(GlassesSwitch.WEAR_DETECTION, wear)
     }
 
     /** Send button photo settings to glasses, replaying all stored scan-tuning fields. */

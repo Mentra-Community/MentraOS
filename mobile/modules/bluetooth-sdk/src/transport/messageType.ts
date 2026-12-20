@@ -4,7 +4,6 @@
 export type MessageType =
   | "ancs"
   | "auth_token"
-  | "auto_power_off_result"
   | "battery"
   | "bes_crash_detected"
   | "bes_crash_reported"
@@ -39,10 +38,10 @@ export type MessageType =
   | "forget_all_phones"
   | "forget_wifi"
   | "gallery_status"
-  | "get_auto_power_off"
   | "get_pairing_owner"
   | "get_stream_status"
   | "get_video_recording_status"
+  | "get_wear_switches"
   | "glasses_heat"
   | "heat"
   | "hello"
@@ -106,7 +105,6 @@ export type MessageType =
   | "saved_wifi_networks"
   | "say_pairing_code"
   | "serial_number"
-  | "set_auto_power_off"
   | "set_gallery_server_enabled"
   | "set_hotspot"
   | "set_mic_state"
@@ -116,6 +114,7 @@ export type MessageType =
   | "set_switch"
   | "set_system_time"
   | "set_volume"
+  | "set_wear_switch"
   | "set_wear_tuning"
   | "set_wifi_credentials"
   | "ship_mode"
@@ -148,6 +147,7 @@ export type MessageType =
   | "voice_activity"
   | "volume"
   | "wear_busy"
+  | "wear_switches_result"
   | "wear_tuning"
   | "wifi"
   | "wifi_direct_start"
@@ -160,7 +160,6 @@ export type MessageType =
 export const MESSAGE_TYPES: readonly MessageType[] = [
   "ancs",
   "auth_token",
-  "auto_power_off_result",
   "battery",
   "bes_crash_detected",
   "bes_crash_reported",
@@ -195,10 +194,10 @@ export const MESSAGE_TYPES: readonly MessageType[] = [
   "forget_all_phones",
   "forget_wifi",
   "gallery_status",
-  "get_auto_power_off",
   "get_pairing_owner",
   "get_stream_status",
   "get_video_recording_status",
+  "get_wear_switches",
   "glasses_heat",
   "heat",
   "hello",
@@ -262,7 +261,6 @@ export const MESSAGE_TYPES: readonly MessageType[] = [
   "saved_wifi_networks",
   "say_pairing_code",
   "serial_number",
-  "set_auto_power_off",
   "set_gallery_server_enabled",
   "set_hotspot",
   "set_mic_state",
@@ -272,6 +270,7 @@ export const MESSAGE_TYPES: readonly MessageType[] = [
   "set_switch",
   "set_system_time",
   "set_volume",
+  "set_wear_switch",
   "set_wear_tuning",
   "set_wifi_credentials",
   "ship_mode",
@@ -304,6 +303,7 @@ export const MESSAGE_TYPES: readonly MessageType[] = [
   "voice_activity",
   "volume",
   "wear_busy",
+  "wear_switches_result",
   "wear_tuning",
   "wifi",
   "wifi_direct_start",

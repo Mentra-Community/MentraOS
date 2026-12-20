@@ -651,6 +651,10 @@ class MentraLive2: MentraLiveBase {
     /// Every Mentra Live 2 BES has it.
     override var hasMicTuning: Bool { true }
 
+    /// Every Mentra Live 2 BES that knows the name has it: older ones refuse the unknown names
+    /// wear_detection and unworn_power_off, so their wear behavior stays as it was.
+    override var hasUnwornPowerOffSwitch: Bool { true }
+
     override var wearIntervalKey: String { "interval_ms" }
 
     /// Mentra Live 2's name for each switch (bodies.set_switch).
@@ -658,7 +662,8 @@ class MentraLive2: MentraLiveBase {
         switch glassesSwitch {
         case .voiceActivity: "voice_activity"
         case .loudnessGate: "loudness_gate"
-        case .autoPowerOff: "auto_power_off"
+        case .wearDetection: "wear_detection"
+        case .unwornPowerOff: "unworn_power_off"
         case .touchReports: "touch_reports"
         }
     }

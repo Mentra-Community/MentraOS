@@ -545,6 +545,8 @@ class MentraLive: MentraLiveBase {
 
     override var hasMicTuning: Bool { peerMicTuning }
 
+    override var hasUnwornPowerOffSwitch: Bool { peerUnwornPowerOff }
+
     override var wearIntervalKey: String { "interval" }
 
     override init() {
@@ -559,7 +561,8 @@ class MentraLive: MentraLiveBase {
         switch glassesSwitch {
         case .voiceActivity: voiceActivityDetectionSwitchType
         case .loudnessGate: loudnessGateSwitchType
-        case .autoPowerOff: autoPowerOffSwitchType
+        case .wearDetection: wearDetectionSwitchType
+        case .unwornPowerOff: unwornPowerOffSwitchType
         case .touchReports: 26
         }
     }

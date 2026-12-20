@@ -2,6 +2,12 @@
 
 Public API changes in `@mentra/bluetooth-sdk`, for apps upgrading from an earlier release.
 
+## `3.6.0`: wear detection and the unworn power-off are two settings
+
+- `setAutoPowerOffEnabled` is removed, in TypeScript, Kotlin and Swift. It set one Mentra Live switch that both detected wear and powered the glasses off after 20 minutes unworn.
+- Use `setWearDetectionEnabled` (on by default: the put-on sound, taps and swipes ignored while unworn, media paused on removal and resumed on put-on, calls moved to the phone) and `setUnwornPowerOffEnabled` (off by default: the 20-minute power-off). An app that called `setAutoPowerOffEnabled(false)` to keep the glasses on needs nothing now; one that wants them to power off calls `setUnwornPowerOffEnabled(true)`.
+- On Mentra Live firmware without the power-off as its own switch, the SDK turns wear detection on only when both are on.
+
 ## `3.5.0`: `link` replaces the hotspot API (React Native)
 
 - The SDK owns the glasses Wi-Fi link (the fast link): it picks the radio (Wi-Fi Direct on Android with glasses that support it, the glasses' hotspot otherwise), joins it, shares it with the SDK's other users and brings it back after the glasses restart.

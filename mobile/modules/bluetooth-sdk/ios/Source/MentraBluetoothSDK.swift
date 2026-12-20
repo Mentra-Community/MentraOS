@@ -850,10 +850,17 @@ public final class MentraBluetoothSDK {
         DeviceStore.shared.apply(ObservableStore.bluetoothCategory, "loudness_gate_enabled", enabled)
     }
 
-    /// Mentra Live only. Power the glasses off after 20 minutes unworn. On by default; the SDK
+    /// Mentra Live only. Wear detection: a sound on put-on, no taps or swipes while unworn, media
+    /// paused on removal and resumed on put-on, calls moved to the phone. On by default; the SDK
     /// resends its value on every connection and forgets it when the app restarts.
-    public func setAutoPowerOffEnabled(_ enabled: Bool) async throws {
-        DeviceStore.shared.apply(ObservableStore.bluetoothCategory, "auto_power_off_enabled", enabled)
+    public func setWearDetectionEnabled(_ enabled: Bool) async throws {
+        DeviceStore.shared.apply(ObservableStore.bluetoothCategory, "wear_detection_enabled", enabled)
+    }
+
+    /// Mentra Live only. Power the glasses off after 20 minutes unworn. Off by default; the SDK
+    /// resends its value on every connection and forgets it when the app restarts.
+    public func setUnwornPowerOffEnabled(_ enabled: Bool) async throws {
+        DeviceStore.shared.apply(ObservableStore.bluetoothCategory, "unworn_power_off_enabled", enabled)
     }
 
     @available(*, deprecated, message: "Sticky action-button photo presets are deprecated. Prefer per-request uploadPhoto(...) options (e.g. mode .text for text sensor size/crop, or explicit per-shot fields). This method still works but will be removed in a future release.")
