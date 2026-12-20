@@ -182,7 +182,8 @@ comment; let Codex weigh comments itself.
 
 ## After the run
 
-- Relay the verdict and Codex's list to the user. Do not merge.
+- Relay the verdict and Codex's list to the user. The review doesn't merge the PR: the root
+  `AGENTS.md`'s Merging section decides that.
 - If the PR is the agent's own and the verdict is request-changes: read the bot comments too,
   fix real defects with a coherent design change, say which comments were ignored and why, push,
   and rerun the script on the new head.
