@@ -1,7 +1,7 @@
 import {expect, test} from 'bun:test';
 
 import {msg, notSent} from './checks';
-import {lastVerdict, recordVerdict, runVerdict, skipsOf} from './lastVerdict';
+import {lastVerdict, recordVerdict, runVerdict, skipsOf, unitKey} from './lastVerdict';
 
 const store = () => {
   const values = new Map<string, string>();
@@ -23,6 +23,13 @@ test('each unit shows its last verdict: pass, fail or partial pass', () => {
   // A later run replaces the mark.
   recordVerdict(saved, 'unit-fail', runVerdict(true, 0));
   expect(lastVerdict(saved, 'unit-fail')).toBe('PASS');
+});
+
+test('a unit keeps its mark when the BES update renames it from its address to its serial', () => {
+  const saved = store();
+  const address = 'F0:74:E4:92:A3:AC';
+  recordVerdict(saved, unitKey({id: 'Mentra Live 2:MentraLive2_A3AC', device: {address}}), 'FAIL');
+  expect(lastVerdict(saved, unitKey({id: 'Mentra Live 2:MentraLive2_003M', device: {address}}))).toBe('FAIL');
 });
 
 test('a fail with sections skipped is still a fail', () => {

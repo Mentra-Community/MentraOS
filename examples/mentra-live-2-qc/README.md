@@ -5,10 +5,11 @@ Factory quality check for Mentra Live 2 glasses, built on Mentra Engine the same
 mode around, live, from Engine's Mentra Live pairing scan (`src/qc/glassesSelection.ts`): new units, with no owner, open
 pairing by themselves once they have started. One unit is selected by itself; with several, the worker taps theirs. Each
 shows its last status on this phone as the checklist's mark (green check PASS, amber check PARTIAL PASS, red cross FAIL,
-grey dash Aborted, kept with QC's settings, `src/qc/lastVerdict.ts`), so units not yet QC'd have no mark; units QC'd on
+grey dash Aborted, kept with QC's settings by the unit's Bluetooth address, which QC's BES update doesn't change as it does
+the unit's name, `src/qc/lastVerdict.ts`), so units not yet QC'd have no mark; units QC'd on
 another phone have none either. With none listed, Start is disabled and
 the page says to turn the glasses on and, if they don't appear, to put them in pairing mode: a 5 s hold of the
-button on a Mentra Live 2, three presses on a Mentra Live 1. Start also waits for the phone to be ready for
+button on a Mentra Live 2, three presses of the power button on a Mentra Live 1. Start also waits for the phone to be ready for
 the Wi-Fi link, Gallery sync and the system update, as Engine's sync checks it (`engine.gallery.phoneReadiness()`): Location on, Wi-Fi
 on (no internet is needed) and 500 MB free. The page says which to fix, and reads them again every 3 s and when QC comes
 back from the phone's settings. With the automatic checks and the system update both switched off, the phone isn't

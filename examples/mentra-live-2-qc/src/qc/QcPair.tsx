@@ -6,6 +6,7 @@ import {colors} from '../components/theme';
 import {t, useLanguage} from '../i18n';
 import {msg, type CheckResult} from './checks';
 import {PAIRING_ERRORS} from './engineErrors';
+import type {Model} from './model';
 
 /**
  * Pairs the unit the worker selected on the Start page, at once: the Start page's scan (the same pairing controller)
@@ -14,10 +15,12 @@ import {PAIRING_ERRORS} from './engineErrors';
 export function QcPair({
   controller,
   glasses,
+  model,
   onFail,
 }: {
   controller: MentraLivePairingController;
   glasses: MentraLivePairingGlasses;
+  model: Model;
   onFail: (result: CheckResult) => void;
 }) {
   const {state} = controller;
@@ -32,7 +35,7 @@ export function QcPair({
   // Drive the flow as a person would, without one.
   useEffect(() => {
     if (state.page === 'success') controller.finish();
-    else if (state.page === 'failure') onFail({pass: false, detail: msg('Pairing failed: {error}', {error: readable(state.error)})});
+    else if (state.page === 'failure') onFail({pass: false, detail: msg('Pairing failed: {error}', {error: readable(state.error, model)})});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state]);
 
@@ -50,7 +53,10 @@ function Status({title, body}: {title: string; body?: string}) {
   );
 }
 
-const readable = (error: unknown) => (PAIRING_ERRORS[String(error)] ? msg(PAIRING_ERRORS[String(error)]) : String(error));
+const readable = (error: unknown, model: Model) => {
+  const text = PAIRING_ERRORS[model][String(error)];
+  return text ? msg(text) : String(error);
+};
 
 const styles = StyleSheet.create({
   status: {gap: 8},

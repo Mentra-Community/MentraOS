@@ -22,16 +22,22 @@ export function skipsOf(sectionsOff: {label: string}[], results: (CheckResult | 
   return [...sectionsOff, ...results.flatMap(result => result?.skipped ?? [])];
 }
 
-/** Keyed by the unit's Bluetooth address, as the scan reports it (`MentraLivePairingGlasses.id` on Android). */
-const key = (unitId: string) => `verdict.${unitId}`;
+/**
+ * The unit a verdict belongs to: its Bluetooth address, which stays the same for the unit's life. Not the scan's `id`,
+ * which comes from the Bluetooth name: QC's BES update renames a unit from its address to its serial number. iOS
+ * scans report no address (QC runs on Android): there the scan's `id` is all there is.
+ */
+export const unitKey = (glasses: {id: string; device: {address?: string}}) => glasses.device.address || glasses.id;
+
+const key = (unit: string) => `verdict.${unit}`;
 
 /** The last status this phone gave the unit, or undefined if this phone never finished or aborted a QC of it. */
-export function lastVerdict(store: VerdictStore, unitId: string): LastStatus | undefined {
-  const saved = store.getString(key(unitId));
+export function lastVerdict(store: VerdictStore, unit: string): LastStatus | undefined {
+  const saved = store.getString(key(unit));
   return STATUSES.find(status => status === saved);
 }
 
 /** Kept when a run ends with a verdict, or the moment the worker aborts it: either replaces what the unit had. */
-export function recordVerdict(store: VerdictStore, unitId: string, status: LastStatus) {
-  store.set(key(unitId), status);
+export function recordVerdict(store: VerdictStore, unit: string, status: LastStatus) {
+  store.set(key(unit), status);
 }

@@ -17,7 +17,7 @@ test('Every text QC shows has its Chinese', () => {
   initLanguage(undefined, () => undefined);
   const root = join(import.meta.dir);
   const files = new Bun.Glob('**/*.{ts,tsx}').scanSync(root);
-  const texts = new Set<string>([...Object.values(UPDATE_ERRORS), ...Object.values(PAIRING_ERRORS)]);
+  const texts = new Set<string>([...Object.values(UPDATE_ERRORS), ...Object.values(PAIRING_ERRORS).flatMap(Object.values)]);
   for (const file of files) {
     if (file.includes('.test.')) continue;
     for (const [, quote, text] of readFileSync(join(root, file), 'utf8').matchAll(/\b(?:msg|t)\(\s*(['"])((?:\\.|(?!\1).)*)\1/g)) {

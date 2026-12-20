@@ -14,13 +14,13 @@ import {initLanguage, setLanguage, t, useLanguage} from './i18n';
 import {canAbort} from './qc/abort';
 import {checkBoard, checkVersions, errorDetail, msg, notSent, notSentBy, withInterruptions, type CheckResult, type Message} from './qc/checks';
 import {QcOperator} from './qc/QcOperator';
-import {anyRowFailed, failureVersions} from './qc/failureVersions';
+import {anyRowFailed, failureVersions, keepVersions, type UnitVersions} from './qc/failureVersions';
 import {OPERATOR_CHECKS} from './qc/operatorChecks';
 import {ALL_ON, SECTIONS, operatorChecksOn, rowSections, sectionApplies, skippedSections, type Section, type Sections} from './qc/sections';
 import {MODELS, modelFrom, rowApplies, type Model} from './qc/model';
 import {QcPair} from './qc/QcPair';
 import {chooseGlasses} from './qc/glassesSelection';
-import {lastVerdict, recordVerdict, runVerdict, skipsOf, type LastStatus, type Verdict} from './qc/lastVerdict';
+import {lastVerdict, recordVerdict, runVerdict, skipsOf, unitKey, type LastStatus, type Verdict} from './qc/lastVerdict';
 import {QcUpdate, type UpdateLine} from './qc/QcUpdate';
 import {startEngine} from './qc/engineRuntime';
 import {checkBattery, checkIdentity, checkLed, checkMic, checkSpeakers, checkWifiScan, videoSound, videoSoundVerdict} from './qc/hardwareChecks';
@@ -302,10 +302,21 @@ function QcUnit({onNextUnit}: {onNextUnit: () => void}) {
 
   // The unit's verdict stays on this phone, so the Start page marks units already QC'd.
   useEffect(() => {
-    if (phase === 'result' && glasses) recordVerdict(settings, glasses.id, runVerdict(STEPS.every(s => results[s.key]?.pass), runSkips(runSections, model, results).length));
+    if (phase === 'result' && glasses) recordVerdict(settings, unitKey(glasses), runVerdict(STEPS.every(s => results[s.key]?.pass), runSkips(runSections, model, results).length));
     // Once, when the run ends.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phase]);
+
+  // The software this unit reported, kept for the unit: read from Engine once the unit paired (before that Engine's
+  // versions are the last unit's), and a version stays once read, though Engine forgets the BES's when the unit unpairs.
+  const paired = results.pair?.pass === true;
+  const [versions, setVersions] = useState<UnitVersions>({});
+  useEffect(() => {
+    if (!paired) return;
+    const keep = (info: UnitVersions) => setVersions(kept => keepVersions(kept, info));
+    keep(engine.glasses.info());
+    return engine.glasses.onInfo(keep);
+  }, [paired]);
 
   // The Wi-Fi link row's hold ends with the run, an abort, or the unit's session: the link goes down once nobody
   // else holds it.
@@ -354,7 +365,7 @@ function QcUnit({onNextUnit}: {onNextUnit: () => void}) {
     if (state.page === 'connecting') controller.back();
     else if (state.page === 'pair_audio') void controller.cancelPairing();
     // The unit's last status, from the moment the worker aborts, whether or not the unpair succeeds.
-    if (glasses) recordVerdict(settings, glasses.id, 'Aborted');
+    if (glasses) recordVerdict(settings, unitKey(glasses), 'Aborted');
     setAborted(true);
   };
 
@@ -366,7 +377,7 @@ function QcUnit({onNextUnit}: {onNextUnit: () => void}) {
   const verdict = runVerdict(STEPS.every(s => results[s.key]?.pass), skippedRun.length);
   return (
     <SafeAreaView style={styles.page}>
-        <TopBar under={operatorFailed || anyRowFailed(results) ? <FailureVersions /> : null}>
+        <TopBar under={operatorFailed || anyRowFailed(results) ? <FailureVersions versions={versions} /> : null}>
           {done ? (
             <Text style={[styles.verdict, {color: VERDICT_COLORS[verdict]}]}>
               {t(verdict)}
@@ -431,7 +442,7 @@ function QcUnit({onNextUnit}: {onNextUnit: () => void}) {
                   <Text style={styles.progress}>{t(updateProgress[key].text, updateProgress[key].params)}</Text>
                 ) : null}
                 {isRunning && key === 'pair' && glasses ? (
-                  <QcPair controller={controller} glasses={glasses} onFail={result => finish('pair', result)} />
+                  <QcPair controller={controller} glasses={glasses} model={model} onFail={result => finish('pair', result)} />
                 ) : null}
               </View>
             );
@@ -547,12 +558,12 @@ const QC_VERSION = Application.nativeApplicationVersion
   ? `${Application.nativeApplicationVersion} (${Application.nativeBuildVersion ?? '–'})`
   : undefined;
 
-/** Under a failing unit's title: QC's version and the software the glasses report, live, for the failure report. */
-function FailureVersions() {
+/** Under a failing unit's title: QC's version and the software the unit reported, for the failure report. None until
+ * the unit reported any. */
+function FailureVersions({versions}: {versions: UnitVersions}) {
   useLanguage();
-  const [info, setInfo] = useState(engine.glasses.info);
-  useEffect(() => engine.glasses.onInfo(setInfo), []);
-  const line = failureVersions(QC_VERSION, info);
+  if (!Object.values(versions).some(Boolean)) return null;
+  const line = failureVersions(QC_VERSION, versions);
   return <Text style={styles.failureVersions}>{t(line.text, line.params)}</Text>;
 }
 
@@ -721,8 +732,8 @@ function StartPage({
               <Text style={styles.body}>{t('Turn the glasses on.')}</Text>
               <Text style={styles.body}>
                 {model === 'live_2'
-                  ? t("If they don't appear, put them in pairing mode: hold the button 5 s.")
-                  : t("If they don't appear, put them in pairing mode: press the button 3 times.")}
+                  ? t("If they don't appear, put them in pairing mode: hold the button for 5 seconds.")
+                  : t("If they don't appear, put them in pairing mode: press the power button 3 times.")}
               </Text>
             </View>
           ) : (
@@ -739,7 +750,7 @@ function StartPage({
                     onPress={() => setChosenId(glasses.id)}>
                     <Text style={[styles.mark, {color: isSelected ? colors.greenDeep : colors.muted}]}>{isSelected ? '●' : '○'}</Text>
                     <Text style={styles.glassesLabel}>{glasses.label}</Text>
-                    <VerdictMark verdict={lastVerdict(settings, glasses.id)} />
+                    <VerdictMark verdict={lastVerdict(settings, unitKey(glasses))} />
                   </Pressable>
                 );
               })}

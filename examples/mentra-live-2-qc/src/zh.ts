@@ -7,8 +7,8 @@ export const ZH: Record<string, string> = {
   'Mentra QC': 'Mentra 质检',
   'Glasses in pairing mode': '处于配对模式的眼镜',
   'Turn the glasses on.': '请打开眼镜电源。',
-  "If they don't appear, put them in pairing mode: hold the button 5 s.": '如果眼镜没有出现，请让眼镜进入配对模式：按住按键 5 秒。',
-  "If they don't appear, put them in pairing mode: press the button 3 times.": '如果眼镜没有出现，请让眼镜进入配对模式：按按键 3 次。',
+  "If they don't appear, put them in pairing mode: hold the button for 5 seconds.": '如果眼镜没有出现，请让眼镜进入配对模式：按住按键 5 秒。',
+  "If they don't appear, put them in pairing mode: press the power button 3 times.": '如果眼镜没有出现，请让眼镜进入配对模式：按电源键 3 次。',
   'Try again': '重试',
   Start: '开始',
   'Allow permissions': '允许权限',
@@ -133,8 +133,10 @@ export const ZH: Record<string, string> = {
   'the unit': '眼镜',
   'Pairing stopped on its {page} page': '配对在 {page} 页面停止',
   'Pairing failed: {error}': '配对失败：{error}',
-  "Pairing couldn't start. Press the button 3 times again and keep the unit close.":
-    '配对未能开始。请再按按键 3 次，并把眼镜放近一些。',
+  "Pairing couldn't start. Hold the button for 5 seconds again and keep the unit close.":
+    '配对未能开始。请再按住按键 5 秒，并把眼镜放近一些。',
+  "Pairing couldn't start. Press the power button 3 times again and keep the unit close.":
+    '配对未能开始。请再按电源键 3 次，并把眼镜放近一些。',
 
   // Checks
   'Updated': '已升级',

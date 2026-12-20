@@ -1,5 +1,7 @@
 /** Engine's failure reasons, by key, in QC's own English: `t` shows them in the worker's language. */
 
+import type {Model} from './model';
+
 /**
  * Update failures by copy key, in QC's words, so that QC shows them in its own language. A key missing here
  * is shown as it is: still a precise reason, never Engine's English.
@@ -24,8 +26,15 @@ export const UPDATE_ERRORS: Readonly<Record<string, string>> = {
   'ota:errorGlassesUnknown': 'The update failed on the unit.',
 };
 
-/** Pairing failures: Engine reports them as message keys. */
-export const PAIRING_ERRORS: Readonly<Record<string, string>> = {
-  'errors:pairingCouldNotStart': "Pairing couldn't start. Press the button 3 times again and keep the unit close.",
-  'errors:pairingBatteryTooLow': 'The unit battery is too low to pair. Charge it.',
+/** Pairing failures, for each model: Engine reports them as message keys. Each model opens pairing its own way: a
+ * Mentra Live 2 with a 5 s hold of its one button, a Mentra Live 1 with three presses of its power button. */
+export const PAIRING_ERRORS: Readonly<Record<Model, Readonly<Record<string, string>>>> = {
+  live_2: {
+    'errors:pairingCouldNotStart': "Pairing couldn't start. Hold the button for 5 seconds again and keep the unit close.",
+    'errors:pairingBatteryTooLow': 'The unit battery is too low to pair. Charge it.',
+  },
+  live: {
+    'errors:pairingCouldNotStart': "Pairing couldn't start. Press the power button 3 times again and keep the unit close.",
+    'errors:pairingBatteryTooLow': 'The unit battery is too low to pair. Charge it.',
+  },
 };
