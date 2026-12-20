@@ -25,7 +25,7 @@ internal class BesUpdateFileLink(
 
     override fun isUp() = glasses.besUpdateAvailable()
 
-    override fun carries(file: GlassesTransport.OutgoingFile) = !file.needsFastLink
+    override fun carries(file: GlassesTransport.OutgoingFile) = !file.needsFastLink && file.whole
 
     override fun sendFile(
         endpoint: String,

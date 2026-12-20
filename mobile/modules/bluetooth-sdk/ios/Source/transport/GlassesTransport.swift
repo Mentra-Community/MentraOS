@@ -1,6 +1,7 @@
 import Foundation
 
-/// A file the phone sends to the glasses.
+/// A file the phone sends to the glasses, or the range of it from `offset`, `length` bytes long:
+/// `size` and `sha256` are the whole file's.
 struct TransportOutgoingFile {
     let path: String
     let name: String
@@ -8,6 +9,14 @@ struct TransportOutgoingFile {
     let sha256: String
     /// Too big for Bluetooth, such as a system image: only Wi-Fi carries it.
     var needsFastLink = false
+    var offset: Int64 = 0
+    var length: Int64? = nil
+
+    /// The bytes it carries: the whole file, or its range.
+    var count: Int64 { length ?? size - offset }
+
+    /// The whole file, not a range of it: the links that check a file's sha256 carry only these.
+    var whole: Bool { offset == 0 && count == size }
 }
 
 /// A link's way to carry whole files.

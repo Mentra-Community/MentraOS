@@ -36,7 +36,10 @@ internal class GlassesTransport(
         messages.onUnhandled = { type, from, id -> Log.w(TAG, MessageNode.unhandledLine(type, from, id)) }
     }
 
-    /** A file the phone sends to the glasses. */
+    /**
+     * A file the phone sends to the glasses, or the range of it from [offset], [length] bytes long:
+     * [size] and [sha256] are the whole file's.
+     */
     data class OutgoingFile(
         val path: String,
         val name: String,
@@ -44,7 +47,12 @@ internal class GlassesTransport(
         val sha256: String,
         /** Too big for Bluetooth, such as a system image: only Wi-Fi carries it. */
         val needsFastLink: Boolean = false,
-    )
+        val offset: Long = 0,
+        val length: Long = size - offset,
+    ) {
+        /** The whole file, not a range of it: the links that check a file's sha256 carry only these. */
+        val whole get() = offset == 0L && length == size
+    }
 
     /** A link's way to carry whole files. */
     interface FileLink {

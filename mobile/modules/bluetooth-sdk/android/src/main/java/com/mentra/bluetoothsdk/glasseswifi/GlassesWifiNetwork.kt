@@ -216,7 +216,7 @@ class GlassesWifiNetwork internal constructor(
             Download(status, bytesWritten, responseHeaders)
         }
 
-    /** Sends [source] to the glasses as the body of one POST, streamed from disk. */
+    /** Sends [source], or its [length] bytes from [offset], to the glasses as the body of one POST, streamed from disk. */
     fun upload(
         url: String,
         source: File,
@@ -224,10 +224,11 @@ class GlassesWifiNetwork internal constructor(
         connectTimeoutMs: Int = 10_000,
         readTimeoutMs: Int = 60_000,
         requestId: String = newRequestId(),
+        offset: Long = 0,
+        length: Long = source.length() - offset,
         onProgress: Progress? = null,
     ): Upload =
         withConnection(requestId, url) { connection ->
-            val length = source.length()
             connection.requestMethod = "POST"
             connection.connectTimeout = connectTimeoutMs
             connection.readTimeout = readTimeoutMs
@@ -238,11 +239,12 @@ class GlassesWifiNetwork internal constructor(
             connectToGlasses(connection)
             var bytesSent = 0L
             FileInputStream(source).use { input ->
+                input.channel.position(offset)
                 connection.outputStream.use { output ->
                     val buffer = ByteArray(64 * 1024)
-                    while (true) {
-                        val count = input.read(buffer)
-                        if (count < 0) break
+                    while (bytesSent < length) {
+                        val count = input.read(buffer, 0, minOf(buffer.size.toLong(), length - bytesSent).toInt())
+                        if (count < 0) throw IOException("${source.name} ended at ${offset + bytesSent} of ${offset + length}")
                         output.write(buffer, 0, count)
                         bytesSent += count
                         onProgress?.onProgress(bytesSent, length)

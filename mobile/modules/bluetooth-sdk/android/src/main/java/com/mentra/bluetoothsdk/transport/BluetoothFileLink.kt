@@ -48,7 +48,7 @@ internal class BluetoothFileLink(
 
     override fun isUp() = channel.isUp()
 
-    override fun carries(file: GlassesTransport.OutgoingFile) = !file.needsFastLink
+    override fun carries(file: GlassesTransport.OutgoingFile) = !file.needsFastLink && file.whole
 
     override fun sendFile(to: String, file: GlassesTransport.OutgoingFile, progress: (Long, Long) -> Unit, done: (String?) -> Unit) {
         Thread({ send(to, file, progress, done) }, "BluetoothFileLink").apply { isDaemon = true }.start()

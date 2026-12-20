@@ -330,15 +330,17 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
             return jsonText(answer.body ?? [:])
         }
 
-        // A file to an endpoint on the glasses, resolved with the link that carried it once the
-        // glasses have it all (for the BES updater: once the BES applied it). Progress comes as
-        // `transport_file_progress`, at most once a percent.
+        // A file to an endpoint on the glasses, or its `length` bytes from `offset`, resolved with
+        // the link that carried it once the glasses have it all (for the BES updater: once the BES
+        // applied it). Progress comes as `transport_file_progress`, at most once a percent.
         AsyncFunction("transportSendFile") {
-            (endpoint: String, path: String, name: String, size: Double, sha256: String, needsFastLink: Bool) async throws
+            (endpoint: String, path: String, name: String, size: Double, sha256: String, needsFastLink: Bool,
+             offset: Double, length: Double) async throws
             -> [String: Any] in
             let file = TransportOutgoingFile(
                 path: path.hasPrefix("file://") ? String(path.dropFirst(7)) : path,
-                name: name, size: Int64(size), sha256: sha256, needsFastLink: needsFastLink
+                name: name, size: Int64(size), sha256: sha256, needsFastLink: needsFastLink,
+                offset: Int64(offset), length: Int64(length)
             )
             let lastPercent = LockedValue<Int64>(-1)
             let result = await withCheckedContinuation { continuation in

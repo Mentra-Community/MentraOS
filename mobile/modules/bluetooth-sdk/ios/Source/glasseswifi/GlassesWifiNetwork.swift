@@ -47,11 +47,12 @@ public final class GlassesWifiNetwork {
     /// POSTs the file at `source` to `url` as `application/octet-stream`.
     public func upload(
         requestId: String, url: String, source: String, headers: [String: String] = [:], readTimeoutMs: Int,
+        range: (offset: Int64, length: Int64)? = nil,
         onProgress: @escaping (_ bytesSent: Int64, _ contentLength: Int64) -> Void = { _, _ in },
         completion: @escaping (Result<Upload, GlassesWifiCodedError>) -> Void
     ) {
         transport.upload(requestId: requestId, url: url, source: source, headers: headers, readTimeoutMs: readTimeoutMs,
-                         onProgress: onProgress, completion: completion)
+                         range: range, onProgress: onProgress, completion: completion)
     }
 
     /// Opens a WebSocket and completes once it answered a ping. Its text messages come to
@@ -260,7 +261,9 @@ private final class GlassesWifiConnections: NSObject, URLSessionTaskDelegate {
         return URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
     }()
 
+    /// `range`, when given, is the bytes of `source` the body carries: read into memory, so ranges stay small.
     func upload(requestId: String, url: String, source: String, headers: [String: String], readTimeoutMs: Int,
+                range: (offset: Int64, length: Int64)? = nil,
                 onProgress: @escaping (Int64, Int64) -> Void,
                 completion: @escaping (Result<GlassesWifiNetwork.Upload, GlassesWifiCodedError>) -> Void)
     {
@@ -272,13 +275,32 @@ private final class GlassesWifiConnections: NSObject, URLSessionTaskDelegate {
         request.timeoutInterval = TimeInterval(max(1, readTimeoutMs)) / 1000
         request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
         headers.forEach { request.setValue($1, forHTTPHeaderField: $0) }
-        let task = session.uploadTask(with: request, fromFile: URL(fileURLWithPath: source)) { [weak self] data, response, error in
+        let answered: @Sendable (Data?, URLResponse?, Error?) -> Void = { [weak self] data, response, error in
             self?.lock.locked { _ = self?.requests.removeValue(forKey: requestId) }
             if let error {
                 completion(.failure(GlassesWifiCodedError(code: "ERR_LOCAL_UPLOAD", message: error.localizedDescription))); return
             }
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             completion(.success(GlassesWifiNetwork.Upload(statusCode: status, body: String(data: data ?? Data(), encoding: .utf8) ?? "")))
+        }
+        let task: URLSessionUploadTask
+        if let range {
+            let body: Data
+            do {
+                let file = try FileHandle(forReadingFrom: URL(fileURLWithPath: source))
+                defer { try? file.close() }
+                try file.seek(toOffset: UInt64(range.offset))
+                body = try file.read(upToCount: Int(range.length)) ?? Data()
+            } catch {
+                completion(.failure(GlassesWifiCodedError(code: "ERR_LOCAL_UPLOAD", message: error.localizedDescription))); return
+            }
+            guard body.count == Int(range.length) else {
+                completion(.failure(GlassesWifiCodedError(code: "ERR_LOCAL_UPLOAD", message: "\(source) has no bytes \(range.offset)+\(range.length)")))
+                return
+            }
+            task = session.uploadTask(with: request, from: body, completionHandler: answered)
+        } else {
+            task = session.uploadTask(with: request, fromFile: URL(fileURLWithPath: source), completionHandler: answered)
         }
         lock.locked {
             requests.removeValue(forKey: requestId)?.cancel()

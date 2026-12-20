@@ -169,8 +169,8 @@ declare class BluetoothSdkNativeModule extends NativeModule<BluetoothSdkModuleEv
     progressTag: string,
   ): Promise<string>
   /**
-   * The native glasses transport: resolves with the link once the glasses have the whole file.
-   * Progress comes as `transport_file_progress`.
+   * The native glasses transport: resolves with the link once the glasses have the file, or its
+   * `length` bytes from `offset`. Progress comes as `transport_file_progress`.
    */
   transportSendFile(
     endpoint: string,
@@ -179,6 +179,8 @@ declare class BluetoothSdkNativeModule extends NativeModule<BluetoothSdkModuleEv
     size: number,
     sha256: string,
     needsFastLink: boolean,
+    offset: number,
+    length: number,
   ): Promise<{link: string}>
   /** The links up now to an endpoint, as JSON: `{"messages": [...], "files": [...]}`. */
   transportRoutes(endpoint: string): string

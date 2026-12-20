@@ -456,10 +456,7 @@ export async function checkForOtaUpdate(
     )
 
     const direction = getApkUpdateDirection(currentBuildNumber, versionJson)
-    const apkDirection =
-      live2 && (!versionJson.sw5100_apps?.[STOCK_ASG_PACKAGE] || mtkUpdateAvailable)
-        ? null
-        : direction
+    const apkDirection = live2 && !versionJson.sw5100_apps?.[STOCK_ASG_PACKAGE] ? null : direction
     const apkUpdateAvailable = apkDirection !== null
     console.log(
       `OTA: APK update available: ${apkUpdateAvailable} (current: ${currentBuildNumber}, direction: ${

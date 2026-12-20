@@ -633,8 +633,6 @@ const es: LocaleTranslations = {
     errorDownloadFailed: "No se pudo descargar la actualización en tus gafas. Vuelve a intentarlo.",
     errorInsufficientStorage:
       "No hay suficiente almacenamiento en tus gafas. Libera espacio antes de volver a intentarlo",
-    errorGlassesStorage:
-      "Tus gafas necesitan {{mb}} MB más de espacio libre para esta actualización. Elimina fotos o videos de las gafas y vuelve a intentarlo.",
     errorFirmwareTooLarge: "El archivo de firmware es más grande de lo esperado. Contacta a soporte",
     errorFirmwareVerifyFailed: "No se pudo verificar el firmware. Vuelve a intentarlo o contacta a soporte",
     errorApkVerifyFailed: "No se pudo verificar la actualización. Vuelve a intentarlo o contacta a soporte",

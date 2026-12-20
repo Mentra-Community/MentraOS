@@ -54,7 +54,7 @@ final class BluetoothFileLink: TransportFileLink, @unchecked Sendable {
     }
 
     func carries(_ file: TransportOutgoingFile) -> Bool {
-        !file.needsFastLink
+        !file.needsFastLink && file.whole
     }
 
     func sendFile(_ to: String, _ file: TransportOutgoingFile,

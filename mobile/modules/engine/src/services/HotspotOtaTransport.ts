@@ -143,6 +143,12 @@ class HotspotOtaTransport {
     }
   }
 
+  /** The phone's copy of artifact `sha256` of the update prepared from [checkResult], or null. */
+  artifactPath(checkResult: OtaCheckCurrentGlassesResult, sha256: string): string | null {
+    if (!this.serves(checkResult)) return null
+    return this.prepared.find((artifact) => artifact.sha256 === sha256)?.filePath ?? null
+  }
+
   /** Whether this transport is serving (or still holds) an update. */
   isServing(): boolean {
     return this.active

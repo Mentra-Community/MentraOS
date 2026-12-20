@@ -3,8 +3,14 @@
 import {afterEach, beforeEach, describe, expect, jest, test} from "bun:test"
 import type {OtaStatus} from "@mentra/bluetooth-sdk"
 
-import {GLASSES_SPARE_BYTES, type Live2AsgRequestType, type Live2AsgStep, runLive2AsgStep} from "../live2AsgUpdate"
-import {OtaCopyError} from "../OtaErrorMapping"
+import {
+  type Live2AsgRequestType,
+  type Live2AsgStep,
+  planLive2AsgStep,
+  runLive2AsgStep,
+  STREAM_RANGE_BYTES,
+  STREAM_RESUMES,
+} from "../live2AsgUpdate"
 
 const systemSha = "a".repeat(64)
 const clientSha = "b".repeat(64)
@@ -29,14 +35,27 @@ class GlassesError extends Error {
   }
 }
 
-/** Glasses serving download, install, state and reboot as the ASG client does. */
+/**
+ * Glasses serving download, install, state and reboot as the ASG client does. A system streams:
+ * update_engine reads the package in order, asking for the next byte until it has them all.
+ * `dropAt` is where the link drops for longer than update_engine retries, once, or each time with
+ * `dropEveryTime`.
+ */
 function glasses({
   installError,
   clientRestartsOn,
   engineError,
   loseFirstReboot,
-  freeBytes,
-}: {installError?: string; clientRestartsOn?: string; engineError?: number; loseFirstReboot?: boolean; freeBytes?: number} = {}) {
+  dropAt,
+  dropEveryTime,
+}: {
+  installError?: string
+  clientRestartsOn?: string
+  engineError?: number
+  loseFirstReboot?: boolean
+  dropAt?: number
+  dropEveryTime?: boolean
+} = {}) {
   const g = {
     asg: 306000255 as unknown,
     system: "306000259",
@@ -48,6 +67,37 @@ function glasses({
     requests: [] as Array<{type: Live2AsgRequestType; body: Record<string, unknown>}>,
     /** Requests that found the glasses down. */
     unanswered: 0,
+    /** The next byte update_engine reads, while a system streams; null otherwise. */
+    at: null as number | null,
+    /** The ranges the phone sent. */
+    ranges: [] as Array<[number, number]>,
+    installs: 0,
+    progress: null as ((progress: Record<string, unknown>) => void) | null,
+    /** update_engine stopped reading: the stream waits for the phone to ask again. */
+    stopped: false,
+  }
+  /** The phone's range: what update_engine reads of it, in order. */
+  const receive = (offset: number, length: number) => {
+    g.ranges.push([offset, length])
+    if (g.at === null || g.stopped || offset > g.at || offset + length <= g.at) return
+    g.at = offset + length
+    if (dropAt !== undefined && g.at >= dropAt && (dropEveryTime || g.installs === 1)) {
+      g.stopped = true
+      g.engine = {status: 0, progress: 0, last_error: 9}
+      return
+    }
+    g.engine = {status: 3, progress: g.at / systemStep.size, last_error: 0}
+    if (g.at < systemStep.size) {
+      g.progress?.({need: g.at, length: systemStep.size - g.at})
+      return
+    }
+    g.at = null
+    g.engine = {status: 4, progress: 0, last_error: 0}
+    g.progress?.({status: 4, percent: 0})
+    setTimeout(
+      () => (g.engine = engineError ? {status: 0, progress: 0, last_error: engineError} : {status: 6, progress: 1, last_error: 0}),
+      6_000,
+    )
   }
   const down = (ms: number, then: () => void) => {
     g.up = false
@@ -76,7 +126,7 @@ function glasses({
           slot: g.slot,
           engine: {...g.engine},
           files: [...g.files],
-          ...(freeBytes === undefined ? {} : {free_bytes: freeBytes}),
+          ...(g.at === null ? {} : {stream: {sha256: systemSha, ...(g.stopped ? {} : {need: g.at, length: systemStep.size - g.at})}}),
         }
       case "download":
         onProgress?.({bytes: (body.size as number) / 2})
@@ -84,21 +134,24 @@ function glasses({
         g.files.push(body.sha256 as string)
         return {file: body.sha256}
       case "install": {
-        if (!g.files.includes(body.file as string)) throw new GlassesError("no_file")
         if (installError) throw new GlassesError(installError)
-        if (body.file === clientSha) {
+        if (body.file !== undefined) {
+          if (!g.files.includes(body.file as string)) throw new GlassesError("no_file")
           // The process restarts: no answer ever comes.
           setTimeout(() => down(5_000, () => (g.asg = clientRestartsOn ?? Number(clientStep.version))), 2_000)
           return new Promise(() => {})
         }
-        onProgress?.({percent: 10})
-        g.engine = {status: 3, progress: 0, last_error: 0}
-        setTimeout(() => (g.engine = {status: 3, progress: 0.5, last_error: 0}), 6_000)
-        setTimeout(
-          () => (g.engine = engineError ? {status: 0, progress: 0, last_error: engineError} : {status: 6, progress: 1, last_error: 0}),
-          12_000,
-        )
-        return {}
+        expect(body).toEqual({sha256: systemSha, size: systemStep.size})
+        g.installs++
+        g.progress = onProgress ?? null
+        // A system an earlier update staged stays staged until the payload's bytes come.
+        if (g.engine.status !== 6) g.engine = {status: 0, progress: 0, last_error: 0}
+        // update_engine resumes where it stopped.
+        g.at ??= 0
+        g.stopped = false
+        onProgress?.({need: g.at, length: systemStep.size - g.at})
+        // The ok comes once the system is staged: the state reads follow it.
+        return new Promise(() => {})
       }
       case "reboot":
         // A reboot whose request never reached the glasses.
@@ -117,10 +170,13 @@ function glasses({
         return {}
     }
   }
-  return {g, request}
+  return {g, request, receive}
 }
 
-function run(request: Parameters<typeof runLive2AsgStep>[1]["request"]) {
+function run(
+  request: Parameters<typeof runLive2AsgStep>[1]["request"],
+  receive: (offset: number, length: number) => void = () => {},
+) {
   const published: OtaStatus[] = []
   const order: string[] = []
   return {
@@ -134,6 +190,12 @@ function run(request: Parameters<typeof runLive2AsgStep>[1]["request"]) {
       sourceUrl: async (step: Live2AsgStep) => {
         order.push("sourceUrl")
         return `http://192.168.43.9:8791/artifacts/${step.sha256}`
+      },
+      sendRange: async (_step: Live2AsgStep, offset: number, length: number, onProgress: (sent: number) => void) => {
+        order.push("sendRange")
+        await new Promise((resolve) => setTimeout(resolve, 100))
+        onProgress(length)
+        receive(offset, length)
       },
       releaseSource: async () => {
         order.push("releaseSource")
@@ -177,59 +239,72 @@ afterEach(() => {
   jest.useRealTimers()
 })
 
+test("the client is planned before the system, so that the system streams to a client that takes it", () => {
+  const manifest = {
+    sw5100_apps: {"com.mentra.asg_client": {versionCode: 306000285, apkUrl: clientStep.url, sha256: clientSha, apkSize: 300}},
+    sw5100_full_ota: {end_firmware: systemStep.version, url: systemStep.url, sha256: systemSha, size: systemStep.size},
+  }
+  const checked = (updates: string[]) =>
+    ({
+      manifestBody: JSON.stringify(manifest),
+      updates,
+      mtkPatch: {end_firmware: systemStep.version, url: systemStep.url},
+    }) as unknown as Parameters<typeof planLive2AsgStep>[0]
+  expect(planLive2AsgStep(checked(["mtk", "apk"]))).toMatchObject({component: "client", version: clientStep.version})
+  expect(planLive2AsgStep(checked(["mtk"]))).toEqual(systemStep)
+})
+
 describe("runLive2AsgStep", () => {
-  test("glasses without room for the image are told how much to free, before anything is downloaded", async () => {
-    const {g, request} = glasses({freeBytes: systemStep.size - 50 * 1024 * 1024})
-    const failure = await settle(runLive2AsgStep(systemStep, run(request).run)).catch((error: unknown) => error)
-
-    expect(failure).toBeInstanceOf(OtaCopyError)
-    expect(failure).toMatchObject({copyKey: "ota:errorGlassesStorage", copyValues: {mb: "150"}, code: "insufficient_storage"})
-    expect((failure as Error).message).toBe(
-      "Your glasses need 150 MB more free space for this update. Delete photos or videos from them, then try again.",
-    )
-    expect(g.requests.map((q) => q.type)).toEqual(["state"])
-  })
-
-  test("glasses with room for the image and its spare download it", async () => {
-    const {g, request} = glasses({freeBytes: systemStep.size + GLASSES_SPARE_BYTES})
-    await settle(runLive2AsgStep(systemStep, run(request).run))
-    expect(g.system).toBe(systemStep.version)
-  })
-
-  test("system: downloads, installs, follows the engine to its reboot, and completes on the new system", async () => {
-    const {g, request} = glasses()
-    const r = run(request)
+  test("system: streams the package to update_engine by the glasses' ranges, then reboots into it", async () => {
+    const {g, request, receive} = glasses()
+    const r = run(request, receive)
     await settle(runLive2AsgStep(systemStep, r.run))
 
     expect(g.requests[0].type).toBe("state")
-    expect(g.requests.filter((q) => q.type !== "state").map((q) => q.type)).toEqual(["download", "install", "reboot"])
-    expect(g.requests.at(-1)?.type).toBe("state")
-    expect(g.requests.find((q) => q.type === "download")?.body).toEqual({
-      url: `http://192.168.43.9:8791/artifacts/${systemSha}`,
-      size: systemStep.size,
-      sha256: systemSha,
-    })
-    expect(g.requests.find((q) => q.type === "install")?.body).toEqual({file: systemSha})
-    // The phone's files are released once the glasses hold the image, before the install.
-    expect(r.order.indexOf("releaseSource")).toBeGreaterThan(r.order.indexOf("download"))
-    expect(r.order.indexOf("releaseSource")).toBeLessThan(r.order.indexOf("install"))
-    // The glasses were away after the reboot, and the run waited them out.
+    expect(g.requests.filter((q) => q.type !== "state").map((q) => q.type)).toEqual(["install", "reboot"])
+    // Nothing is downloaded to the glasses: the ranges run in order, each no larger than a range may be.
+    expect(g.requests.map((q) => q.type)).not.toContain("download")
+    expect(g.ranges[0]).toEqual([0, STREAM_RANGE_BYTES])
+    for (let i = 1; i < g.ranges.length; i++) expect(g.ranges[i][0]).toBe(g.ranges[i - 1][0] + g.ranges[i - 1][1])
+    expect(g.ranges.at(-1)![0] + g.ranges.at(-1)![1]).toBe(systemStep.size)
+    // The phone's files are released once update_engine read them all, before the reboot.
+    expect(r.order.indexOf("releaseSource")).toBeGreaterThan(r.order.lastIndexOf("sendRange"))
+    expect(r.order.indexOf("releaseSource")).toBeLessThan(r.order.indexOf("reboot"))
     expect(g.unanswered).toBeGreaterThan(0)
     expect(g.system).toBe(systemStep.version)
 
     const downloads = r.published.filter((s) => s.phase === "download")
-    expect(downloads.map((s) => s.stepPercent)).toEqual([0, 50, 100])
-    // The step's bar: the transfer fills its first half, the install its second, never falling back.
-    expect(downloads.map((s) => s.overallPercent)).toEqual([0, 25, 50])
-    expect(downloads[1]).toMatchObject({stepType: "mtk", bytesDownloaded: systemStep.size / 2})
-    const installs = r.published.filter((s) => s.phase === "install").map((s) => s.stepPercent)
-    // From the install's own progress, then from the engine's.
-    expect(installs).toContain(10)
-    expect(installs).toContain(50)
+    expect(downloads[0]).toMatchObject({stepType: "mtk", stepPercent: 0})
+    expect(downloads.some((s) => s.stepPercent === 50)).toBe(true)
+    expect(downloads.at(-1)?.bytesDownloaded).toBe(systemStep.size)
     const bar = r.published.map((s) => s.overallPercent)
+    // The step's bar: the transfer fills its first half, the install its second, never falling back.
     expect(bar).toEqual([...bar].sort((a, b) => a - b))
+    expect(r.published.some((s) => s.phase === "install" && s.overallPercent >= 50)).toBe(true)
     expect(g.slot).toBe("_b")
     expect(r.published.at(-1)).toMatchObject({phase: "install", overallPercent: 100, status: "complete"})
+  })
+
+  test("system: a link down for longer than update_engine retries resumes where it stopped", async () => {
+    const half = Math.floor(systemStep.size / 2)
+    const {g, request, receive} = glasses({dropAt: half})
+    const r = run(request, receive)
+    await settle(runLive2AsgStep(systemStep, r.run))
+
+    expect(g.installs).toBe(2)
+    // After the drop the phone sends from where update_engine stopped, not from the start.
+    const firstAfter = g.ranges.findIndex(([offset]) => offset >= half)
+    expect(g.ranges.slice(firstAfter + 1).every(([offset]) => offset >= half)).toBe(true)
+    expect(g.ranges.filter(([offset]) => offset === 0)).toHaveLength(1)
+    expect(g.system).toBe(systemStep.version)
+    expect(r.published.at(-1)).toMatchObject({status: "complete"})
+  })
+
+  test("system: a stream that keeps stopping fails after its resumes", async () => {
+    const {g, request, receive} = glasses({dropAt: STREAM_RANGE_BYTES, dropEveryTime: true})
+    await expect(settle(runLive2AsgStep(systemStep, run(request, receive).run))).rejects.toThrow("update_engine_error=9")
+    expect(g.installs).toBe(STREAM_RESUMES + 1)
+    expect(g.requests.map((q) => q.type)).not.toContain("reboot")
   })
 
   test("client: installs with no answer and completes once the restarted client reports its version", async () => {
@@ -273,33 +348,36 @@ describe("runLive2AsgStep", () => {
   })
 
   test("system: fails with the glasses' code when they refuse the install", async () => {
-    const {g, request} = glasses({installError: "update_engine_error=7"})
+    const {g, request} = glasses({installError: "apply_refused: vela_payload_missing"})
     const r = run(request)
-    await expect(settle(runLive2AsgStep(systemStep, r.run))).rejects.toThrow("update_engine_error=7")
+    await expect(settle(runLive2AsgStep(systemStep, r.run))).rejects.toThrow("apply_refused: vela_payload_missing")
     expect(g.requests.map((q) => q.type)).not.toContain("reboot")
   })
 
   test("system: one an earlier update staged and never booted is replaced by the step's own", async () => {
-    const {g, request} = glasses()
+    const {g, request, receive} = glasses()
     // Another system waits for its reboot; the glasses drop it for the one the step installs.
     g.engine = {status: 6, progress: 1, last_error: 0}
-    const r = run(request)
+    const r = run(request, receive)
     await settle(runLive2AsgStep(systemStep, r.run))
-    expect(g.requests.filter((q) => q.type !== "state").map((q) => q.type)).toEqual(["download", "install", "reboot"])
+    expect(g.requests.filter((q) => q.type !== "state").map((q) => q.type)).toEqual(["install", "reboot"])
+    // The earlier one's status 6 ended nothing: the whole package streamed before the reboot.
+    expect(g.ranges.at(-1)![0] + g.ranges.at(-1)![1]).toBe(systemStep.size)
+    expect(r.order.lastIndexOf("sendRange")).toBeLessThan(r.order.indexOf("reboot"))
     expect(g.system).toBe(systemStep.version)
     expect(r.published.at(-1)).toMatchObject({status: "complete"})
   })
 
   test("system: fails with update_engine's error while it applies", async () => {
-    const {g, request} = glasses({engineError: 20})
-    const r = run(request)
+    const {g, request, receive} = glasses({engineError: 20})
+    const r = run(request, receive)
     await expect(settle(runLive2AsgStep(systemStep, r.run))).rejects.toThrow("update_engine_error=20")
     expect(g.requests.map((q) => q.type)).not.toContain("reboot")
   })
 
   test("system: asks again for a reboot the glasses never got", async () => {
-    const {g, request} = glasses({loseFirstReboot: true})
-    const r = run(request)
+    const {g, request, receive} = glasses({loseFirstReboot: true})
+    const r = run(request, receive)
     await settle(runLive2AsgStep(systemStep, r.run))
     expect(g.requests.filter((q) => q.type === "reboot")).toHaveLength(2)
     expect(r.published.at(-1)).toMatchObject({status: "complete"})
@@ -313,7 +391,9 @@ describe("runLive2AsgStep", () => {
     const work = runLive2AsgStep(systemStep, r.run)
     await flush()
     current = false
+    const asked = r.order.length
     await settle(work)
-    expect(g.requests.map((q) => q.type)).not.toContain("install")
+    expect(r.order).toHaveLength(asked)
+    expect(g.system).not.toBe(systemStep.version)
   })
 })

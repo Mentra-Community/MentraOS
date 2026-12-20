@@ -372,7 +372,7 @@ describe("OtaUpdateCheckService", () => {
       expect(useGlassesStore.getState().otaUpdateAvailable?.updates).toEqual(["mtk", "bes"])
     })
 
-    it("offers the stock client the pinned ASG APK, newer or older, only when the system is current", async () => {
+    it("offers the stock client the pinned ASG APK, newer or older, beside a system update", async () => {
       await useSettingsStore.getState().setSetting("super_mode", true, false)
       await useSettingsStore.getState().setSetting("ota_manifest_override_mentra_live_2", "http://192.168.1.2:8080/live2.json", false)
       const manifest = (versionCode: number, system: string, bes: string) =>
@@ -387,9 +387,9 @@ describe("OtaUpdateCheckService", () => {
         }) as unknown as typeof fetch
       useGlassesStore.getState().setGlassesInfo({buildNumber: "306000900", packageName: "com.mentra.asg_client"})
 
-      // BES and system: the system carries its own client, so there is no APK step.
+      // Client, system and BES: the client goes first, so that the system streams to one that takes it.
       global.fetch = manifest(306000950, "37863", "3.6.0.4912")
-      expect((await checkCurrentGlassesForUpdate(options)).updates).toEqual(["mtk", "bes"])
+      expect((await checkCurrentGlassesForUpdate(options)).updates).toEqual(["apk", "mtk", "bes"])
 
       // BES and client: the phone installs the BES first, then the glasses the APK alone.
       global.fetch = manifest(306000950, "37814", "3.6.0.4912")

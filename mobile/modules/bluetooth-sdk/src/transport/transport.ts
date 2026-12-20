@@ -14,7 +14,11 @@ export type GlassesEvent = {from: Node; type: MessageType; body: Body}
 /** The glasses accepted a message or a file, over `link`. */
 export type Reply = {link: Link}
 
-/** A file the phone sends to the glasses. */
+/**
+ * A file the phone sends to the glasses, or the range of it from `offset`, `length` bytes long
+ * (the rest of the file by default): `size` and `sha256` are the whole file's. Only Wi-Fi carries
+ * a range.
+ */
 export type OutgoingFile = {
   path: string
   name: string
@@ -22,6 +26,8 @@ export type OutgoingFile = {
   sha256: string
   /** Too big for Bluetooth, such as an Android system image: only Wi-Fi carries it. */
   needsFastLink?: boolean
+  offset?: number
+  length?: number
 }
 
 /**
@@ -66,9 +72,9 @@ export interface Transport {
   /** Hears a node that restarted, until the returned function is called. */
   onSession(listener: (node: Node) => void): () => void
   /**
-   * Sends a file whole over the first link up that carries it, waiting up to three minutes for one;
-   * resolves once the node has it all (for `bes`, once the BES applied it). Rejects with
-   * `GlassesError`.
+   * Sends a file, or a range of it, over the first link up that carries it, waiting up to three
+   * minutes for one; resolves once the node has it all (for `bes`, once the BES applied it).
+   * Rejects with `GlassesError`.
    */
   sendFile(to: Node, file: OutgoingFile, onProgress?: (sent: number, total: number) => void): Promise<Reply>
   /** The links up now to `to`, for status only. */

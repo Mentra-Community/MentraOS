@@ -43,12 +43,11 @@ export function watchBesVersionAfterRestart(): BesVersionAfterRestart {
 export function besNotVerified(reports: BesVersionAfterRestart, target: string): OtaCopyError {
   const reported = reports.reported()
   if (reported)
-    return new OtaCopyError(null, {}, `BES update did not take: the glasses report ${reported}, expected ${target}`)
+    return new OtaCopyError(null, `BES update did not take: the glasses report ${reported}, expected ${target}`)
   // A BES that stays silent after its Apply needs a power cycle; Retry then finds where it is.
   if (!reports.cameBack()) return new OtaCopyError(OTA_ERROR_BES_DID_NOT_COME_BACK_COPY_KEY)
   return new OtaCopyError(
     null,
-    {},
     `BES update not confirmed: the BES hasn't reported its version since it restarted (expected ${target})`,
   )
 }

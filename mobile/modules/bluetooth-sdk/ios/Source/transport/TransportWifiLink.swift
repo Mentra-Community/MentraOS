@@ -29,9 +29,9 @@ protocol TransportWifiFiles: AnyObject {
 /// it: whoever brought the link up decides when it goes down, and the socket goes with it. A socket
 /// that closes while the link stays up is opened again, backing off from `retryMs` to `retryMaxMs`.
 ///
-/// It carries files too, while the socket is up: one POST of the whole file to the camera server
-/// (`/transport/file`), holding the glasses Wi-Fi link for its duration so it isn't taken down
-/// under it. It never brings the link up itself.
+/// It carries files too, while the socket is up: one POST of the whole file, or of the range sent,
+/// to the camera server (`/transport/file`), holding the glasses Wi-Fi link for its duration so it
+/// isn't taken down under it. It never brings the link up itself.
 ///
 /// Every edge is reported to the transport, which then tries its waiting sends again.
 final class TransportWifiLink: MessageLink, TransportFileLink, @unchecked Sendable {
@@ -81,7 +81,10 @@ final class TransportWifiLink: MessageLink, TransportFileLink, @unchecked Sendab
     {
         guard let from = locked({ files }) else { return done("the glasses Wi-Fi service isn't running") }
         guard isUp() else { return done("the Wi-Fi link went down") }
-        let headers = ["X-Transport-Endpoint": to, "X-File-Name": file.name, "X-File-Sha256": file.sha256]
+        let headers = [
+            "X-Transport-Endpoint": to, "X-File-Name": file.name, "X-File-Sha256": file.sha256,
+            "X-File-Offset": String(file.offset),
+        ]
         from.post(Self.filePath, file, headers: headers, progress: progress, done: done)
     }
 
@@ -256,7 +259,7 @@ final class GlassesWifiFiles: TransportWifiFiles {
             let url = "http://\(hold.binding.gateway):\(TransportWifiLink.port)\(path)"
             wifi.network.upload(
                 requestId: "transport-\(UUID().uuidString)", url: url, source: file.path, headers: headers,
-                readTimeoutMs: 60000, onProgress: progress
+                readTimeoutMs: 60000, range: file.whole ? nil : (file.offset, file.count), onProgress: progress
             ) { result in
                 Task { @MainActor in
                     await hold.release()

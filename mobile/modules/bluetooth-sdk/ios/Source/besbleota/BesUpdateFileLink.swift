@@ -24,7 +24,7 @@ final class BesUpdateFileLink: TransportFileLink, @unchecked Sendable {
     }
 
     func carries(_ file: TransportOutgoingFile) -> Bool {
-        !file.needsFastLink
+        !file.needsFastLink && file.whole
     }
 
     func sendFile(_: String, _ file: TransportOutgoingFile,

@@ -19,9 +19,9 @@ import okhttp3.WebSocketListener
  * when it goes down, and the socket goes with it. A socket that closes while the link stays up is
  * opened again, backing off from [RETRY_MS] to [RETRY_MAX_MS].
  *
- * It carries files too, while the socket is up: one POST of the whole file to the camera server
- * (`/transport/file`), holding the glasses Wi-Fi link for its duration so it isn't taken down under
- * it. It never brings the link up itself.
+ * It carries files too, while the socket is up: one POST of the whole file, or of the range sent,
+ * to the camera server (`/transport/file`), holding the glasses Wi-Fi link for its duration so it
+ * isn't taken down under it. It never brings the link up itself.
  *
  * Every edge is reported to the transport, which then tries its waiting sends again.
  */
@@ -102,7 +102,13 @@ internal class TransportWifiLink(
     ) {
         val from = files ?: return done("the glasses Wi-Fi service isn't running")
         if (!isUp()) return done("the Wi-Fi link went down")
-        val headers = mapOf("X-Transport-Endpoint" to to, "X-File-Name" to file.name, "X-File-Sha256" to file.sha256)
+        val headers =
+            mapOf(
+                "X-Transport-Endpoint" to to,
+                "X-File-Name" to file.name,
+                "X-File-Sha256" to file.sha256,
+                "X-File-Offset" to file.offset.toString(),
+            )
         from.post(FILE_PATH, file, headers, progress, done)
     }
 
@@ -290,9 +296,15 @@ internal class GlassesWifiFiles(
                         try {
                             val url = "http://${hold.binding.gateway}:${TransportWifiLink.PORT}$path"
                             val answer =
-                                wifi.network.upload(url, java.io.File(file.path), headers, 10_000, 60_000) { sent, total ->
-                                    progress(sent, total)
-                                }
+                                wifi.network.upload(
+                                    url,
+                                    java.io.File(file.path),
+                                    headers,
+                                    10_000,
+                                    60_000,
+                                    offset = file.offset,
+                                    length = file.length,
+                                ) { sent, total -> progress(sent, total) }
                             if (answer.statusCode in 200..299) null else "the glasses answered ${answer.statusCode}: ${answer.body}"
                         } finally {
                             hold.release()

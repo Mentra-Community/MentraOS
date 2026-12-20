@@ -646,13 +646,21 @@ class BluetoothSdkModule : Module() {
             (answer.body ?: org.json.JSONObject()).toString()
         }
 
-        // A file to an endpoint on the glasses, resolved with the link that carried it once the
-        // glasses have it all (for the BES updater: once the BES applied it). Progress comes as
-        // `transport_file_progress`, at most once a percent.
+        // A file to an endpoint on the glasses, or its `length` bytes from `offset`, resolved with
+        // the link that carried it once the glasses have it all (for the BES updater: once the BES
+        // applied it). Progress comes as `transport_file_progress`, at most once a percent.
         AsyncFunction("transportSendFile") Coroutine {
-            endpoint: String, path: String, name: String, size: Double, sha256: String, needsFastLink: Boolean ->
+            endpoint: String, path: String, name: String, size: Double, sha256: String, needsFastLink: Boolean, offset: Double, length: Double ->
             val file =
-                GlassesTransport.OutgoingFile(path.removePrefix("file://"), name, size.toLong(), sha256, needsFastLink)
+                GlassesTransport.OutgoingFile(
+                    path.removePrefix("file://"),
+                    name,
+                    size.toLong(),
+                    sha256,
+                    needsFastLink,
+                    offset.toLong(),
+                    length.toLong(),
+                )
             var lastPercent = -1L
             val result =
                 GlassesTransport.shared.sendFile(endpoint, file) { sent, total ->

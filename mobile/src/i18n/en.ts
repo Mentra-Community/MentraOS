@@ -604,8 +604,6 @@ const en = {
     errorSslError: "Secure connection failed — try a different Wi-Fi network",
     errorDownloadFailed: "The update could not be downloaded to your glasses. Please try again.",
     errorInsufficientStorage: "Not enough storage on your glasses — free up space before trying again",
-    errorGlassesStorage:
-      "Your glasses need {{mb}} MB more free space for this update. Delete photos or videos from them, then try again.",
     errorFirmwareTooLarge: "Firmware file is unexpectedly large — please contact support",
     errorFirmwareVerifyFailed: "Firmware verification failed — please try again or contact support",
     errorApkVerifyFailed: "Update verification failed — please try again or contact support",

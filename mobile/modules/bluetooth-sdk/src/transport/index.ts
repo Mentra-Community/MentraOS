@@ -92,6 +92,8 @@ export function glassesTransport(): Transport {
           file.size,
           file.sha256,
           file.needsFastLink ?? false,
+          file.offset ?? 0,
+          file.length ?? file.size - (file.offset ?? 0),
         )) as {link: Link}
       } finally {
         subscription?.remove()

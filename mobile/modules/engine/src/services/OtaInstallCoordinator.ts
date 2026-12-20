@@ -213,8 +213,6 @@ export interface OtaInstallSnapshot {
   displayState: DisplayState
   errorMsg: string
   errorCopyKey?: string | null
-  /** The values in `errorCopyKey`'s `{{name}}` places. */
-  errorCopyValues?: Readonly<Record<string, string>>
   continueButtonDisabled: boolean
   connected: boolean
   otaStatus: OtaStatus | null
@@ -292,7 +290,6 @@ class OtaInstallCoordinator {
   // Genuinely session-local state (was component state/refs).
   private errorMsg = ""
   private errorCopyKey: string | null = null
-  private errorCopyValues: Readonly<Record<string, string>> = {}
   private reportAttemptId = `${Date.now()}-0`
   private reportAttemptSequence = 0
   private finishCompletion: {attemptId: string; deviceRevision: number; promise: Promise<void>} | null = null
@@ -712,7 +709,6 @@ class OtaInstallCoordinator {
       displayState,
       errorMsg: this.errorMsg,
       errorCopyKey: this.errorCopyKey,
-      errorCopyValues: this.errorCopyValues,
       // Keep Continue disabled while the expected BES reboot is still in flight.
       continueButtonDisabled: this.continueButtonDisabled || this.besRestartRecovery === "awaiting",
       connected,
@@ -800,7 +796,6 @@ class OtaInstallCoordinator {
     this.phoneLegs = null
     this.errorMsg = ""
     this.errorCopyKey = null
-    this.errorCopyValues = {}
     this.versionChangeReconnected = false
     this.sawReconnectEdge = false
     this.continueButtonDisabled = false
@@ -897,16 +892,10 @@ class OtaInstallCoordinator {
     })
   }
 
-  private setErrorMsg(
-    next: string,
-    failureReason?: OtaFailureReason,
-    copyKey: string | null = null,
-    copyValues: Readonly<Record<string, string>> = {},
-  ): void {
+  private setErrorMsg(next: string, failureReason?: OtaFailureReason, copyKey: string | null = null): void {
     if (this.errorMsg === next && this.errorCopyKey === copyKey) return
     this.errorMsg = next
     this.errorCopyKey = copyKey
-    this.errorCopyValues = copyValues
     if (next && failureReason) this.reportFailure(failureReason)
     this.emitInternalChange()
     this.react()
@@ -1544,10 +1533,6 @@ class OtaInstallCoordinator {
    * by the bridge): treat it exactly like a physical reconnect edge.
    */
   private readonly handleGlassesSessionChanged = (): void => {
-    // Live 2 applies a system update by rebooting before it reports complete, so "updated this
-    // session, waiting for a reboot" never outlives the glasses' session: a later update must be
-    // offered again.
-    if (currentOtaModelProfile() === "live2_sw5100") useGlassesStore.getState().setMtkUpdatedThisSession(false)
     this.runReconnectArbitration("session-change")
   }
 
@@ -1582,7 +1567,7 @@ class OtaInstallCoordinator {
       this.clearLive2VersionCheck()
       const failure = besNotVerified(check.reports, check.target)
       console.warn(`[OTA_PROGRESS] Live 2 ${check.step} not verified: ${failure.message}`)
-      this.setErrorMsg(failure.message, "device_failed", failure.copyKey, failure.copyValues)
+      this.setErrorMsg(failure.message, "device_failed", failure.copyKey)
     }, deadlineMs)
   }
 
@@ -2146,10 +2131,10 @@ class OtaInstallCoordinator {
       stepPercent: current?.stepPercent ?? 0,
       overallPercent: current?.overallPercent ?? 0,
       status: "failed",
-      error: (err instanceof OtaCopyError && err.code) || message,
+      error: message,
     }
-    const copy = err instanceof OtaCopyError ? err : null
-    if (this.attached) this.setErrorMsg(message, "device_failed", copy?.copyKey ?? null, copy?.copyValues)
+    const copyKey = err instanceof OtaCopyError ? err.copyKey : null
+    if (this.attached) this.setErrorMsg(message, "device_failed", copyKey)
     void this.teardownHotspotTransport().catch(() => {})
   }
 
@@ -2181,6 +2166,19 @@ class OtaInstallCoordinator {
           if (!manifestUrl) throw new Error("The hotspot OTA transport is not serving this update")
           return `${manifestUrl.replace(/\/version\.json$/, "")}/artifacts/${planned.sha256}`
         },
+        sendRange: async (planned, offset, length, onProgress) => {
+          // The phone's copy, which the hotspot transport downloaded once it serves the update: its
+          // Wi-Fi hold keeps the link that carries the range up.
+          if (!(await hotspotOtaTransport.endpoint(checked, isCurrentAttempt)))
+            throw new Error("The hotspot OTA transport is not serving this update")
+          const path = hotspotOtaTransport.artifactPath(checked, planned.sha256)
+          if (!path) throw new Error("The phone holds no copy of this system update")
+          await glassesTransport().sendFile(
+            "asg",
+            {path, name: planned.sha256, size: planned.size, sha256: planned.sha256, needsFastLink: true, offset, length},
+            (sent) => onProgress(sent),
+          )
+        },
         releaseSource: () => this.teardownHotspotTransport(),
         publish: (status) => {
           legs.asg = status
@@ -2189,7 +2187,6 @@ class OtaInstallCoordinator {
         isCurrent: running,
       })
       if (!running()) return
-      if (step.component === "system") useGlassesStore.getState().setMtkUpdatedThisSession(true)
     } catch (err) {
       console.warn("[OTA_PROGRESS] Live 2 update step failed", err)
       // A started BES write must finish and restart: the update ends with the BES leg, so nothing

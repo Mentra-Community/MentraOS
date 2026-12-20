@@ -87,6 +87,8 @@ jest.mock("../../modules/engine/src/services/HotspotOtaTransport", () => {
       endpoint: jest.fn(async (checkResult: unknown) =>
         checkResult !== null && state.served === checkResult ? state.url : null,
       ),
+      artifactPath: (checkResult: unknown, sha256: string) =>
+        checkResult !== null && state.served === checkResult ? `/docs/ota_artifacts/${sha256}` : null,
     },
   }
 })
@@ -3490,24 +3492,35 @@ describe("OtaInstallCoordinator Live 2 BES over phone BLE", () => {
 describe("OtaInstallCoordinator Live 2 over the update requests", () => {
   const systemSha = "a".repeat(64)
   const clientSha = "b".repeat(64)
+  /** Three ranges of the phone's, after the package's end the glasses read first. */
+  const systemSize = 40 * 1024 * 1024
+  const tail = 65_557
   const manifest = {
     sw5100_full_ota: {
       end_firmware: "306000267",
       url: "https://cdn/system.zip",
       sha256: systemSha,
-      size: 900_000_000,
+      size: systemSize,
       post_timestamp: 1797,
     },
     sw5100_apps: {
       "com.mentra.asg_client": {versionCode: 306000285, apkUrl: "https://cdn/asg.apk", apkSize: 300, sha256: clientSha},
     },
   }
-  const transport = jest.requireMock("@mentra/bluetooth-sdk/transport").glassesTransport() as {request: jest.Mock}
+  const transport = jest.requireMock("@mentra/bluetooth-sdk/transport").glassesTransport() as {
+    request: jest.Mock
+    sendFile: jest.Mock
+  }
   const {GlassesError} = jest.requireMock("@mentra/bluetooth-sdk/transport") as {
     GlassesError: new (code: string, message: string) => Error
   }
 
-  /** Glasses serving the ASG client's download, install, state and reboot requests. */
+  /**
+   * Glasses serving the ASG client's download, install, state and reboot requests. A system streams:
+   * they read the package's end first, then all of it in order, each range the phone sends through
+   * the transport's sendFile; `slowBytes` makes the first range from the start take five minutes,
+   * that many bytes a second.
+   */
   function live2Glasses({
     refuseInstall,
     slowBytes,
@@ -3521,7 +3534,52 @@ describe("OtaInstallCoordinator Live 2 over the update requests", () => {
       reboots: 0,
       requests: [] as Array<{type: string; body: Record<string, unknown>}>,
       up: true,
+      /** The range the stream waits for, or null. */
+      need: null as {need: number; length: number} | null,
+      ranges: [] as Array<[number, number]>,
+      onProgress: null as ((progress: Record<string, unknown>) => void) | null,
+      staged: null as (() => void) | null,
+      slowed: false,
     }
+    const ask = (need: number, length: number) => {
+      glasses.need = {need, length}
+      glasses.onProgress?.({need, length})
+    }
+    transport.sendFile.mockImplementation(
+      async (to: string, file: {offset: number; length: number}, onProgress?: (sent: number) => void) => {
+        if (to !== "asg" || !glasses.up) throw new GlassesError("unreachable", "No route")
+        if (slowBytes && file.offset === 0 && !glasses.slowed) {
+          glasses.slowed = true
+          for (let second = 1; second < 300; second++) {
+            await new Promise((resolve) => setTimeout(resolve, 1_000))
+            onProgress?.(second * slowBytes)
+          }
+        }
+        await new Promise((resolve) => setTimeout(resolve, 1_000))
+        onProgress?.(file.length)
+        glasses.ranges.push([file.offset, file.length])
+        const wanted = glasses.need
+        if (!wanted || file.offset !== wanted.need) return {link: "wifi"}
+        const end = file.offset + file.length
+        glasses.need = null
+        if (file.offset === systemSize - tail) {
+          // The payload's properties read: an earlier staged system is dropped, update_engine starts.
+          glasses.engine = {status: 3, progress: 0, last_error: 0}
+          ask(0, systemSize)
+        } else if (end < systemSize) {
+          glasses.engine = {status: 3, progress: end / systemSize, last_error: 0}
+          ask(end, systemSize - end)
+        } else {
+          glasses.engine = {status: 4, progress: 0, last_error: 0}
+          glasses.onProgress?.({status: 4, percent: 0})
+          setTimeout(() => {
+            glasses.engine = {status: 6, progress: 1, last_error: 0}
+            glasses.staged?.()
+          }, 10_000)
+        }
+        return {link: "wifi"}
+      },
+    )
     const goDown = (ms: number, then: () => void) => {
       glasses.up = false
       glasses.files = []
@@ -3549,6 +3607,7 @@ describe("OtaInstallCoordinator Live 2 over the update requests", () => {
               slot: "_a",
               engine: {...glasses.engine},
               files: glasses.files,
+              ...(glasses.need ? {stream: {sha256: systemSha, ...glasses.need}} : {}),
             }
           case "download": {
             const size = body.size as number
@@ -3566,16 +3625,16 @@ describe("OtaInstallCoordinator Live 2 over the update requests", () => {
           }
           case "install": {
             if (refuseInstall) throw new GlassesError(refuseInstall, refuseInstall)
-            if (!glasses.files.includes(body.file as string)) throw new GlassesError("no_file", "no file")
-            if (body.file === clientSha) {
+            if (body.file !== undefined) {
+              if (!glasses.files.includes(body.file as string)) throw new GlassesError("no_file", "no file")
               // The client restarts on its new version; no answer comes back.
               setTimeout(() => goDown(3_000, () => (glasses.asg = 306000285)), 1_000)
               return new Promise(() => {})
             }
-            options.onProgress?.({percent: 20})
-            glasses.engine = {status: 3, progress: 0.5, last_error: 0}
-            setTimeout(() => (glasses.engine = {status: 6, progress: 1, last_error: 0}), 10_000)
-            return {}
+            // A system streams: its end first, for the payload's properties; ok once staged.
+            glasses.onProgress = options.onProgress ?? null
+            ask(systemSize - tail, tail)
+            return new Promise((resolve) => (glasses.staged = () => resolve({})))
           }
           case "reboot":
             if (loseFirstReboot && glasses.reboots++ === 0) return {}
@@ -3643,21 +3702,24 @@ describe("OtaInstallCoordinator Live 2 over the update requests", () => {
     otaInstallCoordinator.attach()
   }
 
-  it("has the glasses download the system from the phone, installs it, releases the link and reboots, then completes on the new build", async () => {
+  it("streams the system to the glasses by the ranges they ask for, releases the link and reboots, then completes on the new build", async () => {
     const glasses = live2Glasses()
     prepareLive2("mtk")
     await jest.advanceTimersByTimeAsync(120_000)
 
     const types = glasses.requests.map((request) => request.type).filter((type) => type !== "state")
-    expect(types).toEqual(["download", "install", "reboot"])
-    expect(glasses.requests.find((request) => request.type === "download")?.body).toEqual({
-      url: `http://192.168.43.9:8791/artifacts/${systemSha}`,
-      size: 900_000_000,
+    expect(types).toEqual(["install", "reboot"])
+    expect(glasses.requests.find((request) => request.type === "install")?.body).toEqual({
       sha256: systemSha,
+      size: systemSize,
     })
-    expect(glasses.requests.find((request) => request.type === "install")?.body).toEqual({file: systemSha})
+    // The package's end, then all of it in order, through the transport.
+    expect(glasses.ranges[0]).toEqual([systemSize - tail, tail])
+    expect(glasses.ranges.slice(1).map(([offset]) => offset)).toEqual([0, 16 * 1024 * 1024, 32 * 1024 * 1024])
     expect(mockHotspotTeardown).toHaveBeenCalled()
     expect(glasses.system).toBe("306000267")
+    // The step ends on the new system, booted: nothing waits for a reboot, so a later update is offered.
+    expect(useGlassesStore.getState().mtkUpdatedThisSession).toBe(false)
     expect(bluetoothSdkMock.startOtaUpdate).not.toHaveBeenCalled()
     expect(bluetoothSdkMock.queryOtaStatus).not.toHaveBeenCalled()
     expect(otaInstallCoordinator.snapshot()).toMatchObject({displayState: "complete", errorMsg: ""})
@@ -3678,9 +3740,10 @@ describe("OtaInstallCoordinator Live 2 over the update requests", () => {
     expect(otaInstallCoordinator.snapshot().displayState).toBe("complete")
   })
 
-  it("keeps a slow transfer alive on its bytes while its percent stays at 0", async () => {
-    // Five minutes at 0 %, well past the 2 min stall watchdog.
-    const glasses = live2Glasses({slowBytes: 1})
+  it("keeps a slow transfer alive on its bytes after the package's end was read first", async () => {
+    // Five minutes on one range, well past the 2 min stall watchdog, after the end of the package
+    // was read: its offset is no measure of what arrived.
+    const glasses = live2Glasses({slowBytes: 50_000})
     prepareLive2("mtk")
     await jest.advanceTimersByTimeAsync(240_000)
     expect(otaInstallCoordinator.snapshot()).toMatchObject({displayState: "updating", errorMsg: ""})
@@ -3700,13 +3763,12 @@ describe("OtaInstallCoordinator Live 2 over the update requests", () => {
 
   it("updates the BES beside the system, rides out its restart, and reboots Android once", async () => {
     // A five-minute system transfer; the BES burns in 20 s and restarts while it runs.
-    const glasses = live2Glasses({slowBytes: 1})
+    const glasses = live2Glasses({slowBytes: 50_000})
     besOverBle(glasses)
     prepareLive2("mtk", true)
     await jest.advanceTimersByTimeAsync(1_000)
     expect(mockPhoneBesInstall).toHaveBeenCalledTimes(1)
-    expect(glasses.requests.map((request) => request.type)).toContain("download")
-    expect(glasses.files).toEqual([])
+    expect(glasses.requests.map((request) => request.type)).toContain("install")
     // Both parts move at once, each on its own row.
     expect(otaInstallCoordinator.snapshot().parts).toEqual([
       {kind: "mtk", state: "active", phase: "download", percent: 0},
@@ -3717,10 +3779,12 @@ describe("OtaInstallCoordinator Live 2 over the update requests", () => {
     // The BES is back on its new version; the system transfer carried on through its restart.
     expect(useGlassesStore.getState().besFirmwareVersion).toBe(besTarget)
     expect(otaInstallCoordinator.snapshot()).toMatchObject({displayState: "updating", errorMsg: ""})
+    // The transfer moves on its bytes.
     expect(otaInstallCoordinator.snapshot().parts).toEqual([
-      {kind: "mtk", state: "active", phase: "download", percent: 0},
+      {kind: "mtk", state: "active", phase: "download", percent: expect.any(Number)},
       {kind: "bes", state: "done", phase: null, percent: null},
     ])
+    expect(otaInstallCoordinator.snapshot().parts[0].percent).toBeGreaterThan(0)
 
     await jest.advanceTimersByTimeAsync(360_000)
     expect(glasses.requests.filter((request) => request.type === "reboot")).toHaveLength(1)
@@ -3744,7 +3808,7 @@ describe("OtaInstallCoordinator Live 2 over the update requests", () => {
   })
 
   it("fails with the BES's reason when its leg fails", async () => {
-    const glasses = live2Glasses({slowBytes: 1})
+    const glasses = live2Glasses({slowBytes: 50_000})
     mockPhoneBesInstall.mockReset().mockRejectedValueOnce(new Error("BES update over Bluetooth failed: GATT 133"))
     prepareLive2("mtk", true)
     await jest.advanceTimersByTimeAsync(10_000)
@@ -3809,13 +3873,13 @@ describe("OtaInstallCoordinator Live 2 over the update requests", () => {
   })
 
   it("fails with the glasses' reason when they refuse the install", async () => {
-    live2Glasses({refuseInstall: "update_engine_error=7"})
+    live2Glasses({refuseInstall: "apply_refused: vela_payload_missing"})
     prepareLive2("mtk")
     await jest.advanceTimersByTimeAsync(30_000)
 
     const snapshot = otaInstallCoordinator.snapshot()
     expect(snapshot.displayState).toBe("failed")
-    expect(snapshot.errorMsg).toContain("update_engine_error=7")
+    expect(snapshot.errorMsg).toContain("apply_refused: vela_payload_missing")
     expect(bluetoothSdkMock.startOtaUpdate).not.toHaveBeenCalled()
   })
 })
