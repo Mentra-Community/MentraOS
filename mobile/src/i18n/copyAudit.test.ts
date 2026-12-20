@@ -102,6 +102,11 @@ describe("pairing copy audit", () => {
     expect(en.pairing.livePairingScanSearching).toBe("Looking for your glasses")
     expect(en.pairing.pairingModeAlertTitle).toBe("Your glasses are in pairing mode")
     expect(en.pairing.pairingModeAlertBody).toBe("Press the power button 3 times to exit.")
+    expect(en.pairing.live2PairingScanInstructions).toBe(
+      "Turn your glasses on, then hold the button for 5 seconds to enter pairing mode.",
+    )
+    expect(en.pairing.live2PairingScanBody).toBe("Hold the button for 5 seconds to enter pairing mode.")
+    expect(en.pairing.live2PairingModeAlertBody).toBe("Hold the button for 5 seconds to exit.")
     expect(en.home.pairAgain).toBe("Pair Again")
     expect(en.home.connectedToAnotherPhone).toBe("Connected to another phone")
     expect(en.onboarding.btClassicStep1).toBe("Tap Open Settings")

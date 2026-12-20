@@ -1,4 +1,4 @@
-import {SETTINGS, engine, useSetting} from "@mentra/engine"
+import {DeviceTypes, SETTINGS, engine, useSetting} from "@mentra/engine"
 import {useEffect, useRef} from "react"
 
 import {useEngineSnapshot} from "@/hooks/useEngineSnapshot"
@@ -23,6 +23,7 @@ export function PairingModePopup() {
   const connected = status.state === "connected"
   const [deviceAddress] = useSetting(SETTINGS.device_address.key)
   const [deviceName] = useSetting(SETTINGS.device_name.key)
+  const [wearable] = useSetting(SETTINGS.default_wearable.key)
   const deviceId = deviceAddress || deviceName || "unknown"
 
   // Whether the glasses were connected before the window opened. The link can drop right after, and a
@@ -43,10 +44,10 @@ export function PairingModePopup() {
     if (wasPairingModePopupShown(deviceId, windowId, now)) return
 
     markPairingModePopupShown(deviceId, windowId, endsAtMs, now)
-    showAlert(translate("pairing:pairingModeAlertTitle"), translate("pairing:pairingModeAlertBody"), [
-      {text: translate("common:ok")},
-    ])
-  }, [pairingState, connected, deviceId])
+    // Each model leaves pairing mode the way it entered it.
+    const body = wearable === DeviceTypes.LIVE_2 ? "pairing:live2PairingModeAlertBody" : "pairing:pairingModeAlertBody"
+    showAlert(translate("pairing:pairingModeAlertTitle"), translate(body), [{text: translate("common:ok")}])
+  }, [pairingState, connected, deviceId, wearable])
 
   return null
 }

@@ -132,6 +132,12 @@ const ENGLISH_COPY: Record<string, string> = {
   "pairing:noGlassesFoundHint": "Make sure you pressed the power button 3 times, then try again.",
   "pairing:liveChooseGlassesHintTitle": "Not on the list?",
   "pairing:liveChooseGlassesHint": "Press the power button 3 times to enter pairing mode.",
+  "pairing:live2PairingModeInfo": "Hold the button for 5 seconds to enter pairing mode.",
+  "pairing:live2PairingScanInstructions":
+    "Turn your glasses on, then hold the button for 5 seconds to enter pairing mode.",
+  "pairing:live2PairingScanBody": "Hold the button for 5 seconds to enter pairing mode.",
+  "pairing:live2NoGlassesFoundHint": "Make sure you held the button for 5 seconds, then try again.",
+  "pairing:live2ChooseGlassesHint": "Hold the button for 5 seconds to enter pairing mode.",
   "pairing:scanAgain": "Scan Again",
   "pairing:tryAgain": "Try Again",
   "pairing:needMoreHelp": "I need more help",
@@ -172,6 +178,21 @@ const ENGLISH_COPY: Record<string, string> = {
   "errors:pairingBatteryTooLow":
     "The battery on your {{glassesModel}} is too low to pair. Please charge your {{glassesModel}} to at least 25% and try again.",
 }
+
+/**
+ * Each model's way into pairing mode: a Mentra Live 1 presses its power button 3 times, a Mentra Live 2 holds its one
+ * button for 5 seconds. The texts that say how, by their Mentra Live 1 key, with their Mentra Live 2 key.
+ */
+const LIVE_2_KEYS: Record<string, string> = {
+  "pairing:livePairingModeInfo": "pairing:live2PairingModeInfo",
+  "pairing:livePairingScanInstructions": "pairing:live2PairingScanInstructions",
+  "pairing:livePairingScanBody": "pairing:live2PairingScanBody",
+  "pairing:noGlassesFoundHint": "pairing:live2NoGlassesFoundHint",
+  "pairing:liveChooseGlassesHint": "pairing:live2ChooseGlassesHint",
+}
+
+/** The key of `key`'s text for the model being paired. */
+const forModel = (key: string, modelName: string) => (modelName === DeviceTypes.LIVE_2 && LIVE_2_KEYS[key]) || key
 
 function defaultTranslate(key: string, options?: Record<string, string>): string {
   let value = Object.prototype.hasOwnProperty.call(ENGLISH_COPY, key) ? ENGLISH_COPY[key] : key
@@ -351,7 +372,7 @@ function ScanPage({context, state}: {context: PageContext; state: Extract<Mentra
           {translate("pairing:liveUpdatedGlassesHint")}
         </Body>
         <Body colors={colors} muted small>
-          {translate("pairing:livePairingModeInfo")}
+          {translate(forModel("pairing:livePairingModeInfo", modelName))}
         </Body>
         <FlowButton colors={colors} label={translate("pairing:scanAgain")} onPress={controller.scanAgain} />
       </View>
@@ -361,7 +382,11 @@ function ScanPage({context, state}: {context: PageContext; state: Extract<Mentra
     body = (
       <View style={styles.timedOutBlock}>
         <Body colors={colors} muted small>
-          {translate(state.status === "in_use" ? "pairing:connectedOnPhoneHint" : "pairing:noGlassesFoundHint")}
+          {translate(
+            state.status === "in_use"
+              ? "pairing:connectedOnPhoneHint"
+              : forModel("pairing:noGlassesFoundHint", modelName),
+          )}
         </Body>
         {state.glasses.length > 0 ? list(220, 8) : null}
         <FlowButton colors={colors} label={translate("pairing:tryAgain")} onPress={controller.scanAgain} />
@@ -371,7 +396,7 @@ function ScanPage({context, state}: {context: PageContext; state: Extract<Mentra
     body = (
       <View style={styles.searchingBlock}>
         <Body colors={colors} medium>
-          {translate("pairing:livePairingScanInstructions")}
+          {translate(forModel("pairing:livePairingScanInstructions", modelName))}
         </Body>
         <View style={styles.searchingRow}>
           <ActivityIndicator color={colors.foreground} size="small" testID="live-scan-searching-spinner" />
@@ -390,7 +415,9 @@ function ScanPage({context, state}: {context: PageContext; state: Extract<Mentra
           <Text style={[styles.hintTitle, {color: colors.foreground}]}>
             {translate("pairing:liveChooseGlassesHintTitle")}
           </Text>
-          <Text style={[styles.small, {color: colors.foreground}]}>{translate("pairing:liveChooseGlassesHint")}</Text>
+          <Text style={[styles.small, {color: colors.foreground}]}>
+            {translate(forModel("pairing:liveChooseGlassesHint", modelName))}
+          </Text>
         </View>
       </>
     )
@@ -472,7 +499,7 @@ function ConnectingPage({
             </View>
           ) : null}
           <Body colors={colors} muted small>
-            {tip.includes(":") ? translate(tip) : tip}
+            {tip.includes(":") ? translate(forModel(tip, modelName)) : tip}
           </Body>
           <View style={styles.cancelRow}>
             <FlowButton

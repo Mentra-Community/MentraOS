@@ -233,6 +233,7 @@ const uk: LocaleTranslations = {
     powerOn: "Увімкнення",
     poweredOn: "Продовжити",
     livePairingModeInfo: "Натисніть кнопку живлення 3 рази, щоб увійти в режим сполучення.",
+    live2PairingModeInfo: "Утримуйте кнопку 5 секунд, щоб перейти в режим сполучення.",
     livePairingFoundTitle: "Окуляри знайдено",
     livePairingFoundSubtitle: "Переведіть їх у режим сполучення, щоб продовжити.",
     liveScanHelpTitle: "Не з’являються?",
@@ -243,19 +244,25 @@ const uk: LocaleTranslations = {
     updateRequiredSubtitle: "Для цих окулярів потрібна новіша версія застосунку.",
     liveChooseGlassesHintTitle: "Немає у списку?",
     liveChooseGlassesHint: "Натисніть кнопку живлення 3 рази, щоб увійти в режим сполучення.",
+    live2ChooseGlassesHint: "Утримуйте кнопку 5 секунд, щоб перейти в режим сполучення.",
     livePairingScanTitle: "Переведіть окуляри в режим сполучення",
     livePairingScanInstructions:
       "Увімкніть окуляри, а потім тричі натисніть кнопку живлення, щоб перейти в режим сполучення.",
+    live2PairingScanInstructions:
+      "Увімкніть окуляри, а потім утримуйте кнопку 5 секунд, щоб перейти в режим сполучення.",
     livePairingScanBody: "Натисніть кнопку живлення 3 рази, щоб увійти в режим сполучення.",
+    live2PairingScanBody: "Утримуйте кнопку 5 секунд, щоб перейти в режим сполучення.",
     livePairingScanSearching: "Шукаємо ваші окуляри",
     pairingModeAlertTitle: "Окуляри в режимі сполучення",
     pairingModeAlertBody: "Натисніть кнопку живлення 3 рази, щоб вийти.",
+    live2PairingModeAlertBody: "Утримуйте кнопку 5 секунд, щоб вийти.",
     scanAgain: "Шукати знову",
     noGlassesFound: "Окуляри не знайдено",
     connectedOnPhoneTitle: "Окуляри можуть використовуватися",
     connectedOnPhoneHint:
       "Відповідні окуляри вже підключено до цього телефона. Якщо їх використовує інший застосунок, відключіть їх там і повторіть пошук.",
     noGlassesFoundHint: "Переконайтеся, що натиснули кнопку живлення 3 рази, і спробуйте ще раз.",
+    live2NoGlassesFoundHint: "Переконайтеся, що ви утримували кнопку 5 секунд, і спробуйте ще раз.",
     nearbyNotInPairingModeHint:
       "Поруч знайдено окуляри Mentra Live, але вони не в режимі сполучення. Натисніть кнопку живлення 3 рази й спробуйте ще раз.",
     tryAgain: "Спробувати ще раз",

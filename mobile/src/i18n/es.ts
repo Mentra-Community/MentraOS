@@ -243,6 +243,7 @@ const es: LocaleTranslations = {
     powerOn: "Encender",
     poweredOn: "Continuar",
     livePairingModeInfo: "Presiona el botón de encendido 3 veces para entrar en modo de vinculación.",
+    live2PairingModeInfo: "Mantén presionado el botón durante 5 segundos para entrar en modo de vinculación.",
     livePairingFoundTitle: "Gafas encontradas",
     livePairingFoundSubtitle: "Ponlas en modo de vinculación para continuar.",
     liveScanHelpTitle: "¿No aparecen?",
@@ -253,19 +254,26 @@ const es: LocaleTranslations = {
     updateRequiredSubtitle: "Estas gafas necesitan una versión más reciente de la app.",
     liveChooseGlassesHintTitle: "¿No están en la lista?",
     liveChooseGlassesHint: "Presiona el botón de encendido 3 veces para entrar en modo de vinculación.",
+    live2ChooseGlassesHint: "Mantén presionado el botón durante 5 segundos para entrar en modo de vinculación.",
     livePairingScanTitle: "Pon tus gafas en modo de vinculación",
     livePairingScanInstructions:
       "Enciende tus gafas y luego presiona el botón de encendido tres veces para entrar en modo de vinculación.",
+    live2PairingScanInstructions:
+      "Enciende las gafas y luego mantén presionado el botón durante 5 segundos para entrar en modo de vinculación.",
     livePairingScanBody: "Presiona el botón de encendido 3 veces para entrar en modo de vinculación.",
+    live2PairingScanBody: "Mantén presionado el botón durante 5 segundos para entrar en modo de vinculación.",
     livePairingScanSearching: "Buscando tus gafas",
     pairingModeAlertTitle: "Tus gafas están en modo de vinculación",
     pairingModeAlertBody: "Presiona el botón de encendido 3 veces para salir.",
+    live2PairingModeAlertBody: "Mantén presionado el botón durante 5 segundos para salir.",
     scanAgain: "Buscar de nuevo",
     noGlassesFound: "No se encontraron gafas",
     connectedOnPhoneTitle: "Las gafas podrían estar en uso",
     connectedOnPhoneHint:
       "Ya hay gafas compatibles conectadas a este teléfono. Si otra app las está usando, desconéctalas desde esa app y vuelve a buscar.",
     noGlassesFoundHint: "Asegúrate de haber presionado el botón de encendido 3 veces y vuelve a intentarlo.",
+    live2NoGlassesFoundHint:
+      "Asegúrate de haber mantenido presionado el botón durante 5 segundos y vuelve a intentarlo.",
     nearbyNotInPairingModeHint:
       "Se encontraron gafas Mentra Live cerca, pero no están en modo de vinculación. Presiona el botón de encendido 3 veces y vuelve a intentarlo.",
     tryAgain: "Reintentar",

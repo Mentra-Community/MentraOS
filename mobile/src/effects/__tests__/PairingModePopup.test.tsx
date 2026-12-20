@@ -1,3 +1,5 @@
+import {DeviceTypes, SETTINGS} from "@mentra/engine"
+import {useSettingsStore} from "@mentra/engine-host-internal"
 import {render} from "@testing-library/react-native"
 
 import {PairingModePopup} from "@/effects/PairingModePopup"
@@ -44,6 +46,7 @@ describe("pairing-mode popup (S1)", () => {
   beforeEach(() => {
     jest.clearAllMocks()
     mockBacking.clear()
+    useSettingsStore.getState().resetAllSettingsLocally()
     jest.spyOn(Date, "now").mockReturnValue(NOW)
     mockStatus = connectedNormal()
   })
@@ -64,6 +67,19 @@ describe("pairing-mode popup (S1)", () => {
       [{text: "OK"}],
     )
     expect(en.common.ok).toBe("OK")
+  })
+
+  it("tells a Mentra Live 2 to hold its button for 5 seconds to exit", () => {
+    useSettingsStore.getState().setSetting(SETTINGS.default_wearable.key, DeviceTypes.LIVE_2, false)
+    const screen = render(<PairingModePopup />)
+    mockStatus = inWindow(1)
+    screen.rerender(<PairingModePopup />)
+
+    expect(showAlert).toHaveBeenCalledWith(
+      "Your glasses are in pairing mode",
+      "Hold the button for 5 seconds to exit.",
+      [{text: "OK"}],
+    )
   })
 
   it("does not repeat on a duplicate event", () => {

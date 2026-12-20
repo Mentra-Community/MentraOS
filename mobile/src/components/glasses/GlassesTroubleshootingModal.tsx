@@ -85,7 +85,8 @@ export const getModelSpecificTips = (model: string, {includeResetInstructions = 
         },
         {
           title: translate("pairing:livePairingScanTitle"),
-          body: translate("pairing:livePairingScanBody"),
+          // Each model's way into pairing mode.
+          body: translate(model === "Mentra Live 2" ? "pairing:live2PairingScanBody" : "pairing:livePairingScanBody"),
         },
         {
           title: "Restart Glasses",

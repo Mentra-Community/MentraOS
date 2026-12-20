@@ -50,6 +50,14 @@ describe("the stock Mentra Live pairing pages", () => {
     expect(queryByText(/hold the power button/)).toBeNull()
   })
 
+  it("tells a Mentra Live 2 to hold its button for 5 seconds", () => {
+    const {getByText} = renderPage(
+      {page: "scan", status: "searching", scanning: true, glasses: []},
+      {modelName: "Mentra Live 2"},
+    )
+    expect(getByText("Turn your glasses on, then hold the button for 5 seconds to enter pairing mode.")).toBeTruthy()
+  })
+
   it("lists glasses as Mentra Live rows under the pairing-mode hint", () => {
     const {controller, getByText, getByLabelText} = renderPage({
       page: "scan",

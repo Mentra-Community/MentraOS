@@ -62,6 +62,13 @@ describe("Even touchpad reset instructions", () => {
     expect(tips.some((tip) => /another phone/i.test(`${tip.title} ${tip.body}`))).toBe(false)
   })
 
+  it("tells Mentra Live 2 users to hold the button for 5 seconds", () => {
+    expect(getModelSpecificTips("Mentra Live 2")).toContainEqual({
+      title: en.pairing.livePairingScanTitle,
+      body: en.pairing.live2PairingScanBody,
+    })
+  })
+
   it.each(["Even Realities G2", "Even Realities R1"])(
     "does not suggest a reset in the normal pairing loader for %s",
     (model) => {
