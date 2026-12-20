@@ -191,6 +191,19 @@ describe("AudioGuidanceManager", () => {
     expect(spoken).toEqual(["You are off route. Go back to the route.", "Turn left onto Market Street now."])
   })
 
+  test("a trip Mentra AI started (announce false) skips the start line but still speaks its directions", async () => {
+    const {manager, spoken} = createHarness()
+    manager.setMode("full")
+    manager.beginTrip()
+    manager.confirmTripStarted("Blue Bottle", {announce: false})
+    await settleSpeech()
+    expect(spoken).toEqual([])
+
+    manager.observe(input({distanceMeters: 9}))
+    await settleSpeech()
+    expect(spoken).toEqual(["Turn left onto Market Street now."])
+  })
+
   test("startup grace resumes maneuver guidance when an off-route fix stabilizes", async () => {
     jest.useFakeTimers({now: 100_000})
     const {manager, spoken} = createHarness()

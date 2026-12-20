@@ -37,3 +37,31 @@ describe("start_navigation's failure names the distance in the wearer's units", 
     expect(res.error).toBe("Couldn't start walking navigation to Blue Bottle, 1.6 km away: no route.")
   })
 })
+
+describe("start_navigation from Mentra AI (source assistant): no start line of Navigation's own", () => {
+  const started = async (params: Record<string, unknown>) => {
+    const beginTrip = mock(async (_opts: Record<string, unknown>) => ({ok: true}))
+    const controller: StartHarness = Object.create(NavigationController.prototype)
+    Object.assign(controller, {
+      unitSystem: "metric",
+      navigation: {hasPermission: true},
+      appendLog: () => {},
+      resolveDestination: mock(async () => ({
+        ok: true,
+        place: {lat: 37.78, lng: -122.42, name: "Blue Bottle"},
+        distanceM: 300,
+      })),
+      beginTrip,
+    })
+    await controller.startNavigationAction(params)
+    return beginTrip.mock.calls[0]![0]
+  }
+
+  test("assistant: quiet start", async () => {
+    expect(await started({query: "blue bottle", source: "assistant"})).toMatchObject({quietStart: true})
+  })
+
+  test("its own UI or another caller: the start line plays", async () => {
+    expect(await started({query: "blue bottle"})).toMatchObject({quietStart: false})
+  })
+})

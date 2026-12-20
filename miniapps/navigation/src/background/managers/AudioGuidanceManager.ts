@@ -123,11 +123,12 @@ export class AudioGuidanceManager {
     this.resetManeuverState()
   }
 
-  confirmTripStarted(destinationName: string | null): void {
+  /** `announce: false`: the trip's starter (Mentra AI) already said where it goes, so no "Navigation started" line. */
+  confirmTripStarted(destinationName: string | null, options: {announce?: boolean} = {}): void {
     if (!this.tripActive) return
     this.tripConfirmed = true
     this.tripStartedAt = Date.now()
-    if (this.canSpeak()) {
+    if (this.canSpeak() && options.announce !== false) {
       const destination = cleanSpokenText(destinationName)
       this.enqueue({
         text: this.say().started(destination),

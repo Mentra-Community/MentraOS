@@ -690,7 +690,7 @@ export class NavigationController {
    * listener ignores the return.
    */
   private async beginTrip(
-    opts: StartNavigationOptions & {destinationName?: string},
+    opts: StartNavigationOptions & {destinationName?: string; quietStart?: boolean},
   ): Promise<{ok: boolean; error?: string}> {
     // Re-entrancy guard: ignore a second start while one is already in flight
     // (the duplicate's start() would stop() the session the first just created
@@ -700,7 +700,7 @@ export class NavigationController {
       return {ok: false, error: "A navigation start is already in progress"}
     }
     this.starting = true
-    const {destinationName, ...startOpts} = opts
+    const {destinationName, quietStart, ...startOpts} = opts
     // Clear the previous trip's route polyline immediately so the
     // off-route threshold check doesn't run against a stale route
     // between nav:start and the new onRoute event landing. Without
@@ -765,7 +765,8 @@ export class NavigationController {
         this.appendLog(`START failed: ${res.error ?? "unknown"}`)
         this.rollbackTripToIdle()
       } else {
-        this.audioGuidance.confirmTripStarted(destinationName ?? null)
+        // A trip Mentra AI started (source "assistant"): it already said "Navigating to ...", so no start line here.
+        this.audioGuidance.confirmTripStarted(destinationName ?? null, {announce: !quietStart})
       }
       return res
     } catch (err) {
@@ -891,6 +892,7 @@ export class NavigationController {
       stops: [{lat: dest.lat, lng: dest.lng}],
       mode,
       destinationName: explicitName || dest.name,
+      quietStart: params.source === "assistant",
     })
     if (!res.ok) {
       const label = explicitName || dest.name || query || "the destination"

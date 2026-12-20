@@ -55,6 +55,11 @@
             "type": "string",
             "description": "Optional friendly label for the destination, shown in the UI (e.g. 'Home', 'Blue Bottle')."
           },
+          "source": {
+            "type": "string",
+            "enum": ["assistant"],
+            "description": "Set to 'assistant' when a voice assistant starts the trip and has already said where it goes: Navigation then skips its own spoken 'Navigation started' line."
+          },
           "travel_mode": {
             "type": "string",
             "enum": [
