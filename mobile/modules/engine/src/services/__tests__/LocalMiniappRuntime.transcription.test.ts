@@ -22,7 +22,7 @@ const methods = [
   "scheduleHandoff",
   "cloudSpeechUp",
   "transcriptionRoutingState",
-  "transcriptionHintsOf",
+  "onDeviceHintsOf",
 ]
   .map((name) => {
     const start = source.search(new RegExp(`^  (?:public |private )${name}\\(`, "m"))

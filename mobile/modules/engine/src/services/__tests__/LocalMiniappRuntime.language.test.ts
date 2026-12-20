@@ -10,7 +10,7 @@ const method = (name: string) => {
 const code = new Bun.Transpiler({loader: "ts"}).transformSync(
   `class Host {cloudStatusWired = false; ${[
     "ensureCloudStatusWired",
-    "transcriptionHintsOf",
+    "onDeviceHintsOf",
     "buildCloudAudioSubscriptions",
   ]
     .map(method)
@@ -62,11 +62,26 @@ function host() {
   return {runtime, sent, rerouted: () => rerouted}
 }
 
-test("auto transcription is hinted with the person's language besides the apps' own hints", () => {
+test("auto transcription carries only the apps' own hints, not the person's language", () => {
   const {runtime} = host()
   expect(runtime.buildCloudAudioSubscriptions(new Set(["transcription:auto"]))).toEqual([
-    {kind: "transcription", language: {mode: "auto", hints: ["fr", "uk"]}},
+    {kind: "transcription", language: {mode: "auto", hints: ["fr"]}},
   ])
+})
+
+test("auto transcription with no app hints sends the cloud no hint, whatever the person's language", () => {
+  const {runtime} = host()
+  runtime.transcriptionHintsByApp = new Map()
+  expect(runtime.buildCloudAudioSubscriptions(new Set(["transcription:auto", "transcription:en-US"]))).toEqual([
+    {kind: "transcription", language: {mode: "auto"}},
+    {kind: "transcription", language: {mode: "specific", code: "en-US"}},
+  ])
+})
+
+test("on-device routing still expects the person's language from an app with no hints of its own", () => {
+  const {runtime} = host()
+  expect(runtime.onDeviceHintsOf("com.docs")).toEqual(["uk"])
+  expect(runtime.onDeviceHintsOf("com.captions")).toEqual(["fr"])
 })
 
 test("a language change reaches every connected miniapp and re-subscribes transcription", () => {

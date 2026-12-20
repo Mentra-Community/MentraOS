@@ -40,9 +40,9 @@ you only want settled text.
 
 ## Targeting languages
 
-`on()` auto-detects the language, favoring the person's language
-([`session.language`](/app-devs/core-concepts/session#the-persons-language)) unless you set your own
-`languageHints`. To listen for specific ones, use `forLanguage()` with BCP-47 tags:
+`on()` auto-detects the language, so it follows whatever language is spoken, including a person who switches
+between languages. `configure({languageHints})` favors the languages you name. To listen for specific ones, use
+`forLanguage()` with BCP-47 tags:
 
 ```typescript
 // One language.
@@ -206,7 +206,7 @@ subsequent results:
 
 ```typescript
 session.transcription.configure({
-  languageHints: ["en", "ja"],     // ISO 639-1 hints to improve detection (default: the person's language)
+  languageHints: ["en", "ja"],     // ISO 639-1 hints to improve detection (default: none)
   vocabulary: ["MentraOS", "HIPAA"], // boost domain terms
   diarization: true,                // tag speakers when the provider supports it
 });

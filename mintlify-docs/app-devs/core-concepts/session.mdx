@@ -193,8 +193,8 @@ To show a language's name, such as in a language list, `languageNames("uk-UA")` 
 language (`{name: "Ukrainian", nativeName: "Українська"}`), or `null` for a tag it doesn't know.
 
 You don't need it to listen or speak in it: [transcription](/app-devs/core-concepts/microphone/speech-to-text) that
-names no language already favors it, and the phone's on-device voice speaks it unless `speak` names the text's
-language.
+names no language auto-detects whatever is spoken, and the phone's on-device voice speaks it unless `speak` names the
+text's language.
 
 <Note>
   Mentra Apps before 3.5 don't send a language: `session.language` stays `null` there and `onLanguageChange` never

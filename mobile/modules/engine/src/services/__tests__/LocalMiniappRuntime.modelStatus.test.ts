@@ -11,7 +11,7 @@ const begin = source.indexOf("  private transcriptionModelStatusFor(")
 const end = source.indexOf("  /** Bumped after each final local transcript", begin)
 const cloudSpeechBegin = source.indexOf("  private cloudSpeechUp(")
 const cloudSpeechUp = source.slice(cloudSpeechBegin, source.indexOf("\n  }\n", cloudSpeechBegin) + 5)
-const hintsBegin = source.indexOf("  private transcriptionHintsOf(")
+const hintsBegin = source.indexOf("  private onDeviceHintsOf(")
 const hintsOf = source.slice(hintsBegin, source.indexOf("\n  }\n", hintsBegin) + 5)
 const code = new Bun.Transpiler({loader: "ts"}).transformSync(
   `class Host { ${cloudSpeechUp} ${hintsOf} ${source.slice(begin, end)} }`,

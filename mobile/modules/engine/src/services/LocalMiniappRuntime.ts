@@ -6680,7 +6680,7 @@ class LocalMiniappRuntime {
     const nextKey = this.audioSubscriptionKey(subs)
     if (this.cloudAudioSubscriptionSync.begin(nextKey)) {
       console.log(
-        `${LOG_TAG}: updateCloudSubscriptions streams=[${Array.from(cloudStreams).join(", ")}] cloudSubs=${subs.length}`,
+        `${LOG_TAG}: updateCloudSubscriptions streams=[${Array.from(cloudStreams).join(", ")}] cloudSubs=${nextKey}`,
       )
       cloudClientService
         .setSubscriptions(subs)
@@ -6732,12 +6732,18 @@ class LocalMiniappRuntime {
       onDevice: isFeatureEnabled("onDeviceSpeech"),
       localLanguage: localSttFallbackCoordinator.getActiveLanguage(),
       pickedLanguage: sttModelManager.getBcp47ForLanguage(),
-      hints: this.transcriptionHintsOf(packageName),
+      hints: this.onDeviceHintsOf(packageName),
     }
   }
 
-  /** The app's `configure({languageHints})`, or the person's language when it gave none. */
-  private transcriptionHintsOf(packageName: string): string[] {
+  /**
+   * The languages a miniapp's auto-detect listeners expect, for on-device
+   * routing only: its `configure({languageHints})`, or the person's language
+   * when it gave none, so a preferLocal listener stays on the cloud while the
+   * on-device model is in another language. The cloud gets only the
+   * miniapp's own hints (buildCloudAudioSubscriptions).
+   */
+  private onDeviceHintsOf(packageName: string): string[] {
     const configured = this.transcriptionHintsByApp.get(packageName)
     if (configured?.length) return configured
     const hint = toLanguageHint(preferredLanguage())
@@ -6846,12 +6852,14 @@ class LocalMiniappRuntime {
    */
   private buildCloudAudioSubscriptions(cloudStreams: Set<string>): AudioSubscription[] {
     const subs: AudioSubscription[] = []
-    // Union of every connected app's TRANSCRIPTION_CONFIG hints. Hints only
-    // apply to the auto-mode TRANSCRIPTION subscription (the wire schema has
-    // no hints field on specific-language sources — the language IS the hint
-    // there), and are deliberately NOT attached to translation sources.
+    // Union of every connected app's own `configure({languageHints})`. A
+    // miniapp that set none adds nothing, so auto-detect with no hints
+    // follows whatever language is spoken. Hints only apply to the auto-mode
+    // TRANSCRIPTION subscription (the wire schema has no hints field on
+    // specific-language sources — the language IS the hint there), and are
+    // deliberately NOT attached to translation sources.
     const hintUnion = [
-      ...new Set([...this.connectedApps.keys()].flatMap((app) => this.transcriptionHintsOf(app))),
+      ...new Set([...this.connectedApps.keys()].flatMap((app) => this.transcriptionHintsByApp.get(app) ?? [])),
     ].sort()
     const langSource = (code: string): LanguageSource =>
       code === "auto" || code === "*" ? {mode: "auto"} : {mode: "specific", code}
@@ -7040,7 +7048,7 @@ class LocalMiniappRuntime {
       return {language, state: "unavailable", reason: "No on-device transcription subscription"}
     }
     // "auto" follows the picked model; any other language must be the picked one.
-    const hints = this.transcriptionHintsOf(packageName)
+    const hints = this.onDeviceHintsOf(packageName)
     if (!onDeviceListeners.some((listener) => onDeviceServes(listener, language, hints))) {
       return {language, state: "unavailable", reason: this.otherLanguageReason(language, onDeviceListeners)}
     }
