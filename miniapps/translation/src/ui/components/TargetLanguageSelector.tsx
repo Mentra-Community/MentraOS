@@ -88,27 +88,16 @@ export function TargetLanguageSelector({
 
       <div className="flex-1 overflow-y-auto min-h-0">
         <MiniappColumn className="px-6 pb-4">
-          <button
-            onClick={() => setTargetLanguage(MY_LANGUAGE)}
-            className="w-full mb-3 px-5 py-4 flex items-center justify-between bg-white dark:bg-zinc-900 rounded-2xl shadow-sm hover:bg-gray-50 dark:hover:bg-zinc-800 transition-colors">
-            <div className="flex items-center gap-4 min-w-0">
-              <span className="text-2xl overflow-hidden flex-shrink-0">{mine.flag}</span>
-              <div className="flex flex-col items-start min-w-0">
-                <span className="text-base font-bold text-gray-900 dark:text-zinc-50 font-['Inter'] truncate">
-                  {mine.label}
-                </span>
-                <span className="text-sm text-gray-500 dark:text-zinc-400 font-['Inter'] truncate">{mine.detail}</span>
-              </div>
-            </div>
-            {followsMine && <Check className="w-5 h-5 flex-shrink-0" style={{color: accentColor}} />}
-          </button>
           <div className="bg-white dark:bg-zinc-900 rounded-2xl shadow-sm overflow-hidden">
             {filteredLanguages.map((lang) => {
-              const selected = targetLanguage === lang.code
+              // The default is the person's language, so it shows as that language's own row, picked; picking that row
+              // goes back to following the person's language rather than fixing it.
+              const isMine = lang.code === mine.code
+              const selected = followsMine ? isMine : targetLanguage === lang.code
               return (
                 <button
                   key={lang.code}
-                  onClick={() => setTargetLanguage(lang.code)}
+                  onClick={() => setTargetLanguage(isMine ? MY_LANGUAGE : lang.code)}
                   className="w-full px-5 py-4 flex items-center justify-between hover:bg-gray-50 dark:hover:bg-zinc-800 transition-colors border-b border-gray-100 dark:border-zinc-800 last:border-0">
                   <div className="flex items-center gap-4 min-w-0">
                     <span className="text-2xl overflow-hidden flex-shrink-0">{getFlagEmoji(lang.code)}</span>

@@ -107,12 +107,17 @@ export function listedLanguage(tag: string | null | undefined): Language | undef
   return TARGET_LANGUAGES.find((l) => l.code === tag) ?? TARGET_LANGUAGES.find((l) => l.code === tag.split("-")[0])
 }
 
-/** How the default target shows: "Same as my language", with the person's language from the Mentra App. */
-export function myLanguageChoice(myLanguage: string | null | undefined): {flag: string; label: string; detail: string} {
+/**
+ * How the default target shows: the name of the person's language from the Mentra App (which follows the phone's
+ * language), as the language list names it, so the default is that language's row in the list and not a separate choice.
+ */
+export function myLanguageChoice(myLanguage: string | null | undefined): {
+  flag: string
+  label: string
+  detail: string
+  code?: string
+} {
   const mine = listedLanguage(myLanguage ?? "en")
-  return {
-    flag: mine?.flag ?? "🏳️",
-    label: "Same as my language",
-    detail: mine ? mine.nativeName : (myLanguage ?? ""),
-  }
+  if (!mine) return {flag: "🏳️", label: myLanguage ?? "", detail: ""}
+  return {flag: mine.flag, label: mine.name, detail: mine.nativeName ?? "", code: mine.code}
 }

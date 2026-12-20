@@ -1,7 +1,7 @@
 import type {TranslationScenario} from "./translation"
 
 /** The header's target language chip, whatever it shows. */
-const TARGET_BUTTON = /Same as my language|English|Spanish|French/
+const TARGET_BUTTON = /English|Spanish|French/
 
 /** The version at the foot of Settings. */
 const VERSION = /^Version \d/
@@ -9,11 +9,11 @@ const VERSION = /^Version \d/
 export const SCENARIOS: TranslationScenario[] = [
   {
     name: "my-language-spanish",
-    about: 'A Spanish speaker\'s translations go into their language, shown as "Same as my language"',
+    about: 'A Spanish speaker\'s translations go into their language, shown as the language itself ("Spanish")',
     language: "es-ES",
     steps: [
       {open: ""},
-      {see: "Same as my language"},
+      {see: "Spanish"},
       {shot: "home"},
       {tap: TARGET_BUTTON},
       {see: "Español"},

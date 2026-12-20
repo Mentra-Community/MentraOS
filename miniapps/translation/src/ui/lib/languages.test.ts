@@ -1,6 +1,6 @@
 import {describe, expect, test} from "bun:test"
 
-import {TARGET_LANGUAGES, getFlagEmoji, getLanguageName} from "./languages"
+import {TARGET_LANGUAGES, getFlagEmoji, getLanguageName, myLanguageChoice} from "./languages"
 
 describe("language lookup", () => {
   test("puts preferred targets first and keeps the remaining languages alphabetical", () => {
@@ -34,5 +34,14 @@ describe("language lookup", () => {
   test("unknown codes fall back to the raw code and white flag", () => {
     expect(getLanguageName("xx-YY")).toBe("xx-YY")
     expect(getFlagEmoji("xx-YY")).toBe("🏳️")
+  })
+})
+
+describe("the default target", () => {
+  test("is named as the person's language itself, as the list names it", () => {
+    const mine = myLanguageChoice("es-ES")
+    expect(mine.label).toBe("Spanish")
+    expect(mine.code).toBe("es")
+    expect(myLanguageChoice(null).label).toBe("English")
   })
 })
