@@ -201,17 +201,25 @@ export function speakerVerdict(
     : {pass: true, detail: msg('L {left} · R {right} dB', params)};
 }
 
-/** The 1 kHz tone on one side only, over Bluetooth audio, for the worker to listen to; resolves once it has played. */
-export async function playTone(side: Side): Promise<void> {
+/**
+ * The 1 kHz tone on one side only, over Bluetooth audio, again and again for the worker to listen to. Returns what
+ * stops it at once: one side's tone must not go on into the question about the other.
+ */
+export function repeatTone(side: Side): () => void {
   const file = new File(Paths.cache, `qc-tone-${side}.wav`);
   file.write(toneWav(side));
-  const player = createAudioPlayer(file.uri);
-  try {
+  let player: ReturnType<typeof createAudioPlayer> | undefined;
+  const play = () => {
+    player?.remove();
+    player = createAudioPlayer(file.uri);
     player.play();
-    await wait(TONE_MS + 500);
-  } finally {
-    player.remove();
-  }
+  };
+  play();
+  const loop = setInterval(play, TONE_MS + 500);
+  return () => {
+    clearInterval(loop);
+    player?.remove();
+  };
 }
 
 /**

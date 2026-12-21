@@ -2,12 +2,18 @@ import {expect, mock, test} from 'bun:test';
 
 const sdk: {getGlassesStatus?: () => Promise<object>} = {};
 mock.module('@mentra/engine/bluetooth-sdk', () => ({default: sdk}));
-mock.module('expo-audio', () => ({createAudioPlayer: () => undefined}));
-mock.module('expo-file-system', () => ({File: class {}, Paths: {}}));
+const playing = new Set<object>();
+mock.module('expo-audio', () => ({
+  createAudioPlayer: () => {
+    const player = {play: () => playing.add(player), remove: () => playing.delete(player)};
+    return player;
+  },
+}));
+mock.module('expo-file-system', () => ({File: class { write() {} }, Paths: {}}));
 mock.module('../../modules/video-sound', () => ({decodeAudio: async () => null}));
 mock.module('../../modules/media-volume', () => ({atMaxMediaVolume: <T>(use: () => Promise<T>) => use()}));
 
-const {checkIdentity, heardAbove, pcmSamples, measureVideoSound, speakerVerdict, toneLevel, videoSoundVerdict} = await import('./hardwareChecks');
+const {checkIdentity, heardAbove, pcmSamples, measureVideoSound, repeatTone, speakerVerdict, toneLevel, videoSoundVerdict} = await import('./hardwareChecks');
 
 test('pcmSamples reads mic bytes as 16-bit little-endian samples', () => {
   expect([...pcmSamples(Uint8Array.from([0x34, 0x12, 0xff, 0xff]))]).toEqual([0x1234, -1]);
@@ -24,6 +30,13 @@ test('toneLevel measures a 1 kHz tone and ignores another frequency', () => {
   const tone = Int16Array.from({length: 16_000}, (_, i) => Math.round(Math.sin((2 * Math.PI * 1000 * i) / 16_000) * 16_384));
   expect(Math.round(toneLevel(tone, 1000))).toBe(-6);
   expect(toneLevel(tone, 1500)).toBeLessThan(-60);
+});
+
+test("a side's tone stops with its question, so the other side plays alone", () => {
+  const stopLeft = repeatTone('left');
+  expect(playing.size).toBe(1);
+  stopLeft();
+  expect(playing.size).toBe(0);
 });
 
 const {imageStats, jpegSize} = await import('./image');

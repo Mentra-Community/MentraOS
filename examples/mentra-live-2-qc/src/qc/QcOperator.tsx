@@ -7,7 +7,7 @@ import {engine} from '@mentra/engine';
 import {colors} from '../components/theme';
 import {t, useLanguage} from '../i18n';
 import {type CheckResult} from './checks';
-import {playTone} from './hardwareChecks';
+import {repeatTone} from './hardwareChecks';
 import {chargerState, GESTURE_TIMEOUT_MS, operatorVerdict, type OperatorCheck} from './operatorChecks';
 
 /** How long a check's green or red stays on screen before the next one. */
@@ -195,12 +195,7 @@ function show(what: Extract<OperatorCheck, {kind: 'ask'}>['show']): () => void {
     };
   }
   // A speaker: its tone plays again until the worker answers.
-  void (async () => {
-    while (!stopped) await playTone(what).catch(() => undefined);
-  })();
-  return () => {
-    stopped = true;
-  };
+  return repeatTone(what);
 }
 
 function Answer({label, tone, onPress}: {label: string; tone: string; onPress: () => void}) {
