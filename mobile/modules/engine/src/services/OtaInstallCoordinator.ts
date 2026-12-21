@@ -2177,7 +2177,7 @@ class OtaInstallCoordinator {
           prepare: async (mode) => {
             if (this.hotspotServing()) await this.teardownHotspotTransport()
             if (!running()) return
-            await hotspotOtaTransport.prepare(
+            const manifestUrl = await hotspotOtaTransport.prepare(
               checked,
               (progress) => this.reportPreparation(progress, running),
               undefined,
@@ -2186,6 +2186,8 @@ class OtaInstallCoordinator {
             if (!running()) return
             this.startAttemptDeadline(ownership)
             if (this.progressTimeout) this.armProgressTimeout(this.progressTimeoutMs)
+            if (mode !== "factory-system" || !manifestUrl) return
+            return `${manifestUrl.replace(/\/version\.json$/, "")}/artifacts/${step.sha256}`
           },
           sendRange: async (planned, offset, length, onProgress) => {
             await hotspotOtaTransport.waitForUpload(checked)

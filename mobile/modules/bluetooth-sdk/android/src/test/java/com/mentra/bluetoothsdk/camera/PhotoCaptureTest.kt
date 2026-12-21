@@ -44,6 +44,33 @@ class PhotoCaptureTest {
     }
 
     @Test
+    fun `fetch survives a peer restart and an unavailable link until the next session`(): Unit = runBlocking {
+        val capture = capture(preview = false)
+        capture.onStatus(status("captured"))
+        val photo = async { capture.photo() }
+        yield()
+        for (code in listOf("peer_restarted", "unreachable")) {
+            capture.onFetchRejected(BluetoothSdkException(code, "-"))
+            capture.resume()
+        }
+        assertThat(calls).containsExactly("fetch", "fetch", "fetch")
+        capture.onResponse(saved("p1"))
+        assertThat(photo.await().requestId).isEqualTo("p1")
+    }
+
+    @Test
+    fun `a terminal fetch rejection fails the stage and is not retried on reconnect`(): Unit = runBlocking {
+        val capture = capture(preview = false)
+        capture.onStatus(status("captured"))
+        val photo = async { errorCode { capture.photo() } }
+        yield()
+        capture.onFetchRejected(BluetoothSdkException("photo_not_pending", "-"))
+        capture.resume()
+        assertThat(photo.await()).isEqualTo("photo_not_pending")
+        assertThat(calls).containsExactly("fetch")
+    }
+
+    @Test
     fun `after a reconnect only what is still awaited is asked again`() {
         val capture = PhotoCapture(PhotoRequest(requestId = "p1", size = PhotoSize.MEDIUM, preview = true), deferred = true, glasses)
         capture.onStatus(PhotoStatusEvent(mapOf("requestId" to "p1", "status" to "captured")))

@@ -101,8 +101,30 @@ import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 
+/** The reply accepts the command. Subsequent state changes and files arrive independently. */
+private val ASG_COMMANDS = setOf(
+    MessageType.TAKE_PHOTO, MessageType.FETCH_PHOTO, MessageType.RELEASE_PHOTOS,
+    MessageType.CAMERA_WARM_UP, MessageType.CAMERA_WARM_UP_STOP,
+    MessageType.CAMERA_LIGHT_HOLD, MessageType.CAMERA_LIGHT_RELEASE,
+    MessageType.START_STREAM, MessageType.STOP_STREAM,
+    MessageType.START_VIDEO_RECORDING, MessageType.STOP_VIDEO_RECORDING,
+    MessageType.AUTH_TOKEN, MessageType.UPLOAD_INCIDENT_LOGS,
+)
+
 /** Mentra Live 2: glasses messages on the message channel. */
 open class MentraLive2 : MentraLiveBase() {
+    /** Route a refusal to the operation already waiting for its lifecycle event. */
+    internal fun sendCommand(rejected: (Throwable) -> Unit, send: () -> Unit) {
+        val capture = DeliveryCapture(rejected)
+        deliveryCapture.set(capture)
+        try {
+            send()
+        } finally {
+            deliveryCapture.remove()
+        }
+        if (capture.transported == null) rejected(BluetoothSdkException("not_delivered", "Command was not sent"))
+    }
+
     /** Mentra Live 2's phone sends no hello: the BES greets the phone. */
     override fun sendPhoneHello(reason: String) {}
 
@@ -147,16 +169,28 @@ open class MentraLive2 : MentraLiveBase() {
         // The commands whose answer someone reads go as requests, each answer to its reader.
         val setting = MENTRA_LIVE_2_SETTINGS[type]
         return when {
-            setting != null ->
-                    requestMessage(Nodes.ASG, type, message, MENTRA_LIVE_2_SETTINGS_TIMEOUT_MS, onSent) {
-                        emitSettingsAnswer(setting, message, it)
-                    }
-            type == MessageType.RGB_LED_CONTROL_ON || type == MessageType.RGB_LED_CONTROL_OFF ->
-                    requestMessage(Nodes.ASG, type, message, onSent = onSent) { emitRgbLedAnswer(message, it) }
+            setting != null -> {
+                val wire = JSONObject(json).apply { remove("type"); remove("request_id") }
+                requestMessage(Nodes.ASG, type, wire, MENTRA_LIVE_2_SETTINGS_TIMEOUT_MS, onSent) {
+                    emitSettingsAnswer(setting, message, it)
+                }
+            }
+            type == MessageType.RGB_LED_CONTROL_ON || type == MessageType.RGB_LED_CONTROL_OFF -> {
+                val wire = JSONObject(json).apply { remove("type"); remove("requestId") }
+                requestMessage(Nodes.ASG, type, wire, onSent = onSent) { emitRgbLedAnswer(message, it) }
+            }
             type == MessageType.BES_CRASH_REPORTED ->
                     requestMessage(Nodes.ASG, type, message, onSent = onSent) { emitBesCrashReportedAck(message, it) }
             type in MENTRA_LIVE_2_IMU_COMMANDS ->
-                    requestMessage(Nodes.ASG, type, message, onSent = onSent) { logImuAnswer(type, it) }
+                    requestMessage(Nodes.ASG, type, message, onSent = onSent) { handleImuAnswer(type, it) }
+            type in ASG_COMMANDS -> {
+                // The operation's identity stays in the body. Request correlation lives in the envelope.
+                message.remove("type")
+                val rejected = deliveryCapture.get()?.rejected
+                requestMessage(Nodes.ASG, type, message, onSent = onSent) { answer ->
+                    if (!answer.ok) rejected?.invoke(BluetoothSdkException(answer.code ?: Codes.FAILED, answer.message ?: "$type failed"))
+                }
+            }
             else -> sendMessage(Nodes.ASG, type, message, onSent)
         }
     }
@@ -252,7 +286,7 @@ open class MentraLive2 : MentraLiveBase() {
             if (answer.ok) {
                 // requestMessage ran readiness first, so its cache reset cannot erase this answer.
                 versionAsk.finish(channel)
-                emitMentraLive2VersionAnswer(answer, null)
+                processMentraLive2Version(answer.body ?: JSONObject())
             } else {
                 gattLifecycleHandler.postDelayed(
                         { askVersion(channel, attempt + 1) },
@@ -329,10 +363,10 @@ open class MentraLive2 : MentraLiveBase() {
         Bridge.sendTypedMessage("bes_crash_reported_ack", ack)
     }
 
-    /** Mentra Live 2: an IMU command's answer; the readings come as their own events. */
-    private fun logImuAnswer(type: String, answer: MessageNode.Answer) {
-        if (answer.ok) Bridge.log("LIVE: IMU $type acknowledged: ${answer.body ?: ""}")
-        else Log.e(TAG, "IMU error: ${answer.message ?: answer.code}")
+    /** A single sample is the answer. Streaming samples remain independent events. */
+    internal fun handleImuAnswer(type: String, answer: MessageNode.Answer) {
+        if (!answer.ok) Log.e(TAG, "IMU $type failed: ${answer.code}")
+        else if (type == MessageType.IMU_SINGLE) answer.body?.let(::handleSingleImuData)
     }
 
     /** An event to a node of Mentra Live 2. Delivery follows the acknowledgement. */
@@ -361,12 +395,24 @@ open class MentraLive2 : MentraLiveBase() {
     ): Boolean {
         val delivery = TransportDelivery()
         deliveryCapture.get()?.transported = delivery
+        val generation = bleSessionGeneration.get()
         val channel = messageChannel
         GlassesTransport.shared.messages.request(to, type, body, timeoutMs = timeoutMs) { answer ->
-            delivery.finish(answer.code != Codes.UNREACHABLE)
-            if (!answer.ok) Bridge.log("LIVE: glasses messages: $type to $to failed: ${answer.code} ${answer.message ?: ""}")
+            val session = GlassesTransport.shared.messages.session(to)
+            delivery.finish(answer.ok)
+            if (!answer.ok) Bridge.log("LIVE: glasses messages: $type to $to failed: ${answer.code}")
             gattLifecycleHandler.post {
-                if (to == Nodes.ASG && answer.ok && channel != null && messageChannel === channel) noteAsgSession()
+                if (to == Nodes.ASG && answer.ok) {
+                    // A replacement channel starts its own discovery. Other commands can still
+                    // complete over Wi-Fi while the phone's Bluetooth is off.
+                    val sameChannel = channel != null && messageChannel === channel && channel.isOpen
+                    if (session != GlassesTransport.shared.messages.session(to) ||
+                        (type == MessageType.VERSION && (!sameChannel || generation != bleSessionGeneration.get() || !isConnected))) {
+                        onAnswer(MessageNode.Answer(null, Codes.PEER_RESTARTED, "ASG session changed"))
+                        return@post
+                    }
+                    if (sameChannel) noteAsgSession()
+                }
                 onAnswer(answer)
             }
         }
@@ -393,8 +439,8 @@ open class MentraLive2 : MentraLiveBase() {
     }
 
     /** A request to Mentra Live 2's BES; its ok goes to the BES reader under [type]. */
-    private fun besRequest(type: String, body: JSONObject = JSONObject(), onSent: (() -> Unit)? = null): Boolean =
-            requestMessage(Nodes.BES, type, body, onSent = onSent) { answer ->
+    private fun besRequest(type: String, body: JSONObject = JSONObject()): Boolean =
+            requestMessage(Nodes.BES, type, body) { answer ->
                 if (answer.ok) processBesCommand(type, answer.body ?: JSONObject())
             }
 
@@ -420,8 +466,9 @@ open class MentraLive2 : MentraLiveBase() {
             Bridge.sendTypedMessage("glasses_session_changed", mapOf("previous_sid" to live2Sid(previous), "sid" to sid))
         }
         Bridge.log("LIVE: 🎉 Mentra Live 2 ASG client session $sid - ready")
-        markPairingTiming("glasses_ready", "audioConnected=$audioConnected queueSize=${sendQueue.size}")
+        markPairingTiming("asg_session", "audioConnected=$audioConnected queueSize=${sendQueue.size}")
         runGlassesReady(sid, 1)
+        DeviceManager.getInstance().asgSessionListeners.forEach { it() }
     }
 
     /** An event from a node of Mentra Live 2, to the reader of its type. */
@@ -504,18 +551,53 @@ open class MentraLive2 : MentraLiveBase() {
     override val besReportIsUpdateStatus: Boolean
         get() = false
 
+    internal fun applyWifiAnswer(body: JSONObject): com.mentra.bluetoothsdk.WifiStatusEvent {
+        val connected = body.getBoolean("connected")
+        val ssid = body.optString("ssid")
+        val ip = body.optString("local_ip")
+        if (connected) DeviceStore.apply("glasses", "wifiError", "")
+        updateWifiStatus(connected, ssid, ip)
+        return com.mentra.bluetoothsdk.WifiStatusEvent(connected, ssid, ip)
+    }
+
+    internal fun applyHotspotAnswer(body: JSONObject): com.mentra.bluetoothsdk.HotspotStatusEvent {
+        val enabled = body.getBoolean("hotspot_enabled")
+        val ssid = body.optString("hotspot_ssid")
+        val password = body.optString("hotspot_password")
+        val ip = body.optString("hotspot_gateway_ip")
+        updateHotspotStatus(enabled, ssid, password, ip)
+        return com.mentra.bluetoothsdk.HotspotStatusEvent(enabled, ssid, password, ip)
+    }
+
     override fun sendAsgMessage(json: JSONObject, type: String) {
+        if (type == MessageType.REPORT_WIFI) {
+            requestMessage(Nodes.ASG, type, JSONObject()) { answer ->
+                if (answer.ok && answer.body?.has("connected") == true) applyWifiAnswer(answer.body!!)
+            }
+            return
+        }
         sendMessage(Nodes.ASG, type, json.put("type", type))
     }
 
     override fun requestVersionInfo(requestId: String?) {
         requestMessage(Nodes.ASG, MessageType.VERSION, JSONObject()) { answer ->
-            emitMentraLive2VersionAnswer(answer, requestId)
+            if (answer.ok) processMentraLive2Version(answer.body ?: JSONObject())
         }
     }
 
+    internal suspend fun readVersion(): com.mentra.bluetoothsdk.VersionInfoResult =
+        suspendCancellableCoroutine { continuation ->
+            requestMessage(Nodes.ASG, MessageType.VERSION, JSONObject()) { answer ->
+                if (answer.ok) continuation.resume(processMentraLive2Version(answer.body ?: JSONObject()))
+                else continuation.resumeWithException(BluetoothSdkException(
+                    answer.code ?: Codes.FAILED, answer.message ?: "The glasses did not report their version",
+                ))
+            }
+        }
+
     override fun sendTouchGestureDefault(body: JSONObject, sessionGeneration: Long) {
-        requestMessage(Nodes.BES, MessageType.TOUCH_GESTURE_DEFAULT, body) { answer ->
+        val wire = JSONObject().put("gesture", body.getString("gesture")).put("enabled", body.getBoolean("enabled"))
+        requestMessage(Nodes.BES, MessageType.TOUCH_GESTURE_DEFAULT, wire) { answer ->
             emitSettingsAnswer(MessageType.TOUCH_GESTURE_DEFAULT, body, answer)
         }
     }
@@ -538,14 +620,18 @@ open class MentraLive2 : MentraLiveBase() {
         besRequest(MessageType.BATTERY)
     }
 
-    override fun sendGlassesMediaVolumeGetCommand(): Boolean {
-        return besRequest(MessageType.VOLUME, onSent = ::startGlassesMediaVolumeTimeoutOnceSent)
-    }
+    // A Live 2 volume command has its own request timeout, independent of the Live 1 send queue.
+    override fun sendGlassesMediaVolumeGetCommand(): Boolean =
+        requestMessage(Nodes.BES, MessageType.VOLUME, JSONObject(), timeoutMs = 2_000L) { answer ->
+            if (answer.ok) answerGlassesVolume(answer.body?.optInt("volume", -1) ?: -1, -1)
+            else failGlassesMediaVolume(answer.code ?: Codes.FAILED)
+        }
 
-    override fun sendGlassesMediaVolumeSetCommand(level: Int): Boolean {
-        val clamped = Math.max(0, Math.min(15, level))
-        return besRequest(MessageType.SET_VOLUME, JSONObject().put("volume", clamped), ::startGlassesMediaVolumeTimeoutOnceSent)
-    }
+    override fun sendGlassesMediaVolumeSetCommand(level: Int): Boolean =
+        requestMessage(Nodes.BES, MessageType.SET_VOLUME, JSONObject().put("volume", level.coerceIn(0, 15)), timeoutMs = 2_000L) { answer ->
+            if (answer.ok) answerGlassesVolumeSet(-1)
+            else failGlassesMediaVolume(answer.code ?: Codes.FAILED)
+        }
 
     /** Mentra Live 2: reboot is the update wire's request; the client replies, then reboots. */
     override fun sendRebootMessage() {

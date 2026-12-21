@@ -208,6 +208,9 @@ class GlassesWifiService(
 
     // Holding.
 
+    private fun updateRequired() =
+        GlassesWifiException(Stage.JOIN, "UPDATE_REQUIRED", "Update the glasses before using Wi-Fi")
+
     /** Hold the glasses Wi-Fi link, bringing it up if nobody holds it yet. Cancelling the call gives the hold back. */
     suspend fun hold(options: GlassesWifiHoldOptions): GlassesWifiHold =
         withContext(dispatcher) {
@@ -231,7 +234,9 @@ class GlassesWifiService(
             watching = true
             val current =
                 try {
-                    binding ?: (bringingUp ?: bringUp(holder)).await()
+                    val link = binding ?: (bringingUp ?: bringUp(holder)).await()
+                    if (updateOnly && options.consumer != "hotspot-ota") throw updateRequired()
+                    link
                 } catch (error: Throwable) {
                     // A cancelled hold settles at once, whatever the link is doing; giving it back
                     // stops the bring-up when nobody else wants the link.
@@ -335,6 +340,8 @@ class GlassesWifiService(
         throw GlassesWifiException(Stage.JOIN, HOTSPOT_LEAVES_NO_INTERNET, HOTSPOT_LEAVES_NO_INTERNET_MESSAGE)
     }
 
+    private var updateOnly = false
+
     private fun bringUp(first: Holder?): Deferred<GlassesWifiBinding> {
         val attempt =
             scope.async(start = CoroutineStart.UNDISPATCHED) {
@@ -357,6 +364,8 @@ class GlassesWifiService(
                     )
                 }
                 val choice = platform.chooseLink()
+                updateOnly = choice.updateOnly
+                if (updateOnly && holders.none { it.options.consumer == "hotspot-ota" }) throw updateRequired()
                 Log.i(TAG, "Link selection: ${choice.reason}")
                 if (choice.kind == GlassesWifiKind.HOTSPOT && wifiDirectOnly(first)) {
                     Log.i(TAG, "glasses did not advertise P2P; staying on Bluetooth")

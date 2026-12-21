@@ -129,11 +129,11 @@ final class AppleGlassesWifiPlatform: GlassesWifiPlatform {
         }
     }
 
-    func setHotspot(enabled: Bool) async throws -> GlassesWifiHotspot {
+    func setHotspot(enabled: Bool, forOta: Bool) async throws -> GlassesWifiHotspot {
         guard let sdk else { throw GlassesWifiCodedError(code: "sdk_closed", message: "Bluetooth SDK is closed.") }
         let event: HotspotStatusEvent
         do {
-            event = try await sdk.setHotspotState(enabled: enabled)
+            event = try await sdk.setHotspotState(enabled: enabled, allowLegacyOta: forOta)
         } catch let error as BluetoothSdkError {
             throw GlassesWifiCodedError(code: error.code, message: error.message)
         }

@@ -141,7 +141,10 @@ internal class AndroidGlassesWifiPlatform(
     override suspend fun phoneWifiEnabled(): Boolean = network.isWifiEnabled()
 
     // Right after connecting, it waits for the glasses to say what they support.
-    override suspend fun chooseLink() = withContext(Dispatchers.IO) { network.chooseLink() }
+    private var updateOnly = false
+    override suspend fun chooseLink() = withContext(Dispatchers.IO) {
+        network.chooseLink().also { updateOnly = it.updateOnly }
+    }
 
     override suspend fun phoneHasInternet(): Boolean = hasInternet(connectivity.getNetworkCapabilities(connectivity.activeNetwork))
 
@@ -201,7 +204,7 @@ internal class AndroidGlassesWifiPlatform(
     override suspend fun setHotspot(enabled: Boolean): GlassesWifiPlatform.Hotspot {
         val event =
             try {
-                sdk.setHotspotState(enabled)
+                sdk.setHotspotState(enabled, updateBootstrap = updateOnly)
             } catch (error: BluetoothSdkException) {
                 throw CodedError(error.code, error.message ?: error.code)
             }

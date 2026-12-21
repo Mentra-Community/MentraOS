@@ -1064,7 +1064,7 @@ abstract class MentraLiveBase : SGCManager() {
     private var ctkdInitiatedThisGattSession = false
 
     // The message tracked for an ACK while sendForDelivery runs its send on this thread.
-    internal class DeliveryCapture {
+    internal class DeliveryCapture(val rejected: ((Throwable) -> Unit)? = null) {
         var messageId: Long? = null
         /** A glasses message: delivered once its node acknowledged it. */
         var transported: TransportDelivery? = null
@@ -1279,7 +1279,6 @@ abstract class MentraLiveBase : SGCManager() {
                 DeviceStore.apply("glasses", "hotspotOtaVersion", 0)
                 DeviceStore.remove("glasses", "deferredPhotosVersion")
             }
-            LanLease.supported = false
             GlassesWifiDirect.onGlassesDisconnected()
         }
         val isEqual = state == connectionState
@@ -5329,35 +5328,17 @@ abstract class MentraLiveBase : SGCManager() {
         }
     }
 
-    /** Mentra Live 2's answer to `version` for [requestId]: its versions, or a refusal. */
-    internal fun emitMentraLive2VersionAnswer(answer: MessageNode.Answer, requestId: String?) {
-        if (answer.ok) return processMentraLive2Version(answer.body ?: JSONObject(), requestId)
-        // A refused version request fails its waiter now, rather than at its timeout.
-        if (requestId == null) return
-        Bridge.sendTypedMessage(
-            "version_info_failed",
-            mapOf("request_id" to requestId, "code" to (answer.code ?: ""), "message" to (answer.message ?: "")),
-        )
-    }
-
-    /**
-     * Mentra Live 2's answer to `version`: `asg` (the ASG client's build), `bes` and `system`, as
-     * one version_info for [requestId], and the glasses' `serial`, `bluetooth_mac` and `wifi_mac`. Every Mentra Live 2 ASG client takes the Wi-Fi forget and
-     * saved-networks protocol (version 1), under its session.
-     */
-    // Every Mentra Live 2 ASG client has these capabilities: Live 2 starts at PVT, with no older clients.
-    private fun processMentraLive2Version(json: JSONObject, requestId: String?) {
+    /** A Live 2 version answer is complete. Only the public status listener needs a notification. */
+    internal fun processMentraLive2Version(json: JSONObject): com.mentra.bluetoothsdk.VersionInfoResult {
         versionInfoAnsweredSession = bleSessionGeneration.get()
         val fields = HashMap<String, Any>()
         fields["version_info_type"] = "version_info"
-        requestId?.let { fields["request_id"] = it }
         GlassesTransport.shared.messages.session(Nodes.ASG)?.let { fields["sid"] = live2Sid(it) }
-        fields["wifi_forget_result_version"] = 1
-        fields["saved_wifi_networks_version"] = 1
-        fields["deferred_photos"] = 2
-        fields["wifi_direct_version"] = 1
-        fields["wifi_lan_version"] = json.optInt("wifi_lan_version", 0)
+        // Deferred capture and OTA are part of the Live 2 API. Only radio support varies by release.
+        DeviceStore.apply("glasses", "deferredPhotosVersion", 2)
+        DeviceStore.apply("glasses", "hotspotOtaVersion", 1)
         fields["hotspot_ota_version"] = 1
+        GlassesWifiDirect.live2(json.optInt("wifi_lan_version", 0))
         json.optString("asg").takeIf { it.isNotEmpty() }?.let {
             fields["build_number"] = it
             DeviceStore.apply("glasses", "buildNumber", it)
@@ -5380,25 +5361,24 @@ abstract class MentraLiveBase : SGCManager() {
         for ((key, store) in listOf("serial" to "serialNumber", "bluetooth_mac" to "bluetoothMacAddress", "wifi_mac" to "wifiMacAddress")) {
             json.optString(key).takeIf { it.isNotEmpty() }?.let { DeviceStore.apply("glasses", store, it) }
         }
-        applyAppCapabilities(fields)
-        Bridge.log("LIVE: Mentra Live 2 versions: $json")
-        Bridge.sendVersionInfo(fields, "version_info")
+        val result = com.mentra.bluetoothsdk.VersionInfoResult.fromMap(fields)
+        Bridge.sendTypedMessage("version_info", result.toMap())
+        return result
     }
 
     /** What the glasses' service app supports, from the version_info that speaks for it. */
     private fun applyAppCapabilities(fields: Map<String, Any?>) {
         GlassesAppCapabilities.from(fields)?.let {
             DeviceStore.apply("glasses", "deferredPhotosVersion", it.deferredPhotos)
-            LanLease.supported = (fields["wifi_lan_version"] as? Number)?.toInt() == 1
-            GlassesWifiDirect.version = it.wifiDirect
+            GlassesWifiDirect.live1(
+                it.wifiDirect,
+                (fields["wifi_lan_version"] as? Number)?.toInt() ?: 0,
+            )
             DeviceStore.apply("glasses", "hotspotOtaVersion", it.hotspotOta)
         }
     }
 
-    /**
-     * A version_info message of the glasses' service app: Mentra Live's version_info_1 and _3
-     * chunks, or Mentra Live 2's one version_info, the ok of request_version.
-     */
+    /** The version_info chunks from Mentra Live. */
     private fun processVersionInfo(type: String, json: JSONObject) {
             Bridge.log("LIVE: Received " + type)
             versionInfoAnsweredSession = bleSessionGeneration.get()
@@ -5571,7 +5551,7 @@ abstract class MentraLiveBase : SGCManager() {
     }
 
     @Throws(JSONException::class)
-    private fun jsonObjectToMap(json: JSONObject): MutableMap<String, Any> {
+    internal fun jsonObjectToMap(json: JSONObject): MutableMap<String, Any> {
         val map = HashMap<String, Any>()
         val keys = json.keys()
         while (keys.hasNext()) {
@@ -5639,18 +5619,19 @@ abstract class MentraLiveBase : SGCManager() {
             Log.e(TAG, "Error processing chunked JSON message", e)
         }
     }
-    /** Process K900 command format JSON messages (messages with "C" field) */
     /**
      * The glasses' Android is ready, with process session [sid]: Mentra Live's glasses_ready, or a
      * new session of Mentra Live 2's ASG client.
      */
     internal fun runGlassesReady(sid: String?, streamControl: Int) {
+        val trigger = if (this is MentraLive2) "asg_session" else "glasses_ready"
+        GlassesWifiDirect.discovering()
+        versionInfoAnsweredSession = -1L
         glassesSessionId = sid
         streamControlVersion = streamControl
-        Bridge.sendTypedMessage(
-                "wifi_protocol_session_ready",
-                mapOf("sid" to (glassesSessionId ?: "")),
-        )
+        if (this !is MentraLive2) {
+            Bridge.sendTypedMessage("wifi_protocol_session_ready", mapOf("sid" to (glassesSessionId ?: "")))
+        }
         readinessCompletedThisBleSession = true
         Bridge.sendTypedMessage("stream_control_ready", mapOf(
             "sid" to (sid ?: ""),
@@ -5663,7 +5644,7 @@ abstract class MentraLiveBase : SGCManager() {
         glassesReady = true
         glassesReadyReceived = true
         // Deferred photos still waited for are asked again: a restart loses what was queued.
-        Bridge.sendTypedMessage("glasses_ready", emptyMap<String, Any>())
+        if (this !is MentraLive2) Bridge.sendTypedMessage("glasses_ready", emptyMap<String, Any>())
         armSecureFirmwareRefresh()
         // Match iOS MentraLive.handleGlassesReady: BLE/SOC ready is enough for
         // fullyBooted + CONNECTED. CTKD Classic bonding continues in the background
@@ -5678,7 +5659,7 @@ abstract class MentraLiveBase : SGCManager() {
         try {
             openL2capFileChannel()
         } catch (t: Throwable) {
-            Bridge.log("LIVE: ⚠️ glasses_ready: openL2capFileChannel threw: " + t)
+            Bridge.log("LIVE: ⚠️ $trigger: openL2capFileChannel threw: " + t)
         }
 
         // Send BLE MTU config to glasses so they can adjust file packet sizes.
@@ -5695,7 +5676,7 @@ abstract class MentraLiveBase : SGCManager() {
         try {
             sendBleMtuConfig(effectiveMtu)
         } catch (t: Throwable) {
-            Bridge.log("LIVE: ⚠️ glasses_ready: sendBleMtuConfig threw: " + t)
+            Bridge.log("LIVE: ⚠️ $trigger: sendBleMtuConfig threw: " + t)
         }
 
         // Now we can perform all SOC-dependent initialization
@@ -5703,30 +5684,27 @@ abstract class MentraLiveBase : SGCManager() {
         try {
             requestBatteryStatus()
         } catch (t: Throwable) {
-            Bridge.log("LIVE: ⚠️ glasses_ready: requestBatteryStatus threw: " + t)
+            Bridge.log("LIVE: ⚠️ $trigger: requestBatteryStatus threw: " + t)
         }
         try {
             requestWifiStatus()
         } catch (t: Throwable) {
-            Bridge.log("LIVE: ⚠️ glasses_ready: requestWifiStatus threw: " + t)
+            Bridge.log("LIVE: ⚠️ $trigger: requestWifiStatus threw: " + t)
         }
 
         // Request version info from ASG client
         Bridge.log("LIVE: 🔄 Requesting version info from ASG client")
         try {
-            // Wi-Fi Direct is unknown, not unsupported, until the answer says.
-            LanLease.supported = false
-            GlassesWifiDirect.version = null
             requestVersionInfoForReadiness()
         } catch (t: Throwable) {
-            Bridge.log("LIVE: ⚠️ glasses_ready: request_version threw: " + t)
+            Bridge.log("LIVE: ⚠️ $trigger: request_version threw: " + t)
         }
 
         Bridge.log("LIVE: 🔄 Sending coreToken to ASG client")
         try {
             sendCoreTokenToAsgClient()
         } catch (t: Throwable) {
-            Bridge.log("LIVE: ⚠️ glasses_ready: sendCoreTokenToAsgClient threw: " + t)
+            Bridge.log("LIVE: ⚠️ $trigger: sendCoreTokenToAsgClient threw: " + t)
         }
 
         // Finish any BES log upload that was acknowledged to the glasses but not yet
@@ -5734,14 +5712,14 @@ abstract class MentraLiveBase : SGCManager() {
         try {
             resumePersistedBesUploads()
         } catch (t: Throwable) {
-            Bridge.log("LIVE: ⚠️ glasses_ready: resumePersistedBesUploads threw: " + t)
+            Bridge.log("LIVE: ⚠️ $trigger: resumePersistedBesUploads threw: " + t)
         }
 
         // Send stored user email for crash reporting
         try {
             sendStoredUserEmailToAsgClient()
         } catch (t: Throwable) {
-            Bridge.log("LIVE: ⚠️ glasses_ready: sendStoredUserEmailToAsgClient threw: " + t)
+            Bridge.log("LIVE: ⚠️ $trigger: sendStoredUserEmailToAsgClient threw: " + t)
         }
 
         // startDebugVideoCommandLoop();
@@ -5750,7 +5728,7 @@ abstract class MentraLiveBase : SGCManager() {
         try {
             startHeartbeat()
         } catch (t: Throwable) {
-            Bridge.log("LIVE: ⚠️ glasses_ready: startHeartbeat threw: " + t)
+            Bridge.log("LIVE: ⚠️ $trigger: startHeartbeat threw: " + t)
         }
 
         // Start the micbeat mechanism now that glasses are ready
@@ -5760,7 +5738,7 @@ abstract class MentraLiveBase : SGCManager() {
         try {
             sendUserSettings()
         } catch (t: Throwable) {
-            Bridge.log("LIVE: ⚠️ glasses_ready: sendUserSettings threw: " + t)
+            Bridge.log("LIVE: ⚠️ $trigger: sendUserSettings threw: " + t)
         }
 
         // Claim RGB LED control authority
@@ -5772,7 +5750,7 @@ abstract class MentraLiveBase : SGCManager() {
             initializeLc3Logging()
             Bridge.log("LIVE: ✅ LC3 audio logging initialized for device")
         } catch (t: Throwable) {
-            Bridge.log("LIVE: ⚠️ glasses_ready: initializeLc3Logging threw: " + t)
+            Bridge.log("LIVE: ⚠️ $trigger: initializeLc3Logging threw: " + t)
         }
 
         // Restore mic state if it was enabled before reconnect
@@ -5782,7 +5760,7 @@ abstract class MentraLiveBase : SGCManager() {
                 startMicBeat()
             }
         } catch (t: Throwable) {
-            Bridge.log("LIVE: ⚠️ glasses_ready: mic restore threw: " + t)
+            Bridge.log("LIVE: ⚠️ $trigger: mic restore threw: " + t)
         }
 
         // Pairing UI / DeviceManager.handleDeviceReady gate on fullyBooted, and
@@ -5793,7 +5771,7 @@ abstract class MentraLiveBase : SGCManager() {
         when (pairingReadiness(connectedDevice)) {
             MentraLivePairingReadinessPolicy.Readiness.AWAIT_PAIRING_INFO -> {
                 Bridge.log(
-                        "LIVE: glasses_ready for a pairing target of unknown capability — " +
+                        "LIVE: $trigger for a pairing target of unknown capability — " +
                                 "waiting up to " +
                                 "${MentraLivePairingReadinessPolicy.UNKNOWN_CAPABILITY_PAIRING_INFO_WAIT_MS}ms " +
                                 "for pairing_info"
@@ -5805,7 +5783,7 @@ abstract class MentraLiveBase : SGCManager() {
             }
             MentraLivePairingReadinessPolicy.Readiness.AWAIT_OWNER_COMMIT -> {
                 Bridge.log(
-                        "LIVE: glasses_ready before BLE bond / owner commit — waiting " +
+                        "LIVE: $trigger before BLE bond / owner commit — waiting " +
                                 "(bond=${connectedDevice?.bondState} ownerCommitted=$securePairingConfirmed)"
                 )
                 markPairingTiming(
@@ -5822,7 +5800,7 @@ abstract class MentraLiveBase : SGCManager() {
         cancelUnknownCapabilityPairingInfoWait()
         endPairingTiming(
                 "fully_connected",
-                "via=glasses_ready audioConnected=$audioConnected queueSize=${sendQueue.size}"
+                "via=$trigger audioConnected=$audioConnected queueSize=${sendQueue.size}"
         )
         DeviceStore.apply("glasses", "fullyBooted", true)
         updateConnectionState(ConnTypes.CONNECTED)
@@ -5950,8 +5928,7 @@ abstract class MentraLiveBase : SGCManager() {
                 }
             }
             "sr_getvol" -> handleSrGetvol(json)
-            MessageType.VOLUME -> answerGlassesVolume(json.optInt("volume", -1), json.optInt("S", -1))
-            "sr_vol", MessageType.SET_VOLUME -> handleSrVol(json)
+            "sr_vol" -> handleSrVol(json)
             "sr_vad", MessageType.VOICE_ACTIVITY -> {
                 try {
                     val bodyObj = optK900Body(json)
@@ -6429,7 +6406,7 @@ abstract class MentraLiveBase : SGCManager() {
     /**
      * Update WiFi status and notify listeners Matches iOS MentraLive.swift updateWifiStatus pattern
      */
-    private fun updateWifiStatus(
+    internal fun updateWifiStatus(
             connected: Boolean,
             ssid: String,
             localIp: String,
@@ -6450,7 +6427,7 @@ abstract class MentraLiveBase : SGCManager() {
      * Update hotspot status and notify listeners Matches iOS MentraLive.swift updateHotspotStatus
      * pattern
      */
-    private fun updateHotspotStatus(
+    internal fun updateHotspotStatus(
             enabled: Boolean,
             ssid: String,
             password: String,
@@ -9157,31 +9134,23 @@ abstract class MentraLiveBase : SGCManager() {
         }
     }
 
+    /** At most one read or write can be pending. Live 2's own request supplies its error or timeout. */
+    internal fun failGlassesMediaVolume(code: String) {
+        val failed = synchronized(glassesMediaVolumeLock) {
+            val callback = pendingGetGlassesVolumeError ?: pendingSetGlassesVolumeError
+            pendingGetGlassesVolumeSuccess = null
+            pendingGetGlassesVolumeError = null
+            pendingSetGlassesVolumeSuccess = null
+            pendingSetGlassesVolumeError = null
+            cancelGlassesMediaVolumeTimeoutLocked()
+            callback
+        }
+        if (failed != null) handler.post { failed.accept(code) }
+    }
+
     private fun scheduleGlassesMediaVolumeTimeoutLocked() {
         cancelGlassesMediaVolumeTimeoutLocked()
-        glassesMediaVolumeTimeoutRunnable = Runnable {
-            var gOk: Consumer<Map<String, Any>>? = null
-            var gErr: Consumer<String>? = null
-            var sOk: Consumer<Map<String, Any>>? = null
-            var sErr: Consumer<String>? = null
-            synchronized(glassesMediaVolumeLock) {
-                gOk = pendingGetGlassesVolumeSuccess
-                gErr = pendingGetGlassesVolumeError
-                sOk = pendingSetGlassesVolumeSuccess
-                sErr = pendingSetGlassesVolumeError
-                pendingGetGlassesVolumeSuccess = null
-                pendingGetGlassesVolumeError = null
-                pendingSetGlassesVolumeSuccess = null
-                pendingSetGlassesVolumeError = null
-                cancelGlassesMediaVolumeTimeoutLocked()
-            }
-            if (gErr != null) {
-                handler.post { gErr!!.accept("glasses_volume_timeout") }
-            }
-            if (sErr != null) {
-                handler.post { sErr!!.accept("glasses_volume_timeout") }
-            }
-        }
+        glassesMediaVolumeTimeoutRunnable = Runnable { failGlassesMediaVolume("glasses_volume_timeout") }
         handler.postDelayed(
                 glassesMediaVolumeTimeoutRunnable!!,
                 GLASSES_MEDIA_VOLUME_TIMEOUT_MS.toLong()
@@ -9201,7 +9170,7 @@ abstract class MentraLiveBase : SGCManager() {
     }
 
     /** Answers the pending glasses volume read with [vol] (0-15). */
-    private fun answerGlassesVolume(vol: Int, status: Int) {
+    internal fun answerGlassesVolume(vol: Int, status: Int) {
         var ok: Consumer<Map<String, Any>>? = null
         var err: Consumer<String>? = null
         synchronized(glassesMediaVolumeLock) {
@@ -9239,8 +9208,9 @@ abstract class MentraLiveBase : SGCManager() {
         }
     }
 
-    private fun handleSrVol(json: JSONObject) {
-        val status = json.optInt("S", -1)
+    private fun handleSrVol(json: JSONObject) = answerGlassesVolumeSet(json.optInt("S", -1))
+
+    internal fun answerGlassesVolumeSet(status: Int) {
 
         var ok: Consumer<Map<String, Any>>? = null
         synchronized(glassesMediaVolumeLock) {
@@ -9449,7 +9419,7 @@ abstract class MentraLiveBase : SGCManager() {
         }
     }
 
-    private fun handleSingleImuData(json: JSONObject) {
+    internal fun handleSingleImuData(json: JSONObject) {
         try {
             // Extract IMU data
             val accel = json.getJSONArray("accel")

@@ -3111,20 +3111,7 @@ class MentraLiveBase: NSObject, SGCManager {
             emitPhotoResponse(json)
 
         case "gallery_status":
-            let photoCount = json["photos"] as? Int ?? 0
-            let videoCount = json["videos"] as? Int ?? 0
-            let totalCount = json["total"] as? Int ?? 0
-            let totalSize = json["total_size"] as? Int64 ?? 0
-            let hasContent = json["has_content"] as? Bool ?? false
-            let cameraBusy = Self.galleryCameraBusy(json)
-            let cameraBusyReason = Self.galleryCameraBusyReason(json)
-            handleGalleryStatus(
-                photoCount: photoCount, videoCount: videoCount,
-                totalCount: totalCount, totalSize: totalSize,
-                hasContent: hasContent,
-                cameraBusy: cameraBusy,
-                cameraBusyReason: cameraBusyReason
-            )
+            Bridge.sendTypedMessage("gallery_status", body: Self.galleryStatus(json).values)
 
         case "settings_ack":
             emitSettingsAck(json)
@@ -4263,11 +4250,12 @@ class MentraLiveBase: NSObject, SGCManager {
     // MARK: - Message Handlers
 
     func handleGlassesReady() {
+        wifiLanCapability.reset()
         pairFlow(
-            "glasses_ready",
+            self is MentraLive2 ? "asg_session_ready" : "glasses_ready",
             "id=\(connectedPeripheral?.identifier.uuidString ?? "-") name=\(connectedPeripheral?.name ?? "-") gatt=\(txCharacteristic != nil)"
         )
-        Bridge.log("LIVE: 🎉 Received glasses_ready message - SOC is booted and ready!")
+        Bridge.log("LIVE: Glasses link ready")
         // The glasses messages reach these glasses now.
         if let id = connectedPeripheral?.identifier.uuidString { GlassesTransport.shared.peer(id) }
 
@@ -4276,7 +4264,11 @@ class MentraLiveBase: NSObject, SGCManager {
         openL2capFileChannel()
         sendBleMtuConfig()
         // Deferred photos still waited for are asked again: a restart loses what was queued.
-        Bridge.sendTypedMessage("glasses_ready", body: [:])
+        if self is MentraLive2 {
+            MentraBluetoothSDK.live2Ready()
+        } else {
+            Bridge.sendTypedMessage("glasses_ready", body: [:])
+        }
 
         // Invalidate any version fields from a prior link session so the next version_info
         // cannot leave a stale build number in RN (ASG is source of truth for PackageInfo).
@@ -4298,7 +4290,6 @@ class MentraLiveBase: NSObject, SGCManager {
         // Perform SOC-dependent initialization
         requestBatteryStatus()
         requestWifiStatus()
-        wifiLanCapability.reset()
         requestVersionInfoForReadiness()
         sendCoreTokenToAsgClient()
         sendStoredUserEmailToAsgClient()
@@ -5548,7 +5539,7 @@ class MentraLiveBase: NSObject, SGCManager {
     /// What the glasses' service app supports, from the version_info that speaks for it.
     func applyAppCapabilities(_ fields: [String: Any]) {
         guard let capabilities = GlassesAppCapabilities(fields: fields) else { return }
-        wifiLanCapability.report(fields["wifi_lan_version"] as? Int == 1)
+        wifiLanCapability.report(isWifiProtocolV1(fields["wifi_lan_version"]))
         DeviceStore.shared.apply("glasses", "deferredPhotosVersion", capabilities.deferredPhotos)
         DeviceStore.shared.apply("glasses", "hotspotOtaVersion", capabilities.hotspotOta)
     }
@@ -5811,7 +5802,7 @@ class MentraLiveBase: NSObject, SGCManager {
         }
     }
 
-    private func updateWifiStatus(connected: Bool, ssid: String, ip: String, error: String? = nil) {
+    func updateWifiStatus(connected: Bool, ssid: String, ip: String, error: String? = nil) {
         Bridge.log("LIVE: 🌐 Updating WiFi status - connected: \(connected), ssid: \(ssid)")
         DeviceStore.shared.apply("glasses", "wifiConnected", connected)
         DeviceStore.shared.apply("glasses", "wifiSsid", ssid)
@@ -5819,7 +5810,7 @@ class MentraLiveBase: NSObject, SGCManager {
         emitWifiStatusChange(error: error)
     }
 
-    private func updateHotspotStatus(enabled: Bool, ssid: String, password: String, ip: String, frequency: Int) {
+    func updateHotspotStatus(enabled: Bool, ssid: String, password: String, ip: String, frequency: Int) {
         Bridge.log("LIVE: 🔥 Updating hotspot status - enabled: \(enabled), ssid: \(ssid)")
         DeviceStore.shared.apply("glasses", "hotspotEnabled", enabled)
         DeviceStore.shared.apply("glasses", "hotspotSsid", ssid)
@@ -5842,30 +5833,17 @@ class MentraLiveBase: NSObject, SGCManager {
         Bridge.sendTypedMessage("hotspot_error", body: eventBody)
     }
 
-    private func handleGalleryStatus(
-        photoCount: Int, videoCount: Int, totalCount: Int,
-        totalSize: Int64, hasContent: Bool, cameraBusy: Bool,
-        cameraBusyReason: String?
-    ) {
-        Bridge.log(
-            "LIVE: 📸 Received gallery status - photos: \(photoCount), videos: \(videoCount), total size: \(totalSize) bytes"
-        )
-
-        // Emit gallery status event like other status events
-        var eventBody =
-            [
-                "type": "gallery_status",
-                "photos": photoCount,
-                "videos": videoCount,
-                "total": totalCount,
-                "totalSize": totalSize,
-                "hasContent": hasContent,
-                "cameraBusy": cameraBusy,
-            ] as [String: Any]
-        if let cameraBusyReason, !cameraBusyReason.isEmpty {
-            eventBody["cameraBusyReason"] = cameraBusyReason
-        }
-        Bridge.sendTypedMessage("gallery_status", body: eventBody)
+    static func galleryStatus(_ json: [String: Any]) -> GalleryStatusEvent {
+        var values: [String: Any] = [
+            "photos": json["photos"] as? Int ?? 0,
+            "videos": json["videos"] as? Int ?? 0,
+            "total": json["total"] as? Int ?? 0,
+            "totalSize": (json["total_size"] as? NSNumber)?.int64Value ?? 0,
+            "hasContent": json["has_content"] as? Bool ?? false,
+            "cameraBusy": galleryCameraBusy(json),
+        ]
+        values["cameraBusyReason"] = galleryCameraBusyReason(json)
+        return GalleryStatusEvent(values: values)
     }
 
     private static func galleryCameraBusy(_ json: [String: Any]) -> Bool {
@@ -6521,7 +6499,7 @@ extension MentraLiveBase {
         bluetoothQueue.asyncAfter(deadline: .now() + Self.glassesMediaVolumeTimeoutSec, execute: work)
     }
 
-    private func failPendingGlassesVolumeGet(_ error: Error) {
+    func failPendingGlassesVolumeGet(_ error: Error) {
         cancelGlassesMediaVolumeTimeout()
         glassesMediaVolumeLock.lock()
         let c = glassesMediaVolumeGetCompletion
@@ -6532,7 +6510,7 @@ extension MentraLiveBase {
         }
     }
 
-    private func failPendingGlassesVolumeSet(_ error: Error) {
+    func failPendingGlassesVolumeSet(_ error: Error) {
         cancelGlassesMediaVolumeTimeout()
         glassesMediaVolumeLock.lock()
         let c = glassesMediaVolumeSetCompletion

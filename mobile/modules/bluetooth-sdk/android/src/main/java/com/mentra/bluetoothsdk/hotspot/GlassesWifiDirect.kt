@@ -1,5 +1,8 @@
 package com.mentra.bluetoothsdk.hotspot
 
+import com.mentra.bluetoothsdk.transport.GlassesTransport
+import com.mentra.glasses.messages.MessageType
+import com.mentra.glasses.messages.Nodes
 import org.json.JSONObject
 
 /**
@@ -11,10 +14,29 @@ object GlassesWifiDirect {
     private val lock = Object()
     private var known: Int? = 0
 
-    /**
-     * The connected glasses' `wifi_direct_version`: 0 when they can't hold a group or none are
-     * connected, null from asking them for their `version_info` until it answers.
-     */
+    // Live 1 retains its event protocol. Older Live 2 builds can only bootstrap an update.
+    enum class Protocol { LIVE_1, REQUESTS, UPDATE_ONLY }
+    @Volatile internal var protocol = Protocol.LIVE_1
+    @Volatile internal var lan = false
+
+    internal fun discovering() = synchronized(lock) {
+        lan = false
+        version = null
+    }
+
+    internal fun live1(direct: Int, lanVersion: Int) = synchronized(lock) {
+        protocol = Protocol.LIVE_1
+        lan = lanVersion == 1
+        version = direct
+    }
+
+    internal fun live2(lanVersion: Int) = synchronized(lock) {
+        lan = lanVersion == 1
+        protocol = if (lan) Protocol.REQUESTS else Protocol.UPDATE_ONLY
+        version = 1 // Direct is built into every Live 2, including pre-LAN releases.
+    }
+
+    /** Direct support for this session. Null until discovery completes, zero when unavailable. */
     var version: Int?
         get() = synchronized(lock) { known }
         set(value) = synchronized(lock) {
@@ -44,7 +66,9 @@ object GlassesWifiDirect {
         ) == true
 
     fun stop() {
-        sender?.invoke(JSONObject().put("type", "wifi_direct_stop"))
+        if (protocol == Protocol.REQUESTS) {
+            GlassesTransport.shared.messages.request(Nodes.ASG, MessageType.WIFI_DIRECT_STOP, JSONObject()) {}
+        } else sender?.invoke(JSONObject().put("type", "wifi_direct_stop"))
     }
 
     internal fun onStatus(listener: ((JSONObject) -> Unit)?) {
@@ -62,6 +86,7 @@ object GlassesWifiDirect {
      * on it). A join waiting for the glasses' answer is ended by the glasses Wi-Fi service.
      */
     fun onGlassesDisconnected() {
+        lan = false
         version = 0
     }
 }

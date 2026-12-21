@@ -25,6 +25,7 @@ class GlassesWifiCasesTest {
         var permission = true
         var phoneWifi = true
         var wifiDirect = false
+        var updateOnly = false
         var internetBefore = true
         var internetAfter = true
         var hotspotCutsInternet = false
@@ -43,7 +44,7 @@ class GlassesWifiCasesTest {
         override suspend fun phoneWifiEnabled() = phoneWifi
 
         override suspend fun chooseLink() =
-            GlassesWifiPlatform.LinkChoice(if (wifiDirect) GlassesWifiKind.WIFI_DIRECT else GlassesWifiKind.HOTSPOT, "test")
+            GlassesWifiPlatform.LinkChoice(if (wifiDirect) GlassesWifiKind.WIFI_DIRECT else GlassesWifiKind.HOTSPOT, "test", updateOnly)
 
         override suspend fun phoneHasInternet() = if (joins == 0) internetBefore else false
 
@@ -133,6 +134,25 @@ class GlassesWifiCasesTest {
             if (!obj.has("error")) return null
             val message = obj.getString("error")
             return if (obj.has("code")) CodedError(obj.getString("code"), message) else Exception(message)
+        }
+    }
+
+    @Test fun preUpdateRadioOnlyServesOta() = runTest {
+        val fake = FakePlatform().apply { wifiDirect = true; updateOnly = true }
+        val service = GlassesWifiService(fake, StandardTestDispatcher(testScheduler)) { testScheduler.currentTime }
+        try {
+            suspend fun denied() {
+                val error = runCatching { service.hold(GlassesWifiHoldOptions("gallery-sync")) }.exceptionOrNull()
+                assertEquals("UPDATE_REQUIRED", (error as GlassesWifiException).code)
+            }
+            denied()
+            assertEquals(false, "join direct" in fake.calls)
+            val hold = service.hold(GlassesWifiHoldOptions("hotspot-ota"))
+            assertEquals(GlassesWifiKind.WIFI_DIRECT, hold.binding.kind)
+            denied()
+            hold.release()
+        } finally {
+            service.close()
         }
     }
 

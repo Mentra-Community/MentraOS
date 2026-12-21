@@ -4,6 +4,9 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import com.mentra.bluetoothsdk.hotspot.GlassesWifiDirect
+import com.mentra.bluetoothsdk.transport.GlassesTransport
+import com.mentra.glasses.messages.MessageType
+import com.mentra.glasses.messages.Nodes
 import java.io.IOException
 import java.net.Inet4Address
 import java.net.InetAddress
@@ -112,7 +115,6 @@ internal fun sameLan(local: InetAddress, peer: InetAddress, prefix: Int): Boolea
 /** Only the glasses Wi-Fi service can start a lease. The authenticated Wi-Fi health check renews it. */
 internal class LanLease {
     companion object {
-        @Volatile var supported = false
         private val pending = ConcurrentHashMap<String, CompletableDeferred<JSONObject>>()
 
         fun status(message: JSONObject) {
@@ -123,29 +125,39 @@ internal class LanLease {
     private val id = UUID.randomUUID().toString()
     private val response = CompletableDeferred<JSONObject>()
     private val sender = GlassesWifiDirect.sender
+    private val native = GlassesWifiDirect.protocol == GlassesWifiDirect.Protocol.REQUESTS
     private var refresh: Job? = null
     private var closed = false
     private var requested = false
 
     @Synchronized private fun start(): Boolean {
-        if (closed || sender == null) return false
+        if (closed) return false
+        if (native) {
+            requested = true
+            GlassesTransport.shared.messages.request(Nodes.ASG, MessageType.WIFI_LAN_START,
+                JSONObject().put("lease_id", id), timeoutMs = 3000) { answer ->
+                response.complete(if (answer.ok) answer.body ?: JSONObject() else JSONObject())
+            }
+            return true
+        }
+        if (sender == null) return false
         val sent = sender.invoke(JSONObject().put("type", "wifi_lan_start").put("request_id", id))
         requested = requested || sent
         return sent
     }
 
     suspend fun discover(connectivity: ConnectivityManager): GlassesLan? {
-        if (!supported) return null
+        if (!GlassesWifiDirect.lan) return null
         val wifi = connectivity.allNetworks.filter {
             connectivity.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
         }
         if (wifi.isEmpty()) return null
-        pending[id] = response
+        if (!native) pending[id] = response
         val reply = try {
             if (!start()) return null
-            withTimeoutOrNull(3000) { response.await() } ?: return null
+            if (native) response.await() else withTimeoutOrNull(3000) { response.await() } ?: return null
         } finally { pending.remove(id) }
-        if (reply.optString("state") != "ready" || reply.optInt("port") != 8090) return null
+        if ((!native && reply.optString("state") != "ready") || reply.optInt("port") != 8090) return null
         val endpoint = try {
             LanEndpoint(id, reply.optString("address"), reply.optString("token"), reply.optString("certificate_sha256"))
         } catch (_: IllegalArgumentException) { return null }
@@ -179,6 +191,9 @@ internal class LanLease {
         closed = true
         response.cancel()
         refresh?.cancel()
-        if (requested) sender?.invoke(JSONObject().put("type", "wifi_lan_stop").put("request_id", id))
+        if (requested && native) {
+            GlassesTransport.shared.messages.request(Nodes.ASG, MessageType.WIFI_LAN_STOP,
+                JSONObject().put("lease_id", id)) {}
+        } else if (requested) sender?.invoke(JSONObject().put("type", "wifi_lan_stop").put("request_id", id))
     }
 }

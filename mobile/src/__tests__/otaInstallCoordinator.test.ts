@@ -3611,8 +3611,17 @@ describe("OtaInstallCoordinator Live 2 over the update requests", () => {
               engine: {...glasses.engine},
               ...(glasses.need ? {stream: {sha256: glasses.streamSha, ...glasses.need}} : {}),
             }
+          case "download":
+            options.onProgress?.({bytes: 1024 * 1024})
+            return {file: systemSha}
           case "install": {
             if (refuseInstall) throw new GlassesError(refuseInstall, refuseInstall)
+            if (body.file === systemSha) {
+              glasses.engine = {status: 3, progress: 0.5, last_error: 0}
+              await new Promise((resolve) => setTimeout(resolve, 6_000))
+              glasses.engine = {status: 6, progress: 1, last_error: 0}
+              return {}
+            }
             glasses.streamSha = body.sha256 as string
             if (body.component === "client") {
               glasses.onProgress = options.onProgress ?? null
@@ -3692,6 +3701,54 @@ describe("OtaInstallCoordinator Live 2 over the update requests", () => {
     })
     otaInstallCoordinator.attach()
   }
+
+  it.each([306000765, 306000767])("serves only the system ZIP to factory ASG %i", async (asg) => {
+    const glasses = live2Glasses({bundledClient: 306000280})
+    glasses.asg = asg
+    glasses.system = "306000765"
+    prepareLive2("both")
+    await jest.advanceTimersByTimeAsync(180_000)
+    expect(glasses.requests.filter((r) => r.type !== "state")).toEqual([
+      {
+        type: "download",
+        body: {url: `http://192.168.43.9:8791/artifacts/${systemSha}`, sha256: systemSha, size: systemSize},
+      },
+      {type: "install", body: {file: systemSha}},
+      {type: "reboot", body: {}},
+      {type: "install", body: {component: "client", sha256: clientSha, size: 300}},
+    ])
+    expect(glasses.system).toBe("306000267")
+    expect(glasses.asg).toBe(306000285)
+    expect(glasses.ranges).toEqual([[0, 300]])
+  })
+
+  it("waits for BES verification beside a factory system install", async () => {
+    const glasses = live2Glasses({bundledClient: 306000285})
+    glasses.asg = 306000765
+    besOverBle(glasses, 90_000)
+    prepareLive2("mtk", true, true)
+    await jest.advanceTimersByTimeAsync(80_000)
+    expect(glasses.system).toBe("306000267")
+    expect(otaInstallCoordinator.snapshot().displayState).toBe("updating")
+    await jest.advanceTimersByTimeAsync(60_000)
+    expect(otaInstallCoordinator.snapshot().displayState).toBe("complete")
+    expect(glasses.requests.filter((r) => r.type !== "state").map((r) => r.type)).toEqual([
+      "download",
+      "install",
+      "reboot",
+    ])
+  })
+
+  it("uses ranges with a newer receiver even if the system is still the factory build", async () => {
+    const glasses = live2Glasses()
+    glasses.system = "306000765"
+    glasses.asg = 306000845
+    prepareLive2("mtk")
+    await jest.advanceTimersByTimeAsync(180_000)
+    expect(glasses.requests.map((r) => r.type)).not.toContain("download")
+    expect(glasses.ranges.length).toBeGreaterThan(0)
+    expect(glasses.system).toBe("306000267")
+  })
 
   it.each([306000255, 306000285, 306000290])(
     "checks the bundled client %i after the system reboot before sending any APK",

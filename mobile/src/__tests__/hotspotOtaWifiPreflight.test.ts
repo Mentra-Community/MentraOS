@@ -149,3 +149,17 @@ it("does not probe the radio on iOS, which cannot read it", async () => {
   await hotspotOtaTransport.prepare(check)
   expect(wifi.isEnabled).not.toHaveBeenCalled()
 })
+
+it.each(["ios", "android"])("serves only the factory system over a private link on %s", async (os) => {
+  platform = os
+  await expect(hotspotOtaTransport.prepare(check, undefined, undefined, "factory-system")).resolves.toBe(
+    "http://192.168.43.2/version.json",
+  )
+  expect(downloader.planArtifacts).toHaveBeenLastCalledWith({...check, updates: ["mtk"]})
+  expect(service.holdGlassesWifi).toHaveBeenCalledWith(
+    expect.objectContaining({consumer: "hotspot-ota", purpose: "incoming-server"}),
+  )
+  expect(downloader.prepareArtifacts.mock.invocationCallOrder[0]).toBeLessThan(
+    service.holdGlassesWifi.mock.invocationCallOrder[0],
+  )
+})

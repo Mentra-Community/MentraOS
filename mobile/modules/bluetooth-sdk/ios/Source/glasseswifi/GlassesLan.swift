@@ -13,8 +13,13 @@ struct GlassesLanEndpoint {
     private let fingerprint: String
 
     init?(_ status: [String: Any], id: String) {
-        guard status["request_id"] as? String == id, status["state"] as? String == "ready",
-              status["port"] as? Int == 8090, let address = status["address"] as? String,
+        guard status["request_id"] as? String == id, status["state"] as? String == "ready" else { return nil }
+        self.init(reply: status, id: id)
+    }
+
+    /// Live 2 matches the reply by envelope id. The lease id identifies the listener to stop.
+    init?(reply status: [String: Any], id: String) {
+        guard status["port"] as? Int == 8090, let address = status["address"] as? String,
               HotspotAddressPolicy.isPrivate(address),
               HotspotAddressPolicy.ipv4(address)?.map(String.init).joined(separator: ".") == address,
               let token = status["token"] as? String, let fingerprint = status["certificate_sha256"] as? String,
@@ -146,33 +151,39 @@ private final class LanPathProbe: @unchecked Sendable {
     }
 }
 
-/// glasses_ready precedes the first version reply. Wait only while support is unknown.
+/// The link can be ready before the version reply. Wait only while support is unknown.
 /// A late version reply still applies to the next hold after a timeout.
 @MainActor
 final class GlassesLanCapability {
     private var reported: Bool?
-    private var reply = GlassesWifiDeferred<Bool>()
+    private var reply = GlassesWifiDeferred<Void>()
 
     func report(_ supported: Bool) {
         reported = supported
-        reply.complete(.success(supported))
+        reply.complete()
     }
 
     func reset() {
         reply.complete(.failure(CancellationError()))
         reported = nil
-        reply = GlassesWifiDeferred<Bool>()
+        reply = GlassesWifiDeferred<Void>()
     }
 
-    func supported(timeoutNs: UInt64 = 3_000_000_000) async throws -> Bool {
+    func supported(timeoutNs: UInt64 = 3_000_000_000, requireVersion: Bool = false) async throws -> Bool {
         if let reported { return reported }
         let current = reply
         let timeout = Task {
             try await Task.sleep(nanoseconds: timeoutNs)
-            current.complete(.success(false))
+            current.complete()
         }
         defer { timeout.cancel() }
-        return try await current.value()
+        try await current.value()
+        guard current === reply else { throw CancellationError() }
+        // A timed-out wait may skip the LAN probe, but cannot identify pre-LAN firmware.
+        if requireVersion, reported == nil {
+            throw BluetoothSdkError(code: "glasses_not_ready", message: "Waiting for the glasses software version.")
+        }
+        return reported == true
     }
 }
 
@@ -188,21 +199,9 @@ final class GlassesLanLease {
     init(glasses: MentraLiveBase) { self.glasses = glasses }
 
     func start(network: GlassesWifiNetwork, lost: @escaping @MainActor () -> Void) async throws -> GlassesWifiBinding? {
-        let timeout = Task {
-            try await Task.sleep(nanoseconds: 3_000_000_000)
-            answer(nil)
-        }
         let endpoint = await withTaskCancellationHandler {
-            await withCheckedContinuation { reply in
-                waiting = reply
-                glasses?.lanStatus = { [weak self] status in
-                    guard let self, status["request_id"] as? String == self.id else { return }
-                    self.answer(GlassesLanEndpoint(status, id: self.id))
-                }
-                send(.wifiLanStart)
-            }
+            await requestEndpoint()
         } onCancel: { Task { @MainActor in self.close() } }
-        timeout.cancel()
         try Task.checkCancellation()
         guard let endpoint, !closed, let local = try await LanPathProbe(address: endpoint.address).localAddress(), !closed else { return nil }
         try Task.checkCancellation()
@@ -222,6 +221,29 @@ final class GlassesLanLease {
         return GlassesWifiBinding(ssid: "", password: "", gateway: endpoint.gateway, phoneIpv4: local, kind: .lan)
     }
 
+    private func requestEndpoint() async -> GlassesLanEndpoint? {
+        guard !closed, let glasses else { return nil }
+        if let live = glasses as? MentraLive2 {
+            guard let reply = try? await live.requestAsg(.wifiLanStart, ["lease_id": id], timeoutMs: 3000) else { return nil }
+            return GlassesLanEndpoint(reply: reply, id: id)
+        }
+
+        // Only Live 1 needs a timer and a matching wifi_lan_status event.
+        let timeout = Task {
+            try await Task.sleep(nanoseconds: 3_000_000_000)
+            answer(nil)
+        }
+        defer { timeout.cancel() }
+        return await withCheckedContinuation { reply in
+            waiting = reply
+            glasses.lanStatus = { [weak self] status in
+                guard let self, status["request_id"] as? String == self.id else { return }
+                self.answer(GlassesLanEndpoint(status, id: self.id))
+            }
+            send(.wifiLanStart)
+        }
+    }
+
     private func answer(_ value: GlassesLanEndpoint?) {
         waiting?.resume(returning: value)
         waiting = nil
@@ -235,8 +257,12 @@ final class GlassesLanLease {
         guard !closed else { return }
         closed = true
         refresh?.cancel()
-        glasses?.lanStatus = nil
         answer(nil)
-        send(.wifiLanStop)
+        if let live = glasses as? MentraLive2 {
+            _ = live.requestLive2(Nodes.asg, .wifiLanStop, ["lease_id": id]) { _ in }
+        } else {
+            glasses?.lanStatus = nil
+            send(.wifiLanStop)
+        }
     }
 }

@@ -141,7 +141,7 @@ public final class PhotoCapture {
         if photoAsked, !photoStage.isCompleted { glasses.fetch(request, false) }
     }
 
-    private func fail(_ error: Error) {
+    func fail(_ error: Error) {
         capturedStage.reject(error)
         previewStage.reject(error)
         photoStage.reject(error)

@@ -87,7 +87,6 @@ public/mentraos/mobile/modules/bluetooth-sdk/ios/Source/sgcs/MentraLiveBase.swif
 public/mentraos/mobile/modules/bluetooth-sdk/ios/Source/sgcs/MentraLiveBase.swift camera_warm_up_stop
 public/mentraos/mobile/modules/bluetooth-sdk/ios/Source/sgcs/MentraLiveBase.swift fetch_photo
 public/mentraos/mobile/modules/bluetooth-sdk/ios/Source/sgcs/MentraLiveBase.swift forget_wifi
-public/mentraos/mobile/modules/bluetooth-sdk/ios/Source/sgcs/MentraLiveBase.swift gallery_status
 public/mentraos/mobile/modules/bluetooth-sdk/ios/Source/sgcs/MentraLiveBase.swift get_video_recording_status
 public/mentraos/mobile/modules/bluetooth-sdk/ios/Source/sgcs/MentraLiveBase.swift imu_single
 public/mentraos/mobile/modules/bluetooth-sdk/ios/Source/sgcs/MentraLiveBase.swift imu_stream_start

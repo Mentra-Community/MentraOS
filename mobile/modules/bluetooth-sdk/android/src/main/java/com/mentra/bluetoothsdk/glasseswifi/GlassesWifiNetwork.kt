@@ -4,6 +4,7 @@ import com.mentra.bluetoothsdk.transport.LocalRtcSignaling
 
 import android.content.Context
 import android.net.Network
+import com.mentra.bluetoothsdk.hotspot.GlassesWifiDirect
 import android.net.ConnectivityManager
 import com.mentra.bluetoothsdk.hotspot.LinkAnswers
 import com.mentra.bluetoothsdk.hotspot.ScopedNetworkError
@@ -85,11 +86,12 @@ class GlassesWifiNetwork internal constructor(
         return GlassesWifiPlatform.LinkChoice(
             if (choice.wifiDirect) GlassesWifiKind.WIFI_DIRECT else GlassesWifiKind.HOTSPOT,
             choice.reason,
+            updateOnly = GlassesWifiDirect.protocol == GlassesWifiDirect.Protocol.UPDATE_ONLY,
         )
     }
 
     internal suspend fun tryLan(connectivity: ConnectivityManager): GlassesWifiBinding? {
-        if (!LanLease.supported) return null
+        if (!GlassesWifiDirect.lan) return null
         if (!shared.hasLocalNetworkPermission()) {
             throw CodedError(ScopedNetworkError.CODE_PERMISSION_DENIED, "Local network permission is required")
         }

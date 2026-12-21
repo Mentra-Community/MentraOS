@@ -78,7 +78,7 @@ public protocol GlassesWifiPlatform: AnyObject {
     func awaitPhoneInternet(timeoutMs: Int64) async -> Bool
 
     /// Sends the glasses a hotspot command. A failure carries the SDK's code as a `GlassesWifiCodedError`.
-    func setHotspot(enabled: Bool) async throws -> GlassesWifiHotspot
+    func setHotspot(enabled: Bool, forOta: Bool) async throws -> GlassesWifiHotspot
 
     /// Joins the glasses' hotspot; returns the phone's address on it, when the platform reports it.
     func joinHotspot(

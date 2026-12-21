@@ -117,6 +117,8 @@ function glasses({
       throw new GlassesError("unreachable")
     }
     switch (type) {
+      case "download":
+        throw new Error("A streaming receiver never downloads by URL")
       case "state":
         return {
           asg: g.asg,
@@ -247,6 +249,14 @@ test("the system runs first so its bundled client can take the next APK", () => 
 })
 
 describe("runLive2AsgStep", () => {
+  test("the factory receiver must confirm the selected ZIP before install", async () => {
+    const r = run(async (type) => (type === "state" ? {asg: 306000767} : {file: clientSha}))
+    await expect(
+      runLive2AsgStep(systemStep, {...r.run, prepare: async () => "http://phone/artifacts/" + systemSha}),
+    ).rejects.toThrow("did not confirm the system ZIP")
+    expect(r.order).toEqual(["state", "download"])
+  })
+
   test("system: streams the package to update_engine by the glasses' ranges, then reboots into it", async () => {
     const {g, request, receive} = glasses()
     const r = run(request, receive)

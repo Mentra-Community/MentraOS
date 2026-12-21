@@ -1,11 +1,11 @@
 /**
  * Mentra Live 2's system or client update, run by the phone over the glasses' update requests
- * (`install`, `state`, `reboot`; spec design_docs/hardware/live-2/ota/spec.md).
+ * (`install`, `state`, `reboot`, factory-only `download`; spec design_docs/hardware/live-2/ota/spec.md).
  * The glasses keep no record of an update: this decides every step from what `state` reports, so
  * a reconnect, a restart or a power cut needs no memory of how far it got.
  *
  * The phone drives the system first and checks the running client again after reboot. Both
- * use transport ranges. The system streams to update_engine and the client to PackageInstaller.
+ * use transport ranges, except the original factory receiver which takes a system ZIP by URL.
  */
 import type {OtaStatus} from "@mentra/bluetooth-sdk"
 import type {OtaCheckCurrentGlassesResult, VersionInfo, VersionJson} from "./OtaUpdateCheckService"
@@ -52,7 +52,7 @@ export type Live2AsgStep = {
   url: string
 }
 
-export type Live2AsgRequestType = "install" | "state" | "reboot"
+export type Live2AsgRequestType = "download" | "install" | "state" | "reboot"
 
 /**
  * One request to the glasses' ASG client: resolves with its ok's body, rejects with an error
@@ -67,8 +67,8 @@ export type Live2AsgRequest = (
 
 export type Live2AsgRun = {
   request: Live2AsgRequest
-  /** Acquire the link after checking the running ASG, before sending any bytes. */
-  prepare?(mode: "system" | "client"): Promise<void>
+  /** Acquire the link. Only a factory system download needs the local artifact URL. */
+  prepare?(mode: "system" | "client" | "factory-system"): Promise<string | void>
   /**
    * Sends `length` bytes of the step's image from `offset` to the glasses' client through the
    * transport; resolves once they took them. `onProgress` hears the bytes sent.
@@ -204,7 +204,9 @@ export async function runLive2AsgStep(step: Live2AsgStep, run: Live2AsgRun): Pro
     return
   }
 
-  await run.prepare?.(step.component)
+  // The factory ASG predates range transfers. Only its first system ZIP needs the phone server.
+  const factory = step.component === "system" && (state.asg === 306000765 || state.asg === 306000767)
+  const url = await run.prepare?.(factory ? "factory-system" : step.component)
   if (!run.isCurrent()) return
   const client = step.component === "client"
   let lastTransfer = Date.now()
@@ -252,11 +254,27 @@ export async function runLive2AsgStep(step: Live2AsgStep, run: Live2AsgRun): Pro
 
   publishTransfer()
   const image = {sha256: step.sha256, size: step.size}
-  const body = client ? {...image, component: "client"} : image
+  let body: Record<string, unknown> = client ? {...image, component: "client"} : image
   let releasing: Promise<void> | null = null
   const release = () => (releasing ??= run.releaseSource())
+  if (factory) {
+    if (!url) throw new Error("The phone is not serving the factory system update")
+    const downloaded = await run.request("download", {...image, url}, SYSTEM_INSTALL_ANSWER_MS, ({bytes}) => {
+      if (typeof bytes !== "number") return
+      received = bytes
+      publishTransfer()
+    })
+    if (!run.isCurrent()) return
+    if (downloaded.file !== step.sha256) throw new Error("The glasses did not confirm the system ZIP")
+    body = {file: downloaded.file}
+    await release()
+    if (!run.isCurrent()) return
+    publish("install", 0)
+  }
   const engine = (status: number, percent: number) => {
-    if (status === ENGINE_UPDATING) {
+    if (factory && status === ENGINE_UPDATING) {
+      publish("install", Math.min(99, percent))
+    } else if (status === ENGINE_UPDATING) {
       applied = Math.max(applied, percent)
       publishTransfer()
     } else if (status === ENGINE_VERIFYING || status === ENGINE_FINALIZING) {
@@ -325,7 +343,7 @@ export async function runLive2AsgStep(step: Live2AsgStep, run: Live2AsgRun): Pro
     if (lastError && Date.now() - resumedAt > RESUME_SETTLE_MS) {
       // A link down for longer than update_engine's retries: asked again, it resumes where it
       // stopped, from the bytes it already applied.
-      if (lastError !== ENGINE_TRANSFER_ERROR || resumes >= STREAM_RESUMES) {
+      if (factory || lastError !== ENGINE_TRANSFER_ERROR || resumes >= STREAM_RESUMES) {
         throw new Error(`The glasses' system install failed: update_engine_error=${lastError}`)
       }
       resumes++

@@ -102,6 +102,8 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
 
     // MARK: - Properties
     // Read by the welcome executor as well as device lifecycle handlers.
+    // A new Live 2 ASG session can resume pending captures even when Bluetooth never dropped.
+    internal val asgSessionListeners = java.util.concurrent.CopyOnWriteArraySet<() -> Unit>()
     @Volatile var sgc: SGCManager? = null
     var controller: ControllerManager? = null
 

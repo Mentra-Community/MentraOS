@@ -3,6 +3,9 @@ package com.mentra.bluetoothsdk.hotspot
 import android.Manifest
 import android.content.BroadcastReceiver
 import android.content.Context
+import com.mentra.bluetoothsdk.transport.GlassesTransport
+import com.mentra.glasses.messages.MessageType
+import com.mentra.glasses.messages.Nodes
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
@@ -57,7 +60,7 @@ internal class WifiDirectJoin(context: Context) {
 
     /**
      * The link kind for the connected glasses, decided once they have said what they support in
-     * their `version_info`: Wi-Fi Direct when they advertise it, unless this phone's own hotspot is on
+     * their `version_info`: Wi-Fi Direct on Live 2 or when Live 1 advertises it, unless this phone's own hotspot is on
      * (asked for a group then, Samsung offers to turn the person's hotspot off, and the glasses'
      * hotspot works beside it). Throws when the glasses never say.
      */
@@ -68,7 +71,7 @@ internal class WifiDirectJoin(context: Context) {
         val choice = when {
             version < 1 -> Choice(false, "the glasses don't advertise Wi-Fi Direct")
             phoneHotspotOn() -> Choice(false, "this phone's own hotspot is on")
-            else -> Choice(true, "the glasses advertise wifi_direct_version $version")
+            else -> Choice(true, "the glasses support Wi-Fi Direct")
         }
         SoftApTrace.stage("link_kind", "wifiDirect" to choice.wifiDirect, "reason" to choice.reason)
         return choice
@@ -83,18 +86,30 @@ internal class WifiDirectJoin(context: Context) {
         // 1. Ask the glasses for a group, on the phone's own Wi-Fi channel when it has one.
         val status = arrayOfNulls<JSONObject>(1)
         val answered = latch()
-        val answer = StartAnswer()
-        GlassesWifiDirect.onStatus { json ->
-            if (answer.answers(json.optString("state"), json.has("error"))) {
-                status[0] = json
+        val frequency = currentWifiFrequency()
+        val native = GlassesWifiDirect.protocol == GlassesWifiDirect.Protocol.REQUESTS
+        if (native) {
+            val body = JSONObject().apply { if (frequency > 0) put("frequency", frequency) }
+            GlassesTransport.shared.messages.request(Nodes.ASG, MessageType.WIFI_DIRECT_START, body,
+                timeoutMs = GLASSES_ANSWER_TIMEOUT_MS) { answer ->
+                status[0] = if (answer.ok) answer.body else JSONObject().put("error", answer.code)
                 answered.countDown()
             }
+        } else {
+            val answer = StartAnswer()
+            GlassesWifiDirect.onStatus { json ->
+                if (answer.answers(json.optString("state"), json.has("error"))) {
+                    status[0] = json
+                    answered.countDown()
+                }
+            }
+            if (!GlassesWifiDirect.start(frequency)) {
+                throw ScopedNetworkError.RequestFailed("wifi_direct_glasses_not_connected")
+            }
         }
-        if (!GlassesWifiDirect.start(currentWifiFrequency())) {
-            throw ScopedNetworkError.RequestFailed("wifi_direct_glasses_not_connected")
-        }
-        await(answered, GLASSES_ANSWER_TIMEOUT_MS, cancelled, "wifi_direct_glasses_no_answer")
-        val group = status[0]!!
+        // The request timeout starts on acknowledgement. Only Live 1 events need a separate deadline.
+        await(answered, if (native) null else GLASSES_ANSWER_TIMEOUT_MS, cancelled, "wifi_direct_glasses_no_answer")
+        val group = status[0] ?: throw ScopedNetworkError.RequestFailed("wifi_direct_glasses_no_answer")
         if (group.optString("state") != "ready") {
             throw ScopedNetworkError.RequestFailed("wifi_direct_glasses_" + group.optString("error", group.optString("state")))
         }
@@ -219,8 +234,8 @@ internal class WifiDirectJoin(context: Context) {
 
     private fun latch(): CountDownLatch = CountDownLatch(1).also { synchronized(lock) { wake = it } }
 
-    private fun await(latch: CountDownLatch, timeoutMs: Long, cancelled: () -> Boolean, timeoutReason: String) {
-        val done = latch.await(timeoutMs, TimeUnit.MILLISECONDS)
+    private fun await(latch: CountDownLatch, timeoutMs: Long?, cancelled: () -> Boolean, timeoutReason: String) {
+        val done = if (timeoutMs == null) { latch.await(); true } else latch.await(timeoutMs, TimeUnit.MILLISECONDS)
         synchronized(lock) { if (wake === latch) wake = null }
         if (cancelled()) throw ScopedNetworkError.Cancelled("the Wi-Fi Direct group")
         if (!done) throw ScopedNetworkError.RequestFailed(timeoutReason)

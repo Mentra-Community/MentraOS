@@ -59,10 +59,14 @@ private final class VersionInfoCommandTransport: MentraLive {
 /// Mentra Live 2 glasses that refuse the request instead of answering it.
 @MainActor
 private final class RefusingVersionTransport: MentraLive2 {
-    override func requestVersionInfo(requestId: String?) {
-        handleLive2VersionAnswer(
-            MessageNode.Answer(body: nil, code: "failed", message: "service not running"), requestId: requestId
-        )
+    override func requestLive2(
+        _ to: String, _ type: MessageType, _ body: [String: Any], timeoutMs: Int64,
+        onProgress: @escaping ([String: Any]) -> Void, onAnswer: @escaping (MessageNode.Answer) -> Void
+    ) -> Bool {
+        XCTAssertEqual(type, .version)
+        XCTAssertTrue(body.isEmpty)
+        onAnswer(MessageNode.Answer(body: nil, code: "failed", message: "service not running"))
+        return true
     }
 }
 

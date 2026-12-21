@@ -2,6 +2,7 @@ package com.mentra.bluetoothsdk
 
 import android.graphics.BitmapFactory
 import android.net.Uri
+import com.mentra.glasses.messages.Codes
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -138,7 +139,13 @@ class PhotoCapture internal constructor(
         if (photoAsked.get() && !photoStage.isCompleted) glasses.fetch(request, preview = false)
     }
 
-    private fun fail(error: Throwable) {
+    internal fun onFetchRejected(error: Throwable) {
+        // A new ASG session resumes outstanding fetches. Keep the original stage deadline.
+        if (error is BluetoothSdkException && (error.code == Codes.PEER_RESTARTED || error.code == Codes.UNREACHABLE)) return
+        fail(error)
+    }
+
+    internal fun fail(error: Throwable) {
         capturedStage.completeExceptionally(error)
         previewStage.completeExceptionally(error)
         photoStage.completeExceptionally(error)

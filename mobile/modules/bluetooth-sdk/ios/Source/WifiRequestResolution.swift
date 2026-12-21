@@ -1,7 +1,7 @@
 import CoreFoundation
 import Foundation
 
-private func isWifiProtocolV1(_ raw: Any?) -> Bool {
+func isWifiProtocolV1(_ raw: Any?) -> Bool {
     guard let number = raw as? NSNumber,
           CFGetTypeID(number) != CFBooleanGetTypeID()
     else { return false }

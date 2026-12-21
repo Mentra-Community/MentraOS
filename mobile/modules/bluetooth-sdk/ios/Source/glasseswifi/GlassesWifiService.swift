@@ -58,6 +58,7 @@ public final class GlassesWifiService {
     private let platform: GlassesWifiPlatform
     private let clock: GlassesWifiClock
     private let scope = GlassesWifiScope()
+    private var otaHotspot = false
     private var holders: [Holder] = []
 
     private var binding: GlassesWifiBinding?
@@ -434,11 +435,12 @@ public final class GlassesWifiService {
     /// same-state command with its current status, so a re-send never cycles the AP.
     private func setHotspot(_ enabled: Bool) async throws -> GlassesWifiHotspot {
         try await commands.withLock {
+            if enabled { otaHotspot = holders.contains { $0.options.consumer == "hotspot-ota" } }
             do {
-                return try await platform.setHotspot(enabled: enabled)
+                return try await platform.setHotspot(enabled: enabled, forOta: otaHotspot)
             } catch let error as GlassesWifiCodedError where Self.sessionRefreshCodes.contains(error.code) {
                 try await clock.sleep(ms: 500)
-                return try await platform.setHotspot(enabled: enabled)
+                return try await platform.setHotspot(enabled: enabled, forOta: otaHotspot)
             }
         }
     }

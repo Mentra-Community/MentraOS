@@ -17,7 +17,7 @@ interface GlassesWifiPlatform {
         val enabled: Boolean get() = state == "enabled"
     }
 
-    data class LinkChoice(val kind: GlassesWifiKind, val reason: String)
+    data class LinkChoice(val kind: GlassesWifiKind, val reason: String, val updateOnly: Boolean = false)
 
     data class DirectJoin(val ssid: String, val localAddress: String?, val gateway: String?)
 

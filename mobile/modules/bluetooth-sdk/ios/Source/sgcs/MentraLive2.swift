@@ -113,13 +113,20 @@ class MentraLive2: MentraLiveBase {
         openL2capChannel(L2CAP_MESSAGE_PSM)
     }
 
+    /// A replacement Bluetooth channel must discover the glasses' version again.
+    func beginMessageChannel() -> UUID {
+        let id = UUID()
+        messageChannelId = id
+        wifiLanCapability.reset()
+        return id
+    }
+
     private func attachMessageChannel(_ channel: CBL2CAPChannel) {
         let old = messageChannel
         messageChannel = nil
         old?.close()
 
-        let channelId = UUID()
-        messageChannelId = channelId
+        let channelId = beginMessageChannel()
         let reader = MessageReader(maxMessage: Envelope.maxBytes) { [weak self] payload in
             DispatchQueue.main.async {
                 guard let self, self.messageChannelId == channelId else { return }
@@ -138,6 +145,7 @@ class MentraLive2: MentraLiveBase {
                     guard let self, self.messageChannelId == channelId else { return }
                     self.messageChannel = nil
                     self.messageChannelId = nil
+                    self.wifiLanCapability.reset()
                     opened = nil
                     GlassesTransport.shared.linkChanged()
                     Bridge.log("LIVE: L2CAP message: channel closed")
@@ -173,10 +181,9 @@ class MentraLive2: MentraLiveBase {
         guard messageChannelId == channel else { return }
         _ = requestLive2(Nodes.asg, .version, [:]) { [weak self] answer in
             guard let self, self.messageChannelId == channel else { return }
-            if answer.ok {
-                // requestLive2 ran readiness first. Apply the answer after its cache reset.
+            // requestLive2 ran readiness first. Apply the answer after its cache reset.
+            if answer.ok, let body = answer.body, self.handleLive2Version(body) != nil {
                 self.versionRequestChannel = nil
-                self.handleLive2VersionAnswer(answer, requestId: nil)
                 return
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(min(attempt, 5))) { [weak self] in
@@ -253,26 +260,66 @@ class MentraLive2: MentraLiveBase {
     }
 
     /// Request `type` of `to`: `onAnswer` hears its answer on the main thread.
-    private func requestLive2(
+    func requestLive2(
         _ to: String,
         _ type: MessageType,
         _ body: [String: Any],
         timeoutMs: Int64 = MessageNode.requestTimeoutMs,
+        onProgress: @escaping ([String: Any]) -> Void = { _ in },
         onAnswer: @escaping (MessageNode.Answer) -> Void
     ) -> Bool {
-        let id = trackLive2Message()
         let channel = messageChannelId
-        GlassesTransport.shared.messages.request(to, type.rawValue, body, timeoutMs: timeoutMs) { [weak self] answer in
+        let id = trackLive2Message()
+        // ASG replies can arrive over retained Wi-Fi after Bluetooth changes. Only discovery
+        // and BES requests belong to a particular Bluetooth channel.
+        let messages = GlassesTransport.shared.messages
+        let channelBound = to != Nodes.asg || type == .version
+        messages.request(to, type.rawValue, body, timeoutMs: timeoutMs, onProgress: { progress in
+            let session = messages.session(to)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, session == messages.session(to), !channelBound || channel == self.messageChannelId else { return }
+                onProgress(progress)
+            }
+        }) { [weak self] answer in
+            let session = messages.session(to)
             DispatchQueue.main.async {
-                if !answer.ok {
-                    Bridge.log("LIVE: transport: \(type.rawValue) failed: \(answer.code ?? "?") \(answer.message ?? "")")
+                guard let self, session == messages.session(to), !channelBound || channel == self.messageChannelId else {
+                    onAnswer(MessageNode.Answer(body: nil, code: Codes.peerRestarted, message: "The glasses reconnected."))
+                    self?.finishDelivery(id, delivered: false)
+                    return
                 }
-                if to == Nodes.asg, answer.ok, channel == self?.messageChannelId { self?.noteLive2AsgSession() }
+                if !answer.ok {
+                    Bridge.log("LIVE: transport: \(type.rawValue) failed: \(answer.code ?? "?")")
+                }
+                if to == Nodes.asg, answer.ok, channel == self.messageChannelId { self.noteLive2AsgSession() }
                 onAnswer(answer)
-                self?.finishDelivery(id, delivered: answer.code != Codes.unreachable)
+                self.finishDelivery(id, delivered: answer.code != Codes.unreachable)
             }
         }
         return true
+    }
+
+    /// A status event cannot settle a request. Only its transport reply can.
+    func requestAsg(
+        _ type: MessageType, _ body: [String: Any] = [:], timeoutMs: Int64 = 15_000,
+        onProgress: @escaping ([String: Any]) -> Void = { _ in }
+    ) async throws -> [String: Any] {
+        try Task.checkCancellation()
+        let channel = messageChannelId
+        let messages = GlassesTransport.shared.messages
+        let reply = PendingResponse<(MessageNode.Answer, Int64?)>(operation: type.rawValue)
+        _ = requestLive2(Nodes.asg, type, body, timeoutMs: timeoutMs, onProgress: onProgress) {
+            reply.resolve(($0, messages.session(Nodes.asg)))
+        }
+        let (answer, session) = try await reply.wait(timeoutMs: nil)
+        try Task.checkCancellation()
+        guard session == messages.session(Nodes.asg), type != .version || channel == messageChannelId else {
+            throw BluetoothSdkError(code: Codes.peerRestarted, message: "The glasses reconnected during \(type.rawValue).")
+        }
+        guard answer.ok else {
+            throw BluetoothSdkError(code: answer.code ?? Codes.failed, message: answer.message ?? "\(type.rawValue) failed.")
+        }
+        return answer.body ?? [:]
     }
 
     /// Mentra Live 2: the settings the ASG client answers as requests, by type, each with the
@@ -292,8 +339,20 @@ class MentraLive2: MentraLiveBase {
     static let live2SettingsTimeoutMs: Int64 = 60000
     /// Mentra Live 2: the IMU commands, which the ASG client answers as requests.
     static let live2ImuCommands: Set<MessageType> = [
-        .imuSingle, .imuStreamStart, .imuStreamStop, .imuSubscribeGesture, .imuUnsubscribeGesture,
+        .imuStreamStart, .imuStreamStop, .imuSubscribeGesture, .imuUnsubscribeGesture,
     ]
+
+    // The shared camera/stream encoders enqueue synchronously. Capture their exact transport
+    // replies before suspension, so two overlapping calls cannot claim each other's acceptance.
+    private var accepting: [PendingResponse<Void>]?
+
+    func queueRequests(_ send: () throws -> Void) rethrows -> [PendingResponse<Void>] {
+        let outer = accepting
+        accepting = []
+        defer { accepting = outer }
+        try send()
+        return accepting ?? []
+    }
 
     /// A message to the ASG client from the generic path: its type must be a message type. The
     /// commands whose answer someone reads go as requests, each answer to its reader.
@@ -303,28 +362,50 @@ class MentraLive2: MentraLiveBase {
             Bridge.log("LIVE: transport: \(name.isEmpty ? "a message with no type" : name) isn't a Mentra Live 2 message, not sent")
             return false
         }
+        var body = json
+        body.removeValue(forKey: "type")
         if let setting = Self.live2Settings[type] {
-            return requestLive2(Nodes.asg, type, json, timeoutMs: Self.live2SettingsTimeoutMs) { [weak self] answer in
+            body.removeValue(forKey: "request_id")
+            return requestLive2(Nodes.asg, type, body, timeoutMs: Self.live2SettingsTimeoutMs) { [weak self] answer in
                 self?.emitSettingsAnswer(setting, request: json, answer)
             }
         }
         switch type {
+        case .takePhoto, .fetchPhoto, .releasePhotos, .cameraWarmUp, .cameraWarmUpStop,
+             .cameraLightHold, .cameraLightRelease, .startStream, .stopStream,
+             .startVideoRecording, .stopVideoRecording, .authToken, .uploadIncidentLogs:
+            let pending = PendingResponse<Void>(operation: type.rawValue)
+            accepting?.append(pending)
+            return requestLive2(Nodes.asg, type, body) { [weak self] answer in
+                if answer.ok {
+                    pending.resolve(())
+                } else {
+                    // A refused capture will not send a file to consume its reserved upload route.
+                    if type == .takePhoto, let id = body["bleImgId"] as? String,
+                       self?.blePhotoTransfers[id]?.requestId == body["requestId"] as? String {
+                        self?.blePhotoTransfers[id] = nil
+                    }
+                    pending.reject(BluetoothSdkError(code: answer.code ?? Codes.failed,
+                                                     message: answer.message ?? "\(type.rawValue) failed."))
+                }
+            }
         case .rgbLedControlOn, .rgbLedControlOff:
-            return requestLive2(Nodes.asg, type, json) { answer in
+            body.removeValue(forKey: "requestId")
+            return requestLive2(Nodes.asg, type, body) { answer in
                 Self.emitRgbLedAnswer(request: json, answer)
             }
         case .besCrashReported:
             return requestLive2(Nodes.asg, type, json) { answer in
                 Self.emitBesCrashReportedAck(request: json, answer)
             }
-        case _ where Self.live2ImuCommands.contains(type):
-            return requestLive2(Nodes.asg, type, json) { answer in
-                if answer.ok {
-                    Bridge.log("LIVE: IMU \(type.rawValue) acknowledged: \(answer.body ?? [:])")
-                } else {
-                    Bridge.log("LIVE: IMU error: \(answer.message ?? answer.code ?? "?")")
-                }
+        case .imuSingle:
+            return requestLive2(Nodes.asg, type, body) { answer in
+                guard answer.ok, let sample = answer.body, sample["accel"] != nil, sample["gyro"] != nil else { return }
+                // The IMU may have no orientation estimate yet. Keep the measured axes and timestamp.
+                Bridge.sendTypedMessage("imu_data_event", body: ["imu_data": sample])
             }
+        case _ where Self.live2ImuCommands.contains(type):
+            return requestLive2(Nodes.asg, type, body) { _ in }
         default:
             return sendLive2(Nodes.asg, type, json)
         }
@@ -364,15 +445,13 @@ class MentraLive2: MentraLiveBase {
         Bridge.sendTypedMessage("bes_crash_reported_ack", body: ack)
     }
 
-    /// Mentra Live 2: the ASG client's session, which payloads naming a session (`sid`) carry, as
-    /// Mentra Live's glasses_ready tells it: stream control and the Wi-Fi protocol start under it.
+    /// Stream control identifies the current ASG session by its eight-digit sid.
     private func noteLive2AsgSession() {
         guard messageChannel != nil, let ses = GlassesTransport.shared.messages.session(Nodes.asg) else { return }
         let sid = Self.live2Sid(ses)
         guard sid != glassesSessionId else { return }
         glassesSessionId = sid
         streamControlVersion = 1
-        Bridge.sendTypedMessage("wifi_protocol_session_ready", body: ["sid": sid])
         Bridge.sendTypedMessage("stream_control_ready", body: ["sid": sid, "streamControlVersion": 1])
         readinessCompletedThisBleSession = true
         handleGlassesReady()
@@ -450,40 +529,21 @@ class MentraLive2: MentraLiveBase {
         }
     }
 
-    /// Mentra Live 2's answer to `version` for `requestId`: its versions, or a refusal.
-    func handleLive2VersionAnswer(_ answer: MessageNode.Answer, requestId: String?) {
-        if answer.ok { return handleLive2Version(answer.body ?? [:], requestId: requestId) }
-        // A refused version request fails its waiter now, rather than at its timeout.
-        guard let requestId else { return }
-        Bridge.sendTypedMessage(
-            "version_info_failed",
-            body: ["request_id": requestId, "code": answer.code ?? "", "message": answer.message ?? ""]
-        )
-    }
-
     /// Mentra Live 2's versions: `asg` (the ASG client's build), `bes` and `system`, and its
-    /// identity: `serial`, `bluetooth_mac` and `wifi_mac`. Every Mentra
-    /// Live 2 ASG client takes the Wi-Fi forget and saved-networks protocol (version 1), under its
-    /// session, and has deferred photos (2), Wi-Fi Direct (1) and hotspot OTA (1): Live 2 starts at
-    /// PVT, with no older clients.
-    func handleLive2Version(_ body: [String: Any], requestId: String?) {
-        versionInfoRequestSession = nil
+    /// identity: `serial`, `bluetooth_mac` and `wifi_mac`.
+    @discardableResult
+    func handleLive2Version(_ body: [String: Any]) -> VersionInfoResult? {
         let version: (String) -> String? = { (body[$0] as? String) ?? (body[$0] as? NSNumber)?.stringValue }
-        var fields: [String: Any] = [
-            "version_info_type": "version_info",
-            "wifi_forget_result_version": 1,
-            "saved_wifi_networks_version": 1,
-            "deferred_photos": 2,
-            "wifi_direct_version": 1,
-            "wifi_lan_version": body["wifi_lan_version"] as? Int ?? 0,
-            "hotspot_ota_version": 1,
-        ]
-        if let requestId { fields["request_id"] = requestId }
+        guard let asg = version("asg"), !asg.isEmpty else { return nil }
+        versionInfoRequestSession = nil
+        wifiLanCapability.report(isWifiProtocolV1(body["wifi_lan_version"]))
+
+        // These are Live 2 model guarantees, not fields negotiated by the ASG version request.
+        DeviceStore.shared.apply("glasses", "deferredPhotosVersion", PhotoCapture.deferredPhotosVersion)
+        DeviceStore.shared.apply("glasses", "hotspotOtaVersion", 1)
+        DeviceStore.shared.apply("glasses", "buildNumber", asg)
+        var fields: [String: Any] = ["versionInfoType": "version_info", "buildNumber": asg, "hotspotOtaVersion": 1]
         if let ses = GlassesTransport.shared.messages.session(Nodes.asg) { fields["sid"] = Self.live2Sid(ses) }
-        if let asg = version("asg") {
-            fields["build_number"] = asg
-            DeviceStore.shared.apply("glasses", "buildNumber", asg)
-        }
         // The BES version is the BES hello's, on this link: the glasses app's `bes` is not read.
         fields["bes_fw_version"] = DeviceStore.shared.get("glasses", "besFirmwareVersion") as? String ?? ""
         // The board parts that failed, from the same BES answer; absent until the BES answered.
@@ -499,9 +559,8 @@ class MentraLive2: MentraLiveBase {
         for (key, store) in [("serial", "serialNumber"), ("bluetooth_mac", "bluetoothMacAddress"), ("wifi_mac", "wifiMacAddress")] {
             if let value = version(key), !value.isEmpty { DeviceStore.shared.apply("glasses", store, value) }
         }
-        applyAppCapabilities(fields)
-        // One complete answer, as the local version-info accumulator expects it.
         Bridge.sendVersionInfo(fields)
+        return VersionInfoResult(values: fields)
     }
 
     override func enqueueJson(
@@ -531,9 +590,9 @@ class MentraLive2: MentraLiveBase {
     }
 
     override func sendTouchGestureDefaultCommand(requestId: String, gesture: TouchGesture, enabled: Bool) throws {
-        let body: [String: Any] = ["request_id": requestId, "gesture": gesture.rawValue, "enabled": enabled]
+        let body: [String: Any] = ["gesture": gesture.rawValue, "enabled": enabled]
         _ = requestLive2(Nodes.bes, .touchGestureDefault, body) { [weak self] answer in
-            self?.emitSettingsAnswer(MessageType.touchGestureDefault.rawValue, request: body, answer)
+            self?.emitSettingsAnswer(MessageType.touchGestureDefault.rawValue, request: ["request_id": requestId], answer)
         }
     }
 
@@ -552,9 +611,9 @@ class MentraLive2: MentraLiveBase {
         requestLive2Bes(.battery, [:])
     }
 
-    override func requestVersionInfo(requestId: String?) {
+    override func requestVersionInfo(requestId _: String?) {
         _ = requestLive2(Nodes.asg, MessageType.version, [:]) { [weak self] answer in
-            self?.handleLive2VersionAnswer(answer, requestId: requestId)
+            if answer.ok, let body = answer.body { self?.handleLive2Version(body) }
         }
     }
 
@@ -573,14 +632,25 @@ class MentraLive2: MentraLiveBase {
     override func advertiseFilePayloadCapabilityToBes() {}
 
     override func sendGlassesMediaVolumeGetCommand() -> Bool {
-        defer { startGlassesMediaVolumeTimeoutOnceSent() }
-        return requestLive2Bes(.volume, [:])
+        requestVolume(.volume, [:])
     }
 
     override func sendGlassesMediaVolumeSetCommand(level: Int) -> Bool {
-        let clamped = max(0, min(15, level))
-        defer { startGlassesMediaVolumeTimeoutOnceSent() }
-        return requestLive2Bes(.setVolume, ["volume": clamped])
+        requestVolume(.setVolume, ["volume": max(0, min(15, level))])
+    }
+
+    // Live 1 times an uncorrelated event. Here only this request's reply (including its
+    // timeout) may settle the volume command, so an old reply cannot complete the next call.
+    private func requestVolume(_ type: MessageType, _ body: [String: Any]) -> Bool {
+        requestLive2(Nodes.bes, type, body, timeoutMs: 2000) { [self] answer in
+            if answer.ok {
+                handleLive2BesMessage(type.rawValue, answer.body ?? [:])
+                return
+            }
+            let error = BluetoothSdkError(code: answer.code ?? Codes.failed, message: answer.message ?? "Volume request failed.")
+            if type == .volume { failPendingGlassesVolumeGet(error) }
+            else { failPendingGlassesVolumeSet(error) }
+        }
     }
 
     /// Mentra Live 2's ASG client drives the LED itself.
@@ -661,6 +731,7 @@ class MentraLive2: MentraLiveBase {
     }
 
     override func closeOtherL2capChannels() {
+        wifiLanCapability.reset()
         messageChannelId = nil
         let channel = messageChannel
         messageChannel = nil
@@ -715,6 +786,88 @@ class MentraLive2: MentraLiveBase {
     }
 
     override func sendAsgMessage(_ json: [String: Any], as type: MessageType) {
+        if type == .reportWifi {
+            _ = requestLive2(Nodes.asg, type, [:]) { [weak self] answer in
+                guard let self, answer.ok, let body = answer.body, body["connected"] is Bool else { return }
+                _ = try? self.applyWifiReply(body, type: .reportWifi)
+            }
+            return
+        }
         _ = sendLive2(Nodes.asg, type, renamed(json, type))
+    }
+}
+
+extension MentraLive2 {
+    func invalidReply(_ type: MessageType) -> BluetoothSdkError {
+        BluetoothSdkError(code: "invalid_response", message: "Invalid reply to \(type.rawValue).")
+    }
+
+    func scanWifi(timeoutMs: Int64) async throws -> [WifiScanResult] {
+        // The local store uses a scan ID to discard old writes. The wire uses the request ID.
+        let scanId = UUID().uuidString
+        Bridge.claimWifiScanResults(scanId: scanId)
+        var results: [WifiScanResult] = []
+        var seen = Set<String>()
+        _ = try await requestAsg(.requestWifiScan, timeoutMs: timeoutMs) { chunk in
+            for data in chunk["networks_neo"] as? [[String: Any]] ?? [] {
+                let result = WifiScanResult(values: data)
+                if !result.ssid.isEmpty, seen.insert(result.ssid).inserted { results.append(result) }
+            }
+        }
+        Bridge.updateWifiScanResults(results.map(\.dictionary), scanComplete: true, scanId: scanId)
+        return results
+    }
+
+    private func applyWifiReply(_ body: [String: Any], type: MessageType) throws -> WifiStatusEvent {
+        guard let connected = body["connected"] as? Bool else { throw invalidReply(type) }
+        let ssid = body["ssid"] as? String
+        let ip = body["local_ip"] as? String
+        updateWifiStatus(connected: connected, ssid: ssid ?? "", ip: ip ?? "")
+        return WifiStatusEvent(connected: connected, ssid: ssid, localIp: ip)
+    }
+
+    func connectWifi(ssid: String, password: String) async throws -> WifiStatusEvent {
+        let body = try await requestAsg(.connectWifi, ["ssid": ssid, "password": password], timeoutMs: 45_000)
+        guard body["ssid"] as? String == ssid, body["connected"] as? Bool == true else { throw invalidReply(.connectWifi) }
+        return try applyWifiReply(body, type: .connectWifi)
+    }
+
+    func savedWifi() async throws -> SavedWifiNetworksResult {
+        let body = try await requestAsg(.requestSavedWifiNetworks)
+        guard let networks = body["networks"] as? [String],
+              let outcome = SavedWifiNetworksOutcome(rawValue: body["outcome"] as? String ?? ""),
+              outcome == .confirmed || networks.isEmpty else {
+            throw invalidReply(.requestSavedWifiNetworks)
+        }
+        var seen = Set<String>()
+        let valid = networks.filter { wifiSsidIsValid($0) && seen.insert($0).inserted }
+        return SavedWifiNetworksResult(outcome: outcome, networks: valid, error: nil)
+    }
+
+    func forgetWifi(ssid: String) async throws -> WifiForgetResult {
+        let body = try await requestAsg(.forgetWifi, ["ssid": ssid])
+        guard body["ssid"] as? String == ssid,
+              let outcome = WifiForgetOutcome(rawValue: body["outcome"] as? String ?? ""), outcome != .legacyUnverified else {
+            throw invalidReply(.forgetWifi)
+        }
+        let connected = body["connected"] as? Bool
+        let current = body["current_ssid"] as? String
+        let ip = body["local_ip"] as? String
+        if let connected { updateWifiStatus(connected: connected, ssid: current ?? "", ip: ip ?? "") }
+        return WifiForgetResult(ssid: ssid, outcome: outcome, connected: connected, currentSsid: current, localIp: ip, error: nil)
+    }
+
+    func setHotspot(enabled: Bool) async throws -> HotspotStatusEvent {
+        let body = try await requestAsg(.setHotspot, ["enabled": enabled])
+        let ssid = body["hotspot_ssid"] as? String
+        let password = body["hotspot_password"] as? String
+        let ip = body["hotspot_gateway_ip"] as? String
+        let frequency = body["hotspot_frequency"] as? Int
+        guard body["hotspot_enabled"] as? Bool == enabled,
+              let status = HotspotStatus(enabled: enabled, ssid: ssid, password: password, localIp: ip, frequency: frequency) else {
+            throw invalidReply(.setHotspot)
+        }
+        updateHotspotStatus(enabled: enabled, ssid: ssid ?? "", password: password ?? "", ip: ip ?? "", frequency: frequency ?? 0)
+        return HotspotStatusEvent(status: status)
     }
 }

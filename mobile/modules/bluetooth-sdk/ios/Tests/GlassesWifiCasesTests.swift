@@ -99,7 +99,7 @@ final class GlassesWifiCasesTests: XCTestCase {
             return internetAfter
         }
 
-        func setHotspot(enabled: Bool) async throws -> GlassesWifiHotspot {
+        func setHotspot(enabled: Bool, forOta: Bool) async throws -> GlassesWifiHotspot {
             calls.append(enabled ? "hotspot on" : "hotspot off")
             guard !hotspotScript.isEmpty else { return hotspot(enabled ? "enabled" : "disabled") }
             let answer = hotspotScript.removeFirst()

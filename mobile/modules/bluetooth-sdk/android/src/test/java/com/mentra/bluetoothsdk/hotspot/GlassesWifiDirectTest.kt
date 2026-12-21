@@ -14,7 +14,7 @@ import org.robolectric.annotation.Config
 class GlassesWifiDirectTest {
     @After fun reset() {
         GlassesWifiDirect.onStatus(null)
-        GlassesWifiDirect.version = 0
+        GlassesWifiDirect.live1(0, 0)
     }
 
     @Test
@@ -44,5 +44,27 @@ class GlassesWifiDirectTest {
         GlassesWifiDirect.onStatus { heard += it.optString("state") }
         GlassesWifiDirect.onGlassesStatus(JSONObject().put("type", "wifi_direct_status").put("state", "stopped"))
         assertEquals(listOf("stopped"), heard)
+    }
+
+    @Test fun capabilitiesBelongToOneAsgSession() {
+        GlassesWifiDirect.live2(1)
+        assertEquals(GlassesWifiDirect.Protocol.REQUESTS, GlassesWifiDirect.protocol)
+        assertEquals(1, GlassesWifiDirect.version)
+        assertEquals(true, GlassesWifiDirect.lan)
+        GlassesWifiDirect.discovering()
+        assertEquals(null, GlassesWifiDirect.version)
+        assertEquals(false, GlassesWifiDirect.lan)
+        GlassesWifiDirect.live2(0)
+        assertEquals(1, GlassesWifiDirect.version)
+        assertEquals(GlassesWifiDirect.Protocol.UPDATE_ONLY, GlassesWifiDirect.protocol)
+        assertEquals(false, GlassesWifiDirect.lan)
+        GlassesWifiDirect.live1(0, 1)
+        assertEquals(0, GlassesWifiDirect.version)
+        assertEquals(true, GlassesWifiDirect.lan)
+        GlassesWifiDirect.onGlassesDisconnected()
+        assertEquals(false, GlassesWifiDirect.lan)
+        GlassesWifiDirect.live1(1, 1)
+        assertEquals(GlassesWifiDirect.Protocol.LIVE_1, GlassesWifiDirect.protocol)
+        assertEquals(true, GlassesWifiDirect.lan)
     }
 }

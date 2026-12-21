@@ -101,7 +101,7 @@ class HotspotOtaTransport {
     checkResult: OtaCheckCurrentGlassesResult,
     onProgress?: (progress: HotspotOtaProgress) => void,
     onEndpoint?: (manifestUrl: string) => void,
-    live2?: "client" | "system",
+    live2?: "client" | "system" | "factory-system",
   ): Promise<string | null> {
     const ownerRevision = otaDeviceSessionRevision()
     if (this.teardownPromise) await this.teardownPromise
@@ -197,7 +197,7 @@ class HotspotOtaTransport {
     assertCurrent: () => void,
     onProgress?: (progress: HotspotOtaProgress) => void,
     onEndpoint?: (manifestUrl: string) => void,
-    live2?: "client" | "system",
+    live2?: "client" | "system" | "factory-system",
   ): Promise<string | null> {
     const manifestBody = checkResult.manifestBody
     if (!manifestBody) throw new Error("The selected OTA check has no manifest body")

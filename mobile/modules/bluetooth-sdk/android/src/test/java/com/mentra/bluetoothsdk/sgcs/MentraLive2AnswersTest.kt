@@ -2,7 +2,12 @@ package com.mentra.bluetoothsdk.sgcs
 
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
+import com.mentra.bluetoothsdk.hotspot.GlassesWifiDirect
 import com.mentra.bluetoothsdk.Bridge
+import com.mentra.bluetoothsdk.BluetoothSdkException
+import com.mentra.bluetoothsdk.transport.GlassesTransport
+import com.mentra.glasses.messages.MessageLink
+import com.mentra.glasses.messages.Nodes
 import com.mentra.bluetoothsdk.DeviceStore
 import com.mentra.bluetoothsdk.VersionInfoResponseAccumulator
 import com.mentra.bluetoothsdk.utils.ConnTypes
@@ -30,6 +35,77 @@ import org.robolectric.annotation.LooperMode
 @LooperMode(LooperMode.Mode.PAUSED)
 class MentraLive2AnswersTest {
     private val failed = MessageNode.Answer(null, "camera_busy", "Camera is busy")
+
+    @Test fun volumeUsesTheBesReplyWithoutALegacyTimer() {
+        val transport = GlassesTransport.shared
+        val bes = MessageNode(Nodes.BES, transport.clock)
+        val wire = object : MessageLink {
+            override val name = GlassesTransport.BLUETOOTH
+            override fun isUp() = true
+            override fun send(frame: String): Boolean {
+                val to = com.mentra.glasses.messages.Envelope.parse(frame).to
+                return (if (to == Nodes.BES) bes else transport.messages).receive(frame, this)
+            }
+        }
+        val failures = mutableListOf<String>()
+        val levels = mutableListOf<Any?>()
+        told { live ->
+            transport.setLinks(Nodes.ASG, listOf(wire))
+            transport.setLinks(Nodes.BES, listOf(wire))
+            bes.setRoutes(Nodes.PHONE, listOf(wire))
+            lateinit var read: MessageNode.Request
+            bes.handle(MessageType.VOLUME) { read = it }
+            live.getGlassesMediaVolume({ levels += it["level"] }, { failures += it })
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(2100))
+            assertTrue(failures.isEmpty())
+            read.ok(JSONObject().put("volume", 9))
+            shadowOf(Looper.getMainLooper()).idle()
+            bes.handle(MessageType.SET_VOLUME) { it.fail("invalid", "volume") }
+            live.setGlassesMediaVolume(11, { error("expected rejection") }, { failures += it })
+        }
+        assertEquals(listOf(9), levels)
+        assertEquals(listOf("invalid"), failures)
+    }
+
+    @Test fun singleImuReadingComesFromItsAnswerOnly() {
+        val sample = JSONObject("""{"accel":[1,2,3],"gyro":[4,5,6],"mag":[7,8,9],"quat":[1,0,0,0],"euler":[0,0,0]}""")
+        val events = told { live ->
+            live.handleImuAnswer(MessageType.IMU_STREAM_START, MessageNode.Answer(JSONObject(), null, null))
+            live.handleImuAnswer(MessageType.IMU_SINGLE, failed)
+            live.handleImuAnswer(MessageType.IMU_SINGLE, MessageNode.Answer(sample, null, null))
+        }.filter { it.first == "imu_data_event" }
+        assertEquals(listOf(1.0, 2.0, 3.0), events.single().second["accel"])
+    }
+
+    @Test fun mediaCommandsUseRequestsAndRejectTheirOwnOperation() {
+        val transport = GlassesTransport.shared
+        val asg = MessageNode(Nodes.ASG, transport.clock)
+        val wire = object : MessageLink {
+            override val name = GlassesTransport.BLUETOOTH
+            override fun isUp() = true
+            override fun send(frame: String): Boolean {
+                val to = com.mentra.glasses.messages.Envelope.parse(frame).to
+                return (if (to == Nodes.ASG) asg else transport.messages).receive(frame, this)
+            }
+        }
+        val rejected = mutableListOf<String>()
+        val types = listOf(MessageType.TAKE_PHOTO, MessageType.START_VIDEO_RECORDING, MessageType.START_STREAM)
+        told { live ->
+            transport.setLinks(Nodes.ASG, listOf(wire))
+            asg.setRoutes(Nodes.PHONE, listOf(wire))
+            for (type in types) {
+                asg.handle(type) {
+                    assertEquals(false, it.body.has("type"))
+                    assertEquals("one", it.body.getString("requestId"))
+                    it.fail("busy_$type", "Busy")
+                }
+                live.sendCommand({ rejected += (it as BluetoothSdkException).code }) {
+                    live.sendJson(JSONObject().put("type", type).put("requestId", "one"), true)
+                }
+            }
+        }
+        assertEquals(types.map { "busy_$it" }, rejected)
+    }
 
     @Test fun `a failed setting is a settings_ack error for its request`() {
         val told = told { live ->
@@ -68,35 +144,44 @@ class MentraLive2AnswersTest {
         var wifiDirect: Int? = null
         var hotspotOta: Any? = null
         val told = told { live ->
-            call(live, "processMentraLive2Version", JSONObject().put("asg", "52").put("bes", "3.5.0.12").put("system", "1"), "request-1")
+            live.processMentraLive2Version(JSONObject().put("asg", "52").put("bes", "3.5.0.12").put("system", "1"))
             // Read before the glasses disconnect, which clears them.
-            wifiDirect = com.mentra.bluetoothsdk.hotspot.GlassesWifiDirect.version
+            wifiDirect = GlassesWifiDirect.version
             hotspotOta = DeviceStore.get("glasses", "hotspotOtaVersion")
         }.toMap()
         val info = told.getValue("version_info")
-        assertEquals("request-1", info[VersionInfoResponseAccumulator.RESPONSE_REQUEST_ID_KEY])
-        assertEquals(1, info["wifiForgetResultVersion"])
+        assertEquals(null, info[VersionInfoResponseAccumulator.RESPONSE_REQUEST_ID_KEY])
+        assertEquals(null, info["wifiForgetResultVersion"])
         // The system version goes where the update check reads it.
         assertEquals("1", info["mtkFirmwareVersion"])
         assertEquals("1", DeviceStore.get("glasses", "mtkFirmwareVersion"))
         // What every Live 2 client supports, for the update transfer's Wi-Fi link.
         assertEquals(1, wifiDirect)
         assertEquals(1, hotspotOta)
-        assertEquals(1, info["savedWifiNetworksVersion"])
+        assertEquals(null, info["savedWifiNetworksVersion"])
         assertTrue((info["versionInfoType"] as String) == "version_info")
+    }
+
+    @Test fun `LAN support alone identifies current Live 2 radio requests and Direct stays built in`() {
+        told { live ->
+            live.processMentraLive2Version(JSONObject().put("wifi_lan_version", 1))
+            assertEquals(1, GlassesWifiDirect.version)
+            assertTrue(GlassesWifiDirect.lan)
+            assertEquals(GlassesWifiDirect.Protocol.REQUESTS, GlassesWifiDirect.protocol)
+        }
     }
 
     @Test fun `the version answer gives the glasses' identity`() {
         told { live ->
-            call(live, "processMentraLive2Version", JSONObject().put("asg", "52").put("bes", "3.6.0.441")
+            live.processMentraLive2Version(JSONObject().put("asg", "52").put("bes", "3.6.0.441")
                 .put("system", "306003860").put("serial", "PMT65KM14X0003")
-                .put("bluetooth_mac", "F0:74:E4:92:A3:34").put("wifi_mac", "F0:74:E4:92:A2:6C"), "request-1")
+                .put("bluetooth_mac", "F0:74:E4:92:A3:34").put("wifi_mac", "F0:74:E4:92:A2:6C"))
             assertEquals("PMT65KM14X0003", DeviceStore.get("glasses", "serialNumber"))
             assertEquals("F0:74:E4:92:A3:34", DeviceStore.get("glasses", "bluetoothMacAddress"))
             assertEquals("F0:74:E4:92:A2:6C", DeviceStore.get("glasses", "wifiMacAddress"))
             // A field the glasses don't know yet leaves the one they gave.
-            call(live, "processMentraLive2Version", JSONObject().put("asg", "52").put("bes", "")
-                .put("system", "306003860").put("bluetooth_mac", ""), "request-2")
+            live.processMentraLive2Version(JSONObject().put("asg", "52").put("bes", "")
+                .put("system", "306003860").put("bluetooth_mac", ""))
             assertEquals("F0:74:E4:92:A3:34", DeviceStore.get("glasses", "bluetoothMacAddress"))
         }
     }
@@ -107,8 +192,8 @@ class MentraLive2AnswersTest {
             hello(live, "3.6.0.441")
             assertEquals("3.6.0.441", DeviceStore.get("glasses", "besFirmwareVersion"))
             // ASG 439, in the PVT flashing package, answers with no BES version.
-            call(live, "emitMentraLive2VersionAnswer", answer(JSONObject().put("asg", "306000439").put("bes", "")), "request-1")
-            call(live, "emitMentraLive2VersionAnswer", answer(JSONObject().put("asg", "306000439")), "request-2")
+            live.processMentraLive2Version(JSONObject().put("asg", "306000439").put("bes", "").put("system", "1"))
+            live.processMentraLive2Version(JSONObject().put("asg", "306000439").put("system", "1"))
             // Read before the glasses disconnect, which clears it.
             assertEquals("3.6.0.441", DeviceStore.get("glasses", "besFirmwareVersion"))
         }
@@ -117,10 +202,10 @@ class MentraLive2AnswersTest {
     @Test fun `a version answer sets no BES version, and reports the hello's`() {
         val told = told { live ->
             DeviceStore.apply("glasses", "besFirmwareVersion", "")
-            call(live, "emitMentraLive2VersionAnswer", answer(JSONObject().put("asg", "52").put("bes", "3.5.0.12")), "request-1")
+            live.processMentraLive2Version(JSONObject().put("asg", "52").put("bes", "3.5.0.12").put("system", "1"))
             assertEquals("", DeviceStore.get("glasses", "besFirmwareVersion"))
             hello(live, "3.6.0.441")
-            call(live, "emitMentraLive2VersionAnswer", answer(JSONObject().put("asg", "52").put("bes", "3.5.0.12")), "request-2")
+            live.processMentraLive2Version(JSONObject().put("asg", "52").put("bes", "3.5.0.12").put("system", "1"))
         }
         assertEquals("3.6.0.441", told.last { it.first == "version_info" }.second["besFirmwareVersion"])
     }
@@ -134,8 +219,6 @@ class MentraLive2AnswersTest {
             assertEquals("", DeviceStore.get("glasses", "besFirmwareVersion"))
         }
     }
-
-    private fun answer(body: JSONObject) = MessageNode.Answer(body.put("system", "1"), null, null)
 
     private fun hello(live: MentraLiveBase, firmware: String) =
         live.processBesCommand(MessageType.HELLO, JSONObject().put("protocol_version", 1).put("firmware_version", firmware))
