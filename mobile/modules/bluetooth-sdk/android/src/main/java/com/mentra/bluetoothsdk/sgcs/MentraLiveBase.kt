@@ -10585,7 +10585,7 @@ abstract class MentraLiveBase : SGCManager() {
 
     /**
      * Mentra Live's Bluetooth link for the glasses messages: each envelope inside one K900 JSON
-     * message, {"type": "glasses_message", "envelope": "<envelope>"}, both ways.
+     * message, {"type": "glasses_message", "envelope": {…}}, both ways.
      */
     internal val k900MessageLink =
             object : MessageLink {
@@ -10594,7 +10594,7 @@ abstract class MentraLiveBase : SGCManager() {
                 override fun isUp() = ownLinkCarriesAsgMessages && glassesReady && connectionState == ConnTypes.CONNECTED
 
                 override fun send(frame: String): Boolean {
-                    sendJsonWithoutAck(JSONObject().put("type", K900_GLASSES_MESSAGE).put("envelope", frame))
+                    sendJsonWithoutAck(JSONObject().put("type", K900_GLASSES_MESSAGE).put("envelope", JSONObject(frame)))
                     return true
                 }
             }

@@ -3290,7 +3290,11 @@ class MentraLiveBase: NSObject, SGCManager {
             processBlePhotoComplete(json)
 
         case Self.k900GlassesMessage:
-            GlassesTransport.shared.receive(json["envelope"] as? String ?? "", on: k900MessageLink)
+            if let envelope = json["envelope"] as? [String: Any],
+               let text = try? JSONSerialization.data(withJSONObject: envelope)
+            {
+                GlassesTransport.shared.receive(String(decoding: text, as: UTF8.self), on: k900MessageLink)
+            }
 
         case "mtk_update_complete":
             Bridge.log("💾 Received MTK update complete from ASG client")
@@ -4494,7 +4498,7 @@ class MentraLiveBase: NSObject, SGCManager {
     static let k900GlassesMessage = "glasses_message"
 
     /// Mentra Live's Bluetooth link for the glasses messages: each envelope inside one K900 JSON
-    /// message, {"type": "glasses_message", "envelope": "<envelope>"}, both ways. Up while this
+    /// message, {"type": "glasses_message", "envelope": {…}}, both ways. Up while this
     /// Bluetooth session carries the ASG client's messages.
     lazy var k900MessageLink = K900MessageLink(glasses: self, up: ownLinkState)
 
@@ -4512,8 +4516,9 @@ class MentraLiveBase: NSObject, SGCManager {
 
         /// The transport calls it from any thread: the message is queued on the main thread.
         func send(_ frame: String) -> Bool {
+            guard let envelope = try? JSONSerialization.jsonObject(with: Data(frame.utf8)) else { return false }
             DispatchQueue.main.async { [weak glasses] in
-                glasses?.sendJson(["type": MentraLiveBase.k900GlassesMessage, "envelope": frame], requireAck: false)
+                glasses?.sendJson(["type": MentraLiveBase.k900GlassesMessage, "envelope": envelope], requireAck: false)
             }
             return true
         }
