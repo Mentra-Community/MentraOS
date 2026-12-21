@@ -3,6 +3,7 @@ package com.mentra.bluetoothsdk.glasseswifi
 /** The radio of the glasses Wi-Fi link. */
 enum class GlassesWifiKind(val wire: String) {
     HOTSPOT("hotspot"),
+    LAN("lan"),
     WIFI_DIRECT("wifi_direct"),
 }
 
@@ -20,9 +21,9 @@ enum class GlassesWifiPurpose(val wire: String) {
 /** The link as it is up: the glasses' network, and where the glasses and the phone are on it. */
 data class GlassesWifiBinding(
     val ssid: String,
-    /** The hotspot's password; empty for a Wi-Fi Direct group, which needs none from its users. */
+    /** The hotspot's password; empty for Wi-Fi Direct and LAN. */
     val password: String,
-    /** The glasses' address on the link. */
+    /** The glasses' endpoint. On LAN this is a session alias for use through the SDK's network APIs. */
     val gateway: String,
     /** The phone's address on the link, when the join reports it. */
     val phoneIpv4: String? = null,

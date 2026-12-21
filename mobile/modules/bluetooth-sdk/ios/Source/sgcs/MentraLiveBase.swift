@@ -832,6 +832,8 @@ class MentraLiveBase: NSObject, SGCManager {
         }
     }
 
+    let wifiLanCapability = GlassesLanCapability()
+    var lanStatus: (([String: Any]) -> Void)?
     var wifiAdbAdmission: WifiAdbAdmission?
     var connectionState: String = ConnTypes.DISCONNECTED
 
@@ -839,6 +841,7 @@ class MentraLiveBase: NSObject, SGCManager {
     private func updateConnectionState(_ state: String) {
         if state == ConnTypes.DISCONNECTED {
             versionInfoRequestSession = nil
+            wifiLanCapability.reset()
             endBleNotificationSession()
             // Device identity is session-bound. Clear it on disconnect so a previous pair's
             // identifiers cannot be associated with the next connection. Connect must NOT clear
@@ -2900,9 +2903,11 @@ class MentraLiveBase: NSObject, SGCManager {
             Bridge.log("LIVE: Rejected unsupported compact wire form")
             return
         }
-        // Log ALL incoming JSON objects for debugging
-        // Bridge.log("LIVE: DEBUG: processJsonObject: \(json)")
-        BleTraceLogger.logJson(direction: "glasses_to_phone", layer: "sdk_ble_event", payload: json)
+        // Opaque fragments may contain a LAN session credential before reassembly.
+        if (json["C"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).first != "{",
+           json["type"] as? String != "wifi_lan_status", !MessageChunker.isChunkedMessage(json) {
+            BleTraceLogger.logJson(direction: "glasses_to_phone", layer: "sdk_ble_event", payload: json)
+        }
 
         if MessageChunker.isChunkedMessage(json) {
             processChunkedJsonObject(json)
@@ -3038,6 +3043,9 @@ class MentraLiveBase: NSObject, SGCManager {
                 networks: networks,
                 error: (json["error"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             )
+
+        case "wifi_lan_status":
+            lanStatus?(json)
 
         case "hotspot_status_update", MessageType.hotspot.rawValue:
             let enabled = json["hotspot_enabled"] as? Bool ?? false
@@ -4242,6 +4250,7 @@ class MentraLiveBase: NSObject, SGCManager {
         // Perform SOC-dependent initialization
         requestBatteryStatus()
         requestWifiStatus()
+        wifiLanCapability.reset()
         versionInfoRequestSession = UUID()
         requestVersionInfoUntilAnswered(session: versionInfoRequestSession!, attempt: 0)
         sendCoreTokenToAsgClient()
@@ -5476,6 +5485,7 @@ class MentraLiveBase: NSObject, SGCManager {
     /// What the glasses' service app supports, from the version_info that speaks for it.
     func applyAppCapabilities(_ fields: [String: Any]) {
         guard let capabilities = GlassesAppCapabilities(fields: fields) else { return }
+        wifiLanCapability.report(fields["wifi_lan_version"] as? Int == 1)
         DeviceStore.shared.apply("glasses", "deferredPhotosVersion", capabilities.deferredPhotos)
         DeviceStore.shared.apply("glasses", "hotspotOtaVersion", capabilities.hotspotOta)
     }

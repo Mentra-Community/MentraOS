@@ -5,8 +5,8 @@ import Foundation
 /// Photo fetches, gallery sync, hotspot OTA, Mentra Call, the managed relay, miniapps and the
 /// glasses transport hold the link here and use the binding it gives them; none of them sends a
 /// hotspot command or joins a network itself. The link is shared: the first holder brings it up
-/// (Wi-Fi Direct with glasses that advertise it and a phone that can hold a group, else the
-/// glasses' hotspot, then the phone's one join), later holders get the same binding, and the last
+/// (Wi-Fi Direct when eligible, then the existing LAN for outgoing traffic, then the glasses'
+/// hotspot), compatible holders get the same binding, and the last
 /// release takes it down. A link that is up stays up for `releaseLingerMs` after its last
 /// release, and a hold meanwhile takes it as it is.
 ///
@@ -74,7 +74,7 @@ public final class GlassesWifiService {
     private var upListeners: [(id: Int, listener: @MainActor (GlassesWifiBinding?) -> Void)] = []
     private var failureListeners: [(id: Int, listener: @MainActor (WifiDirectJoinFailure) -> Void)] = []
     private var listenerIds = 0
-    /// Late hotspots are watched from the first hold on, since only a release opens the window.
+    /// Only a hotspot release opens the late-enable window.
     private var reclaiming = false
 
     /// `clock` defaults to the wall clock.
@@ -172,11 +172,17 @@ public final class GlassesWifiService {
     /// task gives the hold back.
     public func hold(_ options: GlassesWifiHoldOptions) async throws -> GlassesWifiHold {
         let holder = Holder(options: options)
-        // A link waiting out its last release is still up: this hold takes it as it is.
+        // LAN authenticates requests to the glasses. It cannot carry a server on the phone.
+        if options.purpose == .incomingServer, binding?.kind == .lan {
+            guard holders.isEmpty else {
+                throw GlassesWifiError(stage: .join, code: "LAN_BUSY", message: "Finish the LAN transfer before starting a phone server")
+            }
+            startTakeDown()
+        }
+        // A compatible link waiting out its last release is still up.
         stopLinger()
         if let takingDown { try await takingDown.join() }
         holders.append(holder)
-        reclaiming = true
         watching = true
         let current: GlassesWifiBinding
         do {
@@ -194,7 +200,7 @@ public final class GlassesWifiService {
             holder.cancelled.complete()
             throw error
         }
-        log("\(options.consumer) holds the link (\(holders.count) holder(s))")
+        log("\(options.consumer) holds the link (\(holders.count) holder(s)) over \(current.kind.rawValue)")
         return Hold(service: self, holder: holder, first: current)
     }
 
@@ -297,13 +303,10 @@ public final class GlassesWifiService {
             )
         }
         let choice = await platform.chooseLink()
-        log("Link kind \(choice.kind.rawValue): \(choice.reason)")
-        linkType = choice.kind
+        log("Link selection: \(choice.reason)")
         let hadInternet = await platform.phoneHasInternet()
-        let joined = choice.kind == .wifiDirect
-            ? try await joinWifiDirect(report)
-            : try await joinHotspot(first, report)
-        await settlePhoneInternet(hadInternet, report)
+        let joined = try await connect(choice.kind, first, report)
+        if joined.kind != .lan { await settlePhoneInternet(hadInternet, report) }
         try assertWanted()
         let wasLost = lostAt != nil
         setBinding(joined)
@@ -311,6 +314,38 @@ public final class GlassesWifiService {
         endedReason = nil
         if wasLost { notify(.restored(joined)) }
         return joined
+    }
+
+    private func connect(_ preferred: GlassesWifiKind, _ first: Holder?,
+                         _ report: @escaping @MainActor (String) -> Void) async throws -> GlassesWifiBinding {
+        if preferred == .wifiDirect {
+            linkType = .wifiDirect
+            do {
+                return try await joinWifiDirect(report)
+            } catch let error as GlassesWifiError where error.code == "WIFI_DIRECT_UNAVAILABLE" {
+                try await fireLeave().value()
+            }
+        }
+        try assertWanted()
+        if purpose() == .outgoingClient {
+            linkType = .lan
+            let lan: GlassesWifiBinding?
+            do {
+                lan = try await platform.tryLan(purpose: .outgoingClient)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                throw GlassesWifiError.of(.join, error)
+            }
+            if let lan {
+                // An incoming holder may have arrived while the probe was in flight.
+                if purpose() == .outgoingClient { return lan }
+                try await fireLeave().value()
+            }
+        }
+        try assertWanted()
+        linkType = .hotspot
+        return try await joinHotspot(first, report)
     }
 
     /// Waits for the OS to report the phone's internet again when this bring-up took it. When it
@@ -584,12 +619,13 @@ public final class GlassesWifiService {
                 done.resume()
             }
         }
-        releasedAt = clock.now()
         // Leaving the Wi-Fi Direct group above also told the glasses to remove it, and a bring-up
         // that stopped before choosing a radio asked the glasses for nothing.
         let down = linkType
         linkType = nil
         guard down == .hotspot else { return }
+        reclaiming = true
+        releasedAt = clock.now()
         // Glasses away now get their AP turned off on return, by the late-hotspot watch, or by their idle stop.
         guard platform.glassesLink().connected else { return }
         for _ in 0 ..< 2 {

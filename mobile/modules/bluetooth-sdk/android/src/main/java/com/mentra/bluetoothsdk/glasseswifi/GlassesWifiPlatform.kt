@@ -32,6 +32,10 @@ interface GlassesWifiPlatform {
     /** Wi-Fi Direct when the glasses advertise it and the phone can hold a group, else their hotspot. */
     suspend fun chooseLink(): LinkChoice
 
+    /** Probe the paired glasses on the current Wi-Fi. Null means unavailable and cleaned up.
+     * A denial or cancellation must throw so that the service does not start a hotspot. */
+    suspend fun tryLan(purpose: GlassesWifiPurpose): GlassesWifiBinding? = null
+
     /** Whether the OS reports the phone's own internet now: a validated default network. */
     suspend fun phoneHasInternet(): Boolean
 

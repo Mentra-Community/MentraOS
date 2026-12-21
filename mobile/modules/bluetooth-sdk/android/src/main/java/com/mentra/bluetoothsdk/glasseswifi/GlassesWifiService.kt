@@ -29,8 +29,8 @@ import kotlinx.coroutines.CompletableDeferred
  * Photo fetches, gallery sync, hotspot OTA, Mentra Call, the managed relay, miniapps and the
  * glasses transport hold the link here and use the binding it gives them; none of them sends a
  * hotspot command or joins a network itself. The link is shared: the first holder brings it up
- * (Wi-Fi Direct with glasses that advertise it and a phone that can hold a group, else the
- * glasses' hotspot, then the phone's one join), later holders get the same binding, and the last
+ * (Wi-Fi Direct when eligible, then the existing LAN for outgoing traffic, then the glasses'
+ * hotspot), compatible holders get the same binding, and the last
  * release takes it down. A link that is up stays up for [RELEASE_LINGER_MS] after its last
  * release, and a hold meanwhile takes it as it is: a miniapp that restarts, or a fetch that
  * follows a photo, doesn't take the link down and wait for it to come back.
@@ -118,7 +118,7 @@ class GlassesWifiService(
     private val upListeners = CopyOnWriteArraySet<(GlassesWifiBinding?) -> Unit>()
     private val failureListeners = CopyOnWriteArraySet<(WifiDirectJoinFailure) -> Unit>()
 
-    /** Late hotspots are watched from the first hold on, since only a release opens the window. */
+    /** Only a hotspot release opens the late-enable window. */
     private var reclaiming = false
 
     /** The link as it is now, whoever holds it, or null when it is down. */
@@ -207,11 +207,17 @@ class GlassesWifiService(
     suspend fun hold(options: GlassesWifiHoldOptions): GlassesWifiHold =
         withContext(dispatcher) {
             val holder = Holder(options)
-            // A link waiting out its last release is still up: this hold takes it as it is.
+            // LAN authenticates requests to the glasses. It cannot carry a server on the phone.
+            if (options.purpose == GlassesWifiPurpose.INCOMING_SERVER && binding?.kind == GlassesWifiKind.LAN) {
+                if (holders.isNotEmpty()) {
+                    throw GlassesWifiException(Stage.JOIN, "LAN_BUSY", "Finish the LAN transfer before starting a phone server")
+                }
+                startTakeDown()
+            }
+            // A compatible link waiting out its last release is still up.
             stopLinger()
             takingDown?.join()
             holders += holder
-            reclaiming = true
             watching = true
             val current =
                 try {
@@ -331,7 +337,7 @@ class GlassesWifiService(
                     )
                 }
                 val choice = platform.chooseLink()
-                Log.i(TAG, "Link kind ${choice.kind.wire}: ${choice.reason}")
+                Log.i(TAG, "Link selection: ${choice.reason}")
                 if (choice.kind == GlassesWifiKind.HOTSPOT && wifiDirectOnly(first)) {
                     Log.i(TAG, "glasses did not advertise P2P; staying on Bluetooth")
                     throw GlassesWifiException(
@@ -340,11 +346,9 @@ class GlassesWifiService(
                         "The glasses did not advertise Wi-Fi Direct; the hotspot was not asked for",
                     )
                 }
-                linkType = choice.kind
                 val hadInternet = platform.phoneHasInternet()
-                val joined =
-                    if (choice.kind == GlassesWifiKind.WIFI_DIRECT) joinWifiDirect(report) else joinHotspot(first, report)
-                settlePhoneInternet(hadInternet, report)
+                val joined = connect(choice.kind, first, report)
+                if (joined.kind != GlassesWifiKind.LAN) settlePhoneInternet(hadInternet, report)
                 assertWanted()
                 val wasLost = lostAt != null
                 setBinding(joined)
@@ -356,6 +360,37 @@ class GlassesWifiService(
         bringingUp = attempt
         attempt.invokeOnCompletion { if (bringingUp === attempt) bringingUp = null }
         return attempt
+    }
+
+    private suspend fun connect(preferred: GlassesWifiKind, first: Holder?, report: (String) -> Unit): GlassesWifiBinding {
+        if (preferred == GlassesWifiKind.WIFI_DIRECT) {
+            linkType = GlassesWifiKind.WIFI_DIRECT
+            try {
+                return joinWifiDirect(report)
+            } catch (error: GlassesWifiException) {
+                if (error.code != "WIFI_DIRECT_UNAVAILABLE" || wifiDirectOnly(first)) throw error
+                platform.leave()
+            }
+        }
+        assertWanted()
+        if (purpose() == GlassesWifiPurpose.OUTGOING_CLIENT) {
+            linkType = GlassesWifiKind.LAN
+            val lan =
+                try {
+                    platform.tryLan(GlassesWifiPurpose.OUTGOING_CLIENT)
+                } catch (error: Exception) {
+                    if (error is CancellationException) throw error
+                    throw GlassesWifiException.of(Stage.JOIN, error)
+                }
+            if (lan != null) {
+                // An incoming holder may have arrived while the probe was in flight.
+                if (purpose() == GlassesWifiPurpose.OUTGOING_CLIENT) return lan
+                platform.leave()
+            }
+        }
+        assertWanted()
+        linkType = GlassesWifiKind.HOTSPOT
+        return joinHotspot(first, report)
     }
 
     /**
@@ -630,12 +665,13 @@ class GlassesWifiService(
             if (error is CancellationException) throw error
             Log.w(TAG, "Leaving the glasses network failed", error)
         }
-        releasedAt = now()
         // Leaving the Wi-Fi Direct group above also told the glasses to remove it, and a bring-up
         // that stopped before choosing a radio asked the glasses for nothing.
         val down = linkType
         linkType = null
         if (down != GlassesWifiKind.HOTSPOT) return
+        reclaiming = true
+        releasedAt = now()
         // Glasses away now get their AP turned off on return, by the late-hotspot watch, or by their idle stop.
         if (!platform.glassesLink().connected) return
         repeat(2) {

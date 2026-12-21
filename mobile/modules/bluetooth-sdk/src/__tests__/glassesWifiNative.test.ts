@@ -46,7 +46,7 @@ describe("holding the glasses Wi-Fi link", () => {
   it("holds through the native service and hears its own hold's events only", async () => {
     const hold = await service.holdGlassesWifi({consumer: "gallery", purpose: "incoming-server"})
     expect(mockNative.glassesWifiHold).toHaveBeenCalledWith(holdIdOf(), "gallery", "incoming-server", false)
-    expect(hold.binding).toEqual({ssid: "MentraLive_abc123", password: "pw", gateway: "192.168.43.1", phoneIpv4: "192.168.43.20"})
+    expect(hold.binding).toEqual(binding)
     const events: unknown[] = []
     hold.onChange((event) => events.push(event))
     emit("glassesWifiHoldEvent", {holdId: "another", type: "ended", reason: "no"})
@@ -154,5 +154,16 @@ describe("requests over the link", () => {
     expect(link.isScoped()).toBe(false)
   })
 
-
+  it("routes Apple LAN requests through native authentication and keeps expired aliases off system DNS", async () => {
+    const lan = {...binding, kind: "lan", ssid: "", password: "", gateway: "mentra-1234.invalid"}
+    mockNative.glassesWifiLink.mockReturnValue(lan)
+    mockNative.glassesWifiHold.mockResolvedValueOnce({ok: true, binding: lan})
+    const hold = await service.holdGlassesWifi({consumer: "gallery"})
+    expect(hold.binding).toEqual(lan)
+    expect(link.isScoped()).toBe(true)
+    await hold.release()
+    mockNative.glassesWifiLink.mockReturnValue(null)
+    expect(link.isScoped("http://mentra-1234.invalid:8089/api/health")).toBe(true)
+    expect(link.isScoped("http://192.168.43.1:8089/api/health")).toBe(false)
+  })
 })

@@ -16,7 +16,7 @@ public final class GlassesWifi {
     public let network = GlassesWifiNetwork()
 
     init(sdk: MentraBluetoothSDK) {
-        platform = AppleGlassesWifiPlatform(sdk: sdk)
+        platform = AppleGlassesWifiPlatform(sdk: sdk, network: network)
         service = GlassesWifiService(platform: platform)
         platform.onLost = { [weak service] reason in service?.onNetworkLost(reason) }
     }
@@ -88,11 +88,14 @@ public final class GlassesWifi {
 @MainActor
 final class AppleGlassesWifiPlatform: GlassesWifiPlatform {
     private weak var sdk: MentraBluetoothSDK?
+    private let network: GlassesWifiNetwork
+    private var lease: GlassesLanLease?
     /// Whether the phone's Wi-Fi is the glasses' now, joined or joining.
     private var onGlassesWifi = false
     var onLost: ((String) -> Void)?
 
-    init(sdk: MentraBluetoothSDK) {
+    init(sdk: MentraBluetoothSDK, network: GlassesWifiNetwork) {
+        self.network = network
         self.sdk = sdk
         // Watch the path from the start, so the first question has an answer.
         _ = PhoneInternetPath.shared
@@ -104,7 +107,7 @@ final class AppleGlassesWifiPlatform: GlassesWifiPlatform {
     func phoneWifiEnabled() async -> Bool { true }
 
     func chooseLink() async -> GlassesWifiLinkChoice {
-        GlassesWifiLinkChoice(kind: .hotspot, reason: "iOS joins the glasses' hotspot")
+        GlassesWifiLinkChoice(kind: .hotspot, reason: "No Wi-Fi Direct on iOS, check shared LAN before hotspot")
     }
 
     func phoneHasInternet() async -> Bool {
@@ -166,11 +169,39 @@ final class AppleGlassesWifiPlatform: GlassesWifiPlatform {
         #endif
     }
 
+    func tryLan(purpose: GlassesWifiPurpose) async throws -> GlassesWifiBinding? {
+        guard purpose == .outgoingClient, let glasses = DeviceManager.shared.sgc as? MentraLiveBase,
+              glasses.connectionState == ConnTypes.CONNECTED,
+              try await glasses.wifiLanCapability.supported() else { return nil }
+        try Task.checkCancellation()
+        guard (DeviceManager.shared.sgc as? MentraLiveBase) === glasses, glasses.connectionState == ConnTypes.CONNECTED else { throw CancellationError() }
+        let attempt = GlassesLanLease(glasses: glasses)
+        lease = attempt
+        var adopted = false
+        defer { if !adopted, lease === attempt { leaveLan() } }
+        let link = try await attempt.start(network: network) { [weak self] in
+            self?.onLost?("The glasses stopped answering on the local network")
+        }
+        try Task.checkCancellation()
+        guard lease === attempt else { throw CancellationError() }
+        adopted = link != nil
+        return link
+    }
+
+    private func leaveLan() {
+        guard let lease else { return }
+        self.lease = nil
+        network.useLan(nil)
+        lease.close()
+    }
+
     func joinWifiDirect(purpose _: GlassesWifiPurpose) async throws -> GlassesWifiDirectJoin {
         throw GlassesWifiFailure("Wi-Fi Direct needs Android")
     }
 
     func leave(_ done: @escaping @MainActor (Error?) -> Void) {
+        if lease != nil { leaveLan(); done(nil); return }
+        guard onGlassesWifi else { done(nil); return }
         #if os(iOS)
             GlassesHotspotNetwork.shared.leave { result in
                 DispatchQueue.main.async {
@@ -191,6 +222,7 @@ final class AppleGlassesWifiPlatform: GlassesWifiPlatform {
     }
 
     func close() {
+        leaveLan()
         #if os(iOS)
             guard onGlassesWifi else { return }
             GlassesHotspotNetwork.shared.leave { _ in }

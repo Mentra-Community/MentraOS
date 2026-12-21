@@ -14,16 +14,18 @@ import * as native from "./native"
  *
  * Photo fetches, gallery sync, hotspot OTA, Mentra Call, the managed relay and every fast link
  * hold the link here and use the binding it gives them. The native service brings it up for the
- * first holder (Wi-Fi Direct on Android with glasses that advertise it, else the glasses'
- * hotspot), shares it, keeps it [RELEASE_LINGER_MS] after the last release, and restores it after
+ * first holder (Wi-Fi Direct when eligible, then authenticated LAN for outgoing traffic,
+ * then the glasses' hotspot), shares it, keeps it briefly after the last release, and restores it after
  * a loss: holders hear `lost`, then `restored` with the new binding, or `ended` when the glasses
  * do not come back within [RESTORE_DEADLINE_MS]. Bluetooth dropping alone is no loss.
  */
 
 export type GlassesWifiBinding = {
+  /** Absent on older bridges. LAN uses a session alias and needs no Wi-Fi credentials. */
+  kind?: NativeGlassesWifiBinding["kind"]
   ssid: string
   password: string
-  /** The glasses' address on the link. */
+  /** The glasses' endpoint. Use the SDK network APIs to resolve a LAN session alias. */
   gateway: string
   /** The phone's address on the link, when the native join reports it. */
   phoneIpv4?: string
@@ -95,6 +97,7 @@ const bridge = () => {
 }
 
 const toBinding = (binding: NativeGlassesWifiBinding): GlassesWifiBinding => ({
+  kind: binding.kind,
   ssid: binding.ssid,
   password: binding.password,
   gateway: binding.gateway,
@@ -246,7 +249,7 @@ export async function holdGlassesWifi(options: GlassesWifiHoldOptions): Promise<
   // service refuses to bring the link up rather than fall back to the hotspot.
   if (!module.glassesWifiLink()) await native.ensureWifiPermission()
   if (options.signal?.aborted) throw cancelled()
-  // iOS only ever joins the glasses' hotspot: a Wi-Fi Direct only hold can't bring the link up there.
+  // A Direct-only hold cannot bring up a new link on iOS.
   if (options.wifiDirectOnly && Platform.OS !== "android" && !module.glassesWifiLink()) {
     console.log("[GlassesWifi] no Wi-Fi Direct on this phone; staying on Bluetooth")
     throw new GlassesWifiError(

@@ -1,9 +1,8 @@
 import Foundation
 
 /// Traffic to the glasses over the glasses Wi-Fi link: file downloads and uploads, and WebSockets.
-/// iOS routes the glasses' subnet over the joined hotspot itself and keeps the phone's own default
-/// route elsewhere, so nothing here binds or pins: a request to the glasses' address goes over the
-/// link, and every other request goes where the OS sends it. Failures come as
+/// iOS routes the glasses' hotspot subnet directly. Shared LAN requests instead use a per-lease
+/// HTTPS/WSS session, pinned to the certificate received over Bluetooth. Failures come as
 /// `GlassesWifiCodedError` with `ERR_LOCAL_DOWNLOAD`, `ERR_LOCAL_UPLOAD` or `ERR_LOCAL_SOCKET`.
 public final class GlassesWifiNetwork {
     public struct DownloadStart {
@@ -24,10 +23,43 @@ public final class GlassesWifiNetwork {
         public let body: String
     }
 
-    private let downloads = GlassesDownloads()
-    private let transport = GlassesWifiConnections()
+    private let routes = NSLock()
+    private var current = (GlassesDownloads(endpoint: nil), GlassesWifiConnections(endpoint: nil))
+    private var downloads: GlassesDownloads { routes.locked { current.0 } }
+    private var transport: GlassesWifiConnections { routes.locked { current.1 } }
 
     init() {}
+
+    func useLan(_ endpoint: GlassesLanEndpoint?) {
+        let previous = routes.locked {
+            let old = current
+            current = (GlassesDownloads(endpoint: endpoint), GlassesWifiConnections(endpoint: endpoint))
+            return old
+        }
+        previous.0.invalidate()
+        previous.1.invalidate()
+    }
+
+    @MainActor func probe(_ endpoint: GlassesLanEndpoint) async -> Bool {
+        let delegate = GlassesSessionDelegate(endpoint: endpoint)
+        let config = URLSessionConfiguration.ephemeral
+        delegate.configure(config)
+        config.timeoutIntervalForResource = 2
+        let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        guard let url = URL(string: "http://\(endpoint.gateway):8089/api/health") else { return false }
+        var request = URLRequest(url: url)
+        guard endpoint.authorize(&request),
+              let (_, response) = try? await session.data(for: request), let http = response as? HTTPURLResponse else { return false }
+        return (200 ... 299).contains(http.statusCode)
+    }
+
+    /// Small HTTP responses such as gallery manifests. Files stream through download instead.
+    public func request(requestId: String, url: String, method: String, headers: [String: String], body: String?, timeoutMs: Int,
+                        completion: @escaping (Result<(Int, [String: String], Data), GlassesWifiCodedError>) -> Void) {
+        transport.request(requestId: requestId, url: url, method: method, headers: headers, body: body, timeoutMs: timeoutMs,
+                          completion: completion)
+    }
 
     /// GETs `url` into the file at `destination`. A non-2xx status fails. `onBegin` gets the status
     /// and headers before the first body byte, `onProgress` the bytes written after every chunk.
@@ -90,7 +122,7 @@ public final class GlassesWifiNetwork {
 }
 
 /// HTTP GETs to the glasses written straight to a file.
-private final class GlassesDownloads: NSObject, URLSessionDataDelegate {
+private final class GlassesDownloads: GlassesSessionDelegate, URLSessionDataDelegate, @unchecked Sendable {
     private final class Transfer {
         let requestId: String
         let destination: URL
@@ -127,6 +159,7 @@ private final class GlassesDownloads: NSObject, URLSessionDataDelegate {
     private lazy var session: URLSession = {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configure(configuration)
         configuration.urlCache = nil
         configuration.waitsForConnectivity = false
         return URLSession(configuration: configuration, delegate: self, delegateQueue: delegateQueue)
@@ -154,6 +187,7 @@ private final class GlassesDownloads: NSObject, URLSessionDataDelegate {
         // URLSession's request timeout is an idle timeout between packets: Android's read timeout.
         request.timeoutInterval = TimeInterval(max(1, readTimeoutMs)) / 1000
         headers.forEach { request.setValue($1, forHTTPHeaderField: $0) }
+        guard authorize(&request) else { completion(.failure(Self.failure("Inactive glasses endpoint"))); return }
         let task = session.dataTask(with: request)
         let transfer = Transfer(requestId: requestId, destination: URL(fileURLWithPath: destination),
                                 onBegin: onBegin, onProgress: onProgress, completion: completion)
@@ -250,17 +284,43 @@ private final class GlassesDownloads: NSObject, URLSessionDataDelegate {
 }
 
 /// File uploads to the glasses and WebSockets to them.
-private final class GlassesWifiConnections: NSObject, URLSessionTaskDelegate {
+private final class GlassesWifiConnections: GlassesSessionDelegate, @unchecked Sendable {
     private let lock = NSLock()
     private var uploads: [Int: (Int64, Int64) -> Void] = [:]
     private var requests: [String: URLSessionTask] = [:]
     private var sockets: [String: URLSessionWebSocketTask] = [:]
     private lazy var session: URLSession = {
         let configuration = URLSessionConfiguration.ephemeral
+        configure(configuration)
         configuration.urlCache = nil
         configuration.waitsForConnectivity = false
         return URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
     }()
+
+    func request(requestId: String, url: String, method: String, headers: [String: String], body: String?, timeoutMs: Int,
+                 completion: @escaping (Result<(Int, [String: String], Data), GlassesWifiCodedError>) -> Void) {
+        let failure = GlassesWifiCodedError(code: "ERR_LOCAL_HTTP", message: "Glasses HTTP request failed")
+        guard endpoint != nil, let target = URL(string: url), target.scheme == "http" else {
+            completion(.failure(failure)); return
+        }
+        var request = URLRequest(url: target)
+        request.timeoutInterval = TimeInterval(max(1, timeoutMs)) / 1000
+        request.httpMethod = method
+        request.httpBody = body?.data(using: .utf8)
+        headers.forEach { request.setValue($1, forHTTPHeaderField: $0) }
+        guard authorize(&request) else { completion(.failure(failure)); return }
+        let task = session.dataTask(with: request) { [weak self] data, response, error in
+            self?.lock.locked { _ = self?.requests.removeValue(forKey: requestId) }
+            guard error == nil, let http = response as? HTTPURLResponse else { completion(.failure(failure)); return }
+            var fields: [String: String] = [:]
+            for (key, value) in http.allHeaderFields {
+                if let key = key as? String { fields[key] = String(describing: value) }
+            }
+            completion(.success((http.statusCode, fields, data ?? Data())))
+        }
+        lock.locked { requests.updateValue(task, forKey: requestId) }?.cancel()
+        task.resume()
+    }
 
     /// `range`, when given, is the bytes of `source` the body carries: read into memory, so ranges stay small.
     func upload(requestId: String, url: String, source: String, headers: [String: String], readTimeoutMs: Int,
@@ -276,6 +336,9 @@ private final class GlassesWifiConnections: NSObject, URLSessionTaskDelegate {
         request.timeoutInterval = TimeInterval(max(1, readTimeoutMs)) / 1000
         request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
         headers.forEach { request.setValue($1, forHTTPHeaderField: $0) }
+        guard authorize(&request) else {
+            completion(.failure(GlassesWifiCodedError(code: "ERR_LOCAL_UPLOAD", message: "Inactive glasses endpoint"))); return
+        }
         let answered: @Sendable (Data?, URLResponse?, Error?) -> Void = { [weak self] data, response, error in
             self?.lock.locked { _ = self?.requests.removeValue(forKey: requestId) }
             if let error {
@@ -333,6 +396,9 @@ private final class GlassesWifiConnections: NSObject, URLSessionTaskDelegate {
         }
         var request = URLRequest(url: target)
         request.timeoutInterval = TimeInterval(max(1, timeoutMs)) / 1000
+        guard authorize(&request) else {
+            completion(.failure(GlassesWifiCodedError(code: "ERR_LOCAL_SOCKET", message: "Inactive glasses endpoint"))); return
+        }
         let socket = session.webSocketTask(with: request)
         lock.locked {
             sockets.removeValue(forKey: socketId)?.cancel(with: .goingAway, reason: nil)

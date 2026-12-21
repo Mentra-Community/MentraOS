@@ -101,6 +101,19 @@ describe("localNetworkTransport", () => {
     await expect(response.json()).resolves.toEqual({ok: true})
   })
 
+  it("routes LAN URL objects through the SDK and refuses to send scoped Request objects over system HTTP", async () => {
+    const url = new URL("http://mentra-1234.invalid:8089/api/health")
+    const fetch = jest.spyOn(globalThis, "fetch").mockResolvedValue(new Response("{}"))
+    try {
+      await localNetworkTransport.fetch(url)
+      expect(mockNativeModule.request).toHaveBeenCalledWith(expect.any(String), url.href, "GET", {}, null, 30_000)
+      await expect(localNetworkTransport.fetch(new Request(url.href))).rejects.toThrow("explicit request options")
+      expect(fetch).not.toHaveBeenCalled()
+    } finally {
+      fetch.mockRestore()
+    }
+  })
+
   it("forwards caller-specific timeouts to scoped HTTP requests", async () => {
     await localNetworkTransport.fetch("http://192.168.43.1:8089/api/v3/hash", undefined, 10 * 60 * 1000)
 

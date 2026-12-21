@@ -31,6 +31,7 @@ class GlassesWifiCasesTest {
         val calls = mutableListOf<String>()
         val hotspotScript = ArrayDeque<Any>()
         val joinScript = ArrayDeque<Any>()
+        val lanScript = ArrayDeque<Any>()
         val directScript = ArrayDeque<Any>()
         val pendingHotspots = ArrayDeque<CompletableDeferred<GlassesWifiPlatform.Hotspot>>()
         val pendingJoins = ArrayDeque<CompletableDeferred<String?>>()
@@ -80,6 +81,20 @@ class GlassesWifiCasesTest {
             }
             failure(answer)?.let { throw it }
             return answer as String
+        }
+
+        override suspend fun tryLan(purpose: GlassesWifiPurpose): GlassesWifiBinding? {
+            val answer = lanScript.removeFirstOrNull() ?: return null
+            calls += "probe lan"
+            failure(answer)?.let { throw it }
+            val result = if (answer == "pending") {
+                val pending = CompletableDeferred<String?>()
+                pendingJoins += pending
+                pending.await()
+            } else answer
+            if (result == "unavailable") return null
+            check(result == "ready" && purpose == GlassesWifiPurpose.OUTGOING_CLIENT)
+            return GlassesWifiBinding("LAN", "", "session.invalid", "10.0.0.20", kind = GlassesWifiKind.LAN)
         }
 
         override suspend fun joinWifiDirect(purpose: GlassesWifiPurpose): GlassesWifiPlatform.DirectJoin {
@@ -186,6 +201,7 @@ class GlassesWifiCasesTest {
                     }
                     step.has("hotspotAnswers") -> fake.hotspotScript.addAll(list(step.getJSONArray("hotspotAnswers")))
                     step.has("joinAnswers") -> fake.joinScript.addAll(list(step.getJSONArray("joinAnswers")))
+                    step.has("lanAnswers") -> fake.lanScript.addAll(list(step.getJSONArray("lanAnswers")))
                     step.has("directJoinAnswers") -> fake.directScript.addAll(list(step.getJSONArray("directJoinAnswers")))
                     step.has("answer") ->
                         when (step.getString("answer")) {
@@ -298,6 +314,7 @@ class GlassesWifiCasesTest {
                                 assertEquals("$where: $holder ready", expected.getString(holder), readies[holder])
                             }
                         }
+                        if (expect.has("kind")) assertEquals("$where: kind", expect.getString("kind"), service.link?.kind?.wire)
                         if (expect.has("link")) {
                             assertEquals("$where: link", expect.getString("link"), service.link?.let { "up ${it.ssid}" } ?: "down")
                         }

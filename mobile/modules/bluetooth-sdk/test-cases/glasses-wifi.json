@@ -1,6 +1,109 @@
 {
-  "about": "The glasses Wi-Fi service, the same cases for its Kotlin (GlassesWifiCasesTest) and Swift (GlassesWifiCasesTests) ports. Each case starts at time 0 with the glasses ready on Bluetooth, the phone's Wi-Fi on, the Wi-Fi permission granted, the glasses offering their hotspot only (no Wi-Fi Direct), and the phone's own internet up before any join and back at once when awaited. The service's real times apply: the join keep-alive (30000), the wait after the last release (5000), the restore deadline (180000), a failed restore's retry (5000). The fake glasses answer each hotspot command with the next scripted answer, else what was asked (enabled: ssid MentraLive_abc123, password pw, address 192.168.43.1); the fake phone joins a hotspot as 192.168.43.20 unless scripted, and the glasses' Wi-Fi Direct group DIRECT-ML-abcd as 192.168.43.50 behind 192.168.43.1; leaving stops a join still waiting with the error 'join stopped'. Steps: set (wifiDirect, permission, phoneWifi, internetBefore: the phone's internet before any join, internetAfter: whether it comes back), hotspotAnswers / joinAnswers / directJoinAnswers (appended to the scripts; \"enabled\", \"disabled\", a hotspot {state, ssid, password}, an address, {error, code}, or \"pending\" to wait for an answer step), answer (\"hotspot\" or \"join\", completing the oldest pending one with value), hold (a consumer; purpose; beforeJoin \"pending\" to wait for a finish step), finish (\"beforeJoin <consumer>\", optionally with error), cancel (a pending hold, given back), release, holdIfUp, ready (a holder waits for the link), glasses (ready, connected or disconnected), networkLost (a reason, or null), phoneWifi (\"on\": the OS reports the phone's Wi-Fi on; it is on from then), hotspotReport (the glasses' hotspot state), advance (ms; everything due by then runs), expect. Expect, each list since the last expect: calls (what the service asked: \"hotspot on\", \"hotspot off\", \"join <ssid>[ incoming]\", \"join direct\", \"leave\", \"await internet\", \"beforeJoin <consumer> <ssid>\"), events (per holder: \"lost <reason>\", \"restored <ssid> <phone address>\", \"ended <reason>\"), edges (the link up: \"up <ssid>\", down: \"down\"), failures (Wi-Fi Direct join failures: \"<code> for <consumers>\"); and as they are now: holds (per consumer: \"pending\", \"held <ssid> <phone address>\", \"failed <stage> <code or ->: <message>\", \"failed: <message>\", \"cancelled\", or for holdIfUp \"none\"), readies (\"waiting\", \"ready <ssid> <phone address>\", \"failed: <reason>\"), link (\"up <ssid>\" or \"down\").",
+  "about": "The glasses Wi-Fi service, the same cases for its Kotlin (GlassesWifiCasesTest) and Swift (GlassesWifiCasesTests) ports. Each case starts at time 0 with the glasses ready on Bluetooth, the phone's Wi-Fi on, the Wi-Fi permission granted, the glasses offering their hotspot only (no Wi-Fi Direct), and the phone's own internet up before any join and back at once when awaited. The service's real times apply: the join keep-alive (30000), the wait after the last release (5000), the restore deadline (180000), a failed restore's retry (5000). The fake glasses answer each hotspot command with the next scripted answer, else what was asked (enabled: ssid MentraLive_abc123, password pw, address 192.168.43.1); the fake phone joins a hotspot as 192.168.43.20 unless scripted, and the glasses' Wi-Fi Direct group DIRECT-ML-abcd as 192.168.43.50 behind 192.168.43.1; leaving stops a join still waiting with the error 'join stopped'. Steps: set (wifiDirect, permission, phoneWifi, internetBefore: the phone's internet before any join, internetAfter: whether it comes back), lanAnswers (ready, unavailable, pending until a join answer, or an error; omitted means no LAN support), hotspotAnswers / joinAnswers / directJoinAnswers (appended to the scripts; \"enabled\", \"disabled\", a hotspot {state, ssid, password}, an address, {error, code}, or \"pending\" to wait for an answer step), answer (\"hotspot\" or \"join\", completing the oldest pending one with value), hold (a consumer; purpose; beforeJoin \"pending\" to wait for a finish step), finish (\"beforeJoin <consumer>\", optionally with error), cancel (a pending hold, given back), release, holdIfUp, ready (a holder waits for the link), glasses (ready, connected or disconnected), networkLost (a reason, or null), phoneWifi (\"on\": the OS reports the phone's Wi-Fi on; it is on from then), hotspotReport (the glasses' hotspot state), advance (ms; everything due by then runs), expect. Expect, each list since the last expect: kind (the current link kind), calls (what the service asked: \"probe lan\", \"hotspot on\", \"hotspot off\", \"join <ssid>[ incoming]\", \"join direct\", \"leave\", \"await internet\", \"beforeJoin <consumer> <ssid>\"), events (per holder: \"lost <reason>\", \"restored <ssid> <phone address>\", \"ended <reason>\"), edges (the link up: \"up <ssid>\", down: \"down\"), failures (Wi-Fi Direct join failures: \"<code> for <consumers>\"); and as they are now: holds (per consumer: \"pending\", \"held <ssid> <phone address>\", \"failed <stage> <code or ->: <message>\", \"failed: <message>\", \"cancelled\", or for holdIfUp \"none\"), readies (\"waiting\", \"ready <ssid> <phone address>\", \"failed: <reason>\"), link (\"up <ssid>\" or \"down\").",
   "cases": [
+    {
+      "name": "outgoing holders share a verified LAN without a join prompt, internet wait or AP command",
+      "steps": [
+        {"lanAnswers": ["ready"]},
+        {"hold": "gallery", "beforeJoin": "pending"},
+        {"holdIfUp": "photo"},
+        {"hotspotReport": "disabled"},
+        {"expect": {"calls": ["probe lan"], "kind": "lan", "events": {"gallery": []}, "holds": {"gallery": "held LAN 10.0.0.20", "photo": "held LAN 10.0.0.20"}}},
+        {"release": "gallery"},
+        {"release": "photo"},
+        {"advance": 4999},
+        {"expect": {"calls": [], "kind": "lan"}},
+        {"advance": 1},
+        {"hotspotReport": "enabled"},
+        {"expect": {"calls": ["leave"], "link": "down"}}
+      ]
+    },
+    {
+      "name": "Direct wins over LAN while available",
+      "steps": [
+        {"set": {"wifiDirect": true}},
+        {"lanAnswers": ["ready"]},
+        {"hold": "gallery"},
+        {"expect": {"calls": ["join direct", "await internet"], "kind": "wifi_direct"}}
+      ]
+    },
+    {
+      "name": "Direct becoming unavailable during setup releases it before probing the LAN",
+      "steps": [
+        {"set": {"wifiDirect": true}},
+        {"directJoinAnswers": [{"code": "WIFI_DIRECT_UNAVAILABLE", "error": "unsupported"}]},
+        {"lanAnswers": ["ready"]},
+        {"hold": "gallery"},
+        {"expect": {"calls": ["join direct", "leave", "probe lan"], "kind": "lan", "failures": ["WIFI_DIRECT_UNAVAILABLE for gallery"]}}
+      ]
+    },
+    {
+      "name": "a denied Direct join cannot switch to another network",
+      "steps": [
+        {"set": {"wifiDirect": true}},
+        {"directJoinAnswers": [{"code": "SOFTAP_PERMISSION_DENIED", "error": "denied"}]},
+        {"lanAnswers": ["ready"]},
+        {"hold": "gallery"},
+        {"expect": {"calls": ["join direct", "leave"], "holds": {"gallery": "failed join SOFTAP_PERMISSION_DENIED: denied"}}}
+      ]
+    },
+    {
+      "name": "an unreachable LAN falls back to the existing hotspot join",
+      "steps": [
+        {"lanAnswers": ["unavailable"]},
+        {"hold": "gallery"},
+        {"expect": {"calls": ["probe lan", "hotspot on", "join MentraLive_abc123", "await internet"], "kind": "hotspot"}}
+      ]
+    },
+    {
+      "name": "denying local network access never starts a hotspot",
+      "steps": [
+        {"lanAnswers": [{"code": "WIFI_PERMISSION_DENIED", "error": "denied"}]},
+        {"hold": "gallery"},
+        {"expect": {"calls": ["probe lan", "leave"], "holds": {"gallery": "failed join WIFI_PERMISSION_DENIED: denied"}}}
+      ]
+    },
+    {
+      "name": "a cancelled LAN probe cannot start a hotspot",
+      "steps": [
+        {"lanAnswers": ["pending"]},
+        {"hold": "gallery"},
+        {"expect": {"calls": ["probe lan"]}},
+        {"cancel": "gallery"},
+        {"expect": {"calls": ["leave", "leave"], "holds": {"gallery": "cancelled"}, "link": "down"}}
+      ]
+    },
+    {
+      "name": "an active LAN refuses a reverse server, but its linger yields to one immediately",
+      "steps": [
+        {"lanAnswers": ["ready", "ready"]},
+        {"hold": "gallery"},
+        {"hold": "call", "purpose": "incoming-server"},
+        {"expect": {"calls": ["probe lan"], "kind": "lan", "holds": {"call": "failed join LAN_BUSY: Finish the LAN transfer before starting a phone server"}}},
+        {"release": "gallery"},
+        {"hold": "ota", "purpose": "incoming-server"},
+        {"expect": {"calls": ["leave", "hotspot on", "join MentraLive_abc123 incoming", "await internet"], "kind": "hotspot"}}
+      ]
+    },
+    {
+      "name": "a reverse server arriving during the probe gets a compatible link with the other holder",
+      "steps": [
+        {"lanAnswers": ["pending"]},
+        {"hold": "gallery"},
+        {"hold": "ota", "purpose": "incoming-server"},
+        {"answer": "join", "value": "ready"},
+        {"expect": {"calls": ["probe lan", "leave", "hotspot on", "join MentraLive_abc123 incoming", "await internet"], "kind": "hotspot", "holds": {"ota": "held MentraLive_abc123 192.168.43.20", "gallery": "held MentraLive_abc123 192.168.43.20"}}}
+      ]
+    },
+    {
+      "name": "after LAN loss the service rechecks reachability and restores over hotspot when necessary",
+      "steps": [
+        {"lanAnswers": ["ready", "unavailable"]},
+        {"hold": "gallery"},
+        {"networkLost": "LAN changed"},
+        {"expect": {"calls": ["probe lan", "leave", "probe lan", "hotspot on", "join MentraLive_abc123", "await internet"], "kind": "hotspot", "events": {"gallery": ["lost LAN changed", "restored MentraLive_abc123 192.168.43.20"]}}}
+      ]
+    },
     {
       "name": "the first holder brings the link up, the second shares it, and the last release takes it down",
       "steps": [

@@ -63,6 +63,10 @@ public protocol GlassesWifiPlatform: AnyObject {
     /// Wi-Fi Direct when the glasses advertise it and the phone can hold a group, else their hotspot.
     func chooseLink() async -> GlassesWifiLinkChoice
 
+    /// Probe the paired glasses on the current Wi-Fi. Nil means unavailable and cleaned up.
+    /// A denial or cancellation must throw so that the service does not start a hotspot.
+    func tryLan(purpose: GlassesWifiPurpose) async throws -> GlassesWifiBinding?
+
     /// Whether the OS reports the phone's own internet now.
     func phoneHasInternet() async -> Bool
 
@@ -91,6 +95,10 @@ public protocol GlassesWifiPlatform: AnyObject {
 
     /// The glasses' Bluetooth connection now.
     func glassesLink() -> GlassesWifiGlassesLink
+}
+
+public extension GlassesWifiPlatform {
+    func tryLan(purpose _: GlassesWifiPurpose) async throws -> GlassesWifiBinding? { nil }
 }
 
 /// The service's time: the clock its deadlines read and its waits.

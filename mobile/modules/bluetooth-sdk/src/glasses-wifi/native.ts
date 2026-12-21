@@ -6,7 +6,7 @@ import MentraLocalNetwork from "../_private/MentraLocalNetworkModule"
 
 /**
  * Requests to the glasses over the glasses Wi-Fi link, which the native SDK's glasses Wi-Fi service
- * holds. Android sends them over the link's `Network`; iOS's take the system's route to it.
+ * holds. Android scopes requests to the link. Both platforms authenticate LAN traffic in native code.
  */
 
 export type JoinPurpose = "outgoing-client" | "incoming-server"
@@ -55,12 +55,14 @@ export async function awaitPhoneInternet(timeoutMs: number): Promise<boolean> {
   return await native().awaitPhoneInternet(Math.max(0, Math.round(timeoutMs)))
 }
 
-/** Android: requests to the glasses must go over the link's `Network` (`MentraLocalNetwork.request`). */
-export function isScoped(): boolean {
-  return Platform.OS === "android" && !!MentraLocalNetwork?.glassesWifiLink()
+/** The native link owns LAN authentication. Never let an expired session alias reach system DNS. */
+export function isScoped(url?: string): boolean {
+  if (url && /^http:\/\/mentra-[a-f0-9-]+\.invalid:8089\//i.test(url)) return true
+  const binding = MentraLocalNetwork?.glassesWifiLink()
+  return binding?.kind === "lan" || (Platform.OS === "android" && !!binding)
 }
 
-/** Android: an HTTP request to the glasses over the joined `Network`; the body comes back as base64. */
+/** An HTTP request over the native glasses link. The body comes back as base64. */
 export function request(
   requestId: string,
   url: string,

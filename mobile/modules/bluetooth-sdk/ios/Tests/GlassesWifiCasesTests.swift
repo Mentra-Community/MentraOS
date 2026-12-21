@@ -77,6 +77,7 @@ final class GlassesWifiCasesTests: XCTestCase {
         var calls: [String] = []
         var hotspotScript: [Any] = []
         var joinScript: [Any] = []
+        var lanScript: [Any] = []
         var directScript: [Any] = []
         var pendingHotspots: [GlassesWifiDeferred<GlassesWifiHotspot>] = []
         var pendingJoins: [GlassesWifiDeferred<String?>] = []
@@ -122,6 +123,23 @@ final class GlassesWifiCasesTests: XCTestCase {
             }
             if let failure = failure(answer) { throw failure }
             return answer as? String
+        }
+
+        func tryLan(purpose: GlassesWifiPurpose) async throws -> GlassesWifiBinding? {
+            guard !lanScript.isEmpty else { return nil }
+            calls.append("probe lan")
+            let answer = lanScript.removeFirst()
+            if let failure = failure(answer) { throw failure }
+            var result = answer as? String
+            if result == "pending" {
+                let pending = GlassesWifiDeferred<String?>()
+                pendingJoins.append(pending)
+                result = try await pending.value()
+            }
+            if result == "unavailable" { return nil }
+            XCTAssertEqual(result, "ready")
+            XCTAssertEqual(purpose, .outgoingClient)
+            return GlassesWifiBinding(ssid: "LAN", password: "", gateway: "session.invalid", phoneIpv4: "10.0.0.20", kind: .lan)
         }
 
         func joinWifiDirect(purpose _: GlassesWifiPurpose) async throws -> GlassesWifiDirectJoin {
@@ -236,6 +254,8 @@ final class GlassesWifiCasesTests: XCTestCase {
                 fake.hotspotScript += answers
             } else if let answers = step["joinAnswers"] as? [Any] {
                 fake.joinScript += answers
+            } else if let answers = step["lanAnswers"] as? [Any] {
+                fake.lanScript += answers
             } else if let answers = step["directJoinAnswers"] as? [Any] {
                 fake.directScript += answers
             } else if let answer = step["answer"] as? String {
@@ -337,6 +357,7 @@ final class GlassesWifiCasesTests: XCTestCase {
                         XCTAssertEqual(readies[holder], state, "\(place): \(holder) ready")
                     }
                 }
+                if let kind = expect["kind"] as? String { XCTAssertEqual(service.link?.kind.rawValue, kind, "\(place): kind") }
                 if let expected = expect["link"] as? String {
                     XCTAssertEqual(service.link.map { "up \($0.ssid)" } ?? "down", expected, "\(place): link")
                 }

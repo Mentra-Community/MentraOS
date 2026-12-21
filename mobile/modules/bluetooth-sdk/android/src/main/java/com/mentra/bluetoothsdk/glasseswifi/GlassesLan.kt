@@ -1,0 +1,183 @@
+package com.mentra.bluetoothsdk.glasseswifi
+
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import com.mentra.bluetoothsdk.hotspot.GlassesWifiDirect
+import java.io.IOException
+import java.net.Inet4Address
+import java.net.InetAddress
+import java.net.Proxy
+import java.net.URL
+import java.nio.ByteBuffer
+import java.security.MessageDigest
+import java.security.cert.CertificateException
+import java.security.cert.X509Certificate
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLContext
+import javax.net.ssl.X509TrustManager
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.OkHttpClient
+import org.json.JSONObject
+
+/** A fresh name for one BLE-negotiated endpoint. A stale URL must never resolve on a later link. */
+internal class LanEndpoint(val id: String, val address: String, private val token: String, private val fingerprint: String) {
+    val gateway = "mentra-$id.invalid"
+    val authorization get() = "Bearer $token"
+
+    init {
+        val bytes = address.split('.').map { it.toIntOrNull() }
+        require(bytes.size == 4 && bytes.all { it != null && it in 0..255 } && bytes.joinToString(".") == address)
+        require(bytes[0] == 10 || bytes[0] == 172 && bytes[1] in 16..31 || bytes[0] == 192 && bytes[1] == 168)
+        val hex = Regex("[0-9a-f]{64}")
+        require(hex.matches(token) && hex.matches(fingerprint))
+    }
+
+    fun secure(url: URL): URL {
+        if (url.protocol != "http" || url.host != gateway || url.port != 8089 || url.userInfo != null) {
+            throw IOException("URL does not belong to the active glasses LAN session")
+        }
+        return URL("https", address, 8090, url.file)
+    }
+
+    fun verify(der: ByteArray) {
+        val digest = MessageDigest.getInstance("SHA-256").digest(der).joinToString("") { "%02x".format(it) }
+        if (digest != fingerprint) throw CertificateException("Glasses LAN certificate mismatch")
+    }
+}
+
+/** Authenticate the very first TLS connection with the leaf fingerprint delivered over paired Bluetooth.
+ * Keep normal hostname checks: the glasses put their station IP in the certificate SAN. */
+internal class GlassesLan(private val endpoint: LanEndpoint, val network: Network, val local: String) {
+    private val trust = object : X509TrustManager {
+        override fun getAcceptedIssuers() = emptyArray<X509Certificate>()
+        override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) = throw CertificateException()
+        override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {
+            endpoint.verify(chain.firstOrNull()?.encoded ?: throw CertificateException())
+        }
+    }
+    private val tls = SSLContext.getInstance("TLS").apply { init(arrayOf(), arrayOf(trust), null) }.socketFactory
+    val gateway get() = endpoint.gateway
+
+    fun open(url: URL): HttpsURLConnection =
+        (network.openConnection(endpoint.secure(url), Proxy.NO_PROXY) as HttpsURLConnection).apply {
+            sslSocketFactory = tls
+            instanceFollowRedirects = false
+            setRequestProperty("Authorization", endpoint.authorization)
+        }
+
+    /** OkHttp has normalized ws to http before running application interceptors. */
+    fun client(builder: OkHttpClient.Builder): OkHttpClient = builder
+        .socketFactory(network.socketFactory)
+        .sslSocketFactory(tls, trust)
+        .proxy(Proxy.NO_PROXY)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .addInterceptor { chain ->
+            val request = chain.request()
+            chain.proceed(request.newBuilder().url(endpoint.secure(request.url.toUrl()))
+                .header("Authorization", endpoint.authorization).build())
+        }.build()
+
+    suspend fun healthy(): Boolean = withContext(Dispatchers.IO) {
+        try {
+            val check = open(URL("http://$gateway:8089/api/health"))
+            try {
+                check.connectTimeout = 1500
+                check.readTimeout = 1500
+                check.responseCode in 200..299
+            } finally { check.disconnect() }
+        } catch (_: IOException) { false }
+    }
+}
+
+// IpPrefix(InetAddress, prefixLength) is only public from Android 13 onward.
+internal fun sameLan(local: InetAddress, peer: InetAddress, prefix: Int): Boolean {
+    if (local !is Inet4Address || peer !is Inet4Address || local == peer || prefix !in 1..32) return false
+    val differing = ByteBuffer.wrap(local.address).int xor ByteBuffer.wrap(peer.address).int
+    return differing.ushr(32 - prefix) == 0
+}
+
+/** Only the glasses Wi-Fi service can start a lease. The authenticated Wi-Fi health check renews it. */
+internal class LanLease {
+    companion object {
+        @Volatile var supported = false
+        private val pending = ConcurrentHashMap<String, CompletableDeferred<JSONObject>>()
+
+        fun status(message: JSONObject) {
+            pending[message.optString("request_id")]?.complete(message)
+        }
+    }
+
+    private val id = UUID.randomUUID().toString()
+    private val response = CompletableDeferred<JSONObject>()
+    private val sender = GlassesWifiDirect.sender
+    private var refresh: Job? = null
+    private var closed = false
+    private var requested = false
+
+    @Synchronized private fun start(): Boolean {
+        if (closed || sender == null) return false
+        val sent = sender.invoke(JSONObject().put("type", "wifi_lan_start").put("request_id", id))
+        requested = requested || sent
+        return sent
+    }
+
+    suspend fun discover(connectivity: ConnectivityManager): GlassesLan? {
+        if (!supported) return null
+        val wifi = connectivity.allNetworks.filter {
+            connectivity.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+        }
+        if (wifi.isEmpty()) return null
+        pending[id] = response
+        val reply = try {
+            if (!start()) return null
+            withTimeoutOrNull(3000) { response.await() } ?: return null
+        } finally { pending.remove(id) }
+        if (reply.optString("state") != "ready" || reply.optInt("port") != 8090) return null
+        val endpoint = try {
+            LanEndpoint(id, reply.optString("address"), reply.optString("token"), reply.optString("certificate_sha256"))
+        } catch (_: IllegalArgumentException) { return null }
+        val peer = InetAddress.getByName(endpoint.address)
+        for (network in wifi) {
+            val local = connectivity.getLinkProperties(network)?.linkAddresses?.firstOrNull {
+                sameLan(it.address, peer, it.prefixLength)
+            } ?: continue
+            val link = GlassesLan(endpoint, network, local.address.hostAddress ?: continue)
+            if (link.healthy()) return link
+        }
+        return null
+    }
+
+    @Synchronized fun maintain(link: GlassesLan, lost: () -> Unit) {
+        if (closed) return
+        refresh = kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+            while (true) {
+                delay(30_000)
+                if (!link.healthy()) {
+                    currentCoroutineContext().ensureActive()
+                    lost()
+                    break
+                }
+            }
+        }
+    }
+
+    @Synchronized fun close() {
+        if (closed) return
+        closed = true
+        response.cancel()
+        refresh?.cancel()
+        if (requested) sender?.invoke(JSONObject().put("type", "wifi_lan_stop").put("request_id", id))
+    }
+}

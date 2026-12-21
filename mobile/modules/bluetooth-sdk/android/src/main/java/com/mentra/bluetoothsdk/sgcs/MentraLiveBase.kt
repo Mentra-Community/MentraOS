@@ -13,6 +13,7 @@ import com.mentra.bluetoothsdk.transport.GlassesTransport
 import com.mentra.bluetoothsdk.transport.TransportWifiLink
 import com.mentra.bluetoothsdk.PhotoCompression
 import com.mentra.bluetoothsdk.hotspot.GlassesWifiDirect
+import com.mentra.bluetoothsdk.glasseswifi.LanLease
 
 // Mentra
 // old augmentos imports:
@@ -1263,6 +1264,7 @@ abstract class MentraLiveBase : SGCManager() {
                 DeviceStore.apply("glasses", "hotspotOtaVersion", 0)
                 DeviceStore.remove("glasses", "deferredPhotosVersion")
             }
+            LanLease.supported = false
             GlassesWifiDirect.onGlassesDisconnected()
         }
         val isEqual = state == connectionState
@@ -4363,10 +4365,10 @@ abstract class MentraLiveBase : SGCManager() {
         // the messages that matter, and full payloads can leak PII (wifi SSID, bt_mac,
         // OTA URLs) into the persisted file logger when they arrive every ~50ms during OTA.
         // Re-enable on a debugging device via: adb shell setprop log.tag.MentraLive DEBUG
-        if (Log.isLoggable(TAG, Log.DEBUG)) {
-            Log.d(TAG, "LIVE: Got some JSON from glasses: " + json.toString())
+        if (!json.optString("C").trimStart().startsWith("{") && json.optString("type") != "wifi_lan_status" && !MessageChunker.isChunkedMessage(json)) {
+            if (Log.isLoggable(TAG, Log.DEBUG)) Log.d(TAG, "LIVE: Got some JSON from glasses: " + json.toString())
+            BleTraceLogger.logJson("glasses_to_phone", "sdk_ble_event", json, null)
         }
-        BleTraceLogger.logJson("glasses_to_phone", "sdk_ble_event", json, null)
         GlassesLinkDiagnostics.recordInbound()
         lastInboundAt = SystemClock.elapsedRealtime()
 
@@ -4687,6 +4689,7 @@ abstract class MentraLiveBase : SGCManager() {
                         error = json.optString("error", "").ifEmpty { null },
                 )
             }
+            "wifi_lan_status" -> LanLease.status(json)
             "wifi_direct_status" -> GlassesWifiDirect.onGlassesStatus(json)
             "hotspot_status_update", MessageType.HOTSPOT -> {
                 // Process hotspot status information (same pattern as "wifi_status")
@@ -5358,6 +5361,7 @@ abstract class MentraLiveBase : SGCManager() {
         fields["saved_wifi_networks_version"] = 1
         fields["deferred_photos"] = 2
         fields["wifi_direct_version"] = 1
+        fields["wifi_lan_version"] = json.optInt("wifi_lan_version", 0)
         fields["hotspot_ota_version"] = 1
         json.optString("asg").takeIf { it.isNotEmpty() }?.let {
             fields["build_number"] = it
@@ -5390,6 +5394,7 @@ abstract class MentraLiveBase : SGCManager() {
     private fun applyAppCapabilities(fields: Map<String, Any?>) {
         GlassesAppCapabilities.from(fields)?.let {
             DeviceStore.apply("glasses", "deferredPhotosVersion", it.deferredPhotos)
+            LanLease.supported = (fields["wifi_lan_version"] as? Number)?.toInt() == 1
             GlassesWifiDirect.version = it.wifiDirect
             DeviceStore.apply("glasses", "hotspotOtaVersion", it.hotspotOta)
         }
@@ -5715,6 +5720,7 @@ abstract class MentraLiveBase : SGCManager() {
         Bridge.log("LIVE: 🔄 Requesting version info from ASG client")
         try {
             // Wi-Fi Direct is unknown, not unsupported, until the answer says.
+            LanLease.supported = false
             GlassesWifiDirect.version = null
             requestVersionInfoUntilAnswered(bleSessionGeneration.get(), 0)
         } catch (t: Throwable) {

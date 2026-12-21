@@ -197,6 +197,9 @@ internal class AndroidGlassesWifiPlatform(
 
     override suspend fun joinWifiDirect(purpose: GlassesWifiPurpose): GlassesWifiPlatform.DirectJoin = network.joinWifiDirect()
 
+    override suspend fun tryLan(purpose: GlassesWifiPurpose): GlassesWifiBinding? =
+        if (purpose == GlassesWifiPurpose.OUTGOING_CLIENT) network.tryLan(connectivity) else null
+
     override suspend fun leave() = network.leave()
 
     override fun glassesLink(): GlassesWifiPlatform.GlassesLink {

@@ -2,6 +2,7 @@ package com.mentra.bluetoothsdk.glasseswifi
 
 import android.content.Context
 import android.net.Network
+import android.net.ConnectivityManager
 import com.mentra.bluetoothsdk.hotspot.LinkAnswers
 import com.mentra.bluetoothsdk.hotspot.ScopedNetworkError
 import com.mentra.bluetoothsdk.hotspot.ScopedSoftApNetwork
@@ -62,6 +63,8 @@ class GlassesWifiNetwork internal constructor(
     private val activeConnections = ConcurrentHashMap<String, HttpURLConnection>()
     private val sockets = ConcurrentHashMap<String, WebSocket>()
     private var joined: ScopedSoftApNetwork? = null
+    private var lease: LanLease? = null
+    private var lan: GlassesLan? = null
 
     /** Bumped by every join and leave, so a join that was superseded knows it. */
     private var generation = 0
@@ -81,6 +84,34 @@ class GlassesWifiNetwork internal constructor(
             if (choice.wifiDirect) GlassesWifiKind.WIFI_DIRECT else GlassesWifiKind.HOTSPOT,
             choice.reason,
         )
+    }
+
+    internal suspend fun tryLan(connectivity: ConnectivityManager): GlassesWifiBinding? {
+        if (!LanLease.supported) return null
+        if (!shared.hasLocalNetworkPermission()) {
+            throw CodedError(ScopedNetworkError.CODE_PERMISSION_DENIED, "Local network permission is required")
+        }
+        val pending = LanLease()
+        synchronized(lock) { lease = pending }
+        var adopted = false
+        try {
+            val link = pending.discover(connectivity) ?: return null
+            synchronized(lock) {
+                if (lease !== pending) throw kotlinx.coroutines.CancellationException("LAN join cancelled")
+                lan = link
+                answers = LinkAnswers()
+                adopted = true
+            }
+            pending.maintain(link) {
+                if (synchronized(lock) { lease === pending }) onLost(NOT_ANSWERING)
+            }
+            return GlassesWifiBinding("", "", link.gateway, link.local, kind = GlassesWifiKind.LAN)
+        } finally {
+            if (!adopted) {
+                synchronized(lock) { if (lease === pending) lease = null }
+                pending.close()
+            }
+        }
     }
 
     /** Joins the glasses' hotspot; returns the phone's address on it. */
@@ -129,7 +160,10 @@ class GlassesWifiNetwork internal constructor(
                         continuation.resumeWithException(CodedError("ERR_LOCAL_WIFI_CANCELLED", "Local WiFi connection cancelled"))
                     } else {
                         leaveNow()
-                        val code = (error as? ScopedNetworkError)?.code ?: "ERR_LOCAL_WIFI_REQUEST"
+                        val reason = (error as? ScopedNetworkError.RequestFailed)?.reason
+                        val code = if (reason == "wifi_direct_unsupported" || reason?.startsWith("wifi_direct_unavailable:") == true) {
+                            "WIFI_DIRECT_UNAVAILABLE"
+                        } else (error as? ScopedNetworkError)?.code ?: "ERR_LOCAL_WIFI_REQUEST"
                         continuation.resumeWithException(CodedError(code, error.message ?: "Could not connect to $name"))
                     }
                 }
@@ -140,6 +174,11 @@ class GlassesWifiNetwork internal constructor(
     internal fun leave() = leaveNow()
 
     private fun leaveNow() {
+        val session = synchronized(lock) {
+            lan = null
+            lease.also { lease = null }
+        }
+        session?.close()
         cancelAll()
         val network =
             synchronized(lock) {
@@ -164,11 +203,10 @@ class GlassesWifiNetwork internal constructor(
         timeoutMs: Int = 10_000,
         requestId: String = newRequestId(),
     ): Response =
-        withConnection(requestId, url) { connection ->
+        withConnection(requestId, url, headers) { connection ->
             connection.requestMethod = method
             connection.connectTimeout = timeoutMs
             connection.readTimeout = timeoutMs
-            headers.forEach(connection::setRequestProperty)
             if (body != null) connection.doOutput = true
             connectToGlasses(connection)
             if (body != null) connection.outputStream.use { it.write(body) }
@@ -188,11 +226,10 @@ class GlassesWifiNetwork internal constructor(
         onBegin: DownloadBegin? = null,
         onProgress: Progress? = null,
     ): Download =
-        withConnection(requestId, url) { connection ->
+        withConnection(requestId, url, headers) { connection ->
             connection.requestMethod = "GET"
             connection.connectTimeout = connectTimeoutMs
             connection.readTimeout = readTimeoutMs
-            headers.forEach(connection::setRequestProperty)
             connectToGlasses(connection)
             val status = connection.responseCode
             if (status !in 200..299) throw IOException("HTTP $status")
@@ -228,14 +265,13 @@ class GlassesWifiNetwork internal constructor(
         length: Long = source.length() - offset,
         onProgress: Progress? = null,
     ): Upload =
-        withConnection(requestId, url) { connection ->
+        withConnection(requestId, url, headers) { connection ->
             connection.requestMethod = "POST"
             connection.connectTimeout = connectTimeoutMs
             connection.readTimeout = readTimeoutMs
             connection.doOutput = true
             connection.setFixedLengthStreamingMode(length)
             connection.setRequestProperty("Content-Type", "application/octet-stream")
-            headers.forEach(connection::setRequestProperty)
             connectToGlasses(connection)
             var bytesSent = 0L
             FileInputStream(source).use { input ->
@@ -261,8 +297,11 @@ class GlassesWifiNetwork internal constructor(
      * when the link is down. Sockets opened through [trackSocket] close when the link goes.
      */
     fun okHttpClient(connectTimeoutMs: Long = 10_000): OkHttpClient {
-        val scoped = synchronized(lock) { joined }?.takeIf { it.isAvailable() } ?: throw IOException("Local WiFi is not connected")
         val builder = OkHttpClient.Builder().connectTimeout(connectTimeoutMs, TimeUnit.MILLISECONDS)
+        val scoped = synchronized(lock) {
+            lan?.let { return it.client(builder) }
+            joined
+        }?.takeIf { it.isAvailable() } ?: throw IOException("Local WiFi is not connected")
         // A Wi-Fi Direct group has no Network: its subnet is directly reachable.
         scoped.network()?.let { builder.socketFactory(it.socketFactory) }
         return builder.build()
@@ -280,12 +319,19 @@ class GlassesWifiNetwork internal constructor(
         activeConnections.remove(requestId)?.disconnect()
     }
 
-    private fun <T> withConnection(requestId: String, url: String, use: (HttpURLConnection) -> T): T {
+    private fun <T> withConnection(requestId: String, url: String, headers: Map<String, String>, use: (HttpURLConnection) -> T): T {
         var connection: HttpURLConnection? = null
         try {
-            val scoped = synchronized(lock) { joined }?.takeIf { it.isAvailable() } ?: throw IOException("Local WiFi is not connected")
-            // A Wi-Fi Direct group has no Network: its subnet is directly reachable.
-            connection = (scoped.network()?.openConnection(URL(url)) ?: URL(url).openConnection()) as HttpURLConnection
+            val (route, scoped) = synchronized(lock) { lan to joined }
+            val target = URL(url)
+            connection = if (route != null) route.open(target) else {
+                if (scoped?.isAvailable() != true || target.host.endsWith(".invalid")) throw IOException("Local WiFi is not connected")
+                // A Wi-Fi Direct group has no Network: its subnet is directly reachable.
+                (scoped.network()?.openConnection(target) ?: target.openConnection()) as HttpURLConnection
+            }
+            headers.forEach { (key, value) ->
+                if (route == null || !key.equals("Authorization", ignoreCase = true)) connection.setRequestProperty(key, value)
+            }
             activeConnections[requestId] = connection
             return use(connection)
         } finally {

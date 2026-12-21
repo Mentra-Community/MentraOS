@@ -453,6 +453,7 @@ class MentraLive2: MentraLiveBase {
             "saved_wifi_networks_version": 1,
             "deferred_photos": 2,
             "wifi_direct_version": 1,
+            "wifi_lan_version": body["wifi_lan_version"] as? Int ?? 0,
             "hotspot_ota_version": 1,
         ]
         if let requestId { fields["request_id"] = requestId }

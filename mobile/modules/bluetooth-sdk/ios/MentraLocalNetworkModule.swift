@@ -75,6 +75,20 @@ public final class MentraLocalNetworkModule: Module {
             Task { @MainActor in promise.resolve(await self.glassesWifi()?.awaitPhoneInternet(timeoutMs: Int64(timeoutMs)) ?? false) }
         }
 
+        AsyncFunction("request") { (requestId: String, url: String, method: String, headers: [String: String],
+                                    body: String?, timeoutMs: Int, promise: Promise) in
+            Task { @MainActor in
+                guard let network = self.glassesWifi()?.network else { promise.reject("ERR_LOCAL_HTTP", "Bluetooth SDK is closed"); return }
+                network.request(requestId: requestId, url: url, method: method, headers: headers, body: body, timeoutMs: timeoutMs) { result in
+                    switch result {
+                    case let .success((status, headers, data)):
+                        promise.resolve(["status": status, "headers": headers, "bodyBase64": data.base64EncodedString()] as [String: Any])
+                    case let .failure(error): promise.reject(error.code, error.message)
+                    }
+                }
+            }
+        }
+
         AsyncFunction("upload") { (requestId: String, url: String, source: String, headers: [String: String],
                                    _: Int, readTimeoutMs: Int, promise: Promise) in
             Task { @MainActor in

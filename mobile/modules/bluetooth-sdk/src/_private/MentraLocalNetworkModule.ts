@@ -40,7 +40,7 @@ export type NativeGlassesWifiBinding = {
   gateway: string
   phoneIpv4?: string
   frequency?: number
-  kind: "hotspot" | "wifi_direct"
+  kind: "hotspot" | "wifi_direct" | "lan"
 }
 
 export type NativeGlassesWifiHoldResult =
@@ -93,7 +93,7 @@ declare class MentraLocalNetworkNativeModule extends NativeModule<LocalNetworkEv
   awaitPhoneInternet(timeoutMs: number): Promise<boolean>
   /** The link as it is now, or null when it is down. */
   glassesWifiLink(): NativeGlassesWifiBinding | null
-  /** `wifiDirectOnly` is Android only: iOS joins the hotspot, so the JavaScript refuses a Direct-only hold there. */
+  /** `wifiDirectOnly` is Android only: iOS has no Wi-Fi Direct, so the JavaScript refuses a Direct-only hold there. */
   glassesWifiHold(
     holdId: string,
     consumer: string,

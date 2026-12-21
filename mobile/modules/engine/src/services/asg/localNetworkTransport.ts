@@ -102,12 +102,14 @@ function requestId(prefix: string): string {
 
 /**
  * Requests to the glasses over the glasses Wi-Fi link, which the Bluetooth SDK's glasses Wi-Fi
- * service brings up: on Android they go over its joined `Network`, else the system's route.
+ * service brings up. LAN requests on either platform use the SDK's authenticated connection.
  */
 export const localNetworkTransport = {
   async fetch(url: string | URL | Request, init?: RequestInit, timeoutMs = 30_000): Promise<Response> {
-    if (!glassesWifiLink.isScoped() || typeof url !== "string") {
-      return globalThis.fetch(url, init)
+    const target = typeof url === "string" ? url : url instanceof URL ? url.href : url.url
+    if (!glassesWifiLink.isScoped(target)) return globalThis.fetch(url, init)
+    if (typeof url !== "string" && !(url instanceof URL)) {
+      throw new TypeError("Use a URL and explicit request options for a scoped glasses request")
     }
 
     const nativeModule = glassesWifiLink
@@ -119,7 +121,7 @@ export const localNetworkTransport = {
     try {
       const result = await nativeModule.request(
         id,
-        url,
+        target,
         init?.method || "GET",
         normalizeHeaders(init?.headers),
         typeof init?.body === "string" ? init.body : null,
