@@ -117,7 +117,9 @@ final class IncomingFiles: @unchecked Sendable {
         let size = (header["size"] as? NSNumber)?.int64Value ?? -1
         let refused: String? = lock.withLock {
             if current != nil { return Self.busy }
-            if size < 0 { return Self.fileSize }
+            if size < 0 || (name.hasPrefix("rtc-offer-") && (link != GlassesTransport.wifi || !(1...65536).contains(size))) {
+                return Self.fileSize
+            }
             let file = directory.appendingPathComponent(UUID().uuidString)
             guard (try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)) != nil,
                   FileManager.default.createFile(atPath: file.path, contents: nil),

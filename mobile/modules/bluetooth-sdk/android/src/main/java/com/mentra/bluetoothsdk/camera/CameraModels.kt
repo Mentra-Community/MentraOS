@@ -241,6 +241,7 @@ data class PhotoRequest @JvmOverloads constructor(
      * instead of being refused (`CAMERA_BUSY`); up to 10 wait. For back-to-back photos, not presses.
      */
     val queue: Boolean = false,
+    val streamPhoto: Boolean = false,
 ) {
     companion object {
         private fun transferMethodFromValue(value: Any?): String {
@@ -304,6 +305,7 @@ data class PhotoRequest @JvmOverloads constructor(
                 ispAnalogGain = ispAnalogGain,
                 preview = boolValue(values, "preview") ?: false,
                 queue = boolValue(values, "queue") ?: false,
+                streamPhoto = boolValue(values, "streamPhoto") ?: false,
             )
         }
 

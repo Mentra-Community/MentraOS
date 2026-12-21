@@ -39,8 +39,6 @@ public protocol GlassesMediaSource: AnyObject {
     func restart(config: SourceConfig)
     func stop()
     func setPcmDeliveryEnabled(_ enabled: Bool)
-    func forceCloseIngest()
-    func awaitIngestClosed(timeoutMs: Int) -> Bool
 }
 
 public final class GlassesMediaController {
@@ -83,11 +81,6 @@ public extension GlassesMediaSource {
 
     func forceRestart() {}
 
-    func forceCloseIngest() {}
-
-    func awaitIngestClosed(timeoutMs _: Int) -> Bool {
-        true
-    }
 }
 
 public extension SourceConfig {

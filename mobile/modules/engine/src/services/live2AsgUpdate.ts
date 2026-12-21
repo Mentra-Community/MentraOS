@@ -1,14 +1,11 @@
 /**
  * Mentra Live 2's system or client update, run by the phone over the glasses' update requests
- * (`download`, `install`, `state`, `reboot`; spec design_docs/hardware/live-2/ota/spec.md).
+ * (`install`, `state`, `reboot`; spec design_docs/hardware/live-2/ota/spec.md).
  * The glasses keep no record of an update: this decides every step from what `state` reports, so
  * a reconnect, a restart or a power cut needs no memory of how far it got.
  *
- * One run updates one component, beside the BES (phoneBesBleOta): the check plans the client
- * first, then the system once the client is current, so that glasses whose client predates
- * streaming get one that takes the system. The client is downloaded, then installed. The system streams: nothing is stored on the glasses, which ask for
- * the package by ranges that the phone sends through the transport and hand them to update_engine
- * as they come; a link drop resumes where it stopped.
+ * The phone drives the system first and checks the running client again after reboot. Both
+ * use transport ranges. The system streams to update_engine and the client to PackageInstaller.
  */
 import type {OtaStatus} from "@mentra/bluetooth-sdk"
 import type {OtaCheckCurrentGlassesResult, VersionInfo, VersionJson} from "./OtaUpdateCheckService"
@@ -30,11 +27,6 @@ export const UPDATE_REBOOT_RETRY_MS = 60_000
 export const SYSTEM_REBOOT_MS = 10 * 60_000
 /** How long the ASG client may take to restart on its new version after its install. */
 export const CLIENT_RESTART_MS = 3 * 60_000
-/** The fetch of an image of `size` bytes: 2 min plus 1 min per 20 MB, at least 5 min. */
-export function downloadTimeoutMs(size: number): number {
-  return Math.max(5 * 60_000, 2 * 60_000 + Math.ceil(size / 20_000_000) * 60_000)
-}
-
 /** update_engine's status (UpdateEngine.UpdateStatusConstants): idle, applying, checking, finishing, applied. */
 const ENGINE_UPDATING = 3
 const ENGINE_VERIFYING = 4
@@ -56,11 +48,11 @@ export type Live2AsgStep = {
   version: string
   sha256: string
   size: number
-  /** The image as the manifest gives it; the run may serve it from the phone instead. */
+  /** Where the phone fetches the artifact declared by the manifest. */
   url: string
 }
 
-export type Live2AsgRequestType = "download" | "install" | "state" | "reboot"
+export type Live2AsgRequestType = "install" | "state" | "reboot"
 
 /**
  * One request to the glasses' ASG client: resolves with its ok's body, rejects with an error
@@ -75,8 +67,8 @@ export type Live2AsgRequest = (
 
 export type Live2AsgRun = {
   request: Live2AsgRequest
-  /** Where the glasses fetch the client's image now; waits for the link when it has to. */
-  sourceUrl(step: Live2AsgStep): Promise<string>
+  /** Acquire the link after checking the running ASG, before sending any bytes. */
+  prepare?(mode: "system" | "client"): Promise<void>
   /**
    * Sends `length` bytes of the step's image from `offset` to the glasses' client through the
    * transport; resolves once they took them. `onProgress` hears the bytes sent.
@@ -95,9 +87,7 @@ export type Live2State = {
   system?: unknown
   slot?: unknown
   engine?: {status?: unknown; progress?: unknown; last_error?: unknown}
-  /** Images already downloaded, by sha256. */
-  files?: unknown
-  /** The system package streaming, and the range its reader waits for, if one does. */
+  /** The range the APK or system reader is waiting for. */
   stream?: {sha256?: unknown; need?: unknown; length?: unknown}
 }
 
@@ -112,25 +102,12 @@ function streamNeed(body: Record<string, unknown> | undefined, sha256: string): 
 }
 
 /** The step the check planned for the glasses' handlers, or null when it planned none. */
-export function planLive2AsgStep(checked: OtaCheckCurrentGlassesResult): Live2AsgStep | null {
+export function planLive2AsgStep(checked: OtaCheckCurrentGlassesResult, afterSystem = false): Live2AsgStep | null {
   if (!checked.manifestBody) return null
   const manifest = JSON.parse(checked.manifestBody) as VersionJson
-  if (checked.updates.includes("apk")) {
-    // The manifest's own field name; VersionInfo calls it downloadUrl.
-    const app = manifest.sw5100_apps?.[ASG_PACKAGE] as (VersionInfo & {apkUrl?: string}) | undefined
-    if (!app?.apkUrl) throw new Error("The manifest has no Live 2 client for this update")
-    const sha256 = requireSha256(app.sha256, "client")
-    const size = requireSize(app.apkSize, "client")
-    return {
-      component: "client",
-      version: String(app.versionCode),
-      sha256,
-      size,
-      url: app.apkUrl,
-    }
-  }
   const patch = checked.mtkPatch
-  if (checked.updates.includes("mtk") && patch) {
+  if (!afterSystem && checked.updates.includes("mtk")) {
+    if (!patch) throw new Error("The manifest has no Live 2 system image for this update")
     const entries = [
       ...(manifest.sw5100_patches ?? []),
       ...(manifest.sw5100_full_ota ? [manifest.sw5100_full_ota] : []),
@@ -141,6 +118,21 @@ export function planLive2AsgStep(checked: OtaCheckCurrentGlassesResult): Live2As
     const sha256 = requireSha256(raw.sha256, "system")
     const size = requireSize(raw.size, "system")
     return {component: "system", version: patch.end_firmware, sha256, size, url: patch.url}
+  }
+  if (afterSystem || checked.updates.includes("apk")) {
+    // The manifest's own field name; VersionInfo calls it downloadUrl.
+    const app = manifest.sw5100_apps?.[ASG_PACKAGE] as (VersionInfo & {apkUrl?: string}) | undefined
+    if (afterSystem && !app?.versionCode) return null
+    if (!app?.apkUrl) throw new Error("The manifest has no Live 2 client for this update")
+    const sha256 = requireSha256(app.sha256, "client")
+    const size = requireSize(app.apkSize, "client")
+    return {
+      component: "client",
+      version: String(app.versionCode),
+      sha256,
+      size,
+      url: app.apkUrl,
+    }
   }
   return null
 }
@@ -212,83 +204,55 @@ export async function runLive2AsgStep(step: Live2AsgStep, run: Live2AsgRun): Pro
     return
   }
 
-  if (step.component === "client") {
-    // Downloaded files are wiped when the ASG client starts: fetch right before installing.
-    const url = await run.sourceUrl(step)
-    if (!run.isCurrent()) return
-    publish("download", 0)
-    const downloaded = await run.request(
-      "download",
-      {url, size: step.size, sha256: step.sha256},
-      downloadTimeoutMs(step.size),
-      (progress) => {
-        const received = downloadedBytes(progress)
-        if (received === undefined) return
-        publish("download", Math.min(99, Math.floor((received * 100) / step.size)), "in_progress", received)
-      },
-    )
-    if (!run.isCurrent()) return
-    publish("download", 100, "in_progress", step.size)
-    const file = typeof downloaded.file === "string" && downloaded.file ? downloaded.file : step.sha256
-    await run.releaseSource()
-    if (!run.isCurrent()) return
-
-    publish("install", 0)
-    // The ASG client restarts on its new version: no ok comes back, the new process is the answer.
-    // An error reply is the installer refusing the APK (its reason, e.g. a downgrade Android won't
-    // take): the client stays, so that ends the step. No answer, or a link lost to the restart, is
-    // the install going ahead.
-    let refused: string | undefined
-    run.request("install", {file}, CLIENT_RESTART_MS).catch((error: unknown) => {
-      const code = errorCode(error)
-      if (code && !TRANSPORT_FAILURES.includes(code)) refused = code
-    })
-    const deadline = Date.now() + CLIENT_RESTART_MS
-    let last = running(state)
-    while (run.isCurrent() && Date.now() < deadline) {
-      const after = await awaitState(deadline - Date.now())
-      if (!run.isCurrent()) return
-      if (refused) throw new Error(`The glasses refused client ${step.version}: ${refused}`)
-      if (!after) break
-      last = running(after)
-      if (last === step.version) {
-        publish("install", 100, "complete")
-        return
-      }
-      // Another version than the one it ran: the client restarted, on something else.
-      if (last !== running(state)) break
-    }
-    if (!run.isCurrent()) return
-    throw new Error(`The glasses still run client ${last}`)
-  }
-
-  // The system streams: the glasses ask for the package's bytes by range and hand them straight to
-  // update_engine, storing nothing. The transfer and update_engine's apply are the bar's first
-  // half, its verifying and finalizing the second.
+  await run.prepare?.(step.component)
+  if (!run.isCurrent()) return
+  const client = step.component === "client"
+  let lastTransfer = Date.now()
   let received = 0
   let applied = 0
   const publishTransfer = () =>
-    publish("download", Math.min(99, Math.max(applied, Math.floor((received * 100) / step.size))), "in_progress", received)
-  publishTransfer()
+    publish(
+      "download",
+      Math.min(99, Math.max(applied, Math.floor((received * 100) / step.size))),
+      "in_progress",
+      received,
+    )
   let sending = false
+  let pending: StreamNeed | null = null
   const send = (need: StreamNeed) => {
-    if (sending || !run.isCurrent()) return
+    if (!run.isCurrent() || need.offset < 0 || need.offset >= step.size) return
+    // The reader may ask for the next range before the previous POST has returned.
+    if (sending) {
+      pending = need
+      return
+    }
     sending = true
     // Bytes sent so far, whatever their offsets: the glasses read the package's end first.
     let counted = 0
     run
-      .sendRange(step, need.offset, Math.min(need.length, STREAM_RANGE_BYTES), (sent) => {
+      .sendRange(step, need.offset, Math.min(need.length, STREAM_RANGE_BYTES, step.size - need.offset), (sent) => {
         if (sent <= counted) return
         received = Math.min(step.size, received + sent - counted)
         counted = sent
+        lastTransfer = Date.now()
         publishTransfer()
+        if (client && received === step.size) publish("install", 0)
       })
       // The glasses ask again for what didn't arrive.
-      .catch((error: unknown) => console.warn(`[OTA_PROGRESS] Live 2 system range ${need.offset} not sent`, error))
+      .catch((error: unknown) =>
+        console.warn(`[OTA_PROGRESS] Live 2 ${step.component} range ${need.offset} not sent`, error),
+      )
       .finally(() => {
         sending = false
+        const next = pending
+        pending = null
+        if (next && next.offset !== need.offset) send(next)
       })
   }
+
+  publishTransfer()
+  const image = {sha256: step.sha256, size: step.size}
+  const body = client ? {...image, component: "client"} : image
   let releasing: Promise<void> | null = null
   const release = () => (releasing ??= run.releaseSource())
   const engine = (status: number, percent: number) => {
@@ -307,7 +271,7 @@ export async function runLive2AsgStep(step: Live2AsgStep, run: Live2AsgRun): Pro
   let refused: string | undefined
   const install = () =>
     run
-      .request("install", {sha256: step.sha256, size: step.size}, SYSTEM_INSTALL_ANSWER_MS, (progress) => {
+      .request("install", body, SYSTEM_INSTALL_ANSWER_MS, (progress) => {
         const need = streamNeed(progress, step.sha256)
         if (need) send(need)
         if (typeof progress.status === "number" && typeof progress.percent === "number")
@@ -330,7 +294,9 @@ export async function runLive2AsgStep(step: Live2AsgStep, run: Live2AsgRun): Pro
   let resumes = 0
   let resumedAt = Date.now()
   while (run.isCurrent()) {
-    if (refused) throw new Error(`The glasses couldn't install system ${step.version}: ${refused}`)
+    if (refused) throw new Error(`The glasses couldn't install ${step.component} ${step.version}: ${refused}`)
+    if (client && Date.now() - lastTransfer > CLIENT_RESTART_MS)
+      throw new Error(`The glasses did not start client ${step.version}`)
     let now: Live2State
     try {
       now = await readState()
@@ -340,15 +306,22 @@ export async function runLive2AsgStep(step: Live2AsgStep, run: Live2AsgRun): Pro
     }
     if (!run.isCurrent()) return
     if (running(now) === step.version) {
+      await release()
       publish("install", 100, "complete")
       return
     }
+    const need = streamNeed(now.stream, step.sha256)
+    if (need) send(need)
+    if (client) {
+      // PackageInstaller replaces the process. Only the version reported after restart confirms success.
+      if (running(now) !== running(state)) throw new Error(`The glasses still run client ${running(now)}`)
+      await sleep(UPDATE_POLL_MS)
+      continue
+    }
     const status = Number(now.engine?.status)
     const lastError = Number(now.engine?.last_error ?? 0)
-    const need = streamNeed(now.stream, step.sha256)
     if (status !== ENGINE_NEEDS_REBOOT && status !== ENGINE_IDLE) applying = true
     if (status === ENGINE_NEEDS_REBOOT && applying && !need) break
-    if (need) send(need)
     if (lastError && Date.now() - resumedAt > RESUME_SETTLE_MS) {
       // A link down for longer than update_engine's retries: asked again, it resumes where it
       // stopped, from the bytes it already applied.
@@ -416,9 +389,4 @@ function errorCode(error: unknown): string | undefined {
 function enginePercent(progress: unknown): number {
   if (typeof progress !== "number" || !(progress > 0)) return 0
   return Math.floor(progress <= 1 ? progress * 100 : progress)
-}
-
-/** The bytes a download's progress reports, if it does. */
-function downloadedBytes(progress: Record<string, unknown>): number | undefined {
-  return typeof progress.bytes === "number" && progress.bytes >= 0 ? progress.bytes : undefined
 }

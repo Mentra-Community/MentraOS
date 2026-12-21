@@ -76,6 +76,20 @@ it("cancels after download without holding the replacement pair's link", async (
   expect(downloader.cleanupArtifacts).toHaveBeenCalled()
 })
 
+it.each(["client", "system"] as const)(
+  "keeps Live 2 %s transfers outbound without starting a listener",
+  async (mode) => {
+    expect(await hotspotOtaTransport.prepare(check, undefined, undefined, mode)).toBeNull()
+    expect(service.holdGlassesWifi).toHaveBeenCalledWith(expect.objectContaining({purpose: "outgoing-client"}))
+    await hotspotOtaTransport.waitForUpload(check)
+    expect(await hotspotOtaTransport.endpoint(check, () => true)).toBeNull()
+    await hotspotOtaTransport.teardown()
+    expect(server.start).not.toHaveBeenCalled()
+    expect(server.stop).not.toHaveBeenCalled()
+    expect(release).toHaveBeenCalledTimes(1)
+  },
+)
+
 it("holds the link for the glasses to download from, serves on the phone's address, and releases it", async () => {
   expect(await hotspotOtaTransport.prepare(check)).toBe("http://192.168.43.2/version.json")
   expect(service.holdGlassesWifi).toHaveBeenCalledWith(

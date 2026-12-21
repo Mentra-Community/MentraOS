@@ -53,6 +53,14 @@ object SoftApSdpGuard {
    * older build that still gathers them, and dropping the call would be worse than a warning when a
    * valid hotspot candidate is also present.
    */
+  fun onlyHost(sdp: String, address: String): String =
+    sdp.lineSequence().filter { it.isNotBlank() }.filter { line ->
+      if (!line.trimStart().startsWith("a=candidate:")) return@filter true
+      val fields = line.trim().split(Regex("\\s+"))
+      fields.size >= 8 && fields[2].equals("udp", ignoreCase = true) &&
+        fields[4] == address && fields[6] == "typ" && fields[7] == "host"
+    }.joinToString("\r\n", postfix = "\r\n")
+
   fun inspect(sdp: String?, prefix: Ipv4Prefix? = null): Verdict {
     if (sdp.isNullOrBlank()) return Verdict.Rejected(REASON_MALFORMED, "empty sdp")
     if (!sdp.contains("m=")) return Verdict.Rejected(REASON_MALFORMED, "no media section")

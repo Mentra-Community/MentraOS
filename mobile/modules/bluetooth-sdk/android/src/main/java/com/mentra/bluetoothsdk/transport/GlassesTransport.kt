@@ -69,11 +69,22 @@ internal class GlassesTransport(
     @Volatile var deviceFiles: (name: String, data: ByteArray) -> Unit = { _, _ -> }
 
     init {
+        incomingFiles.accept = { link, name, size ->
+            when {
+                name.startsWith("rtc-offer-") -> link == WIFI && size in 1L..65536L
+                name.startsWith(StillPhotoInbox.PREFIX) -> link == WIFI && StillPhotoInbox.accepts(name, size)
+                else -> true
+            }
+        }
         incomingFiles.onProgress = { name, received, size ->
             if (name.startsWith(GALLERY_FILES)) appFiles?.invoke(AppFile(name, received, size, null, null))
         }
         incomingFiles.onFile = { name, file, sha256 ->
-            if (name.startsWith(GALLERY_FILES)) {
+            if (name.startsWith("rtc-offer-")) {
+                LocalRtcSignaling.receive(name, file, this)
+            } else if (name.startsWith(StillPhotoInbox.PREFIX)) {
+                StillPhotoInbox.receive(name, file)
+            } else if (name.startsWith(GALLERY_FILES)) {
                 val listener = appFiles
                 listener?.invoke(AppFile(name, file.length(), file.length(), file.path, sha256))
                 listener != null

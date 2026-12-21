@@ -15,7 +15,7 @@ import org.webrtc.SessionDescription
 
 /**
  * An answer with no candidates at all is gathered again on a new peer, a bounded number of times,
- * inside the glasses' one WHIP request. Each pass is a real [LocalWhipIngestSource.negotiate] on
+ * inside one transport offer. Each pass is a real [LocalWhipIngestSource.negotiate] on
  * mocked libwebrtc peers that complete their gathering with the given local description.
  */
 class LocalWhipGatherRetryTest {
@@ -30,7 +30,7 @@ class LocalWhipGatherRetryTest {
 
     val result = source.negotiate("session", offer)
 
-    assertThat(result.getOrNull()).isEqualTo(answer)
+    assertThat(result.getOrNull()).isEqualTo(answer + "\r\n")
     assertThat(peers).hasSize(2)
     verify(peers[0]).close()
     verify(peers[0]).dispose()
@@ -56,6 +56,9 @@ class LocalWhipGatherRetryTest {
   /** A source whose factory hands out one peer per pass, each gathering the next of [answers]. */
   private fun sourceAnswering(vararg answers: String): Pair<LocalWhipIngestSource, List<PeerConnection>> {
     val source = LocalWhipIngestSource(mock(Context::class.java), {}, { _, _, _ -> })
+    for ((field, address) in mapOf("localAddress" to "192.168.43.1", "peerAddress" to "192.168.43.20")) {
+      LocalWhipIngestSource::class.java.getDeclaredField(field).apply { isAccessible = true }.set(source, address)
+    }
     val peers = mutableListOf<PeerConnection>()
     val factory = mock(PeerConnectionFactory::class.java)
     doAnswer { call ->

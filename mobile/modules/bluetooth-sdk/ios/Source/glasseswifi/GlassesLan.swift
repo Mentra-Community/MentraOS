@@ -87,7 +87,7 @@ class GlassesSessionDelegate: NSObject, URLSessionTaskDelegate, @unchecked Senda
 private final class LanPathProbe: @unchecked Sendable {
     private let connection: NWConnection
     private let queue = DispatchQueue(label: "com.mentra.bluetoothsdk.lan-probe")
-    private var reply: CheckedContinuation<Bool, Error>?
+    private var reply: CheckedContinuation<String?, Error>?
     private var denied = false
 
     init(address: String) {
@@ -96,7 +96,7 @@ private final class LanPathProbe: @unchecked Sendable {
         connection = NWConnection(host: NWEndpoint.Host(address), port: 8090, using: parameters)
     }
 
-    func reachable() async throws -> Bool {
+    func localAddress() async throws -> String? {
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 queue.async {
@@ -105,8 +105,13 @@ private final class LanPathProbe: @unchecked Sendable {
                         guard let self else { return }
                         if self.connection.currentPath?.unsatisfiedReason == .localNetworkDenied { self.denied = true }
                         switch state {
-                        case .ready: self.denied = false; self.finish(.success(true))
-                        case .failed, .cancelled: self.finish(.success(false))
+                        case .ready:
+                            self.denied = false
+                            guard case let .hostPort(.ipv4(ip), _) = self.connection.currentPath?.localEndpoint else {
+                                self.finish(.success(nil)); return
+                            }
+                            self.finish(.success(ip.debugDescription))
+                        case .failed, .cancelled: self.finish(.success(nil))
                         default: break
                         }
                     }
@@ -118,8 +123,8 @@ private final class LanPathProbe: @unchecked Sendable {
                         guard let self, self.reply != nil else { return }
                         // iOS uses localNetworkDenied while asking for consent, too.
                         if self.denied {
-                            self.queue.asyncAfter(deadline: .now() + 15) { [weak self] in self?.finish(.success(false)) }
-                        } else { self.finish(.success(false)) }
+                            self.queue.asyncAfter(deadline: .now() + 15) { [weak self] in self?.finish(.success(nil)) }
+                        } else { self.finish(.success(nil)) }
                     }
                 }
             }
@@ -128,7 +133,7 @@ private final class LanPathProbe: @unchecked Sendable {
         }
     }
 
-    private func finish(_ result: Result<Bool, Error>) {
+    private func finish(_ result: Result<String?, Error>) {
         guard let reply else { return }
         self.reply = nil
         let denied = self.denied || connection.currentPath?.unsatisfiedReason == .localNetworkDenied
@@ -199,11 +204,12 @@ final class GlassesLanLease {
         } onCancel: { Task { @MainActor in self.close() } }
         timeout.cancel()
         try Task.checkCancellation()
-        guard let endpoint, !closed, try await LanPathProbe(address: endpoint.address).reachable(), !closed else { return nil }
+        guard let endpoint, !closed, let local = try await LanPathProbe(address: endpoint.address).localAddress(), !closed else { return nil }
         try Task.checkCancellation()
         guard await network.probe(endpoint), !closed else { return nil }
         try Task.checkCancellation()
         network.useLan(endpoint)
+        LocalRtcSignaling.setLan((local, endpoint.address))
         refresh = Task { [weak self] in
             while !Task.isCancelled {
                 do { try await Task.sleep(nanoseconds: 30_000_000_000) } catch { return }
@@ -213,7 +219,7 @@ final class GlassesLanLease {
                 if !healthy { lost(); return }
             }
         }
-        return GlassesWifiBinding(ssid: "", password: "", gateway: endpoint.gateway, kind: .lan)
+        return GlassesWifiBinding(ssid: "", password: "", gateway: endpoint.gateway, phoneIpv4: local, kind: .lan)
     }
 
     private func answer(_ value: GlassesLanEndpoint?) {

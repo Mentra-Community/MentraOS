@@ -1,5 +1,7 @@
 package com.mentra.bluetoothsdk.glasseswifi
 
+import com.mentra.bluetoothsdk.transport.LocalRtcSignaling
+
 import android.content.Context
 import android.net.Network
 import android.net.ConnectivityManager
@@ -99,6 +101,7 @@ class GlassesWifiNetwork internal constructor(
             synchronized(lock) {
                 if (lease !== pending) throw kotlinx.coroutines.CancellationException("LAN join cancelled")
                 lan = link
+                LocalRtcSignaling.lan = LocalRtcSignaling.Addresses(link.local, link.peer)
                 answers = LinkAnswers()
                 adopted = true
             }
@@ -175,6 +178,7 @@ class GlassesWifiNetwork internal constructor(
 
     private fun leaveNow() {
         val session = synchronized(lock) {
+            if (lan != null) LocalRtcSignaling.lan = null
             lan = null
             lease.also { lease = null }
         }

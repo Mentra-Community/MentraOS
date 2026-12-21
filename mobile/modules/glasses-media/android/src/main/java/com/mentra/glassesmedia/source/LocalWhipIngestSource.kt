@@ -25,36 +25,14 @@ import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
 import org.webrtc.VideoTrack
 import org.webrtc.audio.JavaAudioDeviceModule
-import java.net.InetAddress
+import com.mentra.bluetoothsdk.transport.LocalRtcSignaling
+import com.mentra.bluetoothsdk.hotspot.Ipv4Prefix
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
-/**
- * Receives glasses media straight off the SoftAP, with no Cloudflare hop.
- *
- * This is the same job [CloudflareWhepSource] does with the roles reversed. There the phone offers
- * and Cloudflare answers; here the glasses offer — using the WHIP client they already ship — and
- * the phone answers on a listener bound to its own hotspot address. Keeping the glasses as the
- * offerer is deliberate: it is by far the harder device to debug, and this way its publish path is
- * unchanged apart from the URL it POSTs to and the absence of a STUN server.
- *
- * Three things make the local link work, and all three matter:
- *
- *  - an empty ICE server list, so no server-reflexive or relay candidate can even be gathered;
- *  - [SoftApIcePolicy.networkIgnoreMask], so cellular and VPN adapters are excluded from gathering
- *    and cannot be selected over the hotspot;
- *  - [com.mentra.glassesmedia.network.ScopedNetworkChangeDetector], so libwebrtc sees the hotspot at
- *    all — its stock monitor only watches internet-capable networks, and this one deliberately is
- *    not. A Wi-Fi Direct group needs none of it: libwebrtc's monitor reports that one itself.
- *
- * Past the decoder nothing is special, so frames and PCM go through the shared [DecodedTrackRelay].
- *
- * The session owns this object and this object owns the [WhipIngestServer] and the peer. The
- * orchestrator only sequences; it never holds the listener. That keeps a single answer to "who
- * tears the publisher down", which is what makes leave-during-negotiation safe.
- */
+/** Receives local WebRTC media. The glasses offer over the transport, the phone answers. */
 class LocalWhipIngestSource(
   private val context: Context,
   videoListener: VideoFrameListener,
@@ -72,7 +50,7 @@ class LocalWhipIngestSource(
    */
   private val passthrough: PassthroughBridge? = null,
   encodedListener: EncodedFrameListener? = null,
-) : GlassesMediaSource, WhipIngestServer.Negotiator {
+) : GlassesMediaSource {
 
   private val relay = DecodedTrackRelay(videoListener, pcmListener, stats, encodedListener) { notePromotableFrame() }
   private val firstFrame = FirstFrameGate()
@@ -94,14 +72,14 @@ class LocalWhipIngestSource(
 
   private var factory: PeerConnectionFactory? = null
   private var egl: EglBase? = null
-  private var server: WhipIngestServer? = null
+  private var signaling: LocalRtcSignaling? = null
+  private var localAddress: String? = null
+  private var peerAddress: String? = null
 
   @Volatile private var pc: PeerConnection? = null
   @Volatile private var attachedVideo: VideoTrack? = null
   @Volatile private var boundUrl: String? = null
   @Volatile private var stateListener: SourceStateListener? = null
-  /** The listener handed to the tombstone thread by [stop]. See [awaitIngestClosed]. */
-  @Volatile private var retiring: WhipIngestServer? = null
   @Volatile private var firstFrameDeadline: Runnable? = null
   @Volatile private var selectedPairTask: Runnable? = null
   @Volatile private var ingestSampleTask: Runnable? = null
@@ -121,41 +99,32 @@ class LocalWhipIngestSource(
   override val ingestUrl: String?
     get() = boundUrl
 
-  /**
-   * Binds the ingest listener. Returns as soon as the phone is ready to be published to — the
-   * glasses have not connected yet, so this is `CONNECTING`, not `LIVE`.
-   *
-   * [SourceConfig.bindAddress] must be the phone's address on the hotspot. Binding to that one
-   * address rather than the wildcard is what confines the endpoint to the SoftAP interface.
-   */
-  override fun start(config: SourceConfig) {
+  /** A new id invalidates all previous offers, including any still in transit. */
+  @Synchronized override fun start(config: SourceConfig) {
     stop()
-    val bindAddress = requireNotNull(config.bindAddress ?: scopedNetwork?.localIpv4()) {
-      "SoftAP ingest needs the phone's hotspot address"
-    }
-    generation++
+    val lan = LocalRtcSignaling.localAddress
+    val local = requireNotNull(lan ?: scopedNetwork?.localIpv4()) { "No glasses Wi-Fi link" }
+    require(config.bindAddress == null || config.bindAddress == local) { "Glasses Wi-Fi link changed" }
+    localAddress = local
+    peerAddress = requireNotNull(LocalRtcSignaling.peerAddress ?: scopedNetwork?.gatewayIpv4())
+    val gen = ++generation
     transition(SourceState.CONNECTING, "start")
     ensureFactory()
-
-    val ingest = WhipIngestServer(this)
-    val endpoint = ingest.start(InetAddress.getByName(bindAddress))
-    server = ingest
-    boundUrl = "http://${endpoint.host}:${endpoint.port}${WhipIngestProtocol.BASE_PATH}"
-    SoftApTrace.stage("ingest_source_listening", "url" to boundUrl)
-    Log.i(TAG, "SoftAP ingest listening on $boundUrl")
+    val signal = LocalRtcSignaling { nonce, sdp ->
+      synchronized(this) {
+        if (gen != generation) null else negotiate(nonce, sdp, attempt = 1).getOrNull()
+      }
+    }
+    signaling = signal
+    boundUrl = signal.url
   }
 
-  /**
-   * A SoftAP restart is always a full rebuild. There is no URL to keep: the listener, the port and
-   * the peer all belong to one publish attempt, and [SourceReusePolicy] excludes this kind for that
-   * reason.
-   */
   override fun restart(config: SourceConfig) = start(config)
 
   override fun forceRestart() {
     val url = boundUrl ?: return
     Log.i(TAG, "SoftAP ingest forced rebuild state=$state url=$url")
-    start(SourceConfig("", SourceKind.SOFTAP, scopedNetwork?.localIpv4()))
+    start(SourceConfig("", SourceKind.SOFTAP, localAddress))
   }
 
   override fun setStateListener(listener: SourceStateListener?) {
@@ -169,7 +138,9 @@ class LocalWhipIngestSource(
 
   override fun setTargetSize(size: TargetSize?) = relay.setTargetSize(size)
 
-  override fun stop() {
+  @Synchronized override fun stop() {
+    signaling?.close()
+    signaling = null
     boundUrl = null
     cancelFirstFrameDeadline()
     cancelSelectedPairProof()
@@ -182,75 +153,27 @@ class LocalWhipIngestSource(
     generation++
     transition(SourceState.IDLE, "stop")
 
-    // stop() leaves the listener answering 410 for a few seconds, so a POST the glasses already
-    // sent gets an answer it can act on instead of a reset it would retry.
-    server?.let {
-      // Held past the field being cleared: this source is done with it, but the port is not free
-      // until the tombstone thread closes it, and the next call needs that port.
-      retiring = it
-      runCatching { it.stop() }
-    }
-    server = null
     disposePeer()
     scopedNetwork?.let { ScopedNetworkChangeDetector.releaseReceiverNetwork(it) }
   }
 
-  /**
-   * Wait out the tombstone. `false` means the port is still held and the caller must force it.
-   *
-   * Trivially true when nothing was ever bound, so a teardown after a join that failed before the
-   * listener existed does not spend the whole bound discovering there is nothing to wait for.
-   */
-  override fun awaitIngestClosed(timeoutMs: Long): Boolean = (retiring ?: server)?.awaitClosed(timeoutMs) ?: true
-
-  /**
-   * Drop the listener now, tombstone or not.
-   *
-   * Only for the barrier's forced path: closing early means an in-flight request from the glasses
-   * gets a connection reset instead of `410`, which is a worse answer — but it is a better outcome
-   * than a next call that cannot bind its port.
-   */
-  override fun forceCloseIngest() {
-    // Keep the handle: forceSoftapCleanup re-asks awaitIngestClosed to confirm the port is really
-    // free. Nulling here would make that check read `null -> true` and mask a closeNow that threw,
-    // so the next Start binds a port this listener still holds. closeNow/awaitClosed are idempotent,
-    // and a fresh stop() reassigns `retiring`, so leaving it set is safe.
-    (retiring ?: server)?.let { runCatching { it.closeNow() } }
-  }
-
-  /** Terminal teardown for owners that discard this receiver instead of reusing its factory. */
-  fun close() {
-    generation++
-    check(server?.closeAndAwait() != false) { "Local WHIP requests are still draining" }
+  /** Serialized with negotiation: a disposed factory cannot be used by a late offer. */
+  @Synchronized fun close() {
     stop()
-    forceCloseIngest()
     factory?.dispose()
     factory = null
     egl?.release()
     egl = null
   }
 
-  // -----------------------------------------------------------------
-  // WhipIngestServer.Negotiator — the glasses' offer arrives here
-  // -----------------------------------------------------------------
-
-  /**
-   * Answers the glasses' offer, blocking until ICE gathering completes.
-   *
-   * Blocking is correct here, not lazy: neither side implements WHIP's `PATCH` trickle, so the
-   * answer we return is the only answer the glasses will ever see and it must be complete. Local
-   * gathering with no STUN server takes milliseconds, so the wait is short in every healthy case
-   * and [GATHER_TIMEOUT_MS] only bounds the broken ones.
-   */
-  override fun negotiate(sessionId: String, offer: String): Result<String> =
-    negotiate(sessionId, offer, attempt = 1)
-
-  private fun negotiate(sessionId: String, offer: String, attempt: Int): Result<String> {
+  /** Both peers exchange complete SDP without trickle ICE. */
+  internal fun negotiate(sessionId: String, offer: String, attempt: Int = 1): Result<String> {
     val gen = generation
     val currentFactory = factory ?: return Result.failure(IllegalStateException("factory_disposed"))
 
     val prefix = scopedNetwork?.scopedPrefix()
-    when (val verdict = SoftApSdpGuard.inspect(offer, prefix)) {
+    val remote = SoftApSdpGuard.onlyHost(offer, requireNotNull(peerAddress))
+    when (val verdict = SoftApSdpGuard.inspect(remote, Ipv4Prefix(requireNotNull(peerAddress), 32))) {
       is SoftApSdpGuard.Verdict.Rejected -> {
         SoftApTrace.failure(
           "ingest_offer_rejected",
@@ -275,7 +198,7 @@ class LocalWhipIngestSource(
       }
     }
 
-    // A glasses WHIP reconnect POSTs a new offer on the same listener. The previous peer's
+    // A reconnect sends a fresh offer to the same receiver. The previous peer’s
     // `video0` claim must not survive: that is the 17:48:28 miss where ICE came back, the
     // decoder produced frames, and the ACS sink never saw one.
     detachTracks()
@@ -327,7 +250,7 @@ class LocalWhipIngestSource(
           answered.countDown()
         }
       },
-      SessionDescription(SessionDescription.Type.OFFER, offer),
+      SessionDescription(SessionDescription.Type.OFFER, remote),
     )
 
     if (!answered.await(ANSWER_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
@@ -341,7 +264,7 @@ class LocalWhipIngestSource(
 
     val gatheredSdp = peer.localDescription?.description
       ?: return negotiationFailed(sessionId, "no_local_description")
-    val scopedAddress = scopedNetwork?.localIpv4()
+    val scopedAddress = localAddress
     // Real handle marks the ICE sockets onto the SoftAP. libwebrtc then advertises the default
     // route (cellular) as the candidate address. The glasses cannot reach that, so the answer they
     // get is pinned to the scoped IP. Wi-Fi Direct gathers unmarked sockets that tell the truth.
@@ -359,7 +282,7 @@ class LocalWhipIngestSource(
         "replaced" to pinned.rewritten.joinToString(","),
       )
     }
-    val local = pinned.sdp
+    val local = SoftApSdpGuard.onlyHost(pinned.sdp, requireNotNull(scopedAddress))
     answer.set(local)
 
     // The full gathered set, attributed to real interfaces, captured at the moment of judgement.
@@ -442,19 +365,6 @@ class LocalWhipIngestSource(
     armFirstFrame(gen)
     armIngestSampling(gen)
     return Result.success(local)
-  }
-
-  override fun publisherFailed(): Boolean = state == SourceState.FAILED
-
-  override fun terminate(sessionId: String) {
-    SoftApTrace.stage("ingest_session_terminated", "session" to sessionId)
-    generation++
-    cancelFirstFrameDeadline()
-    cancelSelectedPairProof()
-    cancelIngestSampling()
-    detachTracks()
-    disposePeer()
-    if (state != SourceState.IDLE) transition(SourceState.FAILED, "publisher_terminated")
   }
 
   /**

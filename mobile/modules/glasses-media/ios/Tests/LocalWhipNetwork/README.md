@@ -10,7 +10,7 @@ cleans it up. An existing booted simulator can be selected with
 The native sender gathers a valid local offer first. A test-only dynamic library
 then makes Network.framework report that interface as cellular on subsequent
 default-path updates. It does not modify the Mac's interfaces, routes, sockets,
-or SDP. The production HTTP listener and receiver negotiate the offer.
+or SDP. The probe hands the offer to the production receiver through its transport callback.
 
 Each process first makes a warm-up request, then negotiates again on the same
 receiver. WebRTC's monitor temporarily allows every interface until its first

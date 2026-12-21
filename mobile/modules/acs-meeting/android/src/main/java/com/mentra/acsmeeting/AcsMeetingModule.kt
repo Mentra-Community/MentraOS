@@ -5,7 +5,7 @@ import android.net.wifi.WifiManager
 import android.os.SystemClock
 import com.mentra.glassesmedia.network.ScopedNetworkChangeDetector
 import com.mentra.bluetoothsdk.hotspot.ScopedSoftApNetwork
-import com.mentra.glassesmedia.source.StillPhotoInbox
+import com.mentra.bluetoothsdk.transport.StillPhotoInbox
 import com.mentra.acsmeeting.source.MeetingVideoSourceSpec
 import com.mentra.bluetoothsdk.hotspot.SoftApTrace
 import com.mentra.acsmeeting.video.VideoProfile
@@ -195,29 +195,6 @@ class AcsMeetingModule : Module() {
     }
 
     /**
-     * Wait for the SoftAP WHIP listener's port to be released.
-     *
-     * The listener outlives `leave` on purpose — it answers `410` for a few seconds so an in-flight
-     * request from the glasses gets a status rather than a reset. That grace is invisible from JS,
-     * and a Start inside it fails on a port this process still holds. `closed: false` means the
-     * host must force the close, not that it may carry on.
-     */
-    AsyncFunction("awaitIngestClosed") { options: Map<String, Any?> ->
-      val timeoutMs = (options["timeoutMs"] as? Number)?.toLong() ?: 3_500L
-      traced("await_ingest_closed", "timeoutMs" to timeoutMs, "hasSession" to (session != null)) {
-        mapOf("closed" to (session?.awaitIngestClosed(timeoutMs) ?: true))
-      }
-    }
-
-    /** Skip the tombstone and drop the listener now. The host's forced path after a timed-out wait. */
-    AsyncFunction("forceCloseIngest") {
-      traced("force_close_ingest", "hasSession" to (session != null)) {
-        session?.forceCloseIngest()
-        Unit
-      }
-    }
-
-    /**
      * End the Teams group call for everyone. Rejects when there is no call, when this participant
      * is known not to be allowed to, or when ACS refuses — and tears this device down regardless,
      * so a rejection means "we could not end it for the others", never "you are still in it".
@@ -268,18 +245,13 @@ class AcsMeetingModule : Module() {
       }
     }
 
-    /**
-     * Register a full-size still the glasses will upload during a Direct-link call, and return the
-     * URL they must POST it to. Must resolve before the glasses are asked to shoot, so the upload
-     * can never arrive for an id the listener does not know.
-     */
+    /** Register before shooting so even a fast transfer has a waiting native receiver. */
     AsyncFunction("prepareGlassesStill") { requestId: String ->
       traced("prepare_glasses_still", "requestId" to requestId) {
-        val meeting = session ?: throw IllegalStateException("No active meeting")
-        val uploadUrl = meeting.softApStillUrl(requestId)
-          ?: throw IllegalStateException("This call has no Direct link receiver")
+        check(session?.softApIngestUrl()?.startsWith("mentra://webrtc/") == true) {
+          "This call has no Direct link receiver"
+        }
         StillPhotoInbox.expect(requestId)
-        mapOf("uploadUrl" to uploadUrl)
       }
     }
 

@@ -3,6 +3,7 @@ package com.mentra.glasses.messages
 import java.io.File
 import java.io.FileInputStream
 import java.io.IOException
+import java.io.InputStream
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -50,6 +51,20 @@ class OutgoingFiles(private val clock: MessageClock) {
         onProgress: (Long, Long) -> Unit = { _, _ -> },
         done: (String?) -> Unit,
     ) {
+        send(link, name, timeoutMs, done) { id ->
+            val digest = sha256 ?: sha256Hex(file)
+            FileInputStream(file).use { write(link, id, name, it, file.length(), digest, onProgress) }
+        }
+    }
+
+    /** Same file records and acknowledgement for in-memory data, without a temporary disk copy. */
+    fun sendBytes(link: Link, name: String, bytes: ByteArray, timeoutMs: Long, done: (String?) -> Unit) {
+        send(link, name, timeoutMs, done) { id ->
+            write(link, id, name, bytes.inputStream(), bytes.size.toLong(), sha256Hex(bytes)) { _, _ -> }
+        }
+    }
+
+    private fun send(link: Link, name: String, timeoutMs: Long, done: (String?) -> Unit, write: (String) -> Boolean) {
         val id = UUID.randomUUID().toString()
         val entry = Sending(link, done)
         sending[id] = entry
@@ -57,7 +72,7 @@ class OutgoingFiles(private val clock: MessageClock) {
         if (!link.begin(id, name)) return end(id, Codes.UNREACHABLE)
         var whole = false
         try {
-            whole = write(link, id, name, file, sha256, onProgress)
+            whole = write(id)
         } catch (e: IOException) {
             end(id, Codes.FAILED)
         } finally {
@@ -66,19 +81,16 @@ class OutgoingFiles(private val clock: MessageClock) {
     }
 
     /** False when the link stopped, or the file already ended. */
-    private fun write(link: Link, id: String, name: String, file: File, sha256: String?, onProgress: (Long, Long) -> Unit): Boolean {
-        val size = file.length()
-        if (!link.write(FileRecords.header(id, name, size, sha256 ?: sha256Hex(file)))) return false
+    private fun write(link: Link, id: String, name: String, input: InputStream, size: Long, sha256: String, onProgress: (Long, Long) -> Unit): Boolean {
+        if (!link.write(FileRecords.header(id, name, size, sha256))) return false
         val chunk = ByteArray(minOf(link.maxRecord - FileRecords.OVERHEAD, FileRecords.MAX_PAYLOAD))
         var sent = 0L
-        FileInputStream(file).use { input ->
-            while (sent < size) {
-                if (!sending.containsKey(id)) return false
-                val read = fill(input, chunk, minOf(size - sent, chunk.size.toLong()).toInt())
-                if (!link.write(FileRecords.data(chunk, read))) return false
-                sent += read
-                onProgress(sent, size)
-            }
+        while (sent < size) {
+            if (!sending.containsKey(id)) return false
+            val read = fill(input, chunk, minOf(size - sent, chunk.size.toLong()).toInt())
+            if (!link.write(FileRecords.data(chunk, read))) return false
+            sent += read
+            onProgress(sent, size)
         }
         return true
     }
@@ -102,7 +114,7 @@ class OutgoingFiles(private val clock: MessageClock) {
         entry.done(code)
     }
 
-    private fun fill(input: FileInputStream, chunk: ByteArray, length: Int): Int {
+    private fun fill(input: InputStream, chunk: ByteArray, length: Int): Int {
         var read = 0
         while (read < length) {
             val n = input.read(chunk, read, length - read)
@@ -113,6 +125,10 @@ class OutgoingFiles(private val clock: MessageClock) {
     }
 
     companion object {
+        @JvmStatic
+        fun sha256Hex(bytes: ByteArray): String =
+            MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
         /** The file's SHA-256 in lowercase hex, read a chunk at a time. */
         @JvmStatic
         fun sha256Hex(file: File): String {

@@ -76,6 +76,57 @@ class TransportWifiLinkTest {
     }
 
     @Test
+    fun localRtcRepliesToTheRegisteredGenerationOnWifi() {
+        val sent = java.util.concurrent.LinkedBlockingQueue<Pair<String, String>>()
+        transport.setFileLinks(Nodes.ASG, listOf(object : GlassesTransport.FileLink {
+            override val name = "wifi"
+            override fun isUp() = true
+            override fun carries(file: GlassesTransport.OutgoingFile) = file.needsFastLink
+            override fun sendFile(to: String, file: GlassesTransport.OutgoingFile, progress: (Long, Long) -> Unit,
+                                  done: (String?) -> Unit) {
+                sent.add(file.name to java.io.File(file.path).readText())
+                done(null)
+            }
+        }))
+        val receiver = LocalRtcSignaling { _, offer -> "answer $offer" }
+        val id = receiver.url.substringAfterLast('/')
+        val nonce = java.util.UUID.randomUUID().toString()
+        val offer = "x".repeat(4096)
+        val file = java.io.File.createTempFile("offer", ".sdp")
+        fun receive(value: String) = LocalRtcSignaling.receive("rtc-offer-$id-$value.sdp", file, transport)
+        try {
+            file.writeText(offer)
+            assertFalse(receive("invalid"))
+            assertTrue(receive(nonce))
+            assertEquals("rtc-answer-$id-$nonce.sdp" to "answer $offer",
+                sent.poll(3, java.util.concurrent.TimeUnit.SECONDS))
+            receiver.close()
+            assertFalse(receive(nonce))
+        } finally {
+            receiver.close()
+            file.delete()
+        }
+    }
+
+    @Test
+    fun stillMustMatchAnOutstandingRequestAndItsSizeLimit() {
+        StillPhotoInbox.expect("request")
+        val name = requireNotNull(StillPhotoInbox.name("request"))
+        val file = java.io.File.createTempFile("still", ".jpg")
+        try {
+            file.writeText("image")
+            assertFalse(StillPhotoInbox.accepts(name, 17L * 1024 * 1024))
+            assertFalse(StillPhotoInbox.receive("wrong", file))
+            assertTrue(StillPhotoInbox.receive(name, file))
+            assertEquals("image", StillPhotoInbox.lookup("request")!!.get().decodeToString())
+            assertFalse(StillPhotoInbox.accepts(name, 5))
+        } finally {
+            StillPhotoInbox.cancel("request")
+            file.delete()
+        }
+    }
+
+    @Test
     fun binaryFramesCompleteAFileTheGlassesAnnounced() {
         val files = mutableListOf<Pair<String, ByteArray>>()
         transport.incomingFiles.onFile = { name, file, _ -> files.add(name to file.readBytes()) }

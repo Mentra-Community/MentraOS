@@ -660,17 +660,6 @@ type MeetingTeardownMode = "leave" | "end"
 /** How long a stalled SoftAP cleanup goes unremarked before it is logged. It is never abandoned. */
 const MEETING_CLEANUP_STALL_LOG_MS = 10_000
 
-/**
- * The WHIP listener's tombstone (3s) plus a margin for the close itself.
- *
- * Sized to the grace period rather than picked round, so an expiry here means something actually
- * went wrong instead of meaning we guessed short.
- */
-const MEETING_INGEST_CLOSE_WAIT_MS = 3_500
-
-/** After a forced close there is nothing left to wait for, so this only catches a real failure. */
-const MEETING_FORCED_VERIFY_MS = 500
-
 /** How long the next call waits for the previous one's cleanup before telling the wearer about it. */
 const MEETING_CLEANUP_NARRATE_AFTER_MS = 250
 
@@ -5900,10 +5889,8 @@ class LocalMiniappRuntime {
       )
     }
     const acsLeaveStartedAt = Date.now()
-    let acsLeaveOk = false
     try {
       const outcome = await acsMeetingService.leaveAndAwait(attempt.packageName)
-      acsLeaveOk = outcome.completed
       softapTrace("softap_teardown_step", {
         attempt: attempt.id,
         step: "acsLeaveAndAwait",
@@ -5929,11 +5916,6 @@ class LocalMiniappRuntime {
       })
       failures.push(`ACS leave: ${error instanceof Error ? error.message : String(error)}`)
     }
-    failures.push(
-      ...(await this.settleMeetingTeardown(attempt, {
-        acsLeave: {ok: acsLeaveOk, durationMs: Date.now() - acsLeaveStartedAt},
-      })),
-    )
     if (failures.length > 0) {
       this.meetingCleanupError = failures.join("; ")
       console.warn("[LocalMiniappRuntime] softap_cleanup_failed", {attempt: attempt.id, failures})
@@ -5948,63 +5930,6 @@ class LocalMiniappRuntime {
       endRefused: Boolean(endFailure),
     })
     if (endFailure) throw endFailure
-  }
-
-  /**
-   * The last gate, and the point where a timeout stops being treated as consent.
-   *
-   * Before the next call may start, this device is out of the ACS call, the WHIP listener's port
-   * is released, and the phone has a validated default route again. The first and last already
-   * ran; this waits for the port, which produced the stop-then-start failure when the listener was
-   * still inside its 3s tombstone. The glasses hotspot is the glasses Wi-Fi service's, released
-   * with the call's hold.
-   *
-   * A bound that expires is not success: the port is still held by a call nobody is in any more,
-   * so it is taken by force and re-verified, and a port still held refuses the next join.
-   *
-   * @returns failures to record; a non-empty list refuses the next join.
-   */
-  private async settleMeetingTeardown(
-    attempt: MeetingAttempt,
-    earlier: {acsLeave: {ok: boolean; durationMs: number}},
-  ): Promise<string[]> {
-    const ingestStartedAt = Date.now()
-    let ingestClosed = false
-    try {
-      ingestClosed = await acsMeetingService.awaitIngestClosed(MEETING_INGEST_CLOSE_WAIT_MS)
-    } catch (error) {
-      softapTraceFailure("softap_teardown_step", {
-        attempt: attempt.id,
-        step: "awaitIngestClosed",
-        outcome: "failed",
-        reason: error instanceof Error ? error.message : String(error),
-      })
-    }
-    softapTrace("softap_teardown_settled", {
-      attempt: attempt.id,
-      acsLeaveMs: earlier.acsLeave.durationMs,
-      acsLeaveOk: earlier.acsLeave.ok,
-      ingestClosedMs: Date.now() - ingestStartedAt,
-      ingestClosed,
-    })
-    if (ingestClosed) return []
-    softapTraceFailure("softap_teardown_forced", {attempt: attempt.id, ingestClosed})
-    const failures: string[] = []
-    try {
-      await acsMeetingService.forceCloseIngest()
-      // Re-asked, not assumed: `forceCloseIngest` skips the tombstone, so the latch should be
-      // open immediately. A short bound here is enough and a failure is real.
-      const closed = await acsMeetingService.awaitIngestClosed(MEETING_FORCED_VERIFY_MS)
-      if (!closed) failures.push("the video receiver did not release its port")
-    } catch (error) {
-      failures.push(`forced ingest close: ${error instanceof Error ? error.message : String(error)}`)
-    }
-    softapTrace("softap_teardown_forced_done", {
-      attempt: attempt.id,
-      recovered: failures.length === 0,
-      failures: failures.join("; "),
-    })
-    return failures
   }
 
   /**

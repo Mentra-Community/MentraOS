@@ -2,17 +2,23 @@
 
 Native receivers, WHIP publishers and network helpers shared by the Mentra App. This library has no ACS SDK dependency. ACS consumes decoded media for calls; managed WebRTC streams feed the same decoded video and PCM to `PhoneWhipPublisher`.
 
-- Android: the existing `GlassesMediaSource`, local WHIP and WHEP receivers, scoped SoftAP networking, decoded I420/PCM delivery, and transport diagnostics moved here. The ACS session and raw outgoing streams remain in `acs-meeting`.
-- iOS: `DecodedGlassesMediaSource` delivers `CVPixelBuffer` video and interleaved PCM16. `LocalWhipIngestSource` answers the glasses' existing WHIP client; `WhepVideoSource` retains the cloud subscription path.
+- Android: the existing `GlassesMediaSource`, local WebRTC and WHEP receivers, scoped SoftAP networking, decoded I420/PCM delivery, and transport diagnostics moved here. The ACS session and raw outgoing streams remain in `acs-meeting`.
+- iOS: `DecodedGlassesMediaSource` delivers `CVPixelBuffer` video and interleaved PCM16. `LocalWhipIngestSource` answers the glasses' transport offers; `WhepVideoSource` retains the cloud subscription path.
 - The phone's hotspot join lives in the Bluetooth SDK (`MentraBluetoothSDK`), not here: the glasses Wi-Fi service joins through its `MentraLocalNetwork` module on both platforms, and this library's relay only reads the address that join verified (`GlassesHotspotNetwork.shared` on iOS). On iOS `GlassesHotspotNetwork` owns hotspot association for OTA, gallery transfers and media. iPhone uses persistent `NEHotspotConfiguration`, and keeps only the one it is joining: every join first removes the app's configurations for other hotspots, and each launch removes leftovers, so a phone near many pairs never rejoins another pair by itself; iOS-on-Mac uses CoreWLAN in the app process (its channel-scoped scan and forget call are not public) and the standard Location permission needed to identify Wi-Fi networks. Wi-Fi carries the glasses link; cellular carries the call. The owner verifies the requested SSID and actual Wi-Fi interface address, retains that interface for loss checks and ACS binding, and serializes network writers across consumers. Cancellation retains custody until blocking native work and cleanup finish. Cleanup preserves a network the user joined afterward; a failed release rejects and retains ownership for a later cleanup attempt.
 
 The publisher owns its outgoing encoders, audio policy, and destination. Receivers do not open the phone microphone or play the glasses microphone locally. iOS uses a receive-only audio device to drive decoded PCM delivery without changing the app's audio session.
 
 ## Lifecycle
 
-The host signs in, enables the glasses hotspot, joins it, prepares the receiver and publisher, then tells the glasses to publish to the returned `ingestUrl`. A successful listener bind is not a live stream: `live` requires a decoded video frame. iOS waits for full ICE gathering and returns only actual host candidates on the hotspot interface. Requests and queued media are bounded.
+The host holds the glasses Wi-Fi link and prepares both media endpoints. The receiver registers
+a fresh `mentra://webrtc/<id>` URI for each generation. The glasses send their SDP as a
+`rtc-offer-<id>-<nonce>.sdp` file over Wi-Fi. The phone returns `rtc-answer-<id>-<nonce>.sdp`
+over the same transport. Each SDP is limited to 64 KiB. The endpoints use local host candidates
+and exchange media directly with libwebrtc. Only a decoded frame promotes the receiver to live.
 
-Stop the glasses publisher before stopping the receiver and releasing the network. Await `LocalWhipIngestSource.stop(completion:)` before reusing resources on iOS. Android owners discarding a receiver use `close()` to drain HTTP negotiation and release its retained factory and EGL resources. It cancels pending offers, closes the peer and HTTP listener, and drains teardown before completing. A local source must not silently restart onto a new port; the host must coordinate any new URL with the glasses. WHEP can rebuild its existing URL.
+Stop publishing before releasing the receiver and link. Closing the receiver retires its id.
+A rebuild must tell the glasses the next id. External WHIP publishers and WHEP subscriptions
+continue to use HTTP.
 
 ## Verification
 
@@ -37,13 +43,13 @@ Before merging/releasing, exercise iPhone + glasses: first-use local-network per
 Every glasses stream to a destination takes this route, managed (Cloudflare, provisioned by `PhoneStreamCoordinator`) or the caller's own URL:
 
 ```text
-Glasses -- video-only WHIP over SoftAP --> shared receiver --> phone publisher --> WHIP, RTMP(S) or SRT destination
+Glasses -- video-only WebRTC over local Wi-Fi --> shared receiver --> phone publisher --> WHIP, RTMP(S) or SRT destination
 Glasses MCU -- BLE LC3 --> phone PCM decoder ------------------------^
 ```
 
-The destination URL's scheme picks the publisher: `https` is `PhoneWhipPublisher`, `rtmp(s)` and `srt` are `RepackagingPublisher` (RootEncoder on Android, HaishinKit on iOS). The iPhone doesn't send SRT yet (HaishinKit's SRT needs OpenSSL embedded in the app): it refuses an `srt://` destination, and managed streams there take Cloudflare's RTMPS ingest. The glasses publish only WHIP, only to the phone, and need no internet Wi-Fi credentials; the phone needs its own internet.
+The destination URL's scheme picks the publisher: `https` is `PhoneWhipPublisher`, `rtmp(s)` and `srt` are `RepackagingPublisher` (RootEncoder on Android, HaishinKit on iOS). The iPhone doesn't send SRT yet (HaishinKit's SRT needs OpenSSL embedded in the app): it refuses an `srt://` destination, and managed streams there take Cloudflare's RTMPS ingest. The glasses publish local WebRTC to the phone, and need no internet Wi-Fi credentials; the phone needs its own internet.
 
-`MentraGlassesMediaRelay.prepare` checks the hotspot address the glasses Wi-Fi service joined, prepares both native peers, and returns a local WHIP URL for the BLE start command. Cloudflare credentials stay on the phone. Video queues hold at most one frame; decoded PCM is downmixed/resampled into a bounded 200ms, 48kHz mono queue. Unless the caller asks for video passthrough (below), WebRTC re-encodes both tracks. No phone microphone is captured. Android uses the WebRTC library's external AudioRecord buffer mode; iOS uses a custom `RTCAudioDevice`.
+`MentraGlassesMediaRelay.prepare` checks the active Wi-Fi address, prepares both native peers, and returns a local receiver URI for the BLE start command. Cloudflare credentials stay on the phone. Video queues hold at most one frame; decoded PCM is downmixed/resampled into a bounded 200ms, 48kHz mono queue. Unless the caller asks for video passthrough (below), WebRTC re-encodes both tracks. No phone microphone is captured. Android uses the WebRTC library's external AudioRecord buffer mode; iOS uses a custom `RTCAudioDevice`.
 
 ### RTMP and SRT: repackaged, never re-encoded
 
@@ -54,7 +60,7 @@ The destination URL's scheme picks the publisher: `https` is `PhoneWhipPublisher
 `startStream({ingest: "whip", videoPassthrough: true})` has the phone forward the glasses' H.264 as it arrives instead of decoding it and encoding it again. The host advertises support as `hostFeatures.videoPassthrough`; a caller can pass the option without checking, and the iOS relay ignores it.
 
 ```text
-Glasses -- H.264 over WHIP --> receiver (decoder that does not decode) --> publisher (encoder that does not encode) --> Cloudflare
+Glasses -- H.264 over local WebRTC --> receiver (decoder that does not decode) --> publisher (encoder that does not encode) --> Cloudflare
 ```
 
 libwebrtc only moves decoded pictures between a receiver and a sender, so `passthrough/` smuggles the encoded bytes inside a `VideoFrame.Buffer`. `PassthroughH264Decoder` wraps each access unit in an `EncodedFrameBuffer`, `DecodedTrackRelay` hands it to the publisher without touching pixels, and `PassthroughH264Encoder` returns the same bytes as the encoded result, with the key/delta marking and timestamp kept.

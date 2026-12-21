@@ -100,7 +100,6 @@
       "query_gallery_status": 1,
       "camera_warm_up": 1,
       "install": 1,
-      "download": 1,
       "upload_incident_logs": 2
     },
     "asg": {

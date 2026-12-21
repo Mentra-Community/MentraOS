@@ -1,6 +1,7 @@
 package com.mentra.glassesmedia
 
 import com.mentra.bluetoothsdk.hotspot.ScopedSoftApNetwork
+import com.mentra.bluetoothsdk.transport.LocalRtcSignaling
 import android.net.wifi.WifiManager
 import android.os.PowerManager
 import android.util.Base64
@@ -50,7 +51,7 @@ class GlassesMediaRelayModule : Module() {
           activeId = id
           // The glasses network the glasses Wi-Fi service joined; the relay only borrows it.
           val scoped = ScopedSoftApNetwork.shared(context).also { network = it }
-          check(scoped.isAvailable()) { "The phone is not on the glasses network" }
+          check(LocalRtcSignaling.localAddress != null || scoped.isAvailable()) { "The phone is not on the glasses network" }
           ScopedNetworkChangeDetector.registerRelayNetwork(scoped)
           // RTMP and SRT always carry the glasses' H.264 as it is. WHIP forwards it untouched only
           // when the caller asked; otherwise the WHIP publisher encodes the decoded frames again.
@@ -77,7 +78,7 @@ class GlassesMediaRelayModule : Module() {
             if (state == SourceState.FAILED) emit(id, "failed", "Glasses receiver: $reason")
           }
           incoming.setPcmDeliveryEnabled(options["captureAudio"] != false && !bleAudio)
-          incoming.start(SourceConfig("", SourceKind.SOFTAP, scoped.localIpv4()))
+          incoming.start(SourceConfig("", SourceKind.SOFTAP, options["bindAddress"] as? String))
           wakeLock = context.getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Mentra:managed-relay").apply { acquire() }
           wifiLock = context.getSystemService(WifiManager::class.java)?.createWifiLock(

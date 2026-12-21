@@ -60,7 +60,8 @@ describe("MeetingLinkPrepare", () => {
       const links = new MeetingLinkPrepare()
       links.prepare("com.mentra.call")
       await links.settled("com.mentra.call")
-      expect(take.mock.calls[0][0]).toMatchObject({consumer: "mentra-call-prepare", purpose: "incoming-server", needsPhoneInternet: true})
+      expect(take.mock.calls[0][0]).toMatchObject({consumer: "mentra-call-prepare", needsPhoneInternet: true})
+      expect(take.mock.calls[0][0]).not.toHaveProperty("purpose")
       await links.release("com.mentra.call")
     } finally {
       glassesWifiStub.hold = undefined

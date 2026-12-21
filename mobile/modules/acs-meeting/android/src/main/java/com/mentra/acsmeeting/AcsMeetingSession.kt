@@ -84,8 +84,7 @@ import com.mentra.glassesmedia.source.GlassesMediaSourceFactory
 import com.mentra.glassesmedia.source.LocalWhipIngestSource
 import com.mentra.acsmeeting.source.MeetingVideoSourceSpec
 import com.mentra.glassesmedia.source.SourceConfig
-import com.mentra.glassesmedia.source.StillPhotoInbox
-import com.mentra.glassesmedia.source.WhipIngestProtocol
+import com.mentra.bluetoothsdk.transport.StillPhotoInbox
 import com.mentra.glassesmedia.source.SourceKind
 import com.mentra.glassesmedia.source.SourceState
 import com.mentra.glassesmedia.source.SyntheticI420Source
@@ -452,7 +451,7 @@ class AcsMeetingSession(
     wireEpisodes = WireEpisodeTracker()
     lastAdaptationAtMs = 0L
     lastLowWireAtMs = 0L
-    // SoftAP needs the WHIP listener bound before this method returns: the JS
+    // The local WebRTC receiver must be registered before this method returns: the JS
     // orchestrator reads ingestUrl off the join result and tears the scoped
     // network down if it is missing. ACS join itself stays on the executor.
     val softApReady = if (videoSource is MeetingVideoSourceSpec.SoftAp) CountDownLatch(1) else null
@@ -665,9 +664,7 @@ class AcsMeetingSession(
           // serializes with join/leave/policy like everything else.
           executor.execute { onMediaSourceState(state, reason) }
         }
-        // SoftAP: bind the listener before the Teams join so the Expo promise can
-        // return an ingest URL while 192.168.43.x is still assigned. WHEP still
-        // attaches after the call exists — it has a URL going in, not coming out.
+        // Register the local receiver before joining Teams. The caller needs its id to publish.
         if (videoSource is MeetingVideoSourceSpec.SoftAp) {
           media.attach(
             video = { planes -> forwardGlassesPlanes(planes) },
@@ -760,7 +757,7 @@ class AcsMeetingSession(
     }
     if (softApReady != null) {
       if (!softApReady.await(SOFTAP_JOIN_WAIT_MS, TimeUnit.MILLISECONDS)) {
-        // The executor never got far enough to bind the listener. It is still running, so this
+        // The executor never got far enough to register the receiver. It is still running, so this
         // failure leaves work in flight that the next join's barrier has to wait out.
         SoftApTrace.failure(
           "session_join_bind_timeout",
@@ -791,23 +788,8 @@ class AcsMeetingSession(
     }
   }
 
-  /**
-   * The URL the glasses must POST their offer to, for a SoftAP call. Null until the listener has
-   * bound, and null for every other transport. The orchestrator reads this after join and sends it
-   * to the glasses in `start_stream`.
-   */
+  /** Local receiver id sent to the glasses in start_stream. */
   fun softApIngestUrl(): String? = media.ingestUrl
-
-  /**
-   * Where the glasses upload a full-size still for [requestId] during this SoftAP call: the same
-   * listener, host and port as the WHIP endpoint. Null for other transports or before the bind.
-   */
-  fun softApStillUrl(requestId: String): String? {
-    if (!WhipIngestProtocol.isValidStillRequestId(requestId)) return null
-    val ingest = media.ingestUrl ?: return null
-    if (!ingest.endsWith(WhipIngestProtocol.BASE_PATH)) return null
-    return ingest.removeSuffix(WhipIngestProtocol.BASE_PATH) + WhipIngestProtocol.STILL_PATH + "/" + requestId
-  }
 
   /**
    * Destroy the current SoftAP listener generation and bind a new one on the address the
@@ -830,9 +812,9 @@ class AcsMeetingSession(
         if (currentSourceKind != SourceKind.SOFTAP) {
           throw IllegalStateException("rebindSoftApIngest is only valid for a SoftAP call")
         }
-        val address = scopedNetwork?.localIpv4()
+        val address = com.mentra.bluetoothsdk.transport.LocalRtcSignaling.localAddress ?: scopedNetwork?.localIpv4()
           ?: throw IllegalStateException("scoped network has no IPv4 address after rejoin")
-        val url = media.rebindIngest(SourceConfig("", SourceKind.SOFTAP, address), REBIND_INGEST_CLOSE_MS)
+        val url = media.rebindIngest(SourceConfig("", SourceKind.SOFTAP, address))
         SoftApTrace.stage("session_rebind_ingest_end", "url" to url)
         result.set(url)
       } catch (error: Exception) {
@@ -845,8 +827,8 @@ class AcsMeetingSession(
         done.countDown()
       }
     }
-    if (!done.await(REBIND_INGEST_CLOSE_MS + 8_000L, TimeUnit.MILLISECONDS)) {
-      SoftApTrace.failure("session_rebind_ingest_timeout", "timeoutMs" to (REBIND_INGEST_CLOSE_MS + 8_000L))
+    if (!done.await(REBIND_INGEST_WAIT_MS, TimeUnit.MILLISECONDS)) {
+      SoftApTrace.failure("session_rebind_ingest_timeout", "timeoutMs" to (REBIND_INGEST_WAIT_MS))
       throw IllegalStateException("SoftAP ingest rebind timed out")
     }
     failure.get()?.let { throw it }
@@ -860,13 +842,9 @@ class AcsMeetingSession(
    */
   fun restartVideoSource() {
     executor.execute {
-      // A SoftAP source cannot be rebuilt in place: forceRestart() rebinds a new OS-chosen port and
-      // mints a fresh ingestUrl, but the glasses keep POSTing to the old port and nothing re-pushes
-      // the new URL, which permanently strands the call in CONNECTING. Leaving the listener bound on
-      // its stable port instead lets the glasses' own WHIP reconnect recover against the same URL;
-      // a network-level recovery is the glasses stream's job (GlassesStream rebinds and republishes).
+      // Only GlassesStream can restart the local receiver and republish its new id.
       if (currentSourceKind == SourceKind.SOFTAP) {
-        Log.w(TAG, "restartVideoSource ignored for SoftAP; a rebuild would strand the glasses on a dead port")
+        Log.w(TAG, "restartVideoSource ignored for SoftAP; a rebuild would invalidate the active receiver id")
         return@execute
       }
       cancelMediaRestart()
@@ -891,12 +869,9 @@ class AcsMeetingSession(
    */
   private fun scheduleMediaRestart(reason: String?) {
     if (call == null || phase == "idle" || phase == "disconnected" || phase == "error") return
-    // SoftAP recovery must never rebuild the source from here: forceRestart() rebinds a new port and
-    // ingestUrl the glasses are never told about, so the call would strand in CONNECTING. The
-    // FAILED state is still surfaced to the host (onMediaSourceState emits a snapshot), and the
-    // still-bound listener lets the glasses' own WHIP reconnect recover on the unchanged URL.
+    // Leave the current receiver id valid for the publisher until GlassesStream replaces it.
     if (currentSourceKind == SourceKind.SOFTAP) {
-      Log.w(TAG, "SoftAP media source failed ($reason); session-level rebuild suppressed, listener left bound for glasses reconnect")
+      Log.w(TAG, "SoftAP media source failed ($reason); session-level rebuild suppressed, receiver retained for glasses reconnect")
       return
     }
     if (mediaRestartTask?.isDone == false) return
@@ -1080,18 +1055,6 @@ class AcsMeetingSession(
     failure.get()?.let { throw it }
     return true
   }
-
-  /**
-   * Wait for the SoftAP WHIP listener to release its port, and say whether it did.
-   *
-   * Deliberately not folded into [leaveAndAwait]: the ACS teardown and the listener's tombstone
-   * run on their own clocks, and collapsing them into one answer would hide which of the two the
-   * next call is actually waiting on. `false` means the port is still held.
-   */
-  fun awaitIngestClosed(timeoutMs: Long): Boolean = media.awaitIngestClosed(timeoutMs)
-
-  /** Drop the retiring WHIP listener now. The barrier's forced path, after [awaitIngestClosed]. */
-  fun forceCloseIngest() = media.forceCloseIngest()
 
   /**
    * End the Teams group call for everyone, then tear this device down.
@@ -2302,15 +2265,10 @@ class AcsMeetingSession(
      */
     private const val MEDIA_STATS_INTERVAL_MAX_ATTEMPTS = 60
 
-    /** SoftAP join() blocks until the WHIP listener is bound and ACS join is queued. */
+    /** SoftAP join() blocks until the receiver is ready and ACS join is queued. */
     private const val SOFTAP_JOIN_WAIT_MS = 45_000L
 
-    /**
-     * How long [rebindSoftApIngest] waits for the parked listener to release its port after a
-     * force-close. Not a tombstone: the old generation is closed immediately.
-     */
-    private const val REBIND_INGEST_CLOSE_MS = 2_000L
-
+    private const val REBIND_INGEST_WAIT_MS = 10_000L
 
     /**
      * How long End waits for ACS to accept the hang-up before reporting it unconfirmed. Local

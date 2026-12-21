@@ -2,10 +2,9 @@
  * One full-size photo on the outgoing Teams tile during a Direct-link call, without touching the
  * glasses stream.
  *
- *   card on the tile -> register the still -> take_photo over BLE (upload to the phone's local
- *   `/photo/<id>`) -> still on the tile -> caller's duration -> live
+ *   Card on the tile → register the still → take_photo → Wi-Fi file → hold still → live.
  *
- * The glasses keep publishing WHIP the whole time: they lend their camera to the shot and send
+ * The glasses keep publishing WebRTC while lending the camera for the shot. They send
  * substitute frames, which the outgoing hold drops. Nothing here stops or starts the publisher,
  * the hotspot, the scoped network, or the meeting.
  */
@@ -57,14 +56,14 @@ export interface MeetingStillResult {
 export interface MeetingStillDeps {
   /** Card or live on the outgoing tile. Resolves once a card frame is handed to the sender. */
   holdOutgoing(kind: "card" | "live"): Promise<void>
-  /** Register [requestId] with the local ingest listener. Resolves with the glasses' upload URL. */
-  prepareStill(requestId: string): Promise<{uploadUrl: string}>
+  /** Register [requestId] with the native transport inbox before requesting capture. */
+  prepareStill(requestId: string): Promise<void>
   /** Wait for the upload and put it on the tile. Rejects with a native `code` on timeout/cancel. */
   awaitStill(requestId: string, timeoutMs: number): Promise<{bytes: number; shownAt: number}>
   /** Forget a pending still. Idempotent. */
   cancelStill(requestId: string): Promise<void>
   /** Ask the glasses to shoot and upload. Resolves on their terminal success, rejects on failure. */
-  requestGlassesPhoto(args: {requestId: string; uploadUrl: string}): Promise<unknown>
+  requestGlassesPhoto(args: {requestId: string}): Promise<unknown>
   /** The glasses' own `photo_status` narration for [requestId]. Optional; only feeds progress. */
   onGlassesPhotoStatus?(requestId: string, listener: (status: string) => void): () => void
   now?: () => number
@@ -165,9 +164,8 @@ export class MeetingStillController {
       checkpoint()
       report("card")
 
-      let uploadUrl: string
       try {
-        uploadUrl = (await this.deps.prepareStill(requestId)).uploadUrl
+        await this.deps.prepareStill(requestId)
       } catch (error) {
         throw new MeetingStillError("unsupported", `The Direct link cannot receive a photo: ${describe(error)}`)
       }
@@ -183,7 +181,7 @@ export class MeetingStillController {
       } catch {
         // Narration only; the upload itself still reports "uploading" and "shown".
       }
-      const glasses = this.deps.requestGlassesPhoto({requestId, uploadUrl})
+      const glasses = this.deps.requestGlassesPhoto({requestId})
       glasses.catch(() => undefined)
       // Success is the upload itself; the glasses' own success lands after it. Only a glasses
       // failure can end the wait early.

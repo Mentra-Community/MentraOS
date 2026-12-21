@@ -372,9 +372,11 @@ describe("OtaUpdateCheckService", () => {
       expect(useGlassesStore.getState().otaUpdateAvailable?.updates).toEqual(["mtk", "bes"])
     })
 
-    it("offers the stock client the pinned ASG APK, newer or older, beside a system update", async () => {
+    it("offers the pinned ASG APK in either direction after the Live 2 system update", async () => {
       await useSettingsStore.getState().setSetting("super_mode", true, false)
-      await useSettingsStore.getState().setSetting("ota_manifest_override_mentra_live_2", "http://192.168.1.2:8080/live2.json", false)
+      await useSettingsStore
+        .getState()
+        .setSetting("ota_manifest_override_mentra_live_2", "http://192.168.1.2:8080/live2.json", false)
       const manifest = (versionCode: number, system: string, bes: string) =>
         serve({
           product: "mentra-live-2",
@@ -387,9 +389,9 @@ describe("OtaUpdateCheckService", () => {
         }) as unknown as typeof fetch
       useGlassesStore.getState().setGlassesInfo({buildNumber: "306000900", packageName: "com.mentra.asg_client"})
 
-      // Client, system and BES: the client goes first, so that the system streams to one that takes it.
+      // System first, then the pinned client. BES runs alongside them.
       global.fetch = manifest(306000950, "37863", "3.6.0.4912")
-      expect((await checkCurrentGlassesForUpdate(options)).updates).toEqual(["apk", "mtk", "bes"])
+      expect((await checkCurrentGlassesForUpdate(options)).updates).toEqual(["mtk", "apk", "bes"])
 
       // BES and client: the phone installs the BES first, then the glasses the APK alone.
       global.fetch = manifest(306000950, "37814", "3.6.0.4912")
@@ -399,13 +401,12 @@ describe("OtaUpdateCheckService", () => {
       global.fetch = manifest(306000950, "37814", "3.5.0.3036")
       expect((await checkCurrentGlassesForUpdate(options)).updates).toEqual(["apk"])
 
-      // A lower client: the manifest names it, so the glasses go down to it, installed and
-      // required like any other client.
+      // An older client pin uses the same install path, with no Live 1 downgrade detour.
       global.fetch = manifest(306000800, "37814", "3.5.0.3036")
       const lower = await checkCurrentGlassesForUpdate(options)
       expect(lower.updates).toEqual(["apk"])
       expect(lower.isApkDowngrade).toBe(false)
-      expect(lower.isRequired).toBe(true)
+      expect(lower.updateAvailable).toBe(true)
     })
 
     it("offers nothing once the glasses run the pinned build and BES", async () => {

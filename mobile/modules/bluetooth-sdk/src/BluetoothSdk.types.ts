@@ -891,6 +891,8 @@ export type CapturePhotoParams = PhotoCaptureParams & {
 
 /** A photo uploaded where `webhookUrl` says, by the glasses over Wi-Fi or by the phone over Bluetooth. */
 export type PhotoUploadParams = PhotoCaptureParams & {
+  /** Android meeting only. Deliver a registered in-call still to its native receiver. */
+  streamPhoto?: boolean
   size: PhotoSize
   /** `direct` disables BLE fallback; `ble` skips direct upload and forces phone-relayed transfer. */
   transferMethod?: PhotoTransferMethod

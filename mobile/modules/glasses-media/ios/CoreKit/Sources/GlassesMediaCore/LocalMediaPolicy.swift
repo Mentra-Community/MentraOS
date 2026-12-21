@@ -33,7 +33,7 @@ public enum LocalMediaPolicy {
 
     /// Keep only concrete host candidates on the local link. Never rewrite a cellular socket's
     /// advertised address: a candidate must already belong to the interface it claims.
-    public static func localSdp(_ sdp: String, address: String, answer: Bool) throws -> String {
+    public static func localSdp(_ sdp: String, address: String, answer: Bool, peer: String? = nil) throws -> String {
         guard isPrivate(address) else { throw LocalMediaError("Invalid hotspot address") }
         var candidates = 0
         let lines = sdp.components(separatedBy: .newlines).filter { !$0.isEmpty }.filter { line in
@@ -41,7 +41,7 @@ public enum LocalMediaPolicy {
             let fields = line.split(separator: " ")
             guard fields.count >= 8, fields[2].lowercased() == "udp", fields[6] == "typ", fields[7] == "host" else { return false }
             let host = String(fields[4])
-            guard answer ? host == address : sameSubnet(host, address) else { return false }
+            guard answer ? host == address : (peer.map { $0 == host } ?? sameSubnet(host, address)) else { return false }
             candidates += 1
             return true
         }

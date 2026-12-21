@@ -147,6 +147,9 @@ final class GlassesTransport: @unchecked Sendable {
         }
         incomingFiles.onFile = { [weak self] name, file, sha256 in
             guard let self else { return false }
+            if name.hasPrefix("rtc-offer-") {
+                return LocalRtcSignaling.receive(name, file: file, transport: self)
+            }
             if name.hasPrefix(Self.galleryFiles) {
                 guard let listener = appFiles else { return false }
                 let size = (try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? NSNumber)?.int64Value ?? 0

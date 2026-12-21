@@ -159,6 +159,7 @@ public final class GlassesHotspotNetwork {
     /// The verified hotspot address while its own Wi-Fi interface still holds it; nil after
     /// loss, leave or an address change. Never falls back to another interface.
     public func verifiedAddress(completion: @escaping (String?) -> Void) {
+        if let local = LocalRtcSignaling.addresses?.local { completion(local); return }
         queue.async {
             guard let binding = self.binding, !self.cancelled, self.isBindingIntact(binding) else { completion(nil); return }
             if let association = self.macAssociation {

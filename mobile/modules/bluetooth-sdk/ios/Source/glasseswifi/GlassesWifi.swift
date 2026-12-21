@@ -198,6 +198,7 @@ final class AppleGlassesWifiPlatform: GlassesWifiPlatform {
         guard let lease else { return }
         self.lease = nil
         network.useLan(nil)
+        LocalRtcSignaling.setLan(nil)
         lease.close()
     }
 

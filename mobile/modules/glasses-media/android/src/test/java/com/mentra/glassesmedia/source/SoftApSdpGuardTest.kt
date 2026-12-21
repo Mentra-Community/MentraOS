@@ -15,6 +15,13 @@ import org.junit.Test
  * the hotspot.
  */
 class SoftApSdpGuardTest {
+  @Test fun onlyTheVerifiedPeerCanReceiveLocalMedia() {
+    val candidate = "a=candidate:1 1 udp 1 192.168.44.3 4001 typ host"
+    val mixed = listOf(candidate, candidate.replace("44.3", "44.4"), candidate.replace("udp", "tcp"),
+      candidate.replace("host", "srflx")).joinToString("\r\n")
+    assertThat(SoftApSdpGuard.onlyHost(mixed, "192.168.44.3")).isEqualTo("$candidate\r\n")
+  }
+
 
   private val hostCandidate =
     "a=candidate:1 1 udp 2122260223 192.168.43.20 51234 typ host generation 0"

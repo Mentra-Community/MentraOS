@@ -36,7 +36,7 @@ class GlassesError extends Error {
 }
 
 /**
- * Glasses serving download, install, state and reboot as the ASG client does. A system streams:
+ * Glasses serving install, state and reboot as the ASG client does. A system streams:
  * update_engine reads the package in order, asking for the next byte until it has them all.
  * `dropAt` is where the link drops for longer than update_engine retries, once, or each time with
  * `dropEveryTime`.
@@ -62,7 +62,6 @@ function glasses({
     engine: {status: 0, progress: 0, last_error: 0},
     slot: "_a",
     reboots: 0,
-    files: [] as string[],
     up: true,
     requests: [] as Array<{type: Live2AsgRequestType; body: Record<string, unknown>}>,
     /** Requests that found the glasses down. */
@@ -101,7 +100,6 @@ function glasses({
   }
   const down = (ms: number, then: () => void) => {
     g.up = false
-    g.files = []
     setTimeout(() => {
       then()
       g.up = true
@@ -125,18 +123,14 @@ function glasses({
           system: g.system,
           slot: g.slot,
           engine: {...g.engine},
-          files: [...g.files],
-          ...(g.at === null ? {} : {stream: {sha256: systemSha, ...(g.stopped ? {} : {need: g.at, length: systemStep.size - g.at})}}),
+          ...(g.at === null
+            ? {}
+            : {stream: {sha256: systemSha, ...(g.stopped ? {} : {need: g.at, length: systemStep.size - g.at})}}),
         }
-      case "download":
-        onProgress?.({bytes: (body.size as number) / 2})
-        await new Promise((resolve) => setTimeout(resolve, 10_000))
-        g.files.push(body.sha256 as string)
-        return {file: body.sha256}
       case "install": {
         if (installError) throw new GlassesError(installError)
-        if (body.file !== undefined) {
-          if (!g.files.includes(body.file as string)) throw new GlassesError("no_file")
+        if (body.component === "client") {
+          onProgress?.({need: 0, length: body.size})
           // The process restarts: no answer ever comes.
           setTimeout(() => down(5_000, () => (g.asg = clientRestartsOn ?? Number(clientStep.version))), 2_000)
           return new Promise(() => {})
@@ -187,10 +181,6 @@ function run(
         order.push(type)
         return request(type, body, timeoutMs, onProgress)
       }) as typeof request,
-      sourceUrl: async (step: Live2AsgStep) => {
-        order.push("sourceUrl")
-        return `http://192.168.43.9:8791/artifacts/${step.sha256}`
-      },
       sendRange: async (_step: Live2AsgStep, offset: number, length: number, onProgress: (sent: number) => void) => {
         order.push("sendRange")
         await new Promise((resolve) => setTimeout(resolve, 100))
@@ -239,9 +229,11 @@ afterEach(() => {
   jest.useRealTimers()
 })
 
-test("the client is planned before the system, so that the system streams to a client that takes it", () => {
+test("the system runs first so its bundled client can take the next APK", () => {
   const manifest = {
-    sw5100_apps: {"com.mentra.asg_client": {versionCode: 306000285, apkUrl: clientStep.url, sha256: clientSha, apkSize: 300}},
+    sw5100_apps: {
+      "com.mentra.asg_client": {versionCode: 306000285, apkUrl: clientStep.url, sha256: clientSha, apkSize: 300},
+    },
     sw5100_full_ota: {end_firmware: systemStep.version, url: systemStep.url, sha256: systemSha, size: systemStep.size},
   }
   const checked = (updates: string[]) =>
@@ -250,7 +242,7 @@ test("the client is planned before the system, so that the system streams to a c
       updates,
       mtkPatch: {end_firmware: systemStep.version, url: systemStep.url},
     }) as unknown as Parameters<typeof planLive2AsgStep>[0]
-  expect(planLive2AsgStep(checked(["mtk", "apk"]))).toMatchObject({component: "client", version: clientStep.version})
+  expect(planLive2AsgStep(checked(["mtk", "apk"]))).toEqual(systemStep)
   expect(planLive2AsgStep(checked(["mtk"]))).toEqual(systemStep)
 })
 
@@ -313,7 +305,9 @@ describe("runLive2AsgStep", () => {
     await settle(runLive2AsgStep(clientStep, r.run))
 
     expect(g.requests.map((q) => q.type)).not.toContain("reboot")
-    expect(g.requests.find((q) => q.type === "install")?.body).toEqual({file: clientSha})
+    expect(r.order).not.toContain("download")
+    expect(r.order).toContain("sendRange")
+    expect(g.requests.find((q) => q.type === "install")?.body).toEqual({component: "client", sha256: clientSha, size: clientStep.size})
     expect(g.asg).toBe(306000285)
     expect(r.published.at(-1)).toMatchObject({stepType: "apk", status: "complete"})
   })
@@ -323,9 +317,9 @@ describe("runLive2AsgStep", () => {
     const {g, request} = glasses({installError: reason})
     const started = Date.now()
     await expect(settle(runLive2AsgStep(clientStep, run(request).run))).rejects.toThrow(
-      `The glasses refused client ${clientStep.version}: ${reason}`,
+      `The glasses couldn't install client ${clientStep.version}: ${reason}`,
     )
-    // The 10 s download, then one state poll: not the 3 minutes a restart is given.
+    // One state poll: not the 3 minutes a restart is given.
     expect(Date.now() - started).toBeLessThan(15_000)
     expect(g.asg).toBe(306000255)
   })
@@ -343,7 +337,6 @@ describe("runLive2AsgStep", () => {
     await settle(runLive2AsgStep(systemStep, r.run))
 
     expect(g.requests.map((q) => q.type)).toEqual(["state"])
-    expect(r.order).not.toContain("sourceUrl")
     expect(r.published).toEqual([expect.objectContaining({overallPercent: 100, status: "complete"})])
   })
 

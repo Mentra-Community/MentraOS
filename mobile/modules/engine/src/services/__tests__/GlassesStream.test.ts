@@ -120,7 +120,6 @@ describe("GlassesStream", () => {
     await h.stream.start()
     expect(h.holdWifi.mock.calls[0][0]).toMatchObject({
       consumer: "test",
-      purpose: "incoming-server",
     })
     expect(h.calls).toEqual(["open:192.168.49.20", "publish:http://192.168.49.20:8001/whip", "frame"])
     expect(h.stream.state().phase).toBe("live")

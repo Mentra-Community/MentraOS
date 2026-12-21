@@ -28,8 +28,17 @@ else
   FRAMEWORK="$WORK_DIR/WebRTC.xcframework/ios-arm64_x86_64-simulator"
 fi
 if [ -z "$SIM_ID" ]; then
-  RUNTIME="$(xcrun simctl list runtimes -j | python3 -c 'import json,sys; rs=[r for r in json.load(sys.stdin)["runtimes"] if r["isAvailable"] and ".iOS-" in r["identifier"]]; print(sorted(rs,key=lambda r:tuple(map(int,r["version"].split("."))))[-1]["identifier"])')"
-  SIM_ID="$(xcrun simctl create MentraWhipNetworkTest com.apple.CoreSimulator.SimDeviceType.iPhone-16 "$RUNTIME")"
+  # Multiple runtimes can share an iOS version, including device-specific variants.
+  DEVICE=com.apple.CoreSimulator.SimDeviceType.iPhone-16
+  RUNTIME="$(xcrun simctl list runtimes -j | python3 -c '
+import json, sys
+matches = [r for r in json.load(sys.stdin)["runtimes"] if r["isAvailable"]
+           and any(d["identifier"] == sys.argv[1] for d in r["supportedDeviceTypes"])]
+if not matches:
+    sys.exit("No installed runtime supports " + sys.argv[1])
+print(max(matches, key=lambda r: tuple(map(int, r["version"].split("."))))["identifier"])
+' "$DEVICE")"
+  SIM_ID="$(xcrun simctl create MentraWhipNetworkTest "$DEVICE" "$RUNTIME")"
   OWN_SIM=1
   xcrun simctl boot "$SIM_ID"
 fi
@@ -39,7 +48,7 @@ ARCH="$(uname -m)"
 xcrun clang -dynamiclib -arch "$ARCH" -mios-simulator-version-min=15.5 -isysroot "$SDK_PATH" \
   "$TEST_DIR/InternetPathShim.m" -framework Network -o "$WORK_DIR/InternetPathShim.dylib"
 
-# The control changes only the field trial. It must fail on the same real SDK, HTTP server,
+# The control changes only the field trial. It must fail on the same real SDK, signaling callback,
 # valid offer, and interface; this prevents a nonfunctional shim from yielding a false pass.
 sed 's|WebRTC-Network-UseNWPathMonitor/Disabled/|WebRTC-Network-UseNWPathMonitor/Enabled/|' \
   "$IOS_DIR/GlassesPeerFactory.swift" > "$WORK_DIR/ControlFactory.swift"

@@ -76,27 +76,13 @@ interface GlassesMediaSource {
   fun stop()
   val state: SourceState
 
-  /**
-   * SOFTAP only: the WHIP URL the glasses must POST their offer to, known only after [start] has
-   * bound a listener. Null for every other kind, where the URL is an input rather than an output.
-   */
+  /** Local receiver target issued by [start]. Other kinds take their URL as input. */
   val ingestUrl: String? get() = null
 
   fun setPcmDeliveryEnabled(enabled: Boolean)
   fun setTargetSize(size: TargetSize?) {}
   fun setStateListener(listener: SourceStateListener?) {}
 
-  /**
-   * Drop a retiring SoftAP listener now, skipping its tombstone. No-op for every other kind.
-   *
-   * After [restart], this is the previous listener generation — not the one that just bound.
-   */
-  fun forceCloseIngest() {}
-
-  /**
-   * Has the retiring SoftAP listener released its port? `true` when there is nothing to wait for.
-   */
-  fun awaitIngestClosed(timeoutMs: Long): Boolean = true
 }
 
 /**
@@ -113,18 +99,6 @@ class GlassesMediaController(
 ) {
   private var source: GlassesMediaSource? = null
   private var stateListener: SourceStateListener? = null
-
-  /**
-   * The SoftAP listener this controller has let go of, kept only until its port is released.
-   *
-   * [stop] drops the source, but a WHIP listener answers `410` for a few seconds after that and
-   * still holds its port. Losing the reference here is what made the port's release unobservable
-   * from above, so the next call bound into it.
-   *
-   * After [rebindIngest], this is the current source: [GlassesMediaSource.restart] parks the
-   * previous listener on that object, so [forceCloseIngest] / [awaitIngestClosed] stay unambiguous.
-   */
-  private var retiringIngest: GlassesMediaSource? = null
 
   val state: SourceState
     get() = source?.state ?: SourceState.IDLE
@@ -145,17 +119,8 @@ class GlassesMediaController(
     source?.restart(config)
   }
 
-  /**
-   * Destroy the current SoftAP listener generation and bind a new one.
-   *
-   * [GlassesMediaSource.restart] is [LocalWhipIngestSource.start]: it parks the old listener as
-   * retiring and binds a new OS-chosen port. This then force-closes that parked generation —
-   * no tombstone wait — and refuses a null or unchanged URL so a stale listener cannot be reused.
-   *
-   * Does not call [LocalWhipIngestSource.close], which would dispose the shared
-   * PeerConnectionFactory.
-   */
-  fun rebindIngest(config: SourceConfig, timeoutMs: Long): String {
+  /** Restart with a fresh receiver id. A late offer cannot attach to its replacement. */
+  fun rebindIngest(config: SourceConfig): String {
     if (!MediaDiagnostics.SOFTAP_RECOVERY_ENABLED) {
       SoftApTrace.failure("ingest_rebind_disabled")
       throw IllegalStateException("SoftAP ingest rebind is disabled")
@@ -169,20 +134,6 @@ class GlassesMediaController(
       throw IllegalStateException(
         "SoftAP ingest rebind did not mint a new listener (old=$oldUrl new=$newUrl)",
       )
-    }
-    // After restart the current source's retiring handle is the previous listener.
-    retiringIngest = current
-    forceCloseIngest()
-    val closed = awaitIngestClosed(timeoutMs)
-    SoftApTrace.stage(
-      "ingest_rebind",
-      "oldUrl" to oldUrl,
-      "newUrl" to newUrl,
-      "closed" to closed,
-    )
-    if (!closed) {
-      SoftApTrace.failure("ingest_rebind_close_failed", "oldUrl" to oldUrl, "newUrl" to newUrl)
-      throw IllegalStateException("SoftAP ingest rebind did not release the old listener")
     }
     return newUrl
   }
@@ -201,26 +152,8 @@ class GlassesMediaController(
   }
 
   private fun retire() {
-    val previous = source
-    previous?.stop()
-    if (previous is LocalWhipIngestSource) retiringIngest = previous
+    source?.stop()
     source = null
-  }
-
-  /**
-   * Has the SoftAP listener actually released its port? `true` when there is nothing to wait for.
-   *
-   * A `false` here is the teardown barrier's signal to force the close rather than to give up:
-   * the next call's bind fails on exactly this port.
-   */
-  fun awaitIngestClosed(timeoutMs: Long): Boolean = retiringIngest?.awaitIngestClosed(timeoutMs) ?: true
-
-  /** Close the retiring listener now, skipping the tombstone. Only for a barrier that timed out. */
-  fun forceCloseIngest() {
-    // Do not drop the handle here: the host re-asks awaitIngestClosed after this to verify the port
-    // was released, and a null reference answers `true` unconditionally, hiding a failed close. The
-    // next retire() reassigns retiringIngest, so keeping the closed one until then is harmless.
-    retiringIngest?.forceCloseIngest()
   }
 
   fun setPcmDeliveryEnabled(enabled: Boolean) {

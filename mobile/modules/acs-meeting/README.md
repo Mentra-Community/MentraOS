@@ -108,10 +108,8 @@ mobile/modules/acs-meeting/android/src/main/java/com/mentra/acsmeeting/
 mobile/modules/glasses-media/android/src/main/java/com/mentra/glassesmedia/
 ├── source/
 │   ├── GlassesMediaSource.kt     Interface, SourceKind/SourceState, controller, reuse policy
-│   ├── LocalWhipIngestSource.kt  SoftAP: we answer the glasses' WHIP offer
+│   ├── LocalWhipIngestSource.kt  Local WebRTC offer and answer
 │   ├── CloudflareWhepSource.kt   WHEP: we offer, Cloudflare answers
-│   ├── WhipIngestServer.kt       The HTTP listener the glasses POST to
-│   ├── WhipIngestProtocol.kt     Paths and status semantics (including the 410 tombstone)
 │   ├── SoftApSdpGuard.kt         Rejects offers whose candidates leave the hotspot
 │   ├── SoftApIcePolicy.kt        ICE configuration for a local-only link
 │   ├── DecodedTrackRelay.kt      The VideoSink/AudioTrackSink. Scale, toI420, hand off
@@ -254,8 +252,6 @@ SoftAP and networking:
 |---|---|
 | `awaitValidatedDefaultNetwork()` | `{transport, validated, present, usable, detail}` |
 | `rebindSoftApIngest()` | Destroys the listener generation and binds a new one. Returns the new URL |
-| `awaitIngestClosed({timeoutMs})` | Has the retiring listener released its port? |
-| `forceCloseIngest()` | Skip the tombstone. Only after a timed-out wait |
 | `beginTrace(traceId)` | Shares the host's trace id with native logs |
 
 `join` options: `meetingUrl` or `callee` (`{teamsUserId}`: ring one Teams user, a 1:1 call,
@@ -287,14 +283,14 @@ to be null at the time.
 ```
 1 hotspot      hold the glasses Wi-Fi link (glasses Wi-Fi service)
 2 scopedJoin   the phone's address on it, and the phone's own internet
-3 acsJoin      bind WHIP listener, then join Teams      (join → ingestUrl)
-4 publish      tell the glasses where to POST           (phoneStreamCoordinator)
+3 acsJoin      register receiver, then join Teams      (join → ingestUrl)
+4 publish      send the receiver id to the glasses           (phoneStreamCoordinator)
 5 live         wait for a decoded frame                 (mediaSource: live)
 ```
 
 These are the steps of the glasses video streaming service (`GlassesStream.ts`: link,
 receiver, publish, frame) as miniapps read them. The stream owns the order and the rebuilds;
-the session owns the listener and the peer, `PhoneStreamCoordinator` owns the publisher, and
+the session owns the receiver and the peer, `PhoneStreamCoordinator` owns the publisher, and
 the glasses Wi-Fi service owns the link. Every step has exactly one owner that can tear it
 down, which is what makes leaving mid-join safe.
 
@@ -316,8 +312,7 @@ executor:
    the sender. The format listener pushes the negotiated size back to the source.
 6. Arm `RawOutgoingAudioStream` (PCM16, 48 kHz, mono, 20 ms) and `RawIncomingAudioStream`
    (PCM16, 16 kHz, mono). The incoming listener feeds `IncomingAudioPump`.
-7. **SoftAP only:** bind the WHIP listener, with the cellular process pin lifted for exactly
-   that call, before the Teams join. The Expo promise cannot return without `ingestUrl`.
+7. **Local WebRTC only** registers the receiver before joining Teams and returns its id in `ingestUrl`.
 8. `callAgent.join(context, TeamsMeetingLinkLocator(url), joinOptions)`, or for a `callee`
    `teamsCallAgent.startCall(context, MicrosoftTeamsUserCallIdentifier(id), StartTeamsCallOptions)`
    with the same audio and video options, attach the roster, and push the first call state. A
@@ -756,15 +751,10 @@ The join's device-specific behaviours (a radio that goes off inside the join, an
 assoc-reject of the first specifier after leaving another network) are handled once, in
 `ScopedSoftApNetwork` and the glasses Wi-Fi service, for every consumer.
 
-**`SoftApSdpGuard`** inspects the glasses' offer against the scoped prefix and rejects one
-whose candidates would leave the hotspot. `WhipIngestServer` binds to the phone's hotspot
-address rather than the wildcard, which is what confines the endpoint to that interface.
-
-**The 410 tombstone.** `stop()` leaves the listener answering `410` for a few seconds so an
-in-flight POST from the glasses gets a status it can act on rather than a connection reset.
-That grace is invisible from JS and a new Start inside it fails on a port this process still
-holds — hence `awaitIngestClosed` and `forceCloseIngest`. A `closed: false` means the host
-must force the close, not that it may carry on.
+**Local signaling** uses the same Wi-Fi file transport as the rest of the glasses link.
+The phone registers a receiver, validates the offer's ICE candidates and returns its answer
+for that exact receiver and negotiation. Closing the receiver retires its id. In-call stills
+are Wi-Fi files addressed to a separate, single-use inbox. See [glasses media](../glasses-media/README.md).
 
 ## State model
 
@@ -787,7 +777,7 @@ healthy call.
 
 | From | To | On |
 |---|---|---|
-| `IDLE` | `CONNECTING` | `start` — listener bound, or WHEP offer posted |
+| `IDLE` | `CONNECTING` | `start` — receiver registered, or WHEP offer posted |
 | `CONNECTING` | `LIVE` | `first_frame` — a decoded frame reached the sink |
 | `CONNECTING` | `FAILED` | `no_first_frame` — deadline expired, or negotiation failed |
 | `LIVE` | `CONNECTING` | ICE bounced; the gate re-arms rather than claiming `LIVE` |
@@ -830,11 +820,8 @@ alive. Native owns this first line because nothing above it can see ICE fail. A 
 even when the peer looks healthy; the host calls it from a NetInfo listener when the phone's
 network identity changes.
 
-**SoftAP — session-level rebuild is suppressed on purpose.** `forceRestart()` would rebind a
-new OS-chosen port and mint a fresh `ingestUrl` that the glasses are never told about,
-permanently stranding the call in `CONNECTING`. Instead the `FAILED` state is still surfaced,
-the listener is left bound on its stable port so the glasses' own WHIP reconnect can recover
-against the unchanged URL, and a network-level rebuild is the orchestrator's job.
+**Local WebRTC recovery** belongs to the orchestrator because only it can tell the glasses
+about a replacement receiver. Until then a reconnect may reuse the current receiver id.
 
 That recovery is the glasses stream's rebuild: the glasses Wi-Fi service brings the link
 back, then the stream calls `rebindSoftApIngest` (which force-closes the old generation and

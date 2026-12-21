@@ -468,8 +468,9 @@ export async function checkForOtaUpdate(
     console.log(`OTA: BES update available: ${besUpdateAvailable} (current BES: ${currentBesVersion || "unknown"})`)
 
     const updates: string[] = []
+    if (live2 && mtkUpdateAvailable) updates.push("mtk")
     if (apkUpdateAvailable) updates.push("apk")
-    if (mtkUpdateAvailable) updates.push("mtk")
+    if (!live2 && mtkUpdateAvailable) updates.push("mtk")
     if (besUpdateAvailable) updates.push("bes")
 
     console.log(`OTA: OTA check result - updates available: ${updates.length > 0}, updates: [${updates.join(", ")}]`)
@@ -481,8 +482,7 @@ export async function checkForOtaUpdate(
       updates,
       mtkPatch,
       besVersion: versionJson?.bes_firmware?.version || null,
-      // Mentra Live 2 installs whatever client the manifest pins, older or newer, the same way,
-      // keeping the glasses' data: there is no downgrade to tell apart.
+      // Live 2 installs the pinned APK in either direction without Live 1's downgrade detour.
       isApkDowngrade: !live2 && apkDirection === "downgrade",
       manifestBody: versionJson ? JSON.stringify(versionJson) : null,
       releaseVersion: resolveOtaReleaseVersion({

@@ -22,7 +22,7 @@ import BluetoothSdk, {type OtaProgress, type OtaStatus} from "@mentra/bluetooth-
 import GlobalEventEmitter from "../utils/GlobalEventEmitter"
 import {isGlassesConnected, useGlassesStore} from "../stores/glasses"
 import {refreshOtaManifestUrl, resolveOtaManifestUrl} from "./otaManifestUrl"
-import {hotspotOtaTransport, type HotspotOtaPhase} from "./HotspotOtaTransport"
+import {hotspotOtaTransport, type HotspotOtaProgress, type HotspotOtaPhase} from "./HotspotOtaTransport"
 import {OTA_ERROR_ENGLISH_COPY, OtaCopyError, phoneOtaErrorCopyKey} from "./OtaErrorMapping"
 import type {OtaArtifactFailure} from "./OtaArtifactFailure"
 import {waitForOtaInternet} from "./OtaInternetRecovery"
@@ -2138,6 +2138,15 @@ class OtaInstallCoordinator {
     void this.teardownHotspotTransport().catch(() => {})
   }
 
+  private reportPreparation(progress: HotspotOtaProgress, current: () => boolean): void {
+    if (!current()) return
+    this.hotspotPhase = progress.phase
+    this.hotspotArtifact = progress.artifact ? {...progress.artifact} : null
+    this.hotspotArtifactPercent =
+      progress.artifact && progress.artifact.contentLength > 0 ? progress.artifact.artifactPercent : null
+    this.emitInternalChange()
+  }
+
   /**
    * Live 2's system or client over the glasses' update requests (live2AsgUpdate), beside the BES
    * leg started earlier, if any. The update finishes once the glasses run the step's version and
@@ -2154,39 +2163,58 @@ class OtaInstallCoordinator {
     this.observedTransport = this.selectedTransport
     const running = () => isCurrentAttempt() && !legs.failed
     try {
-      const step = planLive2AsgStep(checked)
-      if (!step) throw new Error("The update has nothing for the glasses' client or system")
-      console.log(`[OTA_PROGRESS] Live 2 ${step.component} ${step.version} over the update requests`)
-      await runLive2AsgStep(step, {
-        request: (type, body, timeoutMs, onProgress) =>
-          glassesTransport().request("asg", type, body, {timeoutMs, onProgress}),
-        sourceUrl: async (planned) => {
-          if (this.selectedTransport !== "hotspot") return planned.url
-          const manifestUrl = await hotspotOtaTransport.endpoint(checked, isCurrentAttempt)
-          if (!manifestUrl) throw new Error("The hotspot OTA transport is not serving this update")
-          return `${manifestUrl.replace(/\/version\.json$/, "")}/artifacts/${planned.sha256}`
-        },
-        sendRange: async (planned, offset, length, onProgress) => {
-          // The phone's copy, which the hotspot transport downloaded once it serves the update: its
-          // Wi-Fi hold keeps the link that carries the range up.
-          if (!(await hotspotOtaTransport.endpoint(checked, isCurrentAttempt)))
-            throw new Error("The hotspot OTA transport is not serving this update")
-          const path = hotspotOtaTransport.artifactPath(checked, planned.sha256)
-          if (!path) throw new Error("The phone holds no copy of this system update")
-          await glassesTransport().sendFile(
-            "asg",
-            {path, name: planned.sha256, size: planned.size, sha256: planned.sha256, needsFastLink: true, offset, length},
-            (sent) => onProgress(sent),
-          )
-        },
-        releaseSource: () => this.teardownHotspotTransport(),
-        publish: (status) => {
-          legs.asg = status
-          this.publishPhoneLegs(legs, isCurrentAttempt)
-        },
-        isCurrent: running,
-      })
-      if (!running()) return
+      const first = planLive2AsgStep(checked)
+      if (!first) throw new Error("The update has nothing for the glasses' client or system")
+      // A system image includes a client. After its reboot the next step reads the actual
+      // running version, skipping only an exact match for the pinned APK.
+      const client = first.component === "system" ? planLive2AsgStep(checked, true) : null
+      for (const step of client ? [first, client] : [first]) {
+        legs.asgType = step.component === "system" ? "mtk" : "apk"
+        console.log(`[OTA_PROGRESS] Live 2 ${step.component} ${step.version} over the update requests`)
+        await runLive2AsgStep(step, {
+          request: (type, body, timeoutMs, onProgress) =>
+            glassesTransport().request("asg", type, body, {timeoutMs, onProgress}),
+          prepare: async (mode) => {
+            if (this.hotspotServing()) await this.teardownHotspotTransport()
+            if (!running()) return
+            await hotspotOtaTransport.prepare(
+              checked,
+              (progress) => this.reportPreparation(progress, running),
+              undefined,
+              mode,
+            )
+            if (!running()) return
+            this.startAttemptDeadline(ownership)
+            if (this.progressTimeout) this.armProgressTimeout(this.progressTimeoutMs)
+          },
+          sendRange: async (planned, offset, length, onProgress) => {
+            await hotspotOtaTransport.waitForUpload(checked)
+            if (!running()) return
+            const path = hotspotOtaTransport.artifactPath(checked, planned.sha256)
+            if (!path) throw new Error("The phone holds no copy of this update")
+            await glassesTransport().sendFile(
+              "asg",
+              {
+                path,
+                name: planned.sha256,
+                size: planned.size,
+                sha256: planned.sha256,
+                needsFastLink: true,
+                offset,
+                length,
+              },
+              (sent) => onProgress(sent),
+            )
+          },
+          releaseSource: () => this.teardownHotspotTransport(),
+          publish: (status) => {
+            legs.asg = status
+            this.publishPhoneLegs(legs, isCurrentAttempt)
+          },
+          isCurrent: running,
+        })
+        if (!running()) return
+      }
     } catch (err) {
       console.warn("[OTA_PROGRESS] Live 2 update step failed", err)
       // A started BES write must finish and restart: the update ends with the BES leg, so nothing
@@ -2294,48 +2322,40 @@ class OtaInstallCoordinator {
             // A downgrade revealed here gets the longer detour cap: the deadline starts below.
             this.initializeCheckedInstall(result.updateInfo)
           }
-          await hotspotOtaTransport.prepare(
-            this.preparedCheckResult,
-            (progress) => {
-              if (!isCurrentAttempt()) return
-              this.hotspotPhase = progress.phase
-              this.hotspotArtifact = progress.artifact ? {...progress.artifact} : null
-              this.hotspotArtifactPercent =
-                progress.artifact && progress.artifact.contentLength > 0 ? progress.artifact.artifactPercent : null
-              this.emitInternalChange()
-            },
-            (endpoint) => {
-              // The glasses Wi-Fi link came back at another address (the ASG app replaced itself,
-              // or the glasses rebooted) while no start was waiting for it: the glasses resume the
-              // update from the manifest served there. The transport outlives this start attempt,
-              // so the address goes to whichever attempt is current for these glasses.
-              if (deviceRevision !== otaDeviceSessionRevision() || this.otaStartOwnership === null) return
-              // The recovery worker owns a downgrade detour: an ota_start now would start a
-              // parallel install under it, as retry() explains. The detour needs no link.
-              if (this.isInVersionChangeDetour()) return
-              // Live 2's step asks the transport for the address itself.
-              if (currentOtaModelProfile() === "live2_sw5100") return
-              console.log(`[OTA_PROGRESS] sending ota_start with the restored hotspot manifest URL: ${endpoint}`)
-              void BluetoothSdk.startOtaUpdate(endpoint).catch((error) =>
-                console.warn("[OTA_PROGRESS] ota_start for the restored link failed", error),
-              )
-            },
-          )
+          if (!live2)
+            await hotspotOtaTransport.prepare(
+              this.preparedCheckResult,
+              (progress) => this.reportPreparation(progress, isCurrentAttempt),
+              (endpoint) => {
+                // The glasses Wi-Fi link came back at another address (the ASG app replaced itself,
+                // or the glasses rebooted) while no start was waiting for it: the glasses resume the
+                // update from the manifest served there. The transport outlives this start attempt,
+                // so the address goes to whichever attempt is current for these glasses.
+                if (deviceRevision !== otaDeviceSessionRevision() || this.otaStartOwnership === null) return
+                // The recovery worker owns a downgrade detour: an ota_start now would start a
+                // parallel install under it, as retry() explains. The detour needs no link.
+                if (this.isInVersionChangeDetour()) return
+                console.log(`[OTA_PROGRESS] sending ota_start with the restored hotspot manifest URL: ${endpoint}`)
+                void BluetoothSdk.startOtaUpdate(endpoint).catch((error) =>
+                  console.warn("[OTA_PROGRESS] ota_start for the restored link failed", error),
+                )
+              },
+            )
           if (!isCurrentAttempt()) return
           // React Native timers pause while the join prompt is up: count again from its answer.
           if (this.progressTimeout) this.armProgressTimeout(this.progressTimeoutMs)
         }
       }
       if (!isCurrentAttempt()) return
-      // The phone's own preparation is done (the download has its own read timeout and resumes,
-      // the join prompt is the person's): from here the glasses update, so the session cap runs.
-      this.startAttemptDeadline(ownership)
       // Live 2's client and system go through their update handlers, which the phone drives.
       if (live2) {
         if (!this.phoneLegs) this.startPhoneLegs(ownership, isCurrentAttempt)
         await this.performPhoneAsgStep(ownership, isCurrentAttempt, besLeg)
         return
       }
+      // The phone's own preparation is done (the download has its own read timeout and resumes,
+      // the join prompt is the person's): from here the glasses update, so the session cap runs.
+      this.startAttemptDeadline(ownership)
       if (this.selectedTransport === "hotspot") {
         // The transport owns the address the glasses can reach. While the link is down (the
         // glasses rebooting), this waits for it to come back rather than send the old one.

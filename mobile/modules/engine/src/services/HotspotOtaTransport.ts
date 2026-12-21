@@ -82,7 +82,7 @@ class HotspotOtaTransport {
   private prepared: PreparedOtaArtifact[] = []
   private serverStarted = false
   private teardownPromise: Promise<void> | null = null
-  private preparing: Promise<string> | null = null
+  private preparing: Promise<string | null> | null = null
   private generation = 0
   /** The update being served, and the manifest URL the glasses can reach it at; null while the link is down. */
   private served: OtaCheckCurrentGlassesResult | null = null
@@ -91,7 +91,7 @@ class HotspotOtaTransport {
   private waiters: EndpointWaiter[] = []
 
   /**
-   * Serve the update to the glasses over the glasses Wi-Fi link and return its manifest URL.
+   * Prepare one update on the Wi-Fi link. Return null for uploads, otherwise the phone's manifest URL.
    * The transport owns that URL from then on: ask `endpoint()` for it before each ota_start. When
    * the link comes back at another address (the ASG app replaced itself, the glasses rebooted),
    * a start waiting in `endpoint()` gets the new URL; with none waiting, `onEndpoint` gets it so the
@@ -101,7 +101,8 @@ class HotspotOtaTransport {
     checkResult: OtaCheckCurrentGlassesResult,
     onProgress?: (progress: HotspotOtaProgress) => void,
     onEndpoint?: (manifestUrl: string) => void,
-  ): Promise<string> {
+    live2?: "client" | "system",
+  ): Promise<string | null> {
     const ownerRevision = otaDeviceSessionRevision()
     if (this.teardownPromise) await this.teardownPromise
     if (ownerRevision !== otaDeviceSessionRevision()) throw new Error("The OTA glasses have changed")
@@ -125,7 +126,7 @@ class HotspotOtaTransport {
         throw new Error("The OTA glasses have changed")
       }
     }
-    const preparation = this.prepareAttempt(checkResult, assertCurrent, onProgress, onEndpoint)
+    const preparation = this.prepareAttempt(checkResult, assertCurrent, onProgress, onEndpoint, live2)
     this.preparing = preparation
     try {
       return await preparation
@@ -141,6 +142,15 @@ class HotspotOtaTransport {
     } finally {
       if (this.preparing === preparation) this.preparing = null
     }
+  }
+
+  /** Outbound ranges wait on the Wi-Fi hold, never on a phone HTTP listener. */
+  async waitForUpload(checkResult: OtaCheckCurrentGlassesResult): Promise<void> {
+    const wifi = this.wifi
+    if (!wifi || !this.serves(checkResult) || this.serverStarted)
+      throw new Error("The OTA transfer is no longer active")
+    await wifi.ready()
+    if (this.wifi !== wifi || !this.serves(checkResult)) throw new Error("The OTA glasses have changed")
   }
 
   /** The phone's copy of artifact `sha256` of the update prepared from [checkResult], or null. */
@@ -166,7 +176,7 @@ class HotspotOtaTransport {
    * [isWanted] says whether the caller still wants it: when nobody waiting does, `onEndpoint` does.
    */
   endpoint(checkResult: OtaCheckCurrentGlassesResult, isWanted: () => boolean): Promise<string | null> {
-    if (!this.serves(checkResult)) return Promise.resolve(null)
+    if (!this.serves(checkResult) || !this.serverStarted) return Promise.resolve(null)
     if (this.url) return Promise.resolve(this.url)
     return new Promise((resolve, reject) => this.waiters.push({resolve, reject, isWanted}))
   }
@@ -187,7 +197,8 @@ class HotspotOtaTransport {
     assertCurrent: () => void,
     onProgress?: (progress: HotspotOtaProgress) => void,
     onEndpoint?: (manifestUrl: string) => void,
-  ): Promise<string> {
+    live2?: "client" | "system",
+  ): Promise<string | null> {
     const manifestBody = checkResult.manifestBody
     if (!manifestBody) throw new Error("The selected OTA check has no manifest body")
     try {
@@ -196,8 +207,9 @@ class HotspotOtaTransport {
       await this.ensureAndroidWifiEnabled()
       assertCurrent()
       onProgress?.({phase: "downloading"})
+      const outgoing = live2 === "system" || live2 === "client"
       this.prepared = await prepareArtifacts(
-        planArtifacts(checkResult),
+        planArtifacts(live2 ? {...checkResult, updates: [live2 === "client" ? "apk" : "mtk"]} : checkResult),
         (artifact) => onProgress?.({phase: "downloading", artifact}),
         Platform.OS === "ios" ? this.downloadIosArtifact : undefined,
       )
@@ -211,8 +223,7 @@ class HotspotOtaTransport {
         this.holding = new AbortController()
         this.wifi = await holdGlassesWifi({
           consumer: "hotspot-ota",
-          // The glasses download from our listener; OTA asks their server only who they are.
-          purpose: "incoming-server",
+          purpose: outgoing ? "outgoing-client" : "incoming-server",
           signal: this.holding.signal,
         })
         onProgress?.({phase: "joining_hotspot"})
@@ -232,6 +243,13 @@ class HotspotOtaTransport {
             "The hotspot joined belongs to other glasses, not the connected pair",
           )
         }
+      }
+      assertCurrent()
+      if (outgoing) {
+        this.active = true
+        this.served = checkResult
+        onProgress?.({phase: "serving"})
+        return null
       }
       const manifestUrl = await this.serve(manifestBody, localAddress, assertCurrent)
       this.active = true

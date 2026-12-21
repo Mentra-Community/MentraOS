@@ -356,7 +356,7 @@ export function parseAcsOutgoingVideo(raw: unknown): AcsOutgoingVideo | undefine
  * Where the glasses video comes from.
  *
  * A union rather than a nullable URL because the two transports need different inputs: WHEP is
- * given a URL, while SoftAP produces one only after the host binds a local listener. Collapsing
+ * given a URL, while SoftAP produces one only after the host registers a receiver. Collapsing
  * them into `whepUrl?: string` is what lets an empty string reach the subscriber and fail seconds
  * later as an opaque HTTP error.
  */
@@ -444,16 +444,6 @@ type NativeModule = {
    */
   leaveAndAwait?(options: {timeoutMs: number}): Promise<{completed: boolean}>
   /**
-   * Wait for the SoftAP WHIP listener's port. `closed: false` means it is still held.
-   *
-   * Separate from [leaveAndAwait] because the listener outlives the ACS teardown on purpose: it
-   * answers `410` for a few seconds so an in-flight request from the glasses gets a status rather
-   * than a reset. Absent on natives that predate the barrier.
-   */
-  awaitIngestClosed?(options: {timeoutMs: number}): Promise<{closed: boolean}>
-  /** Drop the retiring WHIP listener now, skipping its grace period. */
-  forceCloseIngest?(): Promise<void>
-  /**
    * End the group call for everyone, then tear this device down. Rejects when the capability is
    * denied or ACS refuses — and has still left the call. Absent on natives that predate End.
    */
@@ -464,11 +454,8 @@ type NativeModule = {
   setVideoEnabled?(enabled: boolean): Promise<MeetingState>
   /** Card or still on the outgoing tile. `live` returns to glasses frames. Absent on older natives. */
   holdOutgoingVideo?(kind: string, imageBase64?: string | null): Promise<void>
-  /**
-   * Direct link only: register a still the glasses will POST to the phone's ingest listener and
-   * return that URL. Absent on natives (and iOS) that predate the local still endpoint.
-   */
-  prepareGlassesStill?(requestId: string): Promise<{uploadUrl: string}>
+  /** Register a Direct link still in the Android transport inbox. */
+  prepareGlassesStill?(requestId: string): Promise<void>
   /** Wait for a prepared still and hold it on the outgoing tile. Rejects `STILL_TIMEOUT`/`STILL_CANCELLED`. */
   awaitGlassesStill?(requestId: string, timeoutMs: number): Promise<{bytes: number; shownAt: number}>
   /** Drop one pending still, or all of them when [requestId] is null. */
@@ -477,10 +464,7 @@ type NativeModule = {
   updateVideoSource(whepUrl: string): Promise<void>
   /** Force a WHEP rebuild on the current URL. Absent on natives that predate it. */
   restartVideoSource?(): Promise<void>
-  /**
-   * SoftAP: destroy the current ingest listener and bind a new one. Resolves with
-   * the new URL. Absent on natives that predate rebind; disabled natives reject.
-   */
+  /** Replace the local receiver and return its new id. */
   rebindSoftApIngest?(): Promise<string>
   beginTrace?(traceId: string): Promise<void>
   getState(): Promise<MeetingState>
@@ -624,10 +608,7 @@ class AcsMeetingService {
   private whepUrl: string | null = null
   /** Transport for the active call, so recovery picks the right repair. */
   private videoSource: AcsVideoSource | null = null
-  /**
-   * SoftAP only: the URL the glasses must publish to. An output of the join rather than an input,
-   * because it is not known until native has bound a listener and been given a port.
-   */
+  /** The local WebRTC receiver id returned by the native join. */
   private ingestUrl: string | null = null
   private phoneNetworkUnsub: (() => void) | null = null
   private lastPhoneNetworkKey: string | null = null
@@ -669,14 +650,15 @@ class AcsMeetingService {
     cancelStill: async (requestId) => {
       await getNative()?.cancelGlassesStill?.(requestId)
     },
-    requestGlassesPhoto: ({requestId, uploadUrl}) =>
+    requestGlassesPhoto: ({requestId}) =>
       BluetoothSdk.uploadPhoto({
         requestId,
         size: "max",
         mode: "photo",
-        // The glasses' hotspot has no internet, and a BLE fallback would relay a local URL.
-        transferMethod: "direct",
-        webhookUrl: uploadUrl,
+        // The "ble" photo mode returns a file through the ordinary glasses transport.
+        transferMethod: "ble",
+        streamPhoto: true,
+        webhookUrl: null,
         authToken: null,
         compress: "none",
         save: false,
@@ -774,11 +756,7 @@ class AcsMeetingService {
     return () => this.releasedListeners.delete(listener)
   }
 
-  /**
-   * The WHIP URL the glasses must POST their offer to, for a SoftAP call. Null for every other
-   * transport and until the join has bound a listener; the orchestrator reads it between the ACS
-   * join and telling the glasses to publish.
-   */
+  /** The local receiver URI used by the publisher after joining. */
   softApIngestUrl(): string | null {
     return this.ingestUrl
   }
@@ -791,28 +769,7 @@ class AcsMeetingService {
     return this.micTransport === "ble-lc3"
   }
 
-  /**
-   * Has the SoftAP video receiver released its port?
-   *
-   * A native that cannot answer reports `true`: it also predates the tombstone this waits out, so
-   * there is nothing for the barrier to be waiting on.
-   */
-  async awaitIngestClosed(timeoutMs: number): Promise<boolean> {
-    const native = getNative()
-    if (!native?.awaitIngestClosed) return true
-    const outcome = await native.awaitIngestClosed({timeoutMs})
-    return outcome.closed
-  }
-
-  /** Close the retiring WHIP listener now. No-op on natives without it. */
-  async forceCloseIngest(): Promise<void> {
-    await getNative()?.forceCloseIngest?.()
-  }
-
-  /**
-   * Destroy the current SoftAP ingest listener and bind a new one. The caller
-   * rejoins the hotspot first; native reads the current scoped address.
-   */
+  /** Rotate the local receiver after the glasses Wi-Fi link changes. */
   async rebindSoftApIngest(): Promise<string> {
     const native = getNative()
     if (!native?.rebindSoftApIngest) {
@@ -2008,12 +1965,8 @@ class AcsMeetingService {
   private async restartMediaSource(native: NativeModule, reason: string): Promise<void> {
     const whepUrl = this.whepUrl
     const softap = this.videoSource?.type === "softap"
-    // SoftAP media is bound to the scoped hotspot, not the phone's default route. Joining that
-    // hotspot is what *causes* NetInfo to flap `none:offline → cellular:online` — the default
-    // route looks gone for a beat, then cellular comes back. Rebuilding the WHIP listener on
-    // that flap changes the ingest port after the glasses already have the old URL, and their
-    // POST hits a tombstone (HTTP 410). A real hotspot loss comes from the glasses Wi-Fi service, not this
-    // default-network watch. WHEP still needs the rebuild: that path rides the default route.
+    // The glasses Wi-Fi service owns local recovery. A default network change can
+    // restart WHEP, but replacing a local receiver also requires republishing its id.
     if (softap) return
     if (!this.owner || !MEDIA_ACTIVE_PHASES.has(this.lastState.state)) return
     if (!whepUrl) return

@@ -32,7 +32,7 @@ export class MeetingLinkPrepare {
   /** @param hold takes a hold on the glasses Wi-Fi link; aborting the signal gives it back. Tests pass a fake. */
   constructor(
     private readonly hold: (signal: AbortSignal) => Promise<GlassesWifiHold> = (signal) =>
-      holdGlassesWifi({consumer: "mentra-call-prepare", purpose: "incoming-server", needsPhoneInternet: true, signal}),
+      holdGlassesWifi({consumer: "mentra-call-prepare", needsPhoneInternet: true, signal}),
   ) {}
 
   /** Hold the link for [packageName], or keep holding it for another {@link PREPARED_LINK_MS}. */

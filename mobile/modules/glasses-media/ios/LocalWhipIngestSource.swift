@@ -2,8 +2,11 @@ import AVFoundation
 import CoreVideo
 import Foundation
 import WebRTC
+#if canImport(MentraBluetoothSDK)
+import MentraBluetoothSDK
+#endif
 
-/// The same local WHIP contract as Android: glasses offer, phone answers, publishers receive
+/// The glasses offer and the phone answers over the transport. Publishers receive
 /// decoded buffers. All peer lifecycle transitions and generation checks run on `queue`.
 public final class LocalWhipIngestSource: NSObject, DecodedGlassesMediaSource {
     public var onFrame: ((CVPixelBuffer) -> Void)?
@@ -27,9 +30,8 @@ public final class LocalWhipIngestSource: NSObject, DecodedGlassesMediaSource {
     private var generation = 0
     private var factory: RTCPeerConnectionFactory?
     private var peer: RTCPeerConnection?
-    private var server: WhipIngestServer?
-    /// Parked by [rebindIngest] so the old generation still holds its port until force-close.
-    private var retiring: WhipIngestServer?
+    private var signaling: LocalRtcSignaling?
+    private var remoteAddress: String?
     private var video: RTCVideoTrack?
     private var audio: [RTCAudioTrack] = []
     private var renderer: LocalMediaRenderer?
@@ -37,8 +39,6 @@ public final class LocalWhipIngestSource: NSObject, DecodedGlassesMediaSource {
     private var pendingAnswer: ((Result<String, Error>) -> Void)?
     private var localDescriptionSet = false
     private var firstFrameSeen = false
-    private var stopping = false
-    private var stopReplies: [() -> Void] = []
     private let videoSlot = DispatchSemaphore(value: 1)
     private let audioSlots = DispatchSemaphore(value: 8)
 
@@ -60,92 +60,40 @@ public final class LocalWhipIngestSource: NSObject, DecodedGlassesMediaSource {
         queue.async { self.transition(.failed, "local_restart_requires_republish") }
     }
 
-    /// Destroy the current listener generation and bind a new one. Fail closed: a null or
-    /// unchanged URL is refused, and the parked listener is force-closed rather than reused.
-    public func rebindIngest(config: SourceConfig, timeoutMs: Int, completion: @escaping (Result<String, Error>) -> Void) {
+    /// Stop accepting offers for the previous publisher before arming its replacement.
+    public func rebindIngest(config: SourceConfig, completion: @escaping (Result<String, Error>) -> Void) {
         queue.async {
             guard MediaDiagnostics.softapRecoveryEnabled else {
-                completion(.failure(LocalMediaError("SoftAP ingest rebind is disabled")))
-                return
+                completion(.failure(LocalMediaError("Cannot reopen local video"))); return
             }
-            guard !self.stopping else {
-                completion(.failure(LocalMediaError("SoftAP ingest rebind is not possible while stopping")))
-                return
-            }
-            let oldUrl = self.url
-            if let server = self.server {
-                self.retiring = server
-                self.server = nil
-            }
+            self.signaling?.close()
+            self.signaling = nil
             self.url = nil
             self.closePeer()
-            self.startListener(config: config) { result in
-                switch result {
-                case let .failure(error):
-                    completion(.failure(error))
-                case let .success(newUrl):
-                    if newUrl.isEmpty || newUrl == oldUrl {
-                        completion(.failure(LocalMediaError(
-                            "SoftAP ingest rebind did not mint a new listener (old=\(oldUrl ?? "none") new=\(newUrl))"
-                        )))
-                        return
-                    }
-                    self.forceCloseIngestLocked()
-                    let closed = self.awaitIngestClosedLocked(timeoutMs: timeoutMs)
-                    MediaLog.log("SOFTAP_TRACE stage=ingest_rebind oldUrl=\(oldUrl ?? "none") newUrl=\(newUrl) closed=\(closed)")
-                    if !closed {
-                        completion(.failure(LocalMediaError("SoftAP ingest rebind did not release the old listener")))
-                        return
-                    }
-                    completion(.success(newUrl))
-                }
-            }
+            self.startReceiver(config: config, completion: completion)
         }
     }
 
-    public func forceCloseIngest() {
-        if DispatchQueue.getSpecific(key: queueKey) == true {
-            forceCloseIngestLocked()
-        } else {
-            queue.sync { self.forceCloseIngestLocked() }
-        }
-    }
-
-    public func awaitIngestClosed(timeoutMs: Int) -> Bool {
-        if DispatchQueue.getSpecific(key: queueKey) == true {
-            return awaitIngestClosedLocked(timeoutMs: timeoutMs)
-        }
-        return queue.sync { self.awaitIngestClosedLocked(timeoutMs: timeoutMs) }
-    }
-
-    private func forceCloseIngestLocked() {
-        retiring?.stop {}
-    }
-
-    private func awaitIngestClosedLocked(timeoutMs: Int) -> Bool {
-        guard let retiring else { return true }
-        let done = DispatchSemaphore(value: 0)
-        retiring.stop { done.signal() }
-        return done.wait(timeout: .now() + .milliseconds(max(timeoutMs, 0))) == .success
-    }
-
-    /// Resolves only after the HTTP listener is bound. The owner can then tell the glasses to publish.
     public func prepare(config: SourceConfig, completion: @escaping (Result<String, Error>) -> Void) {
         queue.async {
-            guard self.server == nil, !self.stopping else {
+            guard self.signaling == nil else {
                 completion(.failure(LocalMediaError("A free receiver and the phone's hotspot address are required"))); return
             }
-            self.startListener(config: config, completion: completion)
+            self.startReceiver(config: config, completion: completion)
         }
     }
 
-    private func startListener(config: SourceConfig, completion: @escaping (Result<String, Error>) -> Void) {
+    private func startReceiver(config: SourceConfig, completion: @escaping (Result<String, Error>) -> Void) {
         guard let address = config.bindAddress, LocalMediaPolicy.isPrivate(address) else {
             completion(.failure(LocalMediaError("A free receiver and the phone's hotspot address are required"))); return
         }
         self.address = address
+        let lan = LocalRtcSignaling.addresses
+        guard lan == nil || lan?.local == address else {
+            completion(.failure(LocalMediaError("The Wi-Fi link changed"))); return
+        }
+        remoteAddress = lan?.peer
         generation += 1
-        let gen = generation
         transition(.connecting, "listening")
         if factory == nil {
             RTCInitializeSSL()
@@ -161,34 +109,16 @@ public final class LocalWhipIngestSource: NSObject, DecodedGlassesMediaSource {
             factory.setOptions(options)
             self.factory = factory
         }
-        let server = WhipIngestServer(
-            negotiate: { [weak self] offer, reply in
-                guard let self else { reply(.failure(LocalMediaError("Receiver released"))); return }
-                self.queue.async { self.negotiate(offer, completion: reply) }
-            },
-            terminate: { [weak self] in
-                self?.queue.async {
-                    guard let self else { return }
-                    self.closePeer()
-                    if self.currentState != .idle { self.transition(.failed, "publisher_terminated") }
-                }
-            },
-            publisherFailed: { [weak self] in self?.state == .failed }
-        )
-        self.server = server
-        // Keep the listener bound to the verified hotspot IP on iOS-on-Mac.
-        // Requiring the Wi-Fi interface type rejects that local route on this host.
-        server.start(address: address, wifiOnly: !ProcessInfo.processInfo.isiOSAppOnMac) { [weak self] result in
-            guard let self else { completion(.failure(LocalMediaError("Receiver released"))); return }
+        let signal = LocalRtcSignaling { [weak self] url, offer, reply in
+            guard let self else { reply(.failure(LocalMediaError("Receiver released"))); return }
             self.queue.async {
-                guard gen == self.generation, !self.stopping else { completion(.failure(LocalMediaError("Receiver cancelled"))); return }
-                switch result {
-                case let .success(url): self.url = url
-                case let .failure(error): self.transition(.failed, error.localizedDescription)
-                }
-                completion(result)
+                guard self.url == url else { reply(.failure(LocalMediaError("Receiver stopped"))); return }
+                self.negotiate(offer, completion: reply)
             }
         }
+        signaling = signal
+        url = signal.url
+        completion(.success(signal.url))
     }
 
     public func setPcmDeliveryEnabled(_ enabled: Bool) {
@@ -201,36 +131,20 @@ public final class LocalWhipIngestSource: NSObject, DecodedGlassesMediaSource {
 
     public func stop(completion: @escaping () -> Void) {
         queue.async {
-            self.stopReplies.append(completion)
-            guard !self.stopping else { return }
-            self.stopping = true
-            self.generation += 1
+            self.signaling?.close()
+            self.signaling = nil
             self.url = nil
             self.closePeer()
             self.transition(.idle, "stop")
-            if let retiring = self.retiring {
-                self.retiring = nil
-                retiring.stop {}
-            }
-            let server = self.server
-            self.server = nil
-            let finish = {
-                self.queue.async {
-                    self.factory = nil
-                    self.stopping = false
-                    let replies = self.stopReplies
-                    self.stopReplies.removeAll()
-                    replies.forEach { $0() }
-                }
-            }
-            if let server { server.stop(completion: finish) } else { finish() }
+            self.factory = nil
+            completion()
         }
     }
 
     private func negotiate(_ offer: String, completion: @escaping (Result<String, Error>) -> Void) {
-        guard let factory, !stopping, currentState != .idle else { completion(.failure(LocalMediaError("Receiver stopped"))); return }
+        guard let factory, currentState != .idle else { completion(.failure(LocalMediaError("Receiver stopped"))); return }
         do {
-            let localOffer = try LocalMediaPolicy.localSdp(offer, address: address, answer: false)
+            let localOffer = try LocalMediaPolicy.localSdp(offer, address: address, answer: false, peer: remoteAddress)
             closePeer()
             generation += 1
             let gen = generation
@@ -336,7 +250,7 @@ public final class LocalWhipIngestSource: NSObject, DecodedGlassesMediaSource {
         guard videoSlot.wait(timeout: .now()) == .success else { return }
         queue.async { [self] in
             defer { videoSlot.signal() }
-            guard gen == generation, peer != nil, !stopping else { return }
+            guard gen == generation, peer != nil else { return }
             firstFrameSeen = true
             transition(.live, "first_frame")
             // Where a photo taken during this stream gets its frame.
@@ -348,7 +262,7 @@ public final class LocalWhipIngestSource: NSObject, DecodedGlassesMediaSource {
     /// Never dropped: a missing access unit would leave the deltas behind it undecodable downstream.
     private func deliverEncoded(_ unit: EncodedAccessUnit) {
         queue.async { [self] in
-            guard peer != nil, !stopping else { return }
+            guard peer != nil else { return }
             firstFrameSeen = true
             transition(.live, "first_frame")
             onEncodedFrame?(unit)
@@ -359,7 +273,7 @@ public final class LocalWhipIngestSource: NSObject, DecodedGlassesMediaSource {
         guard audioSlots.wait(timeout: .now()) == .success else { return }
         queue.async { [self] in
             defer { audioSlots.signal() }
-            guard gen == generation, peer != nil, pcmEnabled, !stopping else { return }
+            guard gen == generation, peer != nil, pcmEnabled else { return }
             onPcm?(pcm, rate, channels)
         }
     }

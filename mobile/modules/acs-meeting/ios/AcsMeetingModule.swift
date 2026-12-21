@@ -288,8 +288,6 @@ final class AcsMeetingSession {
     private var mediaRestartTask: DispatchWorkItem?
     private static let mediaRestartBaseMs = 1000
     private static let mediaRestartMaxMs = 10000
-    /// How long rebind waits for the parked listener to release after a force-close.
-    private static let rebindIngestCloseMs = 2000
     private var joinGeneration: UInt64 = 0
     private var capabilitiesFeature: CapabilitiesCallFeature?
     /// nil means "not reported yet", which the miniapp shows as End disabled rather than absent.
@@ -705,7 +703,7 @@ final class AcsMeetingSession {
                 return
             }
             let config = SourceConfig(url: "", kind: .softap, bindAddress: address)
-            source.rebindIngest(config: config, timeoutMs: Self.rebindIngestCloseMs, completion: completion)
+            source.rebindIngest(config: config, completion: completion)
         }
     }
 

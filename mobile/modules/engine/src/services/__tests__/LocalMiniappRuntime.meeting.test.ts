@@ -21,7 +21,6 @@ const methods = [
   "runMeetingAttempt",
   "retireMeetingAttempt",
   "teardownMeetingAttempt",
-  "settleMeetingTeardown",
   "emitMeetingProgress",
   "meetingRecoveryFields",
 ]
@@ -47,24 +46,12 @@ function deferred() {
 }
 const tick = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
 
-/**
- * Same extraction as the lifecycle methods: the settle gate is pulled from the source so the
- * teardown these tests drive is the one that ships, including the ingest-close wait that a fake
- * host would otherwise silently skip.
- */
-type Gates = {ingestClosed?: boolean}
-
-function fixture(gates: Gates = {}): ReturnType<typeof buildFixture> {
-  return buildFixture(gates)
-}
-
-function buildFixture(gates: Gates) {
+function fixture() {
   const cleanup = deferred()
   let acsLeaves = 0
   let preflights = 0
   const nativeLeaves: string[] = []
   let stateHandler: ((owner: string, state: {state: string}) => void) | undefined
-  let forcedIngestCloses = 0
   const native = {
     setPhotoPauseExpiredHandler() {},
     setStateHandler(handler: typeof stateHandler) {
@@ -80,14 +67,6 @@ function buildFixture(gates: Gates) {
       acsLeaves++
       if (acsLeaves === 1) await cleanup.promise
       return {completed: true}
-    },
-    async awaitIngestClosed() {
-      // After a forced close the port really is gone, so the re-verify answers true even when the
-      // first bounded wait did not.
-      return gates.ingestClosed !== false || forcedIngestCloses > 0
-    },
-    async forceCloseIngest() {
-      forcedIngestCloses++
     },
   }
   const permissions = {
@@ -113,8 +92,6 @@ function buildFixture(gates: Gates) {
     "PermissionFeatures",
     "MiniappResponseType",
     "console",
-    "MEETING_INGEST_CLOSE_WAIT_MS",
-    "MEETING_FORCED_VERIFY_MS",
     `${compiled}; return Host`,
   )(
     async () => {
@@ -134,8 +111,6 @@ function buildFixture(gates: Gates) {
     {LOCAL_WIFI: "wifi"},
     {MEETING_STATE: "meeting_state"},
     {log() {}, warn() {}},
-    50,
-    50,
   )
   const host = new Host()
   host.meetingCredentialRequests = new Map()
@@ -164,7 +139,6 @@ function buildFixture(gates: Gates) {
     emitNative: (state: string) => stateHandler?.("com.mentra.call", {state}),
     preflights: () => preflights,
     acsLeaves: () => acsLeaves,
-    forcedIngestCloses: () => forcedIngestCloses,
   }
 }
 
@@ -294,24 +268,7 @@ describe("meeting attempt lifecycle", () => {
   })
 })
 
-/**
- * The gate that stop-then-start actually fails on: the WHIP listener still inside its tombstone.
- * It is a bounded wait, and the point of these tests is that an expired bound is never read as
- * "released".
- */
 describe("meeting teardown barrier", () => {
-  test("an ingest port still held is taken by force and re-verified, not assumed free", async () => {
-    const f = fixture({ingestClosed: false})
-    f.cleanup.resolve()
-
-    await f.host.retireMeetingAttempt()
-
-    expect(f.forcedIngestCloses()).toBe(1)
-    // Recovered, so nothing is recorded against the next call.
-    expect(f.host.meetingCleanupError).toBeNull()
-    expect(await f.join()).toBe("test preflight ended")
-  })
-
   test("a glasses stream that stops cleanly does not refuse the next call", async () => {
     const f = fixture()
     let stopped = 0

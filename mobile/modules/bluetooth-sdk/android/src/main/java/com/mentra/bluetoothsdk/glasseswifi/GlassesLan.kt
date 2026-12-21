@@ -68,6 +68,7 @@ internal class GlassesLan(private val endpoint: LanEndpoint, val network: Networ
     }
     private val tls = SSLContext.getInstance("TLS").apply { init(arrayOf(), arrayOf(trust), null) }.socketFactory
     val gateway get() = endpoint.gateway
+    val peer get() = endpoint.address
 
     fun open(url: URL): HttpsURLConnection =
         (network.openConnection(endpoint.secure(url), Proxy.NO_PROXY) as HttpsURLConnection).apply {

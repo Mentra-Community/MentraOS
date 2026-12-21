@@ -26,7 +26,6 @@ function harness(overrides: Partial<MeetingStillDeps> = {}) {
     },
     prepareStill: async (requestId) => {
       calls.push(`prepare:${requestId}`)
-      return {uploadUrl: `http://192.168.43.117:40203/photo/${requestId}`}
     },
     awaitStill: (requestId, timeoutMs) => {
       calls.push(`await:${requestId}:${timeoutMs}`)
@@ -35,8 +34,8 @@ function harness(overrides: Partial<MeetingStillDeps> = {}) {
     cancelStill: async (requestId) => {
       calls.push(`cancel:${requestId}`)
     },
-    requestGlassesPhoto: ({requestId, uploadUrl}) => {
-      calls.push(`glasses:${requestId}:${uploadUrl}`)
+    requestGlassesPhoto: ({requestId}) => {
+      calls.push(`glasses:${requestId}`)
       return glasses.promise
     },
     mintRequestId: () => "st1",
@@ -57,7 +56,7 @@ describe("MeetingStillController", () => {
       "hold:card",
       "prepare:st1",
       "await:st1:5000",
-      "glasses:st1:http://192.168.43.117:40203/photo/st1",
+      "glasses:st1",
     ])
     upload.resolve({bytes: 1_186_932, shownAt: 7})
     glasses.resolve({state: "success"})

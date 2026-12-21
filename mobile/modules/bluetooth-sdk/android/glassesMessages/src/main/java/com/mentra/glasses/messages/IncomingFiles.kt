@@ -26,6 +26,7 @@ class IncomingFiles(
     @Volatile var onFile: (name: String, file: File, sha256: String) -> Boolean = { _, _, _ -> false }
 
     /** A file's header arrived: its bytes follow. */
+    @Volatile var accept: (link: String, name: String, size: Long) -> Boolean = { _, _, _ -> true }
     @Volatile var onStart: (name: String) -> Unit = {}
 
     /** Bytes received of a file, at most once a percent. */
@@ -93,7 +94,7 @@ class IncomingFiles(
             synchronized(lock) {
                 when {
                     current != null -> BUSY
-                    size < 0 -> FILE_SIZE
+                    size < 0 || !accept(link, name, size) -> FILE_SIZE
                     else ->
                         try {
                             directory.mkdirs()

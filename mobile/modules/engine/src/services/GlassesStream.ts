@@ -1,5 +1,5 @@
 /**
- * @fileoverview The glasses video streaming service: the glasses publish WebRTC (WHIP) to a
+ * @fileoverview The glasses video streaming service: the glasses publish WebRTC to a
  * receiver on the phone, over the glasses Wi-Fi link.
  *
  * Every feature that takes the glasses' camera onto the phone streams through one of these: the
@@ -75,7 +75,7 @@ export class GlassesStreamError extends Error {
 
 export type StreamReport = (detail: string) => void
 
-/** Where the glasses publish to: the consumer's own WHIP listener on the phone. */
+/** Where the glasses publish to: the consumer's WebRTC receiver on the phone. */
 export interface StreamReceiver {
   /**
    * Open the receiver at the phone's address on the link, or open it again after [close]: a link
@@ -213,7 +213,6 @@ export class GlassesStream {
       await this.step("link", async (report) => {
         const hold = await this.holdWifi({
           consumer: this.options.consumer,
-          purpose: "incoming-server",
           signal: this.stopping.signal,
           beforeJoin: this.options.beforeJoin,
           needsPhoneInternet: this.options.needsPhoneInternet,

@@ -1,9 +1,9 @@
 /**
  * @fileoverview A meeting's glasses video: the glasses stream ([GlassesStream]) to the meeting's
- * own WHIP receiver on the phone, the one the ACS join binds.
+ * own WebRTC receiver on the phone, the one the ACS join binds.
  *
  * The meeting is one consumer of the glasses video streaming service. It brings the receiver (the
- * ACS join, then a rebind of its listener for every rebuild) and the publisher request; the
+ * ACS join, then a fresh receiver for every rebuild) and the publisher request; the
  * stream owns the link, the order, the rebuilds and the photo pause.
  *
  * Miniapps read the stream's progress as the meeting state's `softap` checklist, whose five steps
@@ -134,11 +134,11 @@ export interface MeetingVideoDeps {
   holdWifi?(options: GlassesWifiHoldOptions): Promise<GlassesWifiHold>
   /** Runs before the phone joins the glasses' hotspot, which takes its internet. */
   beforeJoin?: GlassesWifiHoldOptions["beforeJoin"]
-  /** The ACS join, with its WHIP listener bound to [bindAddress]; resolves once it is bound. */
+  /** The ACS join, with a local receiver for [bindAddress]. */
   joinMeeting(bindAddress: string | undefined, report: StreamReport): Promise<void>
   /** The bound listener's URL. */
   ingestUrl(): string | null
-  /** Bind the standing meeting's listener again, e.g. at the phone's new address on the link. */
+  /** Refresh the standing meeting's receiver, e.g. at the phone's new address on the link. */
   rebindIngest(): Promise<string | null>
   firstFrame(fresh: boolean): Promise<void>
   /** Whether the wearer's voice comes over Bluetooth LC3, so the glasses publish video only. */
@@ -189,7 +189,7 @@ export function createMeetingGlassesStream(args: {
             if (!url) throw new Error("the meeting reported no ingest URL")
             return url
           }
-          report("Binding the video receiver again")
+          report("Opening the video receiver again")
           const url = await deps.rebindIngest()
           if (!url) throw new Error("the meeting reported no ingest URL")
           return url
@@ -198,13 +198,13 @@ export function createMeetingGlassesStream(args: {
           report("Waiting for the first glasses video frame on this phone")
           return deps.firstFrame(generation > 1)
         },
-        // The meeting's listener closes with the meeting, and a rebind replaces it.
+        // The meeting's receiver closes with the meeting, and a rebind replaces it.
         close: async () => undefined,
       },
       publisher: {
         async start(url, report) {
           const unsubscribe = deps.onGlassesStreamStatus?.((status, detail) => {
-            if (status === "initializing") report("Glasses camera starting, posting its offer to the phone")
+            if (status === "initializing") report("Glasses camera starting, sending its offer to the phone")
             else if (status === "streaming") report("Glasses are streaming to the phone")
             else if (status === "error" || status === "reconnecting") report(`Glasses reported: ${detail ?? status}`)
           })

@@ -879,9 +879,7 @@ describe("AcsMeetingService", () => {
       holdOutgoingVideo: mock(async (kind: string) => {
         holds.push(kind)
       }),
-      prepareGlassesStill: mock(async (requestId: string) => ({
-        uploadUrl: `http://192.168.43.20:8790/photo/${requestId}`,
-      })),
+      prepareGlassesStill: mock(async () => {}),
       awaitGlassesStill: mock(async () => ({bytes: 1_186_932, shownAt: 11})),
       cancelGlassesStill: mock(async () => {}),
     }
@@ -907,9 +905,11 @@ describe("AcsMeetingService", () => {
     expect(request).toMatchObject({
       requestId: result.requestId,
       size: "max",
-      transferMethod: "direct",
+      transferMethod: "ble",
+      streamPhoto: true,
+      save: false,
       compress: "none",
-      webhookUrl: `http://192.168.43.20:8790/photo/${result.requestId}`,
+      webhookUrl: null,
     })
     expect(native.updateVideoSource).not.toHaveBeenCalled()
     expect(native.restartVideoSource).not.toHaveBeenCalled()

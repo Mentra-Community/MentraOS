@@ -7160,6 +7160,16 @@ abstract class MentraLiveBase : SGCManager() {
                 return
             }
 
+            if (request.streamPhoto) {
+                val name = com.mentra.bluetoothsdk.transport.StillPhotoInbox.name(requestId) ?: return
+                require(!save && webhookUrl.isNullOrEmpty() && transferMethod == "ble")
+                json.put("streamPhoto", true)
+                json.put("bleImgId", name)
+                json.put("transferMethod", transferMethod)
+                sendJson(json, true)
+                return
+            }
+
             // Always generate BLE ID for potential fallback
             val bleImgId = nextBleImgId()
             json.put("bleImgId", bleImgId)

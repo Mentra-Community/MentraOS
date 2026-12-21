@@ -87,6 +87,40 @@ final class TransportWifiLinkTests: XCTestCase {
         link.attach(sockets)
     }
 
+    func testLocalRtcOffersUseTheRegisteredReceiverAndReplyOnWifi() throws {
+        final class Replies: TransportFileLink, @unchecked Sendable {
+            let name = "wifi"
+            var replies = [String: String]()
+            func isUp() -> Bool { true }
+            func carries(_ file: TransportOutgoingFile) -> Bool { file.needsFastLink }
+            func sendFile(_ to: String, _ file: TransportOutgoingFile,
+                          progress: @escaping @Sendable (Int64, Int64) -> Void,
+                          done: @escaping @Sendable (String?) -> Void) {
+                replies[file.name] = try? String(contentsOfFile: file.path, encoding: .utf8)
+                done(nil)
+            }
+        }
+        let replies = Replies()
+        transport.setFileLinks(Nodes.asg, [replies])
+        let receiver = LocalRtcSignaling { _, offer, reply in reply(.success("answer " + offer)) }
+        defer { receiver.close() }
+        let id = try XCTUnwrap(URL(string: receiver.url)?.lastPathComponent)
+        let nonce = UUID().uuidString.lowercased()
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent(nonce)
+        defer { try? FileManager.default.removeItem(at: path) }
+        let offer = String(repeating: "x", count: 4096)
+        try Data(offer.utf8).write(to: path)
+        func receive(_ nonce: String) -> Bool {
+            LocalRtcSignaling.receive("rtc-offer-\(id)-\(nonce).sdp", file: path, transport: transport)
+        }
+        XCTAssertFalse(receive("invalid"))
+        XCTAssertTrue(receive(nonce))
+        XCTAssertEqual(replies.replies, ["rtc-answer-\(id)-\(nonce).sdp": "answer " + offer])
+        receiver.close()
+        try Data(offer.utf8).write(to: path)
+        XCTAssertFalse(receive(nonce))
+    }
+
     func testBinaryFramesCompleteAFileTheGlassesAnnounced() throws {
         var files: [(String, Data)] = []
         transport.incomingFiles.onFile = { name, file, _ in

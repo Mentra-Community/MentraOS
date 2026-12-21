@@ -71,8 +71,8 @@ jest.mock("../../modules/engine/src/services/HotspotOtaTransport", () => {
       state,
       prepareImpl,
       teardownImpl,
-      prepare: async (checkResult: unknown, onProgress: unknown, onEndpoint: unknown) => {
-        const url = await prepareImpl(checkResult, onProgress, onEndpoint)
+      prepare: async (checkResult: unknown, onProgress: unknown, onEndpoint: unknown, mode?: string) => {
+        const url = await prepareImpl(checkResult, onProgress, onEndpoint, ...(mode ? [mode] : []))
         state.served = checkResult
         state.url = url
         return url
@@ -87,6 +87,7 @@ jest.mock("../../modules/engine/src/services/HotspotOtaTransport", () => {
       endpoint: jest.fn(async (checkResult: unknown) =>
         checkResult !== null && state.served === checkResult ? state.url : null,
       ),
+      waitForUpload: async () => {},
       artifactPath: (checkResult: unknown, sha256: string) =>
         checkResult !== null && state.served === checkResult ? `/docs/ota_artifacts/${sha256}` : null,
     },
@@ -3516,7 +3517,7 @@ describe("OtaInstallCoordinator Live 2 over the update requests", () => {
   }
 
   /**
-   * Glasses serving the ASG client's download, install, state and reboot requests. A system streams:
+   * Glasses serving the ASG client's install, state and reboot requests. A system streams:
    * they read the package's end first, then all of it in order, each range the phone sends through
    * the transport's sendFile; `slowBytes` makes the first range from the start take five minutes,
    * that many bytes a second.
@@ -3525,16 +3526,17 @@ describe("OtaInstallCoordinator Live 2 over the update requests", () => {
     refuseInstall,
     slowBytes,
     loseFirstReboot,
-  }: {refuseInstall?: string; slowBytes?: number; loseFirstReboot?: boolean} = {}) {
+    bundledClient,
+  }: {bundledClient?: number; refuseInstall?: string; slowBytes?: number; loseFirstReboot?: boolean} = {}) {
     const glasses = {
       system: "306000259",
       asg: 306000255 as unknown,
       engine: {status: 0, progress: 0, last_error: 0},
-      files: [] as string[],
       reboots: 0,
       requests: [] as Array<{type: string; body: Record<string, unknown>}>,
       up: true,
       /** The range the stream waits for, or null. */
+      streamSha: systemSha,
       need: null as {need: number; length: number} | null,
       ranges: [] as Array<[number, number]>,
       onProgress: null as ((progress: Record<string, unknown>) => void) | null,
@@ -3562,7 +3564,9 @@ describe("OtaInstallCoordinator Live 2 over the update requests", () => {
         if (!wanted || file.offset !== wanted.need) return {link: "wifi"}
         const end = file.offset + file.length
         glasses.need = null
-        if (file.offset === systemSize - tail) {
+        if (glasses.streamSha === clientSha) {
+          goDown(3_000, () => (glasses.asg = 306000285))
+        } else if (file.offset === systemSize - tail) {
           // The payload's properties read: an earlier staged system is dropped, update_engine starts.
           glasses.engine = {status: 3, progress: 0, last_error: 0}
           ask(0, systemSize)
@@ -3582,7 +3586,6 @@ describe("OtaInstallCoordinator Live 2 over the update requests", () => {
     )
     const goDown = (ms: number, then: () => void) => {
       glasses.up = false
-      glasses.files = []
       useGlassesStore.getState().setGlassesInfo({connection: {state: "disconnected"}})
       setTimeout(() => {
         then()
@@ -3606,29 +3609,14 @@ describe("OtaInstallCoordinator Live 2 over the update requests", () => {
               system: glasses.system,
               slot: "_a",
               engine: {...glasses.engine},
-              files: glasses.files,
-              ...(glasses.need ? {stream: {sha256: systemSha, ...glasses.need}} : {}),
+              ...(glasses.need ? {stream: {sha256: glasses.streamSha, ...glasses.need}} : {}),
             }
-          case "download": {
-            const size = body.size as number
-            if (slowBytes) {
-              // A slow link: a few bytes a second, far from one percent, and whole after five minutes.
-              for (let second = 1; second < 300; second++) {
-                await new Promise((resolve) => setTimeout(resolve, 1_000))
-                options.onProgress?.({bytes: second * slowBytes})
-              }
-            }
-            await new Promise((resolve) => setTimeout(resolve, 1_000))
-            options.onProgress?.({bytes: size})
-            glasses.files.push(body.sha256 as string)
-            return {file: body.sha256}
-          }
           case "install": {
             if (refuseInstall) throw new GlassesError(refuseInstall, refuseInstall)
-            if (body.file !== undefined) {
-              if (!glasses.files.includes(body.file as string)) throw new GlassesError("no_file", "no file")
-              // The client restarts on its new version; no answer comes back.
-              setTimeout(() => goDown(3_000, () => (glasses.asg = 306000285)), 1_000)
+            glasses.streamSha = body.sha256 as string
+            if (body.component === "client") {
+              glasses.onProgress = options.onProgress ?? null
+              ask(0, body.size as number)
               return new Promise(() => {})
             }
             // A system streams: its end first, for the payload's properties; ok once staged.
@@ -3642,7 +3630,10 @@ describe("OtaInstallCoordinator Live 2 over the update requests", () => {
             setTimeout(
               () =>
                 goDown(60_000, () => {
-                  if (glasses.engine.status === 6) glasses.system = "306000267"
+                  if (glasses.engine.status === 6) {
+                    glasses.system = "306000267"
+                    if (bundledClient) glasses.asg = bundledClient
+                  }
                   glasses.engine = {status: 0, progress: 0, last_error: 0}
                 }),
               0,
@@ -3678,7 +3669,7 @@ describe("OtaInstallCoordinator Live 2 over the update requests", () => {
       })
   }
 
-  function prepareLive2(planned: "mtk" | "apk", withBes = false) {
+  function prepareLive2(planned: "mtk" | "apk" | "both", withBes = false, pinned = planned !== "mtk") {
     void useSettingsStore.getState().setSetting(SETTINGS.default_wearable.key, "Mentra Live 2", false)
     useGlassesStore.getState().setGlassesInfo({
       connection: {state: "connected", fullyBooted: true},
@@ -3691,16 +3682,59 @@ describe("OtaInstallCoordinator Live 2 over the update requests", () => {
     mockHotspotPrepare.mockResolvedValueOnce("http://192.168.43.9:8791/version.json")
     otaInstallCoordinator.prepare({
       ...checkResult(),
-      updates: withBes ? [planned, "bes"] : [planned],
+      updates: planned === "both" ? ["mtk", "apk"] : withBes ? [planned, "bes"] : [planned],
       besVersion: withBes ? besTarget : null,
       mtkPatch:
-        planned === "mtk"
+        planned !== "apk"
           ? ({end_firmware: "306000267", url: "https://cdn/system.zip", sha256: systemSha} as never)
           : null,
-      manifestBody: JSON.stringify(manifest),
+      manifestBody: JSON.stringify(pinned ? manifest : {...manifest, sw5100_apps: undefined}),
     })
     otaInstallCoordinator.attach()
   }
+
+  it.each([306000255, 306000285, 306000290])(
+    "checks the bundled client %i after the system reboot before sending any APK",
+    async (bundledClient) => {
+      const glasses = live2Glasses({bundledClient})
+      prepareLive2("both")
+      await jest.advanceTimersByTimeAsync(180_000)
+      expect(glasses.system).toBe("306000267")
+      expect(glasses.asg).toBe(306000285)
+      expect(glasses.requests.map((r) => r.type).filter((t) => t !== "state")).toEqual(
+        bundledClient !== 306000285 ? ["install", "reboot", "install"] : ["install", "reboot"],
+      )
+    },
+  )
+
+  it("gives Live 2 its device-install deadline after the phone download and Wi-Fi join", async () => {
+    const glasses = live2Glasses({slowBytes: 50_000})
+    const preparation = GLOBAL_OTA_TIMEOUT_MS - 2 * 60_000
+    mockHotspotPrepare.mockImplementationOnce(async (_check, report) => {
+      report({phase: "downloading"})
+      await new Promise((resolve) => setTimeout(resolve, preparation))
+      return null
+    })
+    prepareLive2("mtk")
+    await jest.advanceTimersByTimeAsync(preparation - 1)
+    expect(glasses.requests.map((r) => r.type)).not.toContain("install")
+    await jest.advanceTimersByTimeAsync(180_000)
+    expect(otaInstallCoordinator.snapshot()).toMatchObject({displayState: "updating", errorMsg: ""})
+    await jest.advanceTimersByTimeAsync(240_000)
+    expect(otaInstallCoordinator.snapshot().displayState).toBe("complete")
+  })
+
+  it("rechecks a previously matching client pin after booting a system with another client", async () => {
+    const glasses = live2Glasses({bundledClient: 306000290})
+    glasses.asg = 306000285
+    prepareLive2("mtk", false, true)
+    await jest.advanceTimersByTimeAsync(180_000)
+    expect(glasses.asg).toBe(306000285)
+    expect(glasses.requests.filter((r) => r.type === "install").map((r) => r.body)).toEqual([
+      {sha256: systemSha, size: systemSize},
+      {component: "client", sha256: clientSha, size: 300},
+    ])
+  })
 
   it("streams the system to the glasses by the ranges they ask for, releases the link and reboots, then completes on the new build", async () => {
     const glasses = live2Glasses()
@@ -3731,11 +3765,13 @@ describe("OtaInstallCoordinator Live 2 over the update requests", () => {
     await jest.advanceTimersByTimeAsync(30_000)
 
     expect(glasses.requests.map((request) => request.type)).not.toContain("reboot")
-    expect(glasses.requests.find((request) => request.type === "download")?.body).toMatchObject({
+    expect(mockHotspotPrepare.mock.calls.at(-1)?.[3]).toBe("client")
+    expect(glasses.requests.find((request) => request.type === "install")?.body).toEqual({
+      component: "client",
       sha256: clientSha,
       size: 300,
     })
-    expect(glasses.requests.find((request) => request.type === "install")?.body).toEqual({file: clientSha})
+    expect(glasses.ranges).toEqual([[0, 300]])
     expect(glasses.asg).toBe(306000285)
     expect(otaInstallCoordinator.snapshot().displayState).toBe("complete")
   })
