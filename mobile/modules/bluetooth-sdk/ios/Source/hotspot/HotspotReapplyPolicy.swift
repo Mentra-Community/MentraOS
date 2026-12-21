@@ -24,3 +24,46 @@ public struct HotspotReapplyPolicy {
         applies < maxApplies && pollsSinceApply >= pollsBeforeReapply
     }
 }
+
+/// One accepted iPhone configuration. A path update can wake the next SSID check early,
+/// but cannot consume the retry budget or start another check while one is in flight.
+/// All calls run on the hotspot owner's serial queue.
+final class HotspotAssociationWatch {
+    static let pollInterval: TimeInterval = 0.5
+    private let started: TimeInterval
+    private let budget: TimeInterval
+    private var pending: DispatchWorkItem?
+    private var check: (() -> Void)?
+
+    init(started: TimeInterval, budget: TimeInterval) {
+        self.started = started
+        self.budget = budget
+    }
+
+    func remaining(at now: TimeInterval) -> TimeInterval {
+        max(0, budget - (now - started))
+    }
+
+    func shouldReapply(at now: TimeInterval, matches: Bool, applies: Int, policy: HotspotReapplyPolicy) -> Bool {
+        let intervals = Int((now - started) / Self.pollInterval)
+        return !matches && remaining(at: now) > 0 && policy.shouldReapply(applies: applies, pollsSinceApply: intervals)
+    }
+
+    /// SSID and DHCP can change without a path update. Keep a fallback poll for those cases.
+    func wait(on queue: DispatchQueue, check: @escaping () -> Void) {
+        self.check = check
+        let poll = DispatchWorkItem { [weak self] in self?.wake() }
+        pending = poll
+        queue.asyncAfter(deadline: .now() + Self.pollInterval, execute: poll)
+    }
+
+    func wake() {
+        let next = check
+        pending?.cancel()
+        pending = nil
+        check = nil
+        next?()
+    }
+
+    deinit { pending?.cancel() }
+}

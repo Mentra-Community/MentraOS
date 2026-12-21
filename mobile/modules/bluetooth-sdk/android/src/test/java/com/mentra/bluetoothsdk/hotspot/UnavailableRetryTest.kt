@@ -7,6 +7,32 @@ import org.junit.Test
 class UnavailableRetryTest {
 
     @Test
+    fun `a visible hotspot joins without settling first`() {
+        val result = ScopedSoftApNetwork.retryUnavailableOnce(
+            request = { "joined" },
+            settle = { error("No delay before a successful first request") },
+            released = { false },
+        )
+        assertThat(result).isEqualTo("joined")
+    }
+
+    @Test
+    fun `a hotspot that stays unavailable gets only one settle and one retry`() {
+        val steps = mutableListOf<String>()
+        assertThatThrownBy {
+            ScopedSoftApNetwork.retryUnavailableOnce<String>(
+                request = {
+                    steps.add("request")
+                    throw ScopedNetworkError.Unavailable("glasses")
+                },
+                settle = { steps.add("settle") },
+                released = { false },
+            )
+        }.isInstanceOf(ScopedNetworkError.Unavailable::class.java)
+        assertThat(steps).containsExactly("request", "settle", "request")
+    }
+
+    @Test
     fun `asks once more after an Unavailable`() {
         var requests = 0
         val result = ScopedSoftApNetwork.retryUnavailableOnce(

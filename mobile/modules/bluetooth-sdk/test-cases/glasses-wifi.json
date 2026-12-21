@@ -1,12 +1,13 @@
 {
-  "about": "The glasses Wi-Fi service, the same cases for its Kotlin (GlassesWifiCasesTest) and Swift (GlassesWifiCasesTests) ports. Each case starts at time 0 with the glasses ready on Bluetooth, the phone's Wi-Fi on, the Wi-Fi permission granted, the glasses offering their hotspot only (no Wi-Fi Direct), and the phone's own internet up before any join and back at once when awaited. The service's real times apply: the AP's broadcast wait (3000 ms), the join keep-alive (30000), the wait after the last release (5000), the restore deadline (180000), a failed restore's retry (5000). The fake glasses answer each hotspot command with the next scripted answer, else what was asked (enabled: ssid MentraLive_abc123, password pw, address 192.168.43.1); the fake phone joins a hotspot as 192.168.43.20 unless scripted, and the glasses' Wi-Fi Direct group DIRECT-ML-abcd as 192.168.43.50 behind 192.168.43.1; leaving stops a join still waiting with the error 'join stopped'. Steps: set (wifiDirect, permission, phoneWifi, internetBefore: the phone's internet before any join, internetAfter: whether it comes back), hotspotAnswers / joinAnswers / directJoinAnswers (appended to the scripts; \"enabled\", \"disabled\", a hotspot {state, ssid, password}, an address, {error, code}, or \"pending\" to wait for an answer step), answer (\"hotspot\" or \"join\", completing the oldest pending one with value), hold (a consumer; purpose; beforeJoin \"pending\" to wait for a finish step), finish (\"beforeJoin <consumer>\", optionally with error), cancel (a pending hold, given back), release, holdIfUp, ready (a holder waits for the link), glasses (ready, connected or disconnected), networkLost (a reason, or null), phoneWifi (\"on\": the OS reports the phone's Wi-Fi on; it is on from then), hotspotReport (the glasses' hotspot state), advance (ms; everything due by then runs), expect. Expect, each list since the last expect: calls (what the service asked: \"hotspot on\", \"hotspot off\", \"join <ssid>[ incoming]\", \"join direct\", \"leave\", \"await internet\", \"beforeJoin <consumer> <ssid>\"), events (per holder: \"lost <reason>\", \"restored <ssid> <phone address>\", \"ended <reason>\"), edges (the link up: \"up <ssid>\", down: \"down\"), failures (Wi-Fi Direct join failures: \"<code> for <consumers>\"); and as they are now: holds (per consumer: \"pending\", \"held <ssid> <phone address>\", \"failed <stage> <code or ->: <message>\", \"failed: <message>\", \"cancelled\", or for holdIfUp \"none\"), readies (\"waiting\", \"ready <ssid> <phone address>\", \"failed: <reason>\"), link (\"up <ssid>\" or \"down\").",
+  "about": "The glasses Wi-Fi service, the same cases for its Kotlin (GlassesWifiCasesTest) and Swift (GlassesWifiCasesTests) ports. Each case starts at time 0 with the glasses ready on Bluetooth, the phone's Wi-Fi on, the Wi-Fi permission granted, the glasses offering their hotspot only (no Wi-Fi Direct), and the phone's own internet up before any join and back at once when awaited. The service's real times apply: the join keep-alive (30000), the wait after the last release (5000), the restore deadline (180000), a failed restore's retry (5000). The fake glasses answer each hotspot command with the next scripted answer, else what was asked (enabled: ssid MentraLive_abc123, password pw, address 192.168.43.1); the fake phone joins a hotspot as 192.168.43.20 unless scripted, and the glasses' Wi-Fi Direct group DIRECT-ML-abcd as 192.168.43.50 behind 192.168.43.1; leaving stops a join still waiting with the error 'join stopped'. Steps: set (wifiDirect, permission, phoneWifi, internetBefore: the phone's internet before any join, internetAfter: whether it comes back), hotspotAnswers / joinAnswers / directJoinAnswers (appended to the scripts; \"enabled\", \"disabled\", a hotspot {state, ssid, password}, an address, {error, code}, or \"pending\" to wait for an answer step), answer (\"hotspot\" or \"join\", completing the oldest pending one with value), hold (a consumer; purpose; beforeJoin \"pending\" to wait for a finish step), finish (\"beforeJoin <consumer>\", optionally with error), cancel (a pending hold, given back), release, holdIfUp, ready (a holder waits for the link), glasses (ready, connected or disconnected), networkLost (a reason, or null), phoneWifi (\"on\": the OS reports the phone's Wi-Fi on; it is on from then), hotspotReport (the glasses' hotspot state), advance (ms; everything due by then runs), expect. Expect, each list since the last expect: calls (what the service asked: \"hotspot on\", \"hotspot off\", \"join <ssid>[ incoming]\", \"join direct\", \"leave\", \"await internet\", \"beforeJoin <consumer> <ssid>\"), events (per holder: \"lost <reason>\", \"restored <ssid> <phone address>\", \"ended <reason>\"), edges (the link up: \"up <ssid>\", down: \"down\"), failures (Wi-Fi Direct join failures: \"<code> for <consumers>\"); and as they are now: holds (per consumer: \"pending\", \"held <ssid> <phone address>\", \"failed <stage> <code or ->: <message>\", \"failed: <message>\", \"cancelled\", or for holdIfUp \"none\"), readies (\"waiting\", \"ready <ssid> <phone address>\", \"failed: <reason>\"), link (\"up <ssid>\" or \"down\").",
   "cases": [
     {
       "name": "the first holder brings the link up, the second shares it, and the last release takes it down",
       "steps": [
+        {"hotspotAnswers": ["pending"]},
         {"hold": "gallery"},
         {"expect": {"calls": ["hotspot on"], "holds": {"gallery": "pending"}, "link": "down"}},
-        {"advance": 3000},
+        {"answer": "hotspot", "value": "enabled"},
         {"expect": {
           "calls": ["join MentraLive_abc123", "await internet"],
           "holds": {"gallery": "held MentraLive_abc123 192.168.43.20"},
@@ -32,7 +33,6 @@
         {"joinAnswers": ["pending"]},
         {"hold": "ota"},
         {"hold": "relay"},
-        {"advance": 3000},
         {"expect": {"calls": ["hotspot on", "join MentraLive_abc123"], "holds": {"ota": "pending", "relay": "pending"}}},
         {"answer": "join", "value": "192.168.43.30"},
         {"expect": {
@@ -50,7 +50,6 @@
       "steps": [
         {"joinAnswers": [{"error": "denied", "code": "SOFTAP_PERMISSION_DENIED"}]},
         {"hold": "gallery"},
-        {"advance": 3000},
         {"expect": {
           "calls": ["hotspot on", "join MentraLive_abc123", "leave", "hotspot off"],
           "holds": {"gallery": "failed join SOFTAP_PERMISSION_DENIED: denied"},
@@ -76,7 +75,6 @@
       "steps": [
         {"set": {"internetBefore": false}},
         {"hold": "gallery"},
-        {"advance": 3000},
         {"expect": {"calls": ["hotspot on", "join MentraLive_abc123"], "holds": {"gallery": "held MentraLive_abc123 192.168.43.20"}}}
       ]
     },
@@ -85,7 +83,6 @@
       "steps": [
         {"set": {"internetAfter": false}},
         {"hold": "gallery"},
-        {"advance": 3000},
         {"expect": {
           "calls": ["hotspot on", "join MentraLive_abc123", "await internet"],
           "holds": {"gallery": "held MentraLive_abc123 192.168.43.20"}
@@ -96,7 +93,6 @@
       "name": "a hold for a server on the phone joins for incoming connections",
       "steps": [
         {"hold": "hotspot-ota", "purpose": "incoming-server"},
-        {"advance": 3000},
         {"expect": {"calls": ["hotspot on", "join MentraLive_abc123 incoming", "await internet"]}}
       ]
     },
@@ -105,7 +101,6 @@
       "steps": [
         {"hotspotAnswers": [{"error": "Request timed out waiting for glasses response."}]},
         {"hold": "call"},
-        {"advance": 3000},
         {"expect": {
           "calls": ["hotspot on", "hotspot on", "join MentraLive_abc123", "await internet"],
           "holds": {"call": "held MentraLive_abc123 192.168.43.20"}
@@ -118,9 +113,7 @@
         {"hotspotAnswers": ["disabled"]},
         {"hold": "call"},
         {"advance": 1000},
-        {"expect": {"calls": ["hotspot on", "hotspot off", "hotspot on"], "holds": {"call": "pending"}}},
-        {"advance": 3000},
-        {"expect": {"calls": ["join MentraLive_abc123", "await internet"], "holds": {"call": "held MentraLive_abc123 192.168.43.20"}}}
+        {"expect": {"calls": ["hotspot on", "hotspot off", "hotspot on", "join MentraLive_abc123", "await internet"], "holds": {"call": "held MentraLive_abc123 192.168.43.20"}}}
       ]
     },
     {
@@ -129,9 +122,7 @@
         {"hotspotAnswers": [{"error": "session changed", "code": "wifi_session_restarted"}]},
         {"hold": "call"},
         {"advance": 500},
-        {"expect": {"calls": ["hotspot on", "hotspot on"]}},
-        {"advance": 3000},
-        {"expect": {"calls": ["join MentraLive_abc123", "await internet"], "holds": {"call": "held MentraLive_abc123 192.168.43.20"}}}
+        {"expect": {"calls": ["hotspot on", "hotspot on", "join MentraLive_abc123", "await internet"], "holds": {"call": "held MentraLive_abc123 192.168.43.20"}}}
       ]
     },
     {
@@ -139,10 +130,7 @@
       "steps": [
         {"joinAnswers": [{"error": "SSID not in scan", "code": "SOFTAP_UNAVAILABLE"}]},
         {"hold": "call"},
-        {"advance": 3000},
-        {"expect": {"calls": ["hotspot on", "join MentraLive_abc123", "hotspot off", "hotspot on"], "holds": {"call": "pending"}}},
-        {"advance": 3000},
-        {"expect": {"calls": ["join MentraLive_abc123", "await internet"], "holds": {"call": "held MentraLive_abc123 192.168.43.20"}}}
+        {"expect": {"calls": ["hotspot on", "join MentraLive_abc123", "hotspot off", "hotspot on", "join MentraLive_abc123", "await internet"], "holds": {"call": "held MentraLive_abc123 192.168.43.20"}}}
       ]
     },
     {
@@ -151,13 +139,10 @@
         {"hotspotAnswers": ["enabled", {"state": "enabled", "ssid": "AndroidShare_1314", "password": "pw2"}]},
         {"joinAnswers": ["pending"]},
         {"hold": "hotspot-ota"},
-        {"advance": 3000},
         {"expect": {"calls": ["hotspot on", "join MentraLive_abc123"]}},
         {"advance": 30000},
-        {"expect": {"calls": ["hotspot on", "leave"], "holds": {"hotspot-ota": "pending"}}},
-        {"advance": 3000},
         {"expect": {
-          "calls": ["join AndroidShare_1314", "await internet"],
+          "calls": ["hotspot on", "leave", "join AndroidShare_1314", "await internet"],
           "holds": {"hotspot-ota": "held AndroidShare_1314 192.168.43.20"},
           "link": "up AndroidShare_1314"
         }}
@@ -168,7 +153,7 @@
       "steps": [
         {"joinAnswers": ["pending"]},
         {"hold": "hotspot-ota"},
-        {"advance": 33000},
+        {"advance": 30000},
         {"expect": {"calls": ["hotspot on", "join MentraLive_abc123", "hotspot on"], "holds": {"hotspot-ota": "pending"}}},
         {"advance": 30000},
         {"expect": {"calls": ["hotspot on"]}},
@@ -183,7 +168,6 @@
       "steps": [
         {"joinAnswers": [{"error": "VPN"}]},
         {"hold": "call"},
-        {"advance": 3000},
         {"expect": {
           "calls": ["hotspot on", "join MentraLive_abc123", "leave", "hotspot off"],
           "holds": {"call": "failed join -: VPN"}
@@ -194,12 +178,10 @@
       "name": "the first holder's explanation runs before the join, and giving the hold back while it waits releases the link at once",
       "steps": [
         {"hold": "gallery", "beforeJoin": "pending"},
-        {"advance": 3000},
         {"expect": {"calls": ["hotspot on", "beforeJoin gallery MentraLive_abc123"], "holds": {"gallery": "pending"}}},
         {"cancel": "gallery"},
         {"expect": {"calls": ["leave", "leave", "hotspot off"], "holds": {"gallery": "cancelled"}, "link": "down"}},
         {"hold": "ota"},
-        {"advance": 3000},
         {"expect": {"calls": ["hotspot on", "join MentraLive_abc123", "await internet"], "holds": {"ota": "held MentraLive_abc123 192.168.43.20"}}}
       ]
     },
@@ -207,7 +189,6 @@
       "name": "an explanation that finishes lets the join go on",
       "steps": [
         {"hold": "gallery", "beforeJoin": "pending"},
-        {"advance": 3000},
         {"expect": {"calls": ["hotspot on", "beforeJoin gallery MentraLive_abc123"]}},
         {"advance": 60000},
         {"expect": {"calls": [], "holds": {"gallery": "pending"}}},
@@ -224,7 +205,6 @@
         {"cancel": "relay"},
         {"expect": {"calls": ["leave"], "holds": {"relay": "cancelled"}}},
         {"answer": "hotspot", "value": "enabled"},
-        {"advance": 3000},
         {"expect": {"calls": ["leave", "hotspot off"], "link": "down"}}
       ]
     },
@@ -232,7 +212,6 @@
       "name": "giving back the first holder's hold during its explanation leaves another holder's join going",
       "steps": [
         {"hold": "gallery", "beforeJoin": "pending"},
-        {"advance": 3000},
         {"hold": "call"},
         {"cancel": "gallery"},
         {"finish": "beforeJoin gallery", "error": "Gallery sync aborted"},
@@ -246,7 +225,6 @@
       "name": "an explanation that fails fails the hold",
       "steps": [
         {"hold": "gallery", "beforeJoin": "pending"},
-        {"advance": 3000},
         {"finish": "beforeJoin gallery", "error": "no screen"},
         {"expect": {
           "calls": ["hotspot on", "beforeJoin gallery MentraLive_abc123", "leave", "hotspot off"],
@@ -258,13 +236,11 @@
       "name": "whoever listens hears the link go up, down when lost, up when restored, and down when released",
       "steps": [
         {"hold": "app fast link"},
-        {"advance": 3000},
         {"expect": {"edges": ["up MentraLive_abc123"]}},
         {"glasses": "disconnected"},
         {"networkLost": null},
         {"expect": {"edges": ["down"], "events": {"app fast link": ["lost the phone left the glasses network"]}, "link": "down"}},
         {"glasses": "ready"},
-        {"advance": 3000},
         {"expect": {
           "edges": ["up MentraLive_abc123"],
           "events": {"app fast link": ["restored MentraLive_abc123 192.168.43.20"]},
@@ -279,7 +255,6 @@
       "name": "Bluetooth dropping while a held link carries traffic is no loss: holders hear nothing and the link stays",
       "steps": [
         {"hold": "ota"},
-        {"advance": 3000},
         {"expect": {"calls": ["hotspot on", "join MentraLive_abc123", "await internet"]}},
         {"ready": "ota"},
         {"glasses": "disconnected"},
@@ -300,7 +275,6 @@
       "steps": [
         {"joinAnswers": ["pending"]},
         {"hold": "gallery"},
-        {"advance": 3000},
         {"glasses": "disconnected"},
         {"expect": {
           "calls": ["hotspot on", "join MentraLive_abc123", "leave", "leave"],
@@ -313,7 +287,6 @@
       "name": "a link released while Bluetooth is away still goes down, with no hotspot command",
       "steps": [
         {"hold": "gallery"},
-        {"advance": 3000},
         {"expect": {"calls": ["hotspot on", "join MentraLive_abc123", "await internet"]}},
         {"glasses": "disconnected"},
         {"release": "gallery"},
@@ -325,7 +298,6 @@
       "name": "glasses that restart are asked again once ready, and holders hear lost then restored",
       "steps": [
         {"hold": "ota"},
-        {"advance": 3000},
         {"expect": {"calls": ["hotspot on", "join MentraLive_abc123", "await internet"]}},
         {"joinAnswers": ["192.168.43.40"]},
         {"glasses": "disconnected"},
@@ -335,7 +307,6 @@
         {"advance": 1000},
         {"expect": {"calls": [], "events": {"ota": []}}},
         {"glasses": "ready"},
-        {"advance": 3000},
         {"expect": {
           "calls": ["hotspot on", "join MentraLive_abc123"],
           "events": {"ota": ["restored MentraLive_abc123 192.168.43.40"]},
@@ -349,8 +320,8 @@
       "name": "the phone leaving the network is a loss, and the link comes back while the glasses stay",
       "steps": [
         {"hold": "gallery"},
-        {"advance": 3000},
         {"expect": {"calls": ["hotspot on", "join MentraLive_abc123", "await internet"]}},
+        {"hotspotAnswers": ["pending"]},
         {"networkLost": null},
         {"ready": "gallery"},
         {"expect": {
@@ -358,7 +329,7 @@
           "events": {"gallery": ["lost the phone left the glasses network"]},
           "readies": {"gallery": "waiting"}
         }},
-        {"advance": 3000},
+        {"answer": "hotspot", "value": "enabled"},
         {"expect": {
           "calls": ["join MentraLive_abc123"],
           "events": {"gallery": ["restored MentraLive_abc123 192.168.43.20"]},
@@ -383,10 +354,10 @@
       "name": "glasses that turn their hotspot off are a loss",
       "steps": [
         {"hold": "call"},
-        {"advance": 3000},
+        {"hotspotAnswers": ["pending"]},
         {"hotspotReport": "disabled"},
         {"expect": {"events": {"call": ["lost the glasses turned their hotspot off"]}, "link": "down"}},
-        {"advance": 3000},
+        {"answer": "hotspot", "value": "enabled"},
         {"expect": {"events": {"call": ["restored MentraLive_abc123 192.168.43.20"]}, "link": "up MentraLive_abc123"}}
       ]
     },
@@ -394,7 +365,6 @@
       "name": "glasses that stay away end the link at the deadline, and ready() then fails",
       "steps": [
         {"hold": "relay"},
-        {"advance": 3000},
         {"expect": {"calls": ["hotspot on", "join MentraLive_abc123", "await internet"]}},
         {"glasses": "disconnected"},
         {"networkLost": null},
@@ -419,7 +389,6 @@
       "name": "a released link is not restored",
       "steps": [
         {"hold": "gallery"},
-        {"advance": 3000},
         {"expect": {"calls": ["hotspot on", "join MentraLive_abc123", "await internet"]}},
         {"glasses": "disconnected"},
         {"networkLost": null},
@@ -434,7 +403,6 @@
       "name": "an enabled report soon after the last release is turned off; later ones are left alone",
       "steps": [
         {"hold": "gallery"},
-        {"advance": 3000},
         {"hotspotReport": "enabled"},
         {"expect": {"calls": ["hotspot on", "join MentraLive_abc123", "await internet"]}},
         {"release": "gallery"},
@@ -451,7 +419,6 @@
       "name": "the glasses reporting their hotspot enabled during the wait after the last release is not a late enable",
       "steps": [
         {"hold": "gallery"},
-        {"advance": 3000},
         {"release": "gallery"},
         {"hotspotReport": "enabled"},
         {"expect": {"calls": ["hotspot on", "join MentraLive_abc123", "await internet"]}},
@@ -518,7 +485,6 @@
         {"glasses": "disconnected"},
         {"networkLost": null},
         {"glasses": "ready"},
-        {"advance": 3000},
         {"expect": {"calls": ["leave", "hotspot on", "join MentraLive_abc123"], "holds": {"ota": "held MentraLive_abc123 192.168.43.20"}}}
       ]
     },
@@ -571,7 +537,6 @@
       "name": "a hold during the wait after the last release takes the link as it is, and the link goes down after the last holder's wait",
       "steps": [
         {"hold": "camera"},
-        {"advance": 3000},
         {"expect": {"calls": ["hotspot on", "join MentraLive_abc123", "await internet"]}},
         {"release": "camera"},
         {"advance": 4000},
@@ -591,13 +556,11 @@
       "name": "a link lost during the wait after the last release goes down at once, and the next hold brings it up again",
       "steps": [
         {"hold": "gallery"},
-        {"advance": 3000},
         {"expect": {"calls": ["hotspot on", "join MentraLive_abc123", "await internet"]}},
         {"release": "gallery"},
         {"networkLost": null},
         {"expect": {"calls": ["leave", "hotspot off"], "events": {"gallery": []}, "link": "down"}},
         {"hold": "gallery"},
-        {"advance": 3000},
         {"expect": {"calls": ["hotspot on", "join MentraLive_abc123"], "holds": {"gallery": "held MentraLive_abc123 192.168.43.20"}}}
       ]
     },
@@ -606,10 +569,11 @@
       "steps": [
         {"holdIfUp": "photo fetch"},
         {"expect": {"calls": [], "holds": {"photo fetch": "none"}}},
+        {"joinAnswers": ["pending"]},
         {"hold": "camera"},
         {"holdIfUp": "photo fetch"},
         {"expect": {"holds": {"photo fetch": "none"}}},
-        {"advance": 3000},
+        {"answer": "join", "value": "192.168.43.20"},
         {"release": "camera"},
         {"holdIfUp": "photo fetch"},
         {"expect": {"holds": {"photo fetch": "held MentraLive_abc123 192.168.43.20"}}},

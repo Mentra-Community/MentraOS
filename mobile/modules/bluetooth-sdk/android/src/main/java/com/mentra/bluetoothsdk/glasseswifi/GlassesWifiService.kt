@@ -64,9 +64,6 @@ class GlassesWifiService(
          */
         const val HOTSPOT_RENAME_REJOINS = 5
 
-        /** The glasses report the AP enabled before its SSID is in the phone's scan. */
-        const val BROADCAST_WAIT_MS = 3_000L
-
         /** How long holders wait for glasses that restarted or left before the link ends. */
         const val RESTORE_DEADLINE_MS = 3 * 60_000L
 
@@ -458,7 +455,6 @@ class GlassesWifiService(
             throw Exception("The glasses hotspot did not start (state=${status.state})")
         }
         report("Glasses report hotspot ${status.ssid} enabled")
-        delay(BROADCAST_WAIT_MS)
         return status
     }
 
@@ -579,7 +575,6 @@ class GlassesWifiService(
                 throw Exception("The glasses hotspot kept changing its name (now ${renamed.ssid})")
             }
             current = renamed
-            delay(BROADCAST_WAIT_MS)
             rejoin++
         }
     }

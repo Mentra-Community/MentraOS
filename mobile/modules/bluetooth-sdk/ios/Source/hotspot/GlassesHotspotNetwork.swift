@@ -22,6 +22,7 @@ public final class GlassesHotspotNetwork {
     private var promptSince: TimeInterval?
     private var joinDeadline: TimeInterval = 0
     private let reapplyPolicy = HotspotReapplyPolicy()
+    private var associationWatch: HotspotAssociationWatch?
     private var cancelled = false
     private var joinReply: ((Result<String, Error>) -> Void)?
     private var leaveCompletion: HotspotLeaveCompletion?
@@ -263,7 +264,7 @@ public final class GlassesHotspotNetwork {
         }
     }
 
-    private func applyConfiguration(ssid: String, passphrase: String, generation gen: Int, remaining: Int = 60) {
+    private func applyConfiguration(ssid: String, passphrase: String, generation gen: Int, addressBudget: TimeInterval = 30) {
         let config = NEHotspotConfiguration(ssid: ssid, passphrase: passphrase, isWEP: false)
         config.joinOnce = false
         applying = true
@@ -294,28 +295,31 @@ public final class GlassesHotspotNetwork {
                     }
                 }
                 Bridge.log("HOTSPOT_JOIN apply_accepted")
-                self.waitForAddress(ssid: ssid, passphrase: passphrase, generation: gen, remaining: remaining, pollsSinceApply: 0)
+                self.associationWatch = HotspotAssociationWatch(started: ProcessInfo.processInfo.systemUptime, budget: addressBudget)
+                self.waitForAddress(ssid: ssid, passphrase: passphrase, generation: gen)
             }
         }
     }
 
-    private func waitForAddress(ssid: String, passphrase: String, generation gen: Int, remaining: Int, pollsSinceApply: Int) {
+    private func waitForAddress(ssid: String, passphrase: String, generation gen: Int) {
         guard gen == generation, !cancelled else { return }
         NEHotspotNetwork.fetchCurrent { [weak self] network in
             self?.queue.async {
-                guard let self, gen == self.generation, !self.cancelled else { return }
+                guard let self, gen == self.generation, !self.cancelled, let watch = self.associationWatch else { return }
+                let now = ProcessInfo.processInfo.systemUptime
                 // The selection applies the BLE gateway's client check when one was reported.
                 if network?.ssid == ssid, let selected = self.selectBinding() {
+                    self.associationWatch = nil
                     self.bind(selected)
                     self.finishAssociation(address: selected.address, generation: gen)
-                } else if remaining > 0, network?.ssid != ssid,
-                          self.reapplyPolicy.shouldReapply(applies: self.applies, pollsSinceApply: pollsSinceApply) {
-                    // iOS reports the request applied even when its one scan missed the hotspot.
-                    Bridge.log("HOTSPOT_JOIN reapply after_polls=\(pollsSinceApply)")
-                    self.applyConfiguration(ssid: ssid, passphrase: passphrase, generation: gen, remaining: remaining)
-                } else if remaining > 0 {
-                    self.queue.asyncAfter(deadline: .now() + 0.5) {
-                        self.waitForAddress(ssid: ssid, passphrase: passphrase, generation: gen, remaining: remaining - 1, pollsSinceApply: pollsSinceApply + 1)
+                } else if watch.shouldReapply(at: now, matches: network?.ssid == ssid, applies: self.applies, policy: self.reapplyPolicy) {
+                    // An accepted configuration can still miss the beacon. Never reapply just for slow DHCP.
+                    self.associationWatch = nil
+                    Bridge.log("HOTSPOT_JOIN reapply attempt=\(self.applies + 1)")
+                    self.applyConfiguration(ssid: ssid, passphrase: passphrase, generation: gen, addressBudget: watch.remaining(at: now))
+                } else if watch.remaining(at: now) > 0 {
+                    watch.wait(on: self.queue) { [weak self] in
+                        self?.waitForAddress(ssid: ssid, passphrase: passphrase, generation: gen)
                     }
                 } else {
                     let association = network == nil ? "unavailable" : (network?.ssid == ssid ? "matched" : "different")
@@ -348,6 +352,8 @@ public final class GlassesHotspotNetwork {
                 self.wifiIdentity.observe(path.availableInterfaces.map {
                     HotspotInterfaceReport(name: $0.name, index: $0.index, isWifi: $0.type == .wifi)
                 })
+                // A path change is a hint, not proof. Re-read the SSID and verify the interface and DHCP address.
+                self.associationWatch?.wake()
                 // This AP intentionally has no internet. Loss of its default internet path is not
                 // loss of the local link; check the verified interface and address instead.
                 if let binding = self.binding, !self.cancelled, !self.isBindingIntact(binding) {
@@ -486,6 +492,7 @@ public final class GlassesHotspotNetwork {
         macCleanupContinuation = nil
         generation += 1
         macAuthorization?.cancel(); macAuthorization = nil
+        associationWatch = nil
         localAccess?.cancel(); localAccess = nil
         interfaceMonitors.forEach { $0.cancel() }
         interfaceMonitors = []

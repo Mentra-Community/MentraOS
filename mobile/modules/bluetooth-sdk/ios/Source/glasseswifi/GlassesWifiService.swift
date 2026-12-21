@@ -25,8 +25,6 @@ public final class GlassesWifiService {
     public static let joinKeepaliveMs: Int64 = 30000
     /// How many times a waiting join follows the glasses to a hotspot they restarted under another name.
     public static let hotspotRenameRejoins = 5
-    /// The glasses report the AP enabled before its SSID is in the phone's scan.
-    public static let broadcastWaitMs: Int64 = 3000
     /// How long holders wait for glasses that restarted or left before the link ends.
     public static let restoreDeadlineMs: Int64 = 3 * 60000
     /// How long after the last release an enabled report is taken as a late enable to undo (OS-2133).
@@ -416,7 +414,6 @@ public final class GlassesWifiService {
             throw GlassesWifiFailure("The glasses hotspot did not start (state=\(status.state))")
         }
         report("Glasses report hotspot \(status.ssid ?? "") enabled")
-        try await clock.sleep(ms: Self.broadcastWaitMs)
         return status
     }
 
@@ -527,7 +524,6 @@ public final class GlassesWifiService {
                 throw GlassesWifiFailure("The glasses hotspot kept changing its name (now \(renamed.ssid ?? ""))")
             }
             current = renamed
-            try await clock.sleep(ms: Self.broadcastWaitMs)
             rejoin += 1
         }
     }
