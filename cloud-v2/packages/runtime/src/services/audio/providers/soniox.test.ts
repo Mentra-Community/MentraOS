@@ -969,23 +969,29 @@ describe("SonioxProvider self-heal reconnect", () => {
 
   test("tries again once the cooldown after giving up has passed", async () => {
     const prev = process.env.SONIOX_RECONNECT_COOLDOWN_MS;
-    process.env.SONIOX_RECONNECT_COOLDOWN_MS = "30";
+    process.env.SONIOX_RECONNECT_COOLDOWN_MS = "200";
     try {
       const { client, sessions } = multiSessionClient();
+      const errors: Error[] = [];
       const provider = await createSonioxProvider({
         scope: "user_cooldown",
         language: "auto",
         client: client as never,
         onTranscript: () => {},
-        onError: () => {},
+        onError: (e) => errors.push(e),
       });
       const pump = setInterval(() => {
         provider.writeAudio(new Int16Array([1]));
         sessions.at(-1)!.disconnect();
       }, 2);
-      const deadline = Date.now() + 500;
-      while (sessions.length < 5 && Date.now() < deadline) await wait(1);
+      // Until it gives up, which is when the fifth session dies: stopping at the
+      // fifth session's creation could leave it alive, and the frames below
+      // would go to it.
+      const gaveUp = () => errors.some((e) => e.message.includes("could not reconnect"));
+      const deadline = Date.now() + 1000;
+      while (!gaveUp() && Date.now() < deadline) await wait(1);
       clearInterval(pump);
+      expect(gaveUp()).toBe(true);
       await wait(5);
       expect(sessions.length).toBe(5);
       // Inside the cooldown, a frame opens nothing.
@@ -993,7 +999,7 @@ describe("SonioxProvider self-heal reconnect", () => {
       await wait(5);
       expect(sessions.length).toBe(5);
 
-      await wait(40);
+      await wait(220);
       provider.writeAudio(new Int16Array([1]));
       await wait(20);
       expect(sessions.length).toBe(6);
