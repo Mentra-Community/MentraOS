@@ -2,7 +2,10 @@
  * @fileoverview Which emails Core trusts as verified, per sign-in source.
  *
  * A verified email drives Organization Admin status, never the key of a Core
- * user. Each source vouches only for what it can prove:
+ * user; a company directory's person (`entra:<tid>`, Mentra's multitenant
+ * Microsoft app, `services/microsoft/tokens.ts`) never has that status, whatever
+ * their email (`isOrganizationAdminEmail`). Each source vouches only for what it
+ * can prove:
  *  - Supabase (the Mentra account): the account's `email_confirmed_at`. A
  *    Supabase token carries `email_verified` only in user-editable
  *    `user_metadata`, so the token's value is never read.

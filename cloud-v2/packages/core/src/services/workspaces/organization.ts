@@ -6,7 +6,8 @@
  * the Core URL it is configured with. Everything here is read from the
  * environment at use time, so a changed setting takes effect on the next call
  * and tests can set it freely. Organization Admins are the verified emails on
- * the allowlist (`admin-email-policy.ts`).
+ * the allowlist, of accounts that are not a company directory's
+ * (`admin-email-policy.ts`).
  */
 
 /**

@@ -38,6 +38,7 @@ import {resetRuntimeAuthCache} from "../packages/shared/src/auth"
 
 import {createApp} from "../packages/core/src/api/app"
 import {connectMongo, disconnectMongo, mongoReadinessCheck, withTransaction} from "../packages/core/src/connections/mongo.connection"
+import {AccessCredentialModel} from "../packages/core/src/models/access-credential.model"
 import {AuthRateLimitModel} from "../packages/core/src/models/auth-rate-limit.model"
 import {BrowserSessionModel} from "../packages/core/src/models/browser-session.model"
 import {CompanyConnectAttemptModel} from "../packages/core/src/models/company-connect-attempt.model"
@@ -65,6 +66,7 @@ import {resetAcsTeamsAuthCache, setAcsIdentityClientForTests} from "../packages/
 import {resetPortalSigninCaches} from "../packages/core/src/services/signin/portal-signin.service"
 import {findOrCreateUser} from "../packages/core/src/services/user.service"
 import {authorize} from "../packages/core/src/services/workspaces/authorization.service"
+import {createOperatorKey, validateCredentialToken} from "../packages/core/src/services/workspaces/credential.service"
 import {acceptInvitationById, createInvitation} from "../packages/core/src/services/workspaces/invitation.service"
 import {createWorkspace, listWorkspacesForUser} from "../packages/core/src/services/workspaces/workspace.service"
 import {installFakeIdp, type FakeIdp} from "./support/fake-idp"
@@ -73,7 +75,9 @@ import {resetCoreKeyCaches} from "./support/key-caches"
 import {assertConnectedTo, localTestMongoUrl} from "./support/local-mongo"
 import {Browser, CLI_CALLBACK, routeOriginsToApp} from "./support/oidc-harness"
 import {
+  ADMIN_ORIGIN,
   applyEnv,
+  coreAccessToken,
   HOSTED_ENV,
   OIDC_ISSUER,
   PORTAL_COOKIE,
@@ -108,7 +112,7 @@ let restoreRoute: () => void = () => {}
 const MODELS = [
   UserModel, BrowserSessionModel, LoginTransactionModel, AuthRateLimitModel, SigninIdentityModel, RefreshTokenModel,
   WorkspaceModel, WorkspaceMembershipModel, WorkspaceAuditEventModel, WorkspaceAuditCounterModel, WorkspaceInvitationModel,
-  CompanyConnectionModel, CompanyConnectAttemptModel, CompanySignInRemovalModel,
+  CompanyConnectionModel, CompanyConnectAttemptModel, CompanySignInRemovalModel, AccessCredentialModel,
 ]
 
 beforeAll(async () => {
@@ -794,6 +798,63 @@ describe("a website signs in with Microsoft through Core's sign-in server", () =
     expect(me.status).toBe(200)
     const user = await UserModel.findOne({tenantId: `entra:${ACME}`, tenantUserId: person.oid}).lean()
     expect(((await me.json()) as {user: {mentraUserId: string; email: string}}).user).toMatchObject({mentraUserId: user!.mentraUserId, email: "bob@acme.test"})
+  })
+
+  test("a Microsoft sign-in is never an Organization Admin, even with a verified Mentra email; a Mentra account is", async () => {
+    // Mentra's own directory: its domain is verified there, so Microsoft sends `xms_edov` true, and it is on the allowlist.
+    const restore = applyEnv({CLOUD_CORE_ADMIN_EMAIL_DOMAINS: "mentra.glass, mentraglass.com"})
+    try {
+      ms.domains.set("mentra.glass", ACME)
+      await connect(acmeAdmin())
+      const alex: MsPerson = {tid: ACME, oid: randomUUID(), name: "Alex", email: "alex@mentra.glass", roles: [GLOBAL_ADMINISTRATOR]}
+      const {session} = await portalMicrosoftSignIn(alex)
+      expect(session).toBeTruthy()
+      const user = await UserModel.findOne({tenantId: `entra:${ACME}`, tenantUserId: alex.oid}).lean()
+      // Core trusts the email as verified, for display and invitations, and still grants nothing for it.
+      expect(await SigninIdentityModel.findOne({mentraUserId: user!.mentraUserId}).lean()).toMatchObject({email: "alex@mentra.glass", emailVerified: true})
+
+      // The Portal session: no organization capability, no license reset.
+      const me = await app.request(`${PORTAL_ORIGIN}/api/portal/me`, {headers: {cookie: `${PORTAL_COOKIE}=${session}`}})
+      expect(me.status).toBe(200)
+      expect(((await me.json()) as {organization: unknown}).organization).toEqual({capabilities: [], licenseReset: false})
+
+      // A Core access token for the same company account, at the admin portal's API.
+      const bearer = await coreAccessToken({sub: alex.oid, tenantId: `entra:${ACME}`, sourceId: "microsoft", email: "alex@mentra.glass", emailVerified: true})
+      const adminMe = await app.request(`${ADMIN_ORIGIN}/api/admin/me`, {headers: {authorization: `Bearer ${bearer}`}})
+      expect(adminMe.status).toBe(200)
+      const adminBody = (await adminMe.json()) as {user: {isOrganizationAdmin: boolean}; organization: {capabilities: string[]}}
+      expect(adminBody.user).toMatchObject({mentraUserId: user!.mentraUserId, email: "alex@mentra.glass", emailVerified: true, isOrganizationAdmin: false})
+      expect(adminBody.organization.capabilities).toEqual([])
+
+      // An operator key or invitation recorded as theirs before this rule (when they counted as one) gives nothing now.
+      const asAdmin = {kind: "user" as const, mentraUserId: user!.mentraUserId, email: "alex@mentra.glass", emailVerified: true, isOrganizationAdmin: true}
+      const {token} = await createOperatorKey(asAdmin, {name: "made by a company account", scopes: ["organization.workspaces.administer"]})
+      expect(await validateCredentialToken(token)).toBeNull()
+      const owner = await findOrCreateUser({tenantId: "mentra", tenantUserId: "supa-owner"})
+      const {workspaceId} = await createWorkspace(
+        {kind: "user", mentraUserId: owner.mentraUserId, email: "owner@example.test", emailVerified: true, isOrganizationAdmin: false},
+        {name: "Elsewhere"},
+      )
+      await expect(createInvitation(asAdmin, workspaceId, {email: "someone@example.test", role: "owner"})).rejects.toMatchObject({code: "forbidden"})
+
+      // A Mentra account (Google or email sign-in) with a verified address on the same domain is an Organization Admin.
+      const sam = await portalSignIn(app, supabase, {portal: "portal", person: {sub: "supa-sam", email: "sam@mentra.glass", emailConfirmed: true}})
+      const samMe = await app.request(`${PORTAL_ORIGIN}/api/portal/me`, {headers: {cookie: `${PORTAL_COOKIE}=${sam.sessionCookie}`}})
+      expect(((await samMe.json()) as {organization: {capabilities: string[]}}).organization.capabilities).toContain("organization.workspaces.administer")
+      const samBearer = await coreAccessToken({sub: "supa-sam", email: "sam@mentra.glass", emailVerified: true})
+      const samAdmin = (await (await app.request(`${ADMIN_ORIGIN}/api/admin/me`, {headers: {authorization: `Bearer ${samBearer}`}})).json()) as {
+        user: {isOrganizationAdmin: boolean}
+      }
+      expect(samAdmin.user.isOrganizationAdmin).toBe(true)
+      const samUser = await UserModel.findOne({tenantId: "mentra", tenantUserId: "supa-sam"}).lean()
+      const samKey = await createOperatorKey(
+        {kind: "user", mentraUserId: samUser!.mentraUserId, email: "sam@mentra.glass", emailVerified: true, isOrganizationAdmin: true},
+        {name: "made by staff", scopes: ["organization.workspaces.administer"]},
+      )
+      expect(await validateCredentialToken(samKey.token)).not.toBeNull()
+    } finally {
+      restore()
+    }
   })
 
   /** The Portal's sign-in from `browser`: where it leaves Core's sign-in server for (Microsoft, the sign-in page or the Portal). */

@@ -26,7 +26,9 @@
  * Email: `email` is optional in Microsoft's tokens and set by the directory, so
  * it is trusted as verified only when `xms_edov` (the email's domain is
  * verified in the directory) is true. It names the person; it never
- * identifies them. An account with no mailbox (`mail` empty in Entra) has no
+ * identifies them, and never makes them an Organization Admin: the directory's
+ * own admins decide which domains it verifies (`isOrganizationAdminEmail`).
+ * An account with no mailbox (`mail` empty in Entra) has no
  * `email` at all: the person is still `(entra:<tid>, oid)`, with no verified
  * email, so nothing addressed to an email reaches them (invitations).
  *

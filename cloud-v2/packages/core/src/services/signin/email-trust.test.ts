@@ -48,15 +48,15 @@ test("Supabase trusts confirmation only", () => {
 
 test("an unverified allowlisted email is not an Organization Admin", () => {
   process.env.CLOUD_CORE_ADMIN_EMAILS = "alex@mentra.glass"
-  expect(isOrganizationAdminEmail({email: "alex@mentra.glass", verified: false})).toBe(false)
-  expect(isOrganizationAdminEmail({email: "alex@mentra.glass", verified: true})).toBe(true)
-  expect(isOrganizationAdminEmail({email: null, verified: true})).toBe(false)
+  expect(isOrganizationAdminEmail({tenantId: "mentra", email: "alex@mentra.glass", verified: false})).toBe(false)
+  expect(isOrganizationAdminEmail({tenantId: "mentra", email: "alex@mentra.glass", verified: true})).toBe(true)
+  expect(isOrganizationAdminEmail({tenantId: "mentra", email: null, verified: true})).toBe(false)
 })
 
 test("a provider asserting an allowlisted Mentra address does not make an Organization Admin", () => {
   process.env.CLOUD_CORE_ADMIN_EMAILS = "alex@mentra.glass"
   for (const email of ["alex@mentra.glass", "ALEX@MENTRA.GLASS", "alex@mentra.glass."]) {
-    expect(isOrganizationAdminEmail(trustedEmail({provider: contoso, email}))).toBe(false)
+    expect(isOrganizationAdminEmail({tenantId: contoso.tenantId, ...trustedEmail({provider: contoso, email})})).toBe(false)
   }
 })
 

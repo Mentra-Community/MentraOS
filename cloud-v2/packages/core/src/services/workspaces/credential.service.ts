@@ -29,7 +29,9 @@
  * key, and a row written around it still never resolves. A key a person created
  * (an operator key, or a member's workspace key) also ends with the person's
  * account: account deletion revokes it, and validation refuses it once the
- * account is deleted (`isDeletedAccountId`).
+ * account is deleted (`isDeletedAccountId`). An operator key works only while
+ * its creator is an Organization Admin by the email it records
+ * (`isOrganizationAdminEmail`, for the creator's account).
  *
  * Operator keys are one document each and belong to no workspace, so creating
  * and revoking one is a single write without a transaction, followed by its
@@ -68,11 +70,12 @@ import type {ClientSession} from "mongoose"
 import {ulid} from "ulid"
 import {withTransaction} from "../../connections/mongo.connection"
 import {AccessCredentialModel, type AccessCredentialRow} from "../../models/access-credential.model"
+import {UserModel} from "../../models/user.model"
 import {WorkspaceMembershipModel, type WorkspaceMembershipRow} from "../../models/workspace-membership.model"
 import {WorkspaceModel} from "../../models/workspace.model"
 import {recordOrganizationEvent, recordWorkspaceEvent, type WorkspaceAuditEventInput} from "./audit.service"
 import {isOrganizationAdminEmail} from "../admin-email-policy"
-import {isDeletedAccountId} from "../user.service"
+import {isDeletedAccount, isDeletedAccountId} from "../user.service"
 import {credentialEnvironmentLabels} from "./organization"
 import {fail} from "./workspace-error"
 import {
@@ -396,10 +399,16 @@ export async function operatorKeyHolds(
 async function effectiveGrant(row: CredentialRow): Promise<{scopes: string[]; createdByMentraUserId: string | null} | null> {
   if (row.credentialKind === "organization") {
     if (row.workspaceId) return null
-    // Checked on every call: an operator key is only as good as its creator's admin status today.
-    if (!isOrganizationAdminEmail({email: row.createdByEmail ?? null, verified: true})) return null
+    // A converted legacy admin key has no creator account: its address is on the allowlist itself.
+    const creator = row.createdByMentraUserId
+      ? await UserModel.findOne({mentraUserId: row.createdByMentraUserId})
+          .select({tenantId: 1, supportTelemetryDeletedAt: 1})
+          .lean<{tenantId: string; supportTelemetryDeletedAt?: Date | null}>()
+      : null
     // Deletion revokes a deleted account's keys; one that slipped past that is refused here.
-    if (row.createdByMentraUserId && (await isDeletedAccountId(row.createdByMentraUserId))) return null
+    if (isDeletedAccount(creator)) return null
+    // Checked on every call: an operator key is only as good as its creator's admin status today.
+    if (!isOrganizationAdminEmail({tenantId: creator?.tenantId ?? null, email: row.createdByEmail ?? null, verified: true})) return null
     return {scopes: [...row.scopes], createdByMentraUserId: null}
   }
 

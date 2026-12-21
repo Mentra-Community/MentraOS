@@ -628,7 +628,8 @@ interface Inviter {
  * The authority `actor` invites `role` with. A membership whose role grants it comes first: such an
  * invitation stays valid while that membership could still send it. Otherwise an Organization Admin
  * invites on the organization's authority, recorded with the verified email that made them one; such
- * an invitation stays valid while that email is on the admin allowlist and the account exists. An
+ * an invitation stays valid while the account exists and that email still makes it one
+ * (`isOrganizationAdminAccount`). An
  * operator key invites on its own authority, recorded by its id; such an invitation stays valid while the
  * key validates and administers workspaces. The system needs none of it. The caller has already checked
  * that the actor may invite this role.
@@ -663,7 +664,11 @@ async function inviterOf(
     }
   }
   const email = normalizeAddress(actor.email)
-  if (!actor.isOrganizationAdmin || !isOrganizationAdminEmail({email: email || null, verified: actor.emailVerified === true})) {
+  if (
+    !actor.isOrganizationAdmin ||
+    actor.emailVerified !== true ||
+    !(await isOrganizationAdminAccount(session, actor.mentraUserId, email || null))
+  ) {
     fail("forbidden", `you cannot invite a ${role}`)
   }
   return {
@@ -696,13 +701,7 @@ async function inviterStillAuthorizes(
     }
     case "organization_admin": {
       if (!isId(invitation.invitedByMentraUserId)) return false
-      if (!isOrganizationAdminEmail({email: invitation.invitedByEmail ?? null, verified: true})) return false
-      // A deleted account keeps its users row as a tombstone; it authorizes nothing.
-      const account = await UserModel.exists({
-        mentraUserId: invitation.invitedByMentraUserId,
-        supportTelemetryDeletedAt: null,
-      }).session(session)
-      return account !== null
+      return isOrganizationAdminAccount(session, invitation.invitedByMentraUserId, invitation.invitedByEmail ?? null)
     }
     case "operator_key":
       // An Owner in every workspace while it administers workspaces, so any role it could send it still grants.
@@ -712,6 +711,23 @@ async function inviterStillAuthorizes(
     default:
       return false
   }
+}
+
+/**
+ * Whether account `mentraUserId`, with the verified email `email`, is an Organization Admin now
+ * (`isOrganizationAdminEmail`, for the account's tenant). A deleted account keeps its users row as a
+ * tombstone; it, and an account Core doesn't have, authorizes nothing.
+ */
+async function isOrganizationAdminAccount(
+  session: ClientSession | null,
+  mentraUserId: string,
+  email: string | null,
+): Promise<boolean> {
+  const account = await UserModel.findOne({mentraUserId, supportTelemetryDeletedAt: null})
+    .select({tenantId: 1})
+    .session(session)
+    .lean<{tenantId: string}>()
+  return account !== null && isOrganizationAdminEmail({tenantId: account.tenantId, email, verified: true})
 }
 
 /** An invitation as the person it is addressed to sees it. Never the token or its hash. */

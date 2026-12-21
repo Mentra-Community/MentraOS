@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { isAdminEmail } from "./admin-email-policy";
+import { isAdminEmail, isOrganizationAdminEmail } from "./admin-email-policy";
 
 const savedEmails = process.env.CLOUD_CORE_ADMIN_EMAILS;
 const savedDomains = process.env.CLOUD_CORE_ADMIN_EMAIL_DOMAINS;
@@ -54,4 +54,28 @@ test("missing allowlists fail closed and changes are read at use time", () => {
   expect(isAdminEmail("user@personal.test")).toBe(true);
   process.env.CLOUD_CORE_ADMIN_EMAILS = "";
   expect(isAdminEmail("user@personal.test")).toBe(false);
+});
+
+test("a company directory's person is never an Organization Admin, whatever their verified email", () => {
+  process.env.CLOUD_CORE_ADMIN_EMAILS = "named@personal.test";
+  process.env.CLOUD_CORE_ADMIN_EMAIL_DOMAINS = "mentra.glass, mentraglass.com";
+  // Mentra's own directory, or any other: Microsoft's xms_edov says only that the directory verified the domain.
+  for (const tenantId of ["entra:2e7662c0-0000-4000-8000-000000000000", "entra:72f988bf-86f1-41af-91ab-2d7cd011db47", "entra:"]) {
+    for (const email of ["alex@mentra.glass", "alex@mentraglass.com", "named@personal.test"]) {
+      expect(isOrganizationAdminEmail({ tenantId, email, verified: true })).toBe(false);
+    }
+  }
+});
+
+test("the Mentra account's sign-ins and a Private Cloud's provider still make Organization Admins", () => {
+  process.env.CLOUD_CORE_ADMIN_EMAILS = "named@personal.test";
+  process.env.CLOUD_CORE_ADMIN_EMAIL_DOMAINS = "mentra.glass, mentraglass.com";
+  for (const email of ["alex@mentra.glass", "alex@mentraglass.com", "named@personal.test"]) {
+    expect(isOrganizationAdminEmail({ tenantId: "mentra", email, verified: true })).toBe(true);
+    expect(isOrganizationAdminEmail({ tenantId: "contoso", email, verified: true })).toBe(true);
+    // A record with no account behind it (a converted legacy admin key's address) is judged by its address.
+    expect(isOrganizationAdminEmail({ tenantId: null, email, verified: true })).toBe(true);
+    expect(isOrganizationAdminEmail({ tenantId: "mentra", email, verified: false })).toBe(false);
+  }
+  expect(isOrganizationAdminEmail({ tenantId: "mentra", email: "alex@example.com", verified: true })).toBe(false);
 });

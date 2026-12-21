@@ -282,7 +282,8 @@ export type FleetScope = ForwardedScope
  *
  * - `phone`: a signed-in phone session. `email` is the account's verified email, or null; it is a
  *   display attribute and never an identity key.
- * - `user`: a signed-in person. `isOrganizationAdmin` comes from a verified identity email; `email`
+ * - `user`: a signed-in person. `isOrganizationAdmin` comes from a verified identity email, never one from a
+ *   company's Microsoft directory; `email`
  *   may be unverified (`emailVerified`) and is never an authorization. `organizationCapabilities` is
  *   what Core decided the person may do to the organization, and `scope` is what this request covers.
  * - `public`: a request Core forwards for anyone, signed in or not. It names no person, not even one who is

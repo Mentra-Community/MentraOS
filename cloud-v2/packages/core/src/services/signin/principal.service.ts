@@ -27,8 +27,10 @@
  * fails the request), so their first Core or Store request already sees them.
  *
  * A person's Organization Admin status is evaluated on every request from the
- * verified email (`isOrganizationAdminEmail`), so an allowlist change applies
- * on the next request. Signing in grants no organization capability by itself.
+ * account's tenant and verified email (`isOrganizationAdminEmail`), so an
+ * allowlist change applies on the next request; a company directory's person
+ * (`entra:<tid>`) never has it. Signing in grants no organization capability by
+ * itself.
  */
 
 import type {CorePrincipal as ContractPrincipal} from "@mentra/workspace-contract"
@@ -82,7 +84,7 @@ function userPrincipal(
     tenantId: person.tenantId,
     email: person.email,
     emailVerified: person.emailVerified,
-    isOrganizationAdmin: isOrganizationAdminEmail({email: person.email, verified: person.emailVerified}),
+    isOrganizationAdmin: isOrganizationAdminEmail({tenantId: person.tenantId, email: person.email, verified: person.emailVerified}),
     via,
   }
 }

@@ -103,7 +103,7 @@ async function requireActor(c: AppContext): Promise<UserActor | Response> {
     mentraUserId: user.mentraUserId,
     email,
     emailVerified,
-    isOrganizationAdmin: isOrganizationAdminEmail({email, verified: emailVerified}),
+    isOrganizationAdmin: isOrganizationAdminEmail({tenantId: user.tenantId, email, verified: emailVerified}),
   }
 }
 
