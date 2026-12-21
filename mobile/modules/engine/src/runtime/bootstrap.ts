@@ -295,12 +295,31 @@ export interface PhonePhotoOptions {
 
 export type PhonePhotoResult = {fileUri: string; width: number; height: number; size: number} | {cancelled: true}
 
+/** Where a file the person brings into a miniapp comes from, for the company's open-from policy. */
+export type DataOpenLocation = "files" | "camera"
+
+/**
+ * The company's protection of work data in the host app (in the Mentra App, Intune app protection): the checks the
+ * operating system can't make by itself. Copy and paste, screen capture, sharing to other apps and the app's PIN
+ * are the host's own. Each check is asked when it applies, so it follows the policy as it changes. Absent ⇒
+ * nothing is restricted.
+ */
+export interface IslandDataProtection {
+  /** Whether work data may go to the phone's photo library now ("Save copies of org data"). */
+  canSaveToPhotoLibrary(): Promise<boolean>
+  /** Whether a file may come into the app from `location` now ("Open data into org documents"). */
+  canOpenFrom(location: DataOpenLocation): Promise<boolean>
+  /** Tell the person that their company's policy kept a file from being saved or opened. */
+  showBlocked(): Promise<void> | void
+}
+
 export interface IslandConfigureOptions {
   /** REQUIRED — the only must-have seam. The host owns login; engine owns the rest. */
   auth: IslandAuth
   config?: IslandConfigValues
   analytics?: IslandAnalytics
   ui?: IslandUiSeams
+  dataProtection?: IslandDataProtection
 }
 
 /*
@@ -565,6 +584,11 @@ export function getConfigValues(): IslandConfigValues {
 
 export function getAnalytics(): IslandAnalytics | null {
   return options?.analytics ?? null
+}
+
+/** The host's data protection, or null when it restricts nothing. */
+export function getDataProtection(): IslandDataProtection | null {
+  return options?.dataProtection ?? null
 }
 
 /** The host-supplied UI seams ({} until configure() provides them). */

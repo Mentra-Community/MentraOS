@@ -47,6 +47,7 @@ import {isGlassesConnected} from "./GlassesReadiness"
 import {nativeStreamFrames, type StreamFrame, type StreamFrameSource} from "./StreamFrameSource"
 import {useGlassesStore} from "../stores/glasses"
 import {getUiSeams} from "../runtime/bootstrap"
+import {admitOpenFrom} from "./dataProtection"
 
 interface PhotoResult {
   photoUrl: string
@@ -694,6 +695,15 @@ export class PhonePhotoCoordinator {
     const takePhonePhoto = getUiSeams().takePhonePhoto
     if (!takePhonePhoto) {
       throw new PhotoError("NOT_IMPLEMENTED", "This Mentra App can't take photos with the phone's camera.", "command")
+    }
+    // The company's policy can keep the phone camera's photos out of the app: then the camera doesn't open, and the
+    // photo is cancelled once the person has been told why.
+    if (!(await admitOpenFrom("camera"))) {
+      throw new PhotoError(
+        "PHOTO_CANCELLED",
+        "Your organization's policy doesn't allow photos from the phone's camera.",
+        "capture",
+      )
     }
     const requestId = mintLocalRequestId()
     const maxLongSide = PHONE_PHOTO_LONG_SIDE[normalizePhotoSize(opts.size ?? "auto")]

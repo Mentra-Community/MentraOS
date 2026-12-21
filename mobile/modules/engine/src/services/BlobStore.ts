@@ -44,6 +44,7 @@ import {Directory, File, Paths, type FileHandle} from "expo-file-system"
 import {MiniappErrorCode} from "@mentra/miniapp"
 import {storage as mmkvStorage} from "../utils/storage/storage"
 import {sanitizeSegment, shareFileName, withDiskExt} from "./blobPaths"
+import {admitOpenFrom} from "./dataProtection"
 import {canonicalPath} from "./miniappFiles"
 import {miniappFileUrl} from "./miniappScreenOrigin"
 import {filePathOfUri, isNetworkUrl} from "./miniappPaths"
@@ -671,6 +672,13 @@ export class BlobStore {
   async handleImport(packageName: string, payload: Record<string, unknown>, requestId?: string): Promise<void> {
     const key = (typeof payload.key === "string" && payload.key) || this.makeId()
     const types = [payload.mimeType].flat().filter((type): type is string => typeof type === "string" && !!type)
+
+    // The company's policy can keep the phone's files out of the app: then the picker doesn't open, and the import
+    // answers as if cancelled once the person has been told why.
+    if (!(await admitOpenFrom("files"))) {
+      this.hooks.sendResult(packageName, requestId, true, null)
+      return
+    }
 
     // The picker copies the chosen file into the app's cache, with its own name: Android's picker hands out a
     // content:// URI, which can't be copied as a file and whose last segment is an id, not the file's name.

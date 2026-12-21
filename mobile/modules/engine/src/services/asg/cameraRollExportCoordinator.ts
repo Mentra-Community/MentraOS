@@ -1,5 +1,6 @@
 import * as RNFS from "@dr.pogodin/react-native-fs"
 
+import {getDataProtection} from "../../runtime/bootstrap"
 import {MediaLibraryPermissions} from "../../utils/permissions/MediaLibraryPermissions"
 import {BgTimer} from "../../utils/timers"
 import {
@@ -24,6 +25,8 @@ export interface CameraRollExportSummary {
   pending: number
   failed: number
   blockedPermission: number
+  /** Items the company's policy keeps out of the photo library; they stay in the app's gallery. */
+  blockedPolicy: number
   fullAccessRequired: number
   missing: number
   bytesPending: number
@@ -31,6 +34,19 @@ export interface CameraRollExportSummary {
 }
 
 type SummaryListener = (summary: CameraRollExportSummary) => void
+
+/** The company's policy refused the save: the source barrier falls back to the app-local copy, as when disabled. */
+class SaveBlockedByPolicyError extends Error {
+  constructor() {
+    super("The organization's policy doesn't allow saving to the photo library")
+  }
+}
+
+/** Whether the host's data protection lets work data go to the photo library now. Throws when it can't tell. */
+async function canSaveToPhotoLibrary(): Promise<boolean> {
+  const protection = getDataProtection()
+  return protection ? protection.canSaveToPhotoLibrary() : true
+}
 
 class CameraRollExportCoordinator {
   private initialized = false
@@ -249,7 +265,8 @@ class CameraRollExportCoordinator {
     } catch (error) {
       // Turning auto-save off makes the durable app-local commit the source-of-truth. A native
       // insert already in progress still finishes and returns its receipt; queued work may stop.
-      if (!this.enabled) return undefined
+      // The company's policy refusing the save does the same: the item stays in the app's gallery.
+      if (!this.enabled || error instanceof SaveBlockedByPolicyError) return undefined
       throw error
     }
   }
@@ -294,6 +311,20 @@ class CameraRollExportCoordinator {
       if (hasPermission) {
         for (const entry of cameraRollExportLedger.list()) {
           if (entry.state === "BLOCKED_PERMISSION" && !(entry.requiresFullLibraryReconciliation && hasLimitedAccess)) {
+            cameraRollExportLedger.update(entry.id, {state: "QUEUED", lastError: undefined})
+          }
+        }
+      }
+    }
+    if (generation !== this.lifecycleGeneration) return
+    // Items the company's policy kept out go back in the queue once it allows them: at each resume, which includes
+    // the app coming to the foreground. A check that fails leaves them where they are.
+    if (cameraRollExportLedger.list().some((entry) => entry.state === "BLOCKED_POLICY")) {
+      const allowed = await canSaveToPhotoLibrary().catch(() => false)
+      if (generation !== this.lifecycleGeneration) return
+      if (allowed) {
+        for (const entry of cameraRollExportLedger.list()) {
+          if (entry.state === "BLOCKED_POLICY") {
             cameraRollExportLedger.update(entry.id, {state: "QUEUED", lastError: undefined})
           }
         }
@@ -353,6 +384,7 @@ class CameraRollExportCoordinator {
       if (
         entry.state === "FAILED_RETRYABLE" ||
         entry.state === "BLOCKED_PERMISSION" ||
+        entry.state === "BLOCKED_POLICY" ||
         (entry.state === "MISSING_LOCAL" && entry.localPresent !== false)
       ) {
         cameraRollExportLedger.update(entry.id, {state: "QUEUED", nextRetryAt: undefined, lastError: undefined})
@@ -392,6 +424,7 @@ class CameraRollExportCoordinator {
       failed: entries.filter((entry) => entry.state === "FAILED_RETRYABLE" || entry.state === "FAILED_PERMANENT")
         .length,
       blockedPermission: entries.filter((entry) => entry.state === "BLOCKED_PERMISSION").length,
+      blockedPolicy: entries.filter((entry) => entry.state === "BLOCKED_POLICY").length,
       fullAccessRequired: entries.filter(
         (entry) => entry.state === "BLOCKED_PERMISSION" && entry.requiresFullLibraryReconciliation,
       ).length,
@@ -472,7 +505,13 @@ class CameraRollExportCoordinator {
         if (this.clearInProgress || this.deletingMediaNames.has(entry.mediaName)) return false
         if (entry.receipt || entry.state === "EXPORTED" || entry.state === "MISSING_LOCAL") return false
         if (!this.enabled) return false
-        if (entry.state === "BLOCKED_PERMISSION" || entry.state === "FAILED_PERMANENT") return false
+        if (
+          entry.state === "BLOCKED_PERMISSION" ||
+          entry.state === "BLOCKED_POLICY" ||
+          entry.state === "FAILED_PERMANENT"
+        ) {
+          return false
+        }
         if (entry.state === "FAILED_RETRYABLE" && (entry.nextRetryAt || 0) > now) return false
         return entry.state !== "NOT_REQUESTED"
       })
@@ -496,6 +535,17 @@ class CameraRollExportCoordinator {
       if (!exists) {
         cameraRollExportLedger.update(entry.id, {state: "MISSING_LOCAL", lastError: "Local media is missing"})
         throw new Error("Local media is missing")
+      }
+      // "Save copies of org data": asked before every save, so the policy as it is now decides.
+      const allowedByPolicy = await canSaveToPhotoLibrary()
+      if (generation !== this.lifecycleGeneration) return
+      if (!allowedByPolicy) {
+        cameraRollExportLedger.update(entry.id, {
+          state: "BLOCKED_POLICY",
+          lastError: "The organization's policy doesn't allow saving to the photo library",
+          nextRetryAt: undefined,
+        })
+        throw new SaveBlockedByPolicyError()
       }
       const permission = await MediaLibraryPermissions.checkPermission()
       if (generation !== this.lifecycleGeneration) return
@@ -559,7 +609,12 @@ class CameraRollExportCoordinator {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       const current = cameraRollExportLedger.get(entry.id)
-      if (current && current.state !== "BLOCKED_PERMISSION" && current.state !== "MISSING_LOCAL") {
+      if (
+        current &&
+        current.state !== "BLOCKED_PERMISSION" &&
+        current.state !== "BLOCKED_POLICY" &&
+        current.state !== "MISSING_LOCAL"
+      ) {
         const attempts = current.attempts + 1
         cameraRollExportLedger.update(entry.id, {
           state: "FAILED_RETRYABLE",

@@ -23,6 +23,9 @@ company's device management (Intune, for example) sets for company sign-in:
 `workEmail`, `organizationAddress` and `hidePersonalSignIn`. Android declares
 them in `res/xml/mentra_app_restrictions.xml` (app restrictions); iOS reads
 `com.apple.configuration.managed`.
+It is the device management's configuration only: Intune's app configuration
+for managed apps reaches an account only once it is enrolled, after sign-in,
+so it can't preset a first sign-in, and the module doesn't read it.
 
 Errors carry a code: `ENTRA_CANCELLED` (the person closed Microsoft's page),
 `ENTRA_NO_ACCOUNT` (no account signed in), `ENTRA_CONSENT_REQUIRED` (the
@@ -54,3 +57,16 @@ sends the wipe only for an enrolled account. SDK builds
 declare MSAL's `protapp` capability, so Conditional Access that requires app protection asks for remediation.
 Sign-out always reaches MSAL's: a failed account lookup or Intune unregistration is only logged (`SignOutFlow`). When Conditional Access requires app protection, the module has the SDK enroll the
 app and then retries the token silently; it answers `ENTRA_APP_PROTECTION_REQUIRED` when that fails.
+
+The SDK enforces copy and paste, screen capture, the PIN and sharing to other apps by itself: the build plugin
+rewrites the classes that do them, `react-native-share`'s intents included. The checks it leaves to the app are in
+JavaScript, and the app asks them through `src/services/dataProtection.ts`, which it hands the engine as
+`engine.configure({dataProtection})`:
+
+- `isSaveToPhotoLibraryAllowed()` ("Save copies of org data"): the engine's camera-roll export asks before each save
+  of glasses media. Refused, the item stays in the app's gallery (`BLOCKED_POLICY`), the glasses' copy is released
+  as when automatic saving is off, and the gallery's setting says why. It is asked again at each resume, the app
+  coming to the foreground included, so a relaxed policy saves what was kept out.
+- `isOpenFromAllowed("files" | "camera")` ("Open data into org documents"): a miniapp's `blob.importFile` and phone
+  photos ask before the picker or the camera opens. Refused, they answer as a cancel.
+- `showSharingBlockedDialog()`: Microsoft's message, shown whenever one of those is refused.

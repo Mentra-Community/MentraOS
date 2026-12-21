@@ -133,7 +133,11 @@ class MentraEntraAuthModule : Module() {
     // "Save copies of org data": false when the company's policy keeps work data out of the photo library.
     AsyncFunction("isSaveToPhotoLibraryAllowed") { -> Intune.isSaveToPhotoLibraryAllowed() }
 
-    // Microsoft's message for a save or share the policy blocked.
+    // "Open data into org documents": false when the company's policy keeps files from `files` (the phone's storage)
+    // or `camera` out of the app.
+    AsyncFunction("isOpenFromAllowed") { location: String -> Intune.isOpenFromAllowed(location) }
+
+    // Microsoft's message for a save, an open or a share the policy blocked.
     AsyncFunction("showSharingBlockedDialog") {
       appContext.currentActivity?.let(Intune::showSharingBlockedDialog)
     }.runOnQueue(Queues.MAIN)

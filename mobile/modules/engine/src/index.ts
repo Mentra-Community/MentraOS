@@ -65,6 +65,8 @@ export type {
   OtaSource,
   IslandAnalytics,
   IslandUiSeams,
+  IslandDataProtection,
+  DataOpenLocation,
   CodeType,
   PhonePhotoOptions,
   PhonePhotoResult,

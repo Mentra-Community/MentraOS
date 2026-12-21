@@ -180,6 +180,48 @@ describe("importing a picked file", () => {
   })
 })
 
+describe("importing under the company's open-from policy", () => {
+  const {configure, resetForTests} = require("../../runtime/bootstrap") as typeof import("../../runtime/bootstrap")
+  afterEach(() => resetForTests())
+
+  it("doesn't open the picker when the policy keeps the phone's files out, and answers as a cancel once told", async () => {
+    const asked: string[] = []
+    let shown = 0
+    configure({
+      auth: {} as never,
+      dataProtection: {
+        canSaveToPhotoLibrary: async () => true,
+        canOpenFrom: async (location) => (asked.push(location), false),
+        showBlocked: () => void shown++,
+      },
+    })
+    const before = pickerTypes.length
+    picked = {canceled: false, assets: [{uri: "file:///nowhere.pdf", name: "x.pdf"}]}
+    await store.handleImport(pkg, {key: "forms/blocked"})
+    expect(last()).toMatchObject({ok: true, result: null})
+    expect(asked).toEqual(["files"])
+    expect(shown).toBe(1)
+    expect(pickerTypes.length).toBe(before)
+  })
+
+  it("refuses the import when the check fails", async () => {
+    configure({
+      auth: {} as never,
+      dataProtection: {
+        canSaveToPhotoLibrary: async () => true,
+        canOpenFrom: async () => {
+          throw new Error("no answer")
+        },
+        showBlocked: () => {},
+      },
+    })
+    const before = pickerTypes.length
+    await store.handleImport(pkg, {key: "forms/unchecked"})
+    expect(last()).toMatchObject({ok: true, result: null})
+    expect(pickerTypes.length).toBe(before)
+  })
+})
+
 describe("cached blobs", () => {
   it("moves the host's file into a cached blob, readable under its key", () => {
     const source = nativePhoto(1234)

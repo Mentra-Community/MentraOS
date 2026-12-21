@@ -9,12 +9,14 @@ const mockSummary = {
   pending: 0,
   failed: 0,
   blockedPermission: 0,
+  blockedPolicy: 0,
   fullAccessRequired: 0,
   missing: 0,
   bytesPending: 0,
   isRunning: false,
 }
 const mockRetryNow = jest.fn(async () => {})
+const mockShowBlocked = jest.fn(async () => {})
 let mockToggle: Record<string, unknown> = {}
 
 jest.mock("@/components/settings/SettingsList", () => ({
@@ -22,6 +24,9 @@ jest.mock("@/components/settings/SettingsList", () => ({
     mockToggle = props
     return null
   },
+}))
+jest.mock("@/services/dataProtection", () => ({
+  appDataProtection: () => ({showBlocked: () => mockShowBlocked()}),
 }))
 jest.mock("@mentra/engine-host-internal", () => ({
   cameraRollExportCoordinator: {
@@ -41,6 +46,8 @@ const open = async (summary: Partial<typeof mockSummary>) => {
     pending: 0,
     failed: 0,
     missing: 0,
+    blockedPermission: 0,
+    blockedPolicy: 0,
     isRunning: false,
   })
   Object.assign(mockSummary, summary)
@@ -78,4 +85,13 @@ test("a failed save is reported with its retry", async () => {
   expect(screen.getByText("1 item needs another export attempt.")).toBeTruthy()
   fireEvent.press(screen.getByText("Retry"))
   expect(mockRetryNow).toHaveBeenCalledTimes(1)
+})
+
+test("items the organization's policy keeps out are reported, with Microsoft's explanation", async () => {
+  await open({total: 3, exported: 1, blockedPolicy: 2, failed: 1})
+
+  expect(screen.getByText("glasses:saveToCameraRollBlockedByPolicy")).toBeTruthy()
+  expect(screen.queryByText("Retry")).toBeNull()
+  fireEvent.press(screen.getByText("glasses:saveToCameraRollPolicyLearnMore"))
+  expect(mockShowBlocked).toHaveBeenCalledTimes(1)
 })

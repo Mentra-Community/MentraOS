@@ -63,7 +63,12 @@ declare class MentraEntraAuthModule extends NativeModule {
   getAppProtection?(configuration: EntraConfiguration): Promise<AppProtection>
   /** False when the company's policy keeps work data out of the photo library. Android only for now. */
   isSaveToPhotoLibraryAllowed?(): Promise<boolean>
-  /** Microsoft's message for a save or share the policy blocked. Android only for now. */
+  /**
+   * False when the company's policy keeps files from `location` out of the app ("Open data into org documents"):
+   * `files`, the phone's own storage; `camera`, the phone's camera. Android only for now.
+   */
+  isOpenFromAllowed?(location: "files" | "camera"): Promise<boolean>
+  /** Microsoft's message for a save, an open or a share the policy blocked. Android only for now. */
   showSharingBlockedDialog?(): Promise<void>
 }
 

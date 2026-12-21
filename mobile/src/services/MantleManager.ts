@@ -33,6 +33,7 @@ import {deploymentCloudConfigValues} from "@/services/cloudClient"
 import {requestPhoneCodeScan, requestPhonePhoto} from "@/services/phoneCameraRequest"
 import {isPhoneWifiEnabled, requestPhoneWifiEnable} from "@/services/phoneWifi"
 import {captureMiniappScreen} from "@/utils/captureMiniappScreen"
+import {appDataProtection} from "@/services/dataProtection"
 import {engine, BgTimer, DirectoryNotApprovedError, SETTINGS, SignInEndedError, getAppBuildInfo} from "@mentra/engine"
 import {
   appRegistry,
@@ -581,6 +582,9 @@ class MantleManager {
         isHostLink: isMentraAppLink,
         hostLinkPatterns: MENTRA_APP_SCHEME_PATTERNS,
       },
+      // The company's Intune app protection, where a policy manages the signed-in work account: saving glasses
+      // media to the photo library, and files brought in by miniapps.
+      dataProtection: appDataProtection(),
       // Named host-UI seams: island dispatches the miniapp request, the host
       // owns the screen (branding/navigation).
       ui: {

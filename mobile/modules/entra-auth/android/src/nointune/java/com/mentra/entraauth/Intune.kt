@@ -23,6 +23,8 @@ object Intune {
 
   fun isSaveToPhotoLibraryAllowed(): Boolean = true
 
+  fun isOpenFromAllowed(location: String): Boolean = true
+
   fun showSharingBlockedDialog(activity: Activity) = Unit
 
   fun remediate(exception: MsalException, starting: () -> Unit = {}, done: (Boolean) -> Unit): Boolean = false

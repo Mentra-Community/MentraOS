@@ -1168,6 +1168,24 @@ describe("takePhonePhoto", () => {
     const missing = await expectPhotoError(new PhonePhotoCoordinator().takePhonePhoto({}))
     expect(missing.code).toBe("NOT_IMPLEMENTED")
   })
+
+  test("the company's open-from policy keeps the camera closed: PHOTO_CANCELLED, once the person is told", async () => {
+    let shown = 0
+    configure({
+      auth,
+      dataProtection: {
+        canSaveToPhotoLibrary: async () => true,
+        canOpenFrom: async (location) => location !== "camera",
+        showBlocked: () => void shown++,
+      },
+    })
+    const takePhonePhoto = mock(async () => ({cancelled: true as const}))
+    updateUiSeams({takePhonePhoto})
+    const refused = await expectPhotoError(new PhonePhotoCoordinator().takePhonePhoto({}))
+    expect(refused.code).toBe("PHOTO_CANCELLED")
+    expect(takePhonePhoto).not.toHaveBeenCalled()
+    expect(shown).toBe(1)
+  })
 })
 
 describe("a photo published to every miniapp that asks", () => {

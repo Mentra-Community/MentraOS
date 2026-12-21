@@ -875,6 +875,15 @@ const es: LocaleTranslations = {
     videosOnGlasses: "Videos en {{glassesName}}",
     storageUsed: "Almacenamiento usado en el teléfono",
     saveToCameraRoll: "Guardar en el carrete",
+    saveToCameraRollBlockedByPolicy:
+      "Tu organización no permite guardar fotos y videos de trabajo en el carrete. {{count}} elementos permanecen en Mentra App.",
+    saveToCameraRollBlockedByPolicy_one:
+      "Tu organización no permite guardar fotos y videos de trabajo en el carrete. {{count}} elemento permanece en Mentra App.",
+    saveToCameraRollBlockedByPolicy_other:
+      "Tu organización no permite guardar fotos y videos de trabajo en el carrete. {{count}} elementos permanecen en Mentra App.",
+    saveToCameraRollBlockedByPolicy_many:
+      "Tu organización no permite guardar fotos y videos de trabajo en el carrete. {{count}} elementos permanecen en Mentra App.",
+    saveToCameraRollPolicyLearnMore: "Más información",
     glassesAreReconnecting: "Reconectando…",
     glassesAreReconnectingMessage: "Asegúrate de que tus gafas estén encendidas.",
     wifiSetupNeedsGlassesTitle: "Vuelve a conectar tus gafas",

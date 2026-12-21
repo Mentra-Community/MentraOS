@@ -19,6 +19,7 @@ import com.microsoft.intune.mam.policy.MAMCAComplianceStatus
 import com.microsoft.intune.mam.policy.MAMComplianceManager
 import com.microsoft.intune.mam.policy.MAMEnrollmentManager
 import com.microsoft.intune.mam.policy.MAMServiceAuthenticationCallbackExtended
+import com.microsoft.intune.mam.policy.OpenLocation
 import com.microsoft.intune.mam.policy.SaveLocation
 import com.microsoft.intune.mam.policy.notification.MAMComplianceNotification
 import com.microsoft.intune.mam.policy.notification.MAMEnrollmentNotification
@@ -106,9 +107,22 @@ object Intune {
 
   /** Whether the company's policy lets the app save to the phone's photo library ("Save copies of org data"). */
   fun isSaveToPhotoLibraryAllowed(): Boolean =
-    MAMPolicyManager.getPolicy().getIsSaveToLocationAllowedForOID(SaveLocation.PHOTO_LIBRARY, null)
+    MAMPolicyManager.getPolicy(context).getIsSaveToLocationAllowedForOID(SaveLocation.PHOTO_LIBRARY, null)
 
-  /** Microsoft's own message for a save or share the policy blocked. */
+  /**
+   * Whether the company's policy lets a file into the app from [location] ("Open data into org documents"): `files`,
+   * the phone's storage (picked files carry no account, so no OID), or `camera`.
+   */
+  fun isOpenFromAllowed(location: String): Boolean {
+    val from = when (location) {
+      "files" -> OpenLocation.LOCAL
+      "camera" -> OpenLocation.CAMERA
+      else -> OpenLocation.OTHER
+    }
+    return MAMPolicyManager.getPolicy(context).getIsOpenFromLocationAllowedForOID(from, null)
+  }
+
+  /** Microsoft's own message for a save, an open or a share the policy blocked. */
   fun showSharingBlockedDialog(activity: Activity) = MAMUIHelper.showSharingBlockedDialog(activity)
 
   /**

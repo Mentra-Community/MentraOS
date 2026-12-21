@@ -10,6 +10,8 @@ export type CameraRollExportState =
   | "EXPORTING"
   | "EXPORTED"
   | "BLOCKED_PERMISSION"
+  /** The company's policy keeps work data out of the photo library: the item stays in the app's gallery. */
+  | "BLOCKED_POLICY"
   | "FAILED_RETRYABLE"
   | "FAILED_PERMANENT"
   | "MISSING_LOCAL"

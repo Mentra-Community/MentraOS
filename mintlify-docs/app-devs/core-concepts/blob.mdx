@@ -68,7 +68,8 @@ const cover = await session.blob.setFromUrl(
 );
 
 // OS file picker, limited to one type or to several. Resolves to BlobMeta (with
-// the file's own name), or null if the user cancels.
+// the file's own name), or null if the user cancels or their company's policy
+// doesn't let the phone's files into the app.
 const picked = await session.blob.importFile({ mimeType: "audio/wav" });
 const form = await session.blob.importFile({ mimeType: ["application/pdf", "text/csv"] });
 if (picked) {
@@ -173,7 +174,7 @@ await reader.close();
 | `set(key, data, opts?)` | `Promise<BlobMeta>` | Store `Uint8Array`/`ArrayBuffer`/base64 bytes. |
 | `setFromUrl(key, url, opts?)` | `Promise<BlobMeta>` | Host downloads `url` to disk. `opts.headers` for auth. |
 | `upload(key, url, opts?)` | `Promise<{status}>` | Host sends the file to `url` (`PUT` by default, as a presigned upload URL expects). `opts.headers` for auth. Rejects on a non-2xx answer. |
-| `importFile(opts?)` | `Promise<BlobMeta \| null>` | OS file picker. `null` if cancelled. |
+| `importFile(opts?)` | `Promise<BlobMeta \| null>` | OS file picker. `null` if cancelled, or if the person's company keeps the phone's files out of the app (the Mentra App tells them why). |
 | `copy(from, key, opts?)` | `Promise<BlobMeta>` | Copy the blob under `from` to `key` on the phone. The way to keep a camera photo, which is cached. |
 | `setCached(key, cached)` | `Promise<BlobMeta>` | Make a blob [cached](#cache) or permanent, without copying it. |
 | `createWriteStream(key, opts?)` | `Promise<BlobWriter>` | Streaming writer for large payloads. |

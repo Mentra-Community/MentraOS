@@ -829,6 +829,13 @@ const en = {
     videosOnGlasses: "Videos on {{glassesName}}",
     storageUsed: "Phone Storage Used",
     saveToCameraRoll: "Save to Camera Roll",
+    saveToCameraRollBlockedByPolicy:
+      "Your organization doesn't allow saving work photos and videos to your camera roll. {{count}} items stay in the Mentra App.",
+    saveToCameraRollBlockedByPolicy_one:
+      "Your organization doesn't allow saving work photos and videos to your camera roll. {{count}} item stays in the Mentra App.",
+    saveToCameraRollBlockedByPolicy_other:
+      "Your organization doesn't allow saving work photos and videos to your camera roll. {{count}} items stay in the Mentra App.",
+    saveToCameraRollPolicyLearnMore: "Learn More",
     glassesAreReconnecting: "Reconnecting…",
     glassesAreReconnectingMessage: "Make sure your glasses are turned on.",
     wifiSetupNeedsGlassesTitle: "Reconnect your glasses",

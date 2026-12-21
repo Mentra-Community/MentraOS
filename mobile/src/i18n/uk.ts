@@ -848,6 +848,17 @@ const uk: LocaleTranslations = {
     videosOnGlasses: "Відео на {{glassesName}}",
     storageUsed: "Використано пам’яті телефона",
     saveToCameraRoll: "Зберігати у Фотоплівку",
+    saveToCameraRollBlockedByPolicy:
+      "Ваша організація не дозволяє зберігати робочі фото й відео у фотоплівці. У Mentra App залишається {{count}} файлів.",
+    saveToCameraRollBlockedByPolicy_one:
+      "Ваша організація не дозволяє зберігати робочі фото й відео у фотоплівці. У Mentra App залишається {{count}} файл.",
+    saveToCameraRollBlockedByPolicy_other:
+      "Ваша організація не дозволяє зберігати робочі фото й відео у фотоплівці. У Mentra App залишається {{count}} файлу.",
+    saveToCameraRollBlockedByPolicy_few:
+      "Ваша організація не дозволяє зберігати робочі фото й відео у фотоплівці. У Mentra App залишаються {{count}} файли.",
+    saveToCameraRollBlockedByPolicy_many:
+      "Ваша організація не дозволяє зберігати робочі фото й відео у фотоплівці. У Mentra App залишається {{count}} файлів.",
+    saveToCameraRollPolicyLearnMore: "Дізнатися більше",
     glassesAreReconnecting: "Повторне підключення…",
     glassesAreReconnectingMessage: "Переконайтеся, що окуляри ввімкнені.",
     wifiSetupNeedsGlassesTitle: "Повторно підключіть окуляри",

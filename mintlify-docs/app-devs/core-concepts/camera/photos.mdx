@@ -57,7 +57,8 @@ const photo = await session.camera.takePhoto({ source: "phone" });
 | `"phone"` | The phone's camera, with glasses connected or not | `PHONE_CAMERA` |
 
 If the person closes the camera instead, `takePhoto` rejects with the code
-`PHOTO_CANCELLED`. When the phone's camera isn't allowed, the camera screen asks
+`PHOTO_CANCELLED`, as it does when their company's policy keeps photos from the
+phone's camera out of the app (the Mentra App tells them why). When the phone's camera isn't allowed, the camera screen asks
 for it, or offers Settings. A photo from the phone waits as long as the person takes to
 frame it: `takePhoto` sets no deadline for `source: "phone"`, and a long one
 when it might come from either. A phone photo honors `size` (`auto` and `high`

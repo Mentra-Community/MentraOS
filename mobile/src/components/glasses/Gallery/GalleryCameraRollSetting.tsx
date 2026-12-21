@@ -5,6 +5,7 @@ import {Text} from "@/components/ignite"
 import {SettingsSwitchRow} from "@/components/settings/SettingsList"
 import {useAppTheme} from "@/contexts/ThemeContext"
 import {translate} from "@/i18n"
+import {appDataProtection} from "@/services/dataProtection"
 import {ThemedStyle} from "@/theme"
 import showAlert from "@/utils/AlertUtils"
 import {logPermissionAlert} from "@/utils/permissionLog"
@@ -23,6 +24,7 @@ const EMPTY_SUMMARY: CameraRollExportSummary = {
   pending: 0,
   failed: 0,
   blockedPermission: 0,
+  blockedPolicy: 0,
   fullAccessRequired: 0,
   missing: 0,
   bytesPending: 0,
@@ -126,7 +128,7 @@ export function GalleryCameraRollSetting() {
   }
 
   const status = getStatusText(summary, enabled)
-  const needsAction = summary.blockedPermission > 0 || summary.failed > 0 || summary.missing > 0
+  const action = getAction(summary)
 
   return (
     <View>
@@ -136,20 +138,25 @@ export function GalleryCameraRollSetting() {
         disabled={busy}
         onValueChange={(value) => void handleToggle(value)}
       />
-      {(status !== null || needsAction) && (
+      {(status !== null || action !== null) && (
         <View style={themed($statusRow)}>
           <Text text={status ?? ""} style={themed($statusText)} />
-          {needsAction && (
+          {action !== null && (
             <Pressable
               onPress={() => {
-                if (summary.blockedPermission > 0) void SettingsNavigationUtils.openAppSettings()
+                if (action === "policy") {
+                  // Microsoft's own explanation of the company's policy.
+                  void Promise.resolve(appDataProtection().showBlocked()).catch((error) => {
+                    console.warn("[GallerySettings] Failed to show the organization's policy:", error)
+                  })
+                } else if (action === "settings") void SettingsNavigationUtils.openAppSettings()
                 else {
                   void cameraRollExportCoordinator.retryNow().catch((error) => {
                     console.warn("[GallerySettings] Failed to retry camera-roll exports:", error)
                   })
                 }
               }}>
-              <Text text={summary.blockedPermission > 0 ? "Open Settings" : "Retry"} style={themed($actionText)} />
+              <Text text={actionLabel(action)} style={themed($actionText)} />
             </Pressable>
           )}
         </View>
@@ -158,12 +165,30 @@ export function GalleryCameraRollSetting() {
   )
 }
 
+type StatusAction = "policy" | "settings" | "retry"
+
+function actionLabel(action: StatusAction): string {
+  if (action === "policy") return translate("glasses:saveToCameraRollPolicyLearnMore")
+  return action === "settings" ? "Open Settings" : "Retry"
+}
+
+/** What the person can do about the status: the company's policy comes first, as it decides before anything else. */
+function getAction(summary: CameraRollExportSummary): StatusAction | null {
+  if (summary.blockedPolicy > 0) return "policy"
+  if (summary.blockedPermission > 0) return "settings"
+  if (summary.failed > 0 || summary.missing > 0) return "retry"
+  return null
+}
+
 /**
  * Saving that is under way or needs the person, in a sentence. There is nothing to say while automatic saving is off
  * or has saved everything.
  */
 function getStatusText(summary: CameraRollExportSummary, enabled: boolean): string | null {
   if (!enabled) return null
+  if (summary.blockedPolicy > 0) {
+    return translate("glasses:saveToCameraRollBlockedByPolicy", {count: summary.blockedPolicy})
+  }
   if (summary.fullAccessRequired > 0) {
     return `${summary.fullAccessRequired} legacy ${
       summary.fullAccessRequired === 1 ? "item needs" : "items need"
