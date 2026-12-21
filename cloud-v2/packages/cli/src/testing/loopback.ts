@@ -7,6 +7,13 @@
  * one of the CLI's ports on a shared machine (a CI runner): tests take the
  * ports free when they start (`freeLoopbackPorts`) as the ones the CLI will use,
  * and check only those afterwards.
+ *
+ * The CLI's ports lie in Linux's ephemeral range (32768-60999), so a test's own
+ * requests (the CLI in a child process calling the fake services) can take one
+ * as their source port, and keep it for a minute in TIME_WAIT once closed; no
+ * new listener can bind it meanwhile. That is not a leaked listener, so the
+ * check afterwards asks whether anything accepts a connection on the port, not
+ * whether the port can be bound.
  */
 
 import {connect, createServer, type Server} from "node:net"
@@ -55,19 +62,24 @@ export async function freeLoopbackPorts(): Promise<number[]> {
   return free
 }
 
+/** Whether something on 127.0.0.1 accepts a connection at `port`: refused means nothing listens there. */
+function accepts(port: number): Promise<boolean> {
+  return new Promise(resolve => {
+    const socket = connect(port, "127.0.0.1", () => {
+      socket.destroy()
+      resolve(true)
+    })
+    socket.on("error", error => resolve((error as NodeJS.ErrnoException).code !== "ECONNREFUSED"))
+  })
+}
+
 /**
- * Fail when any of `ports` (by default all of the CLI's; pass the ones free
- * before the test) is still held, for example by a listener a test leaked.
+ * Fail when anything still listens on any of `ports` (by default all of the
+ * CLI's; pass the ones free before the test), for example a listener a test
+ * leaked. A port taken only as a connection's source port is not held.
  */
 export async function expectLoopbackPortsFree(ports: readonly number[] = CLI_LOOPBACK_PORTS): Promise<void> {
   const held: number[] = []
-  for (const port of ports) {
-    try {
-      const release = await occupy(port)
-      await release()
-    } catch {
-      held.push(port)
-    }
-  }
+  for (const port of ports) if (await accepts(port)) held.push(port)
   if (held.length > 0) throw new Error(`loopback ports still in use: ${held.join(", ")}`)
 }
