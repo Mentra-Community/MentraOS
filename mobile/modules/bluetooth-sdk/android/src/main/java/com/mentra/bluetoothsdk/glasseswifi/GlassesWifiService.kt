@@ -55,6 +55,11 @@ class GlassesWifiService(
     companion object {
         private const val TAG = "GlassesWifi"
 
+        /** The code a bring-up fails with when only the hotspot is left and it would take the phone's internet. */
+        const val HOTSPOT_LEAVES_NO_INTERNET = "HOTSPOT_LEAVES_NO_INTERNET"
+        const val HOTSPOT_LEAVES_NO_INTERNET_MESSAGE =
+            "Joining the glasses' hotspot would take this phone's only internet connection"
+
         /** How often an enable is re-sent while a join waits: the glasses stop an AP unused for 120 s. */
         const val JOIN_KEEPALIVE_MS = 30_000L
 
@@ -217,6 +222,11 @@ class GlassesWifiService(
             // A compatible link waiting out its last release is still up.
             stopLinger()
             takingDown?.join()
+            // A hotspot join already under way for another holder passed the internet check without
+            // this one: check again for a holder that needs the phone's internet.
+            if (options.needsPhoneInternet && binding == null && bringingUp != null && linkType == GlassesWifiKind.HOTSPOT) {
+                refuseHotspotIfItCutsInternet()
+            }
             holders += holder
             watching = true
             val current =
@@ -315,6 +325,16 @@ class GlassesWifiService(
         return all.isNotEmpty() && all.all { it.options.wifiDirectOnly }
     }
 
+    /** Whether a holder there now needs the phone's own internet while it holds the link. */
+    private fun needsPhoneInternet(): Boolean = holders.any { it.options.needsPhoneInternet }
+
+    /** Refuses the hotspot when joining it would leave this phone with no internet. */
+    private suspend fun refuseHotspotIfItCutsInternet() {
+        if (!platform.hotspotLeavesNoInternet()) return
+        Log.i(TAG, "the hotspot would leave this phone with no internet; not joining it")
+        throw GlassesWifiException(Stage.JOIN, HOTSPOT_LEAVES_NO_INTERNET, HOTSPOT_LEAVES_NO_INTERNET_MESSAGE)
+    }
+
     private fun bringUp(first: Holder?): Deferred<GlassesWifiBinding> {
         val attempt =
             scope.async(start = CoroutineStart.UNDISPATCHED) {
@@ -389,6 +409,11 @@ class GlassesWifiService(
             }
         }
         assertWanted()
+        // Checked here, where every route reaches the hotspot (Wi-Fi Direct that turned out unavailable
+        // included), for the holders there now: a call or a cloud stream can't go on without the phone's
+        // internet, and on a phone with no mobile data, joining the hotspot takes it all, so refuse
+        // rather than cut it.
+        if (needsPhoneInternet()) refuseHotspotIfItCutsInternet()
         linkType = GlassesWifiKind.HOTSPOT
         return joinHotspot(first, report)
     }

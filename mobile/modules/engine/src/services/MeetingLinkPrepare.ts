@@ -2,9 +2,11 @@
  * @fileoverview The glasses Wi-Fi link held for a call that is about to start.
  *
  * Bringing the link up is a step of every call's start, and it costs
- * nothing a person pays for: no meeting, no Teams minutes. So a miniapp asks for it as soon as the
- * person is on the way to a call (Mentra Call's New meeting page), and the link is up, or nearly,
- * by the time they tap Create and join. The call's own hold then takes the link as it is.
+ * nothing a person pays for: no meeting, no Teams minutes. So a miniapp asks for it as a call
+ * starts (Mentra Call's Start call, while the meeting is made), and the link is up, or nearly, by
+ * the time the join needs it. The call's own hold then takes the link as it is. A miniapp never
+ * asks for it on a page that only might lead to a call: where the only link to the glasses is
+ * their hotspot, bringing it up takes the phone off its own Wi-Fi.
  *
  * One hold per miniapp, from the glasses Wi-Fi service like any other consumer's. It is given back
  * when the miniapp releases it, when the miniapp closes, once the call's own hold has the link, or
@@ -30,7 +32,7 @@ export class MeetingLinkPrepare {
   /** @param hold takes a hold on the glasses Wi-Fi link; aborting the signal gives it back. Tests pass a fake. */
   constructor(
     private readonly hold: (signal: AbortSignal) => Promise<GlassesWifiHold> = (signal) =>
-      holdGlassesWifi({consumer: "mentra-call-prepare", purpose: "incoming-server", signal}),
+      holdGlassesWifi({consumer: "mentra-call-prepare", purpose: "incoming-server", needsPhoneInternet: true, signal}),
   ) {}
 
   /** Hold the link for [packageName], or keep holding it for another {@link PREPARED_LINK_MS}. */

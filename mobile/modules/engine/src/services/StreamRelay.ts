@@ -99,6 +99,8 @@ export class StreamRelay implements Relay {
     this.stream = new GlassesStream(
       {
         consumer: "stream-relay",
+        // The relay sends the glasses' video on to the cloud, over the phone's internet.
+        needsPhoneInternet: true,
         receiver: {
           open: (phoneAddress) => this.openReceiver(phoneAddress),
           close: () => this.closeReceiver(),

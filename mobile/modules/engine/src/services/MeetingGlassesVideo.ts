@@ -176,6 +176,8 @@ export function createMeetingGlassesStream(args: {
     {
       consumer: "mentra-call",
       beforeJoin: deps.beforeJoin,
+      // Teams needs the phone's internet: never trade it for the glasses' video.
+      needsPhoneInternet: true,
       receiver: {
         async open(phoneAddress, report) {
           generation++

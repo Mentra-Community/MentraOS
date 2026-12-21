@@ -39,6 +39,12 @@ interface GlassesWifiPlatform {
     /** Whether the OS reports the phone's own internet now: a validated default network. */
     suspend fun phoneHasInternet(): Boolean
 
+    /**
+     * Whether joining the glasses' hotspot now would leave the phone with no internet: its internet
+     * rides the Wi-Fi the join takes over, and nothing else (mobile data, a cable) can carry it.
+     */
+    suspend fun hotspotLeavesNoInternet(): Boolean
+
     /** Whether it does within [timeoutMs]; at once when it already does. */
     suspend fun awaitPhoneInternet(timeoutMs: Long): Boolean
 

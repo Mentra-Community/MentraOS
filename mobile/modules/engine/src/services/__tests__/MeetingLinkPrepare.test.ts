@@ -4,7 +4,7 @@ import {describe, expect, mock, test} from "bun:test"
 
 import type {GlassesWifiHold} from "@mentra/bluetooth-sdk/glasses-wifi"
 
-import "./bluetoothSdkTestMock"
+import {glassesWifiStub} from "./bluetoothSdkTestMock"
 
 // The real BgTimer drags react-native in; the expiry only needs a timer.
 mock.module("../../utils/timers", () => ({
@@ -50,6 +50,21 @@ describe("MeetingLinkPrepare", () => {
     links.prepare("com.mentra.call")
     expect(take).toHaveBeenCalledTimes(2)
     await links.release("com.mentra.call")
+  })
+
+  test("its own hold says the call needs the phone's internet", async () => {
+    const {hold} = fakeHold()
+    const take = mock(async (_options: unknown) => hold)
+    glassesWifiStub.hold = take
+    try {
+      const links = new MeetingLinkPrepare()
+      links.prepare("com.mentra.call")
+      await links.settled("com.mentra.call")
+      expect(take.mock.calls[0][0]).toMatchObject({consumer: "mentra-call-prepare", purpose: "incoming-server", needsPhoneInternet: true})
+      await links.release("com.mentra.call")
+    } finally {
+      glassesWifiStub.hold = undefined
+    }
   })
 
   test("releasing while the link comes up aborts it", async () => {

@@ -114,6 +114,12 @@ final class AppleGlassesWifiPlatform: GlassesWifiPlatform {
         PhoneInternetPath.shared.hasInternet(onGlassesWifi: onGlassesWifi)
     }
 
+    func hotspotLeavesNoInternet() async -> Bool {
+        // Already on the glasses' Wi-Fi: the join takes nothing more.
+        guard !onGlassesWifi else { return false }
+        return !PhoneInternetPath.shared.keepsInternetOffWifi()
+    }
+
     func awaitPhoneInternet(timeoutMs: Int64) async -> Bool {
         let onGlassesWifi = onGlassesWifi
         return await withCheckedContinuation { continuation in

@@ -11,6 +11,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.telephony.TelephonyManager
 import androidx.core.content.ContextCompat
 import com.mentra.bluetoothsdk.MentraBluetoothSdk
 import com.mentra.bluetoothsdk.BluetoothSdkException
@@ -147,6 +148,30 @@ internal class AndroidGlassesWifiPlatform(
     private fun hasInternet(capabilities: NetworkCapabilities?): Boolean =
         capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true &&
             capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+
+    override suspend fun hotspotLeavesNoInternet(): Boolean {
+        val active = connectivity.activeNetwork ?: return false
+        val capabilities = connectivity.getNetworkCapabilities(active) ?: return false
+        // No internet now, or not over Wi-Fi: the join takes nothing the phone has.
+        if (!hasInternet(capabilities) || !capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return false
+        // A second Wi-Fi radio joins the hotspot beside the phone's own network.
+        val wifi = context.getSystemService(WifiManager::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && wifi?.isStaConcurrencyForLocalOnlyConnectionsSupported == true) return false
+        @Suppress("DEPRECATION")
+        val other =
+            connectivity.allNetworks.any { network ->
+                connectivity.getNetworkCapabilities(network)?.let {
+                    hasInternet(it) &&
+                        (it.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) || it.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))
+                } == true
+            }
+        if (other) return false
+        // A phone with a SIM and mobile data on brings mobile data up once its Wi-Fi goes.
+        val telephony = context.getSystemService(TelephonyManager::class.java) ?: return true
+        if (telephony.simState != TelephonyManager.SIM_STATE_READY) return true
+        // Reading it can need a permission the app lacks: then mobile data is taken to be on.
+        return !(runCatching { telephony.isDataEnabled }.getOrDefault(true))
+    }
 
     override suspend fun awaitPhoneInternet(timeoutMs: Long): Boolean =
         suspendCancellableCoroutine { continuation ->

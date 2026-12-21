@@ -25,9 +25,12 @@ class GlassesWifiError extends Error {
     super(cause instanceof Error ? cause.message : String(cause))
   }
 }
+/** A suite that calls the SDK's own holdGlassesWifi sets `hold`. */
+export const glassesWifiStub: {hold?: (options: unknown) => Promise<unknown>} = {}
 const glassesWifi = {
   GlassesWifiError,
-  holdGlassesWifi: async () => {
+  holdGlassesWifi: async (options: unknown) => {
+    if (glassesWifiStub.hold) return glassesWifiStub.hold(options)
     throw new Error("holdGlassesWifi is not stubbed in this suite")
   },
   holdGlassesWifiIfUp: async () => null,

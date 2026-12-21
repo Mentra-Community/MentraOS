@@ -33,6 +33,10 @@ public final class GlassesWifiService {
     public static let phoneInternetSettleMs: Int64 = 30000
     /// How long a link that is up stays up after its last release, for a hold that follows at once.
     public static let releaseLingerMs: Int64 = 5000
+    /// The code a bring-up fails with when only the hotspot is left and it would take the phone's internet.
+    public static let hotspotLeavesNoInternet = "HOTSPOT_LEAVES_NO_INTERNET"
+    public static let hotspotLeavesNoInternetMessage =
+        "Joining the glasses' hotspot would take this phone's only internet connection"
     /// How long a restore that failed waits before asking again.
     public static let restoreRetryMs: Int64 = 5000
 
@@ -182,6 +186,11 @@ public final class GlassesWifiService {
         // A compatible link waiting out its last release is still up.
         stopLinger()
         if let takingDown { try await takingDown.join() }
+        // A hotspot join already under way for another holder passed the internet check without
+        // this one: check again for a holder that needs the phone's internet.
+        if options.needsPhoneInternet, binding == nil, bringingUp != nil, linkType == .hotspot {
+            try await refuseHotspotIfItCutsInternet()
+        }
         holders.append(holder)
         watching = true
         let current: GlassesWifiBinding
@@ -316,6 +325,15 @@ public final class GlassesWifiService {
         return joined
     }
 
+    /// Refuses the hotspot when joining it would leave this phone with no internet.
+    private func refuseHotspotIfItCutsInternet() async throws {
+        guard await platform.hotspotLeavesNoInternet() else { return }
+        log("the hotspot would leave this phone with no internet; not joining it")
+        throw GlassesWifiError(
+            stage: .join, code: Self.hotspotLeavesNoInternet, message: Self.hotspotLeavesNoInternetMessage
+        )
+    }
+
     private func connect(_ preferred: GlassesWifiKind, _ first: Holder?,
                          _ report: @escaping @MainActor (String) -> Void) async throws -> GlassesWifiBinding {
         if preferred == .wifiDirect {
@@ -344,6 +362,11 @@ public final class GlassesWifiService {
             }
         }
         try assertWanted()
+        // Checked here, where every route reaches the hotspot (Wi-Fi Direct that turned out unavailable
+        // included), for the holders there now: a call or a cloud stream can't go on without the
+        // phone's internet, and on a phone (or a Mac) with no cellular, joining the hotspot takes it
+        // all, so refuse rather than cut it.
+        if holders.contains(where: { $0.options.needsPhoneInternet }) { try await refuseHotspotIfItCutsInternet() }
         linkType = .hotspot
         return try await joinHotspot(first, report)
     }

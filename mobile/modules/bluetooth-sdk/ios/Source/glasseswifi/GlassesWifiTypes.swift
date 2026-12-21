@@ -128,19 +128,25 @@ public struct GlassesWifiHoldOptions {
     public let onPermissionRequired: (@MainActor (String) -> Void)?
     /// Narration for a consumer that shows its steps.
     public let report: (@MainActor (String) -> Void)?
+    /// This holder needs the phone's own internet while it holds the link (a call, a live stream to
+    /// the cloud). A bring-up for it never joins the glasses' hotspot when that would leave the
+    /// phone with no internet at all: it fails with `HOTSPOT_LEAVES_NO_INTERNET` instead.
+    public let needsPhoneInternet: Bool
 
     public init(
         consumer: String,
         purpose: GlassesWifiPurpose = .outgoingClient,
         beforeJoin: (@MainActor (String) async throws -> Void)? = nil,
         onPermissionRequired: (@MainActor (String) -> Void)? = nil,
-        report: (@MainActor (String) -> Void)? = nil
+        report: (@MainActor (String) -> Void)? = nil,
+        needsPhoneInternet: Bool = false
     ) {
         self.consumer = consumer
         self.purpose = purpose
         self.beforeJoin = beforeJoin
         self.onPermissionRequired = onPermissionRequired
         self.report = report
+        self.needsPhoneInternet = needsPhoneInternet
     }
 }
 

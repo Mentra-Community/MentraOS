@@ -70,6 +70,10 @@ public protocol GlassesWifiPlatform: AnyObject {
     /// Whether the OS reports the phone's own internet now.
     func phoneHasInternet() async -> Bool
 
+    /// Whether joining the glasses' hotspot now would leave the phone with no internet: its
+    /// internet rides the Wi-Fi the join takes over, and nothing else (cellular, a cable) can carry it.
+    func hotspotLeavesNoInternet() async -> Bool
+
     /// Whether it does within `timeoutMs`; at once when it already does.
     func awaitPhoneInternet(timeoutMs: Int64) async -> Bool
 

@@ -42,8 +42,8 @@ public final class MentraLocalNetworkModule: Module {
             return self.currentLink
         }
 
-        AsyncFunction("glassesWifiHold") { (holdId: String, consumer: String, purpose: String, beforeJoin: Bool, promise: Promise) in
-            Task { @MainActor in self.hold(holdId, consumer, purpose, beforeJoin, promise) }
+        AsyncFunction("glassesWifiHold") { (holdId: String, consumer: String, purpose: String, beforeJoin: Bool, needsPhoneInternet: Bool, promise: Promise) in
+            Task { @MainActor in self.hold(holdId, consumer, purpose, beforeJoin, needsPhoneInternet, promise) }
         }
 
         AsyncFunction("glassesWifiBeforeJoinDone") { (holdId: String, error: String?, promise: Promise) in
@@ -201,7 +201,7 @@ public final class MentraLocalNetworkModule: Module {
     }
 
     @MainActor
-    private func hold(_ holdId: String, _ consumer: String, _ purpose: String, _ beforeJoin: Bool, _ promise: Promise) {
+    private func hold(_ holdId: String, _ consumer: String, _ purpose: String, _ beforeJoin: Bool, _ needsPhoneInternet: Bool, _ promise: Promise) {
         guard let wifi = glassesWifi() else {
             promise.resolve(["ok": false, "stage": NSNull(), "code": "sdk_closed", "message": "Bluetooth SDK is closed", "cancelled": false])
             return
@@ -219,7 +219,8 @@ public final class MentraLocalNetworkModule: Module {
             onPermissionRequired: { [weak self] answer in
                 self?.sendEvent("glassesWifiPermissionRequired", ["holdId": holdId, "systemAnswer": answer])
             },
-            report: { [weak self] line in self?.sendEvent("glassesWifiReport", ["holdId": holdId, "line": line]) }
+            report: { [weak self] line in self?.sendEvent("glassesWifiReport", ["holdId": holdId, "line": line]) },
+            needsPhoneInternet: needsPhoneInternet
         )
         pending[holdId] = Task { @MainActor in
             do {

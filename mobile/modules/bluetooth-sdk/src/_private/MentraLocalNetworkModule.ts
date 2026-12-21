@@ -93,13 +93,22 @@ declare class MentraLocalNetworkNativeModule extends NativeModule<LocalNetworkEv
   awaitPhoneInternet(timeoutMs: number): Promise<boolean>
   /** The link as it is now, or null when it is down. */
   glassesWifiLink(): NativeGlassesWifiBinding | null
-  /** `wifiDirectOnly` is Android only: iOS has no Wi-Fi Direct, so the JavaScript refuses a Direct-only hold there. */
+  /** Android: the fifth argument is `wifiDirectOnly`, then `needsPhoneInternet`. */
   glassesWifiHold(
     holdId: string,
     consumer: string,
     purpose: string,
     beforeJoin: boolean,
-    wifiDirectOnly?: boolean,
+    wifiDirectOnly: boolean,
+    needsPhoneInternet: boolean,
+  ): Promise<NativeGlassesWifiHoldResult>
+  /** iOS has no Wi-Fi Direct, so it takes no `wifiDirectOnly`: the JavaScript refuses a Direct-only hold there. */
+  glassesWifiHold(
+    holdId: string,
+    consumer: string,
+    purpose: string,
+    beforeJoin: boolean,
+    needsPhoneInternet: boolean,
   ): Promise<NativeGlassesWifiHoldResult>
   glassesWifiBeforeJoinDone(holdId: string, error: string | null): Promise<void>
   /** Gives a hold back, also one still waiting for the link. */

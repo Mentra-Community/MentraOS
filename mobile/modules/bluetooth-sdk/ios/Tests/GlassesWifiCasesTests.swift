@@ -73,6 +73,7 @@ final class GlassesWifiCasesTests: XCTestCase {
         var wifiDirect = false
         var internetBefore = true
         var internetAfter = true
+        var hotspotCutsInternet = false
         var link = GlassesWifiGlassesLink(connected: true, ready: true)
         var calls: [String] = []
         var hotspotScript: [Any] = []
@@ -90,6 +91,8 @@ final class GlassesWifiCasesTests: XCTestCase {
         }
 
         func phoneHasInternet() async -> Bool { joins == 0 ? internetBefore : false }
+
+        func hotspotLeavesNoInternet() async -> Bool { hotspotCutsInternet }
 
         func awaitPhoneInternet(timeoutMs _: Int64) async -> Bool {
             calls.append("await internet")
@@ -247,6 +250,7 @@ final class GlassesWifiCasesTests: XCTestCase {
                     case "phoneWifi": fake.phoneWifi = value
                     case "internetBefore": fake.internetBefore = value
                     case "internetAfter": fake.internetAfter = value
+                    case "hotspotCutsInternet": fake.hotspotCutsInternet = value
                     default: XCTFail("\(place): unknown setting \(key)")
                     }
                 }
@@ -279,7 +283,8 @@ final class GlassesWifiCasesTests: XCTestCase {
                 let options = GlassesWifiHoldOptions(
                     consumer: consumer,
                     purpose: .fromWire(step["purpose"] as? String),
-                    beforeJoin: beforeJoin
+                    beforeJoin: beforeJoin,
+                    needsPhoneInternet: step["needsPhoneInternet"] as? Bool ?? false
                 )
                 record.task = Task { @MainActor in
                     do {

@@ -26,6 +26,17 @@ final class PhoneInternetPath {
         queue.sync { path.map { Self.internet($0, onGlassesWifi: onGlassesWifi) } ?? false }
     }
 
+    /// Whether the phone would still have internet with its Wi-Fi taken: it has none now (nothing to
+    /// lose), or cellular or a cable is there to carry it. A VPN's tunnel (`.other`) rides the Wi-Fi
+    /// and doesn't count. Before the OS has reported a path, that isn't known: no.
+    func keepsInternetOffWifi() -> Bool {
+        queue.sync {
+            guard let path else { return false }
+            guard path.status == .satisfied else { return true }
+            return path.availableInterfaces.contains { $0.type == .cellular || $0.type == .wiredEthernet }
+        }
+    }
+
     /// Calls `done` once the phone has internet, or with false after `timeoutMs`, or at once when
     /// nothing but the glasses' Wi-Fi is left to carry it.
     func waitForInternet(onGlassesWifi: Bool, timeoutMs: Int, done: @escaping (Bool) -> Void) {

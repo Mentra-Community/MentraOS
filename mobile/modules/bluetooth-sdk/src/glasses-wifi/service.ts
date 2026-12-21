@@ -56,6 +56,12 @@ export type GlassesWifiHoldOptions = {
    * stays on Bluetooth. Honoured while every holder asks for it.
    */
   wifiDirectOnly?: boolean
+  /**
+   * This holder needs the phone's own internet while it holds the link (a call, a live stream to
+   * the cloud). A bring-up for it never joins the glasses' hotspot when that would leave the phone
+   * with no internet at all (no mobile data, no cable): it fails with `HOTSPOT_LEAVES_NO_INTERNET`.
+   */
+  needsPhoneInternet?: boolean
 }
 
 export interface GlassesWifiHold {
@@ -283,8 +289,15 @@ export async function holdGlassesWifi(options: GlassesWifiHoldOptions): Promise<
             options.purpose ?? "outgoing-client",
             !!options.beforeJoin,
             options.wifiDirectOnly === true,
+            options.needsPhoneInternet === true,
           )
-        : module.glassesWifiHold(id, options.consumer, options.purpose ?? "outgoing-client", !!options.beforeJoin),
+        : module.glassesWifiHold(
+            id,
+            options.consumer,
+            options.purpose ?? "outgoing-client",
+            !!options.beforeJoin,
+            options.needsPhoneInternet === true,
+          ),
       aborted,
     ])
   } catch (error) {

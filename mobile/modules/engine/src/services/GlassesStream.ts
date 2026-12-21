@@ -102,6 +102,11 @@ export interface GlassesStreamOptions {
   publisher: GlassesPublisher
   /** The link's `beforeJoin`: runs before the phone joins the glasses' hotspot. */
   beforeJoin?: GlassesWifiHoldOptions["beforeJoin"]
+  /**
+   * The consumer needs the phone's own internet (a call, a stream to the cloud): the link never
+   * joins the glasses' hotspot when that would leave the phone with none.
+   */
+  needsPhoneInternet?: boolean
   /** Every transition, for a consumer that shows them. A listener that throws is ignored. */
   onState?: (state: GlassesStreamState) => void
   /** The stream gave up after it was live: the link ended, or every rebuild failed. */
@@ -211,6 +216,7 @@ export class GlassesStream {
           purpose: "incoming-server",
           signal: this.stopping.signal,
           beforeJoin: this.options.beforeJoin,
+          needsPhoneInternet: this.options.needsPhoneInternet,
           report,
         })
         this.hold = hold

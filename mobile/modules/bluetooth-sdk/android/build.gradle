@@ -327,6 +327,14 @@ android {
   }
 }
 
+// The unit tests read the cases shared with the Swift port (../test-cases) and their fixtures
+// (../test-fixtures) at run time. As inputs, a change to them runs the tests again instead of
+// reusing a cached result.
+tasks.withType(Test).configureEach {
+  inputs.dir(file("../test-cases")).withPathSensitivity(PathSensitivity.RELATIVE).withPropertyName("sharedTestCases")
+  inputs.dir(file("../test-fixtures")).withPathSensitivity(PathSensitivity.RELATIVE).withPropertyName("sharedTestFixtures")
+}
+
 dependencies {
   // Expo adapter class is compiled into the MentraOS module, but the bare SDK
   // artifact should not expose Expo as a runtime dependency.

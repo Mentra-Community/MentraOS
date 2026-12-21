@@ -98,7 +98,7 @@ describe("the meeting's glasses video", () => {
       onPhotoPauseExpired: () => {},
     })
     await stream.start()
-    expect((deps.holdWifi as ReturnType<typeof mock>).mock.calls[0][0]).toMatchObject({consumer: "mentra-call", beforeJoin})
+    expect((deps.holdWifi as ReturnType<typeof mock>).mock.calls[0][0]).toMatchObject({consumer: "mentra-call", beforeJoin, needsPhoneInternet: true})
     expect((deps.joinMeeting as ReturnType<typeof mock>).mock.calls[0][0]).toBe("192.168.43.20")
     expect((deps.startPublishing as ReturnType<typeof mock>).mock.calls[0][0]).toEqual({
       streamUrl: "http://192.168.43.20:9000/whip",

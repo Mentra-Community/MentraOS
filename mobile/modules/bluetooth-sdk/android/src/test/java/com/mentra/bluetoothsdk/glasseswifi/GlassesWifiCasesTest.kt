@@ -27,6 +27,7 @@ class GlassesWifiCasesTest {
         var wifiDirect = false
         var internetBefore = true
         var internetAfter = true
+        var hotspotCutsInternet = false
         var link = GlassesWifiPlatform.GlassesLink(connected = true, ready = true)
         val calls = mutableListOf<String>()
         val hotspotScript = ArrayDeque<Any>()
@@ -45,6 +46,8 @@ class GlassesWifiCasesTest {
             GlassesWifiPlatform.LinkChoice(if (wifiDirect) GlassesWifiKind.WIFI_DIRECT else GlassesWifiKind.HOTSPOT, "test")
 
         override suspend fun phoneHasInternet() = if (joins == 0) internetBefore else false
+
+        override suspend fun hotspotLeavesNoInternet() = hotspotCutsInternet
 
         override suspend fun awaitPhoneInternet(timeoutMs: Long): Boolean {
             calls += "await internet"
@@ -195,6 +198,7 @@ class GlassesWifiCasesTest {
                                 "phoneWifi" -> fake.phoneWifi = value
                                 "internetBefore" -> fake.internetBefore = value
                                 "internetAfter" -> fake.internetAfter = value
+                                "hotspotCutsInternet" -> fake.hotspotCutsInternet = value
                                 else -> error("$where: unknown setting $key")
                             }
                         }
@@ -229,6 +233,7 @@ class GlassesWifiCasesTest {
                                 consumer,
                                 GlassesWifiPurpose.fromWire(step.optString("purpose").ifEmpty { null }),
                                 beforeJoin,
+                                needsPhoneInternet = step.optBoolean("needsPhoneInternet"),
                             )
                         record.job =
                             backgroundScope.launch(dispatcher) {

@@ -1,6 +1,6 @@
 import {beforeEach, describe, expect, it, jest} from "@jest/globals"
 
-import {Platform} from "react-native"
+import {PermissionsAndroid, Platform} from "react-native"
 
 // The native glasses Wi-Fi service's bridge, faked; its own logic runs in the shared native cases
 // (test-cases/glasses-wifi.json). These cover the JavaScript wrapper over it.
@@ -45,7 +45,7 @@ beforeEach(() => {
 describe("holding the glasses Wi-Fi link", () => {
   it("holds through the native service and hears its own hold's events only", async () => {
     const hold = await service.holdGlassesWifi({consumer: "gallery", purpose: "incoming-server"})
-    expect(mockNative.glassesWifiHold).toHaveBeenCalledWith(holdIdOf(), "gallery", "incoming-server", false)
+    expect(mockNative.glassesWifiHold).toHaveBeenCalledWith(holdIdOf(), "gallery", "incoming-server", false, false)
     expect(hold.binding).toEqual(binding)
     const events: unknown[] = []
     hold.onChange((event) => events.push(event))
@@ -141,6 +141,19 @@ describe("holding the glasses Wi-Fi link", () => {
     emit("glassesWifiJoinFailure", {stage: "join", code: "WIFI_DIRECT_TIMEOUT", message: "timed out", consumers: ["ota"]})
     expect(failures).toEqual([{error: expect.any(service.GlassesWifiError), consumers: ["ota"]}])
     expect((failures[0] as {error: {code: string}}).error.code).toBe("WIFI_DIRECT_TIMEOUT")
+  })
+})
+
+describe("a hold that needs the phone's internet", () => {
+  it("says so to the native service, last on iOS and sixth on Android", async () => {
+    const ios = await service.holdGlassesWifi({consumer: "call", purpose: "incoming-server", needsPhoneInternet: true})
+    expect(mockNative.glassesWifiHold).toHaveBeenLastCalledWith(holdIdOf(0), "call", "incoming-server", false, true)
+    await ios.release()
+    mockPlatform.OS = "android"
+    jest.spyOn(PermissionsAndroid, "check").mockResolvedValue(true)
+    const android = await service.holdGlassesWifi({consumer: "call", purpose: "incoming-server", needsPhoneInternet: true})
+    expect(mockNative.glassesWifiHold).toHaveBeenLastCalledWith(holdIdOf(1), "call", "incoming-server", false, false, true)
+    await android.release()
   })
 })
 

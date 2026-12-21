@@ -122,7 +122,7 @@ class MentraLocalNetworkModule : Module() {
          * Holds the link, bringing it up if nobody holds it yet. Resolves `{ok: true, binding}` once
          * it is up, or `{ok: false, stage, code, message, cancelled}`.
          */
-        AsyncFunction("glassesWifiHold") { holdId: String, consumer: String, purpose: String, beforeJoin: Boolean, wifiDirectOnly: Boolean, promise: Promise ->
+        AsyncFunction("glassesWifiHold") { holdId: String, consumer: String, purpose: String, beforeJoin: Boolean, wifiDirectOnly: Boolean, needsPhoneInternet: Boolean, promise: Promise ->
             val wifi = glassesWifi()
             val entry = Entry()
             holds[holdId] = entry
@@ -146,6 +146,7 @@ class MentraLocalNetworkModule : Module() {
                     },
                     report = { line -> sendEvent("glassesWifiReport", mapOf("holdId" to holdId, "line" to line)) },
                     wifiDirectOnly = wifiDirectOnly,
+                    needsPhoneInternet = needsPhoneInternet,
                 )
             entry.job =
                 scope.launch {

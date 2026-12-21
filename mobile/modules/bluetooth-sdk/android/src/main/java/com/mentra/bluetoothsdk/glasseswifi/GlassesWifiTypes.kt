@@ -80,7 +80,7 @@ class GlassesWifiCancelled(message: String = "Glasses Wi-Fi hold cancelled") : E
 /** A Wi-Fi Direct join that failed while someone held the link, whichever feature it was for. */
 data class WifiDirectJoinFailure(val error: GlassesWifiException, val consumers: List<String>)
 
-class GlassesWifiHoldOptions(
+class GlassesWifiHoldOptions @JvmOverloads constructor(
     /** Who holds it, for logs and failure reports. */
     val consumer: String,
     val purpose: GlassesWifiPurpose = GlassesWifiPurpose.OUTGOING_CLIENT,
@@ -96,6 +96,12 @@ class GlassesWifiHoldOptions(
      * stays on Bluetooth. Honoured while every holder asks for it.
      */
     val wifiDirectOnly: Boolean = false,
+    /**
+     * This holder needs the phone's own internet while it holds the link (a call, a live stream to
+     * the cloud). A bring-up for it never joins the glasses' hotspot when that would leave the
+     * phone with no internet at all: it fails with `HOTSPOT_LEAVES_NO_INTERNET` instead.
+     */
+    val needsPhoneInternet: Boolean = false,
 )
 
 /** A hold of the link. */
