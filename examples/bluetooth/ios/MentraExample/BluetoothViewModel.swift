@@ -2245,6 +2245,14 @@ final class BluetoothViewModel: NSObject, ObservableObject, MentraBluetoothSDKDe
                 append(tag: "LIVE", text: "OTA install restarted ASG client as \(installedIdentity)")
             }
             maybeAutoCheckOta()
+        case let .wearState(status):
+            append(tag: "LIVE", text: "wear \(status.state.rawValue)")
+        case let .wearSettings(settings):
+            let timeout = settings.unwornPowerOffTimeoutMs.map { "\($0 / 1000) s" } ?? "--"
+            append(
+                tag: "STORE",
+                text: "wear detection \(settings.wearDetectionEnabled), unworn power-off \(settings.unwornPowerOffEnabled) after \(timeout)"
+            )
         case let .raw(name, values):
             handleRawEvent(name: name, values: values)
         default:
@@ -3638,7 +3646,7 @@ func wifiScanResults(_ status: PhoneSdkRuntimeState?) -> [WifiScanResult] {
 
 extension GlassesRuntimeState {
     func withBattery(level: Int, charging: Bool) -> GlassesRuntimeState {
-        guard case let .connected(_, connection, device, firmware, hotspot, ready, signal, voiceActivityDetectionEnabled, wifi, heat) = self else {
+        guard case let .connected(_, connection, device, firmware, hotspot, ready, signal, voiceActivityDetectionEnabled, wifi, heat, wearState) = self else {
             return self
         }
         return .connected(
@@ -3651,12 +3659,13 @@ extension GlassesRuntimeState {
             signal: signal,
             voiceActivityDetectionEnabled: voiceActivityDetectionEnabled,
             wifi: wifi,
-            heat: heat
+            heat: heat,
+            wearState: wearState
         )
     }
 
     func withWifi(_ wifi: WifiStatus) -> GlassesRuntimeState {
-        guard case let .connected(battery, connection, device, firmware, hotspot, ready, signal, voiceActivityDetectionEnabled, _, heat) = self else {
+        guard case let .connected(battery, connection, device, firmware, hotspot, ready, signal, voiceActivityDetectionEnabled, _, heat, wearState) = self else {
             return self
         }
         return .connected(
@@ -3669,12 +3678,13 @@ extension GlassesRuntimeState {
             signal: signal,
             voiceActivityDetectionEnabled: voiceActivityDetectionEnabled,
             wifi: wifi,
-            heat: heat
+            heat: heat,
+            wearState: wearState
         )
     }
 
     func withHotspot(_ hotspot: HotspotStatus) -> GlassesRuntimeState {
-        guard case let .connected(battery, connection, device, firmware, _, ready, signal, voiceActivityDetectionEnabled, wifi, heat) = self else {
+        guard case let .connected(battery, connection, device, firmware, _, ready, signal, voiceActivityDetectionEnabled, wifi, heat, wearState) = self else {
             return self
         }
         return .connected(
@@ -3687,7 +3697,8 @@ extension GlassesRuntimeState {
             signal: signal,
             voiceActivityDetectionEnabled: voiceActivityDetectionEnabled,
             wifi: wifi,
-            heat: heat
+            heat: heat,
+            wearState: wearState
         )
     }
 }

@@ -35,6 +35,7 @@ import {BgTimer} from "../utils/timers"
 import devServerBridge from "./DevServerBridge"
 import {islandNotifications} from "./NotificationsEmitter"
 import {isGlassesConnected} from "./GlassesReadiness"
+import {miniappWearData} from "./MiniappWear"
 import {toMiniappConnectionData} from "./GlassesStatusProjection"
 import audioPlaybackService from "./AudioPlaybackService"
 import {phoneLocationService} from "./PhoneLocationService"
@@ -2584,7 +2585,7 @@ class LocalMiniappRuntime {
   }
 
   /**
-   * For state-bearing streams (battery, connection), deliver the current value
+   * For state-bearing streams (battery, connection, Wi-Fi, wear), deliver the current value
    * immediately on subscribe. Other streams (button press, transcription, etc.)
    * are pure event streams with no "current value" to snapshot.
    */
@@ -2667,6 +2668,13 @@ class LocalMiniappRuntime {
             localIp: connected ? wifi?.localIp : undefined,
             timestamp: Date.now(),
           },
+        })
+      } else if (stream === MiniappStreamType.GLASSES_WEAR) {
+        // Always emits, so onWearState gets an initial value ("unknown" until the glasses say).
+        this.sendToMiniapp(packageName, {
+          type: MiniappResponseType.EVENT,
+          streamType: MiniappStreamType.GLASSES_WEAR,
+          data: {...miniappWearData(gs), timestamp: Date.now()},
         })
       } else if (stream === "head_position") {
         // The glasses store has no headUp field (same on the pre-engine host

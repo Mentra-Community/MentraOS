@@ -68,6 +68,8 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
             "mic_tuning_state",
             "mic_rms",
             "wear_state",
+            "wear_settings",
+            "wear_diagnostics",
             "wear_tuning",
             "rgb_led_control_response",
             "settings_ack",
@@ -419,7 +421,7 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
 
         // MARK: - Wear detection (internal SDK surface only)
 
-        // All fire-and-forget; answers arrive as wear_state / wear_tuning events.
+        // All fire-and-forget; answers arrive as wear_diagnostics / wear_tuning events.
         // Call through DeviceManager so the SGCManager-typed reference hits the
         // protocol requirement (extension-only methods would silently no-op).
         AsyncFunction("queryWearState") {
@@ -598,6 +600,23 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
         AsyncFunction("setUnwornPowerOffEnabled") { (enabled: Bool) in
             let sdk = await MainActor.run { self.bluetoothSdk() }
             try await sdk.setUnwornPowerOffEnabled(enabled)
+        }
+
+        AsyncFunction("setUnwornPowerOffTimeout") { (ms: Int) -> Int in
+            let sdk = await MainActor.run { self.bluetoothSdk() }
+            return try await sdk.setUnwornPowerOffTimeout(ms)
+        }
+
+        Function("getWearStatus") { () -> [String: Any] in
+            self.readOnMainActor {
+                self.bluetoothSdk().getWearStatus().dictionary
+            }
+        }
+
+        Function("getWearSettings") { () -> [String: Any] in
+            self.readOnMainActor {
+                self.bluetoothSdk().getWearSettings().dictionary
+            }
         }
 
         AsyncFunction("setPhotoCaptureDefaults") { (params: [String: Any]) in
@@ -1252,6 +1271,10 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
             sendEvent("version_info", values)
         case let .localTranscription(transcription):
             sendEvent("local_transcription", transcription.values)
+        case let .wearState(status):
+            sendEvent("wear_state", status.dictionary)
+        case let .wearSettings(settings):
+            sendEvent("wear_settings", settings.dictionary)
         case let .raw(name, values):
             sendEvent(name, values)
         }

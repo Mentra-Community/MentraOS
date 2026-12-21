@@ -362,14 +362,17 @@ class Bridge {
         Bridge.sendTypedMessage("mic_tuning_state", body: state)
     }
 
-    /// Wear state from sr_wrst, or from a wear transition on the glasses.
-    static func sendWearState(
+    /// The raw wear report (sr_wrst / worn) for Super Mode tooling. Internal: the public wear
+    /// state is `WearStore`'s, published as `wear_state`.
+    static func sendWearDiagnostics(
         worn: Bool,
         elapsedMs: Int? = nil,
         timeoutMs: Int? = nil,
         enabled: Bool? = nil,
         armed: Bool? = nil,
-        inhibited: Bool? = nil
+        inhibited: Bool? = nil,
+        confirmed: Bool? = nil,
+        sensing: Bool? = nil
     ) {
         var body: [String: Any] = ["worn": worn]
         if let elapsedMs { body["elapsedMs"] = elapsedMs }
@@ -377,7 +380,9 @@ class Bridge {
         if let enabled { body["enabled"] = enabled }
         if let armed { body["armed"] = armed }
         if let inhibited { body["inhibited"] = inhibited }
-        Bridge.sendTypedMessage("wear_state", body: body)
+        if let confirmed { body["confirmed"] = confirmed }
+        if let sensing { body["sensing"] = sensing }
+        Bridge.sendTypedMessage("wear_diagnostics", body: body)
     }
 
     /// Wear vote config the glasses report as in force, from sr_weartun.

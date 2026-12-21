@@ -120,6 +120,8 @@ export type {
   TranslationData,
   UnsubscribeFn,
   VadData,
+  WearData,
+  WearState,
   WifiData,
 } from "./modules/events"
 export type {CalendarEvent, CalendarListOptions, CalendarListResult, PhoneWifiEnableResult} from "./modules/phone"

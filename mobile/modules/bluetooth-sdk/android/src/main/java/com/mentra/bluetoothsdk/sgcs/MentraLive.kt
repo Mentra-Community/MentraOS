@@ -409,6 +409,10 @@ open class MentraLive : MentraLiveBase() {
     override val hasUnwornPowerOffSwitch: Boolean
         get() = wire.unwornPowerOff
 
+    /** The BES advertises `upt` in wire_caps. */
+    override val hasUnwornPowerOffTimeout: Boolean
+        get() = wire.unwornPowerOffTimeout
+
     override fun setSwitch(glassesSwitch: GlassesSwitch, on: Boolean): Boolean {
         val type =
                 when (glassesSwitch) {

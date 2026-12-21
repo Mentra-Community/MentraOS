@@ -315,6 +315,10 @@ public enum BluetoothEvent: CustomStringConvertible {
     case settingsAck(SettingsAckEvent)
     case versionInfo(VersionInfoResult)
     case localTranscription(LocalTranscriptionEvent)
+    /// The wear state changed, to `.unknown` too (on disconnect, for one).
+    case wearState(WearStatus)
+    /// A wear setting, the timeout the glasses report, or what they support changed.
+    case wearSettings(WearSettings)
     case raw(name: String, values: [String: Any])
 
     public var description: String {
@@ -363,6 +367,10 @@ public enum BluetoothEvent: CustomStringConvertible {
             event.description
         case let .localTranscription(event):
             event.description
+        case let .wearState(status):
+            "WearStatus(\(status.state.rawValue))"
+        case let .wearSettings(settings):
+            "WearSettings(\(settings.dictionary))"
         case let .raw(name, values):
             "\(name): \(values)"
         }

@@ -547,6 +547,9 @@ class MentraLive: MentraLiveBase {
 
     override var hasUnwornPowerOffSwitch: Bool { peerUnwornPowerOff }
 
+    /// The BES advertises `upt` in wire_caps.
+    override var hasUnwornPowerOffTimeout: Bool { peerUnwornPowerOffTimeout }
+
     override var wearIntervalKey: String { "interval" }
 
     override init() {

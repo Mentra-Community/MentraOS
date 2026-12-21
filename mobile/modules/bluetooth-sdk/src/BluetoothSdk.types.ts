@@ -63,6 +63,56 @@ export type BatteryStatusEvent = {
  */
 export type GlassesHeat = "ok" | "hot"
 
+/**
+ * Whether the glasses are on the person's face. `unknown`: no glasses connected, glasses without
+ * a wear sensor (only Mentra Live and Mentra Live 2 have one), no report since connect, or a
+ * sensor that isn't sensing or hasn't settled yet. It does not depend on `wearDetectionEnabled`:
+ * the sensor runs either way.
+ */
+export type WearState = "worn" | "not_worn" | "unknown"
+
+/** The wear state and when it last changed (`wear_state`, `getWearStatus`). */
+export interface WearStatus {
+  state: WearState
+  /** Milliseconds since epoch of the last change of `state`; absent if it never changed. */
+  changedAt?: number
+}
+
+/** The wear settings the SDK holds and the glasses report (`wear_settings`, `getWearSettings`). */
+export interface WearSettings {
+  /** The value the SDK holds and sends on every connection (`setWearDetectionEnabled`). */
+  wearDetectionEnabled: boolean
+  /** The value the SDK holds and sends on every connection (`setUnwornPowerOffEnabled`). */
+  unwornPowerOffEnabled: boolean
+  /** The unworn power-off timeout the glasses last reported, in milliseconds; null if not reported this connection. */
+  unwornPowerOffTimeoutMs: number | null
+  supported: {
+    /** The connected glasses have a wear sensor (Mentra Live and Mentra Live 2). */
+    wearSensor: boolean
+    /** The connected glasses take `setUnwornPowerOffTimeout` (newer firmware). */
+    unwornPowerOffTimeout: boolean
+  }
+}
+
+/** Native maps carry no nulls: a timeout the glasses haven't reported arrives absent. */
+export function wearSettingsFromNative(values: Record<string, unknown>): WearSettings {
+  const supported = (values.supported ?? {}) as Record<string, unknown>
+  const timeout = values.unwornPowerOffTimeoutMs
+  return {
+    wearDetectionEnabled: values.wearDetectionEnabled !== false,
+    unwornPowerOffEnabled: values.unwornPowerOffEnabled === true,
+    unwornPowerOffTimeoutMs: typeof timeout === "number" && timeout > 0 ? timeout : null,
+    supported: {
+      wearSensor: supported.wearSensor === true,
+      unwornPowerOffTimeout: supported.unwornPowerOffTimeout === true,
+    },
+  }
+}
+
+/** Accepted range of `setUnwornPowerOffTimeout`, in milliseconds: one minute to one day. */
+export const UNWORN_POWER_OFF_TIMEOUT_MIN_MS = 60_000
+export const UNWORN_POWER_OFF_TIMEOUT_MAX_MS = 86_400_000
+
 export type GlassesConnectionStatus =
   | {state: "disconnected"}
   | {state: "scanning"}
@@ -92,6 +142,7 @@ export function createDisconnectedGlassesStatus(): Partial<GlassesStatus> {
     g2MissingArm: null,
     heat: "ok",
     hotspot: {state: "disabled"},
+    wearState: "unknown",
     voiceActivityDetectionEnabled: DEFAULT_VOICE_ACTIVITY_DETECTION_ENABLED,
     wifi: {state: "disconnected"},
   }
@@ -612,15 +663,23 @@ export type WearTuning = {
   majority?: number
 }
 
-/** Current wear vote from sr_wrst, or an unsolicited wear transition. */
-export type WearStateEvent = {
-  type: "wear_state"
+/**
+ * The glasses' raw wear report (sr_wrst / Mentra Live 2 `worn`), for Super Mode tooling. Internal:
+ * apps read the public `wear_state` (`WearStatus`), which is derived from it.
+ */
+export type WearDiagnosticsEvent = {
+  type: "wear_diagnostics"
+  /** The sensor's latest vote, even while it isn't sensing or hasn't settled. */
   worn: boolean
   /** Unworn countdown, present on firmware that reports it. Milliseconds. */
   elapsedMs?: number
   timeoutMs?: number
-  /** cs_swit type 11. Absent on older firmware. */
+  /** The unworn power-off switch (cs_swit type 12), whose countdown this is. Absent on older firmware. */
   enabled?: boolean
+  /** The debounce has confirmed a state since boot. Absent on older firmware. */
+  confirmed?: boolean
+  /** The sensor is polling. Absent on older firmware. */
+  sensing?: boolean
   /** Countdown is running (glasses are off the face and the feature is on). */
   armed?: boolean
   /** Clock is running, but charging, a call, OTA, or factory test is holding shutdown. */
@@ -1495,7 +1554,9 @@ export type BluetoothSdkModuleEvents = {
   switch_status: (event: SwitchStatusEvent) => void
   mic_tuning_state: (event: MicTuningStateEvent) => void
   mic_rms: (event: MicRmsEvent) => void
-  wear_state: (event: WearStateEvent) => void
+  wear_state: (event: WearStatus) => void
+  wear_settings: (event: WearSettings) => void
+  wear_diagnostics: (event: WearDiagnosticsEvent) => void
   wear_tuning: (event: WearTuningEvent) => void
   rgb_led_control_response: (event: RgbLedControlResponseEvent) => void
   settings_ack: (event: SettingsAckEvent) => void
@@ -1684,7 +1745,12 @@ export type BluetoothSdkEventMap = {
   switch_status: SwitchStatusEvent
   mic_tuning_state: MicTuningStateEvent
   mic_rms: MicRmsEvent
-  wear_state: WearStateEvent
+  /** The wear state changed, to `unknown` too (on disconnect, for one). */
+  wear_state: WearStatus
+  /** A wear setting, the timeout the glasses report, or what they support changed. */
+  wear_settings: WearSettings
+  /** Internal (Super Mode): the raw wear report. */
+  wear_diagnostics: WearDiagnosticsEvent
   wear_tuning: WearTuningEvent
   rgb_led_control_response: RgbLedControlResponseEvent
   settings_ack: SettingsAckEvent
@@ -1812,11 +1878,26 @@ export interface BluetoothSdkPublicModule {
    */
   setWearDetectionEnabled(enabled: boolean): Promise<void>
   /**
-   * Mentra Live only. Power the glasses off after 20 minutes unworn. Off by default; the SDK
+   * Mentra Live only. Power the glasses off once they've been unworn for the unworn power-off
+   * timeout (20 minutes unless `setUnwornPowerOffTimeout` changed it). Off by default; the SDK
    * resends its value on every connection and forgets it when the app restarts. Resolves once
    * queued, without waiting for the glasses to confirm.
    */
   setUnwornPowerOffEnabled(enabled: boolean): Promise<void>
+  /**
+   * Mentra Live and Mentra Live 2 with newer firmware (`WearSettings.supported.unwornPowerOffTimeout`).
+   * How long the glasses stay on unworn before the unworn power-off, in milliseconds, from
+   * `UNWORN_POWER_OFF_TIMEOUT_MIN_MS` (one minute) to `UNWORN_POWER_OFF_TIMEOUT_MAX_MS` (one day).
+   * The glasses keep it through reboots and other phones, so the SDK sends it once and not again on
+   * connect. Resolves with the value the glasses confirm. Rejects with code `out_of_range` outside
+   * that range or when the glasses refuse it, `unsupported` when the connected glasses can't take
+   * it (or none are connected), `request_timeout` without a reply.
+   */
+  setUnwornPowerOffTimeout(ms: number): Promise<number>
+  /** Whether the glasses are worn, and when that last changed. */
+  getWearStatus(): Promise<WearStatus>
+  /** The wear settings the SDK holds, the timeout the glasses reported, and what they support. */
+  getWearSettings(): Promise<WearSettings>
   /**
    * @deprecated Sticky action-button photo presets are deprecated. Prefer per-request
    * `uploadPhoto(...)` options (e.g. `mode: "text"` for text sensor size/crop, or explicit per-shot
@@ -2136,6 +2217,8 @@ export interface GlassesStatus {
   caseRemoved: boolean
   /** Whether the glasses are too hot for camera work. */
   heat: GlassesHeat
+  /** Whether the glasses are worn; see `WearState`. `getGlassesStatus()` reads `unknown` from a native build that predates it; status patches carry it only when it changes. */
+  wearState: WearState
   // hotspot info
   hotspot: HotspotStatus
   // OTA update info

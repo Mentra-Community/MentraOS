@@ -32,15 +32,18 @@ import localSttFallbackCoordinator from "./LocalSttFallbackCoordinator"
 import {phonePhotoCoordinator} from "./PhonePhotoCoordinator"
 import {phoneStreamCoordinator} from "./PhoneStreamCoordinator"
 import {isGlassesConnected} from "./GlassesReadiness"
+import {miniappWearData} from "./MiniappWear"
 import {useGlassesStore} from "../stores/glasses"
 import {useAppStatusStore} from "../stores/apps"
 import {startPairingProjection, stopPairingProjection} from "./PairingProjection"
 import GlobalEventEmitter from "../utils/GlobalEventEmitter"
 
 let subs: Array<{remove: () => void}> = []
+let routerRun = 0
 
 export function startDeviceEventRouter(): void {
   if (subs.length) return
+  const run = ++routerRun
 
   // --- device state → engine stores ---
 
@@ -76,6 +79,36 @@ export function startDeviceEventRouter(): void {
         }
       },
       (wifi) => localMiniappRuntime.forwardEvent("glasses_wifi", wifi),
+      {equalityFn: shallow},
+    ),
+  })
+
+  // Wear settings → glasses store. The state itself arrives in glasses_status (wearState).
+  let heardWearSettings = false
+  subs.push(
+    BluetoothSdk.addListener("wear_settings", (settings) => {
+      heardWearSettings = true
+      useGlassesStore.getState().setGlassesInfo({wearSettings: settings})
+    }),
+  )
+  // Inside then: a native build without the method rejects here rather than throwing out of start.
+  void Promise.resolve()
+    .then(() => BluetoothSdk.getWearSettings())
+    .then((settings) => {
+      // An event of this run that came first is as new or newer; a value left from an earlier
+      // run is not, so the getter replaces it.
+      if (run === routerRun && !heardWearSettings) {
+        useGlassesStore.getState().setGlassesInfo({wearSettings: settings})
+      }
+    })
+    .catch((error) => console.warn("DeviceEventRouter: getWearSettings failed", error))
+
+  // Forward wear state and settings to miniapps (session.glasses.onWearState) from the store, on
+  // every change of either; the runtime sends the same derivation as the snapshot on subscribe.
+  subs.push({
+    remove: useGlassesStore.subscribe(
+      miniappWearData,
+      (wear) => localMiniappRuntime.forwardEvent("glasses_wear", {...wear, timestamp: Date.now()}),
       {equalityFn: shallow},
     ),
   })
@@ -266,6 +299,7 @@ export function startDeviceEventRouter(): void {
 }
 
 export function stopDeviceEventRouter(): void {
+  routerRun++
   for (const sub of subs) sub.remove()
   subs = []
   stopPairingProjection()

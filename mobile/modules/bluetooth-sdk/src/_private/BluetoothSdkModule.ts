@@ -69,6 +69,9 @@ import {
   type WifiForgetResult,
   type WifiSearchResult,
   type WifiStatusChangeEvent,
+  type WearSettings,
+  type WearStatus,
+  wearSettingsFromNative,
 } from "../BluetoothSdk.types"
 import {warmUpCameraParamsForNative} from "./cameraRequestPayload"
 import {photoCaptureParamsForNative, photoUploadParamsForNative} from "./photoRequestPayload"
@@ -199,8 +202,12 @@ declare class BluetoothSdkNativeModule extends NativeModule<BluetoothSdkModuleEv
   setLoudnessGateEnabled(enabled: boolean): Promise<void>
   /** Mentra Live wear detection (cs_swit type 11). */
   setWearDetectionEnabled(enabled: boolean): Promise<void>
-  /** Mentra Live power-off after 20 minutes unworn (cs_swit type 12). */
+  /** Mentra Live power-off after the unworn power-off timeout (cs_swit type 12). */
   setUnwornPowerOffEnabled(enabled: boolean): Promise<void>
+  /** Mentra Live unworn power-off timeout, kept by the glasses (cs_upto / unworn_power_off_timeout). */
+  setUnwornPowerOffTimeout(ms: number): Promise<number>
+  getWearStatus(): Promise<WearStatus>
+  getWearSettings(): Promise<WearSettings>
   /**
    * Mentra Live mic tuning. `null` clears every override and returns the
    * glasses to firmware defaults.
@@ -932,6 +939,21 @@ NativeBluetoothSdkModule.startStream = function (params: StreamStartRequest) {
 }
 
 const nativeWearModule = NativeBluetoothSdkModule as unknown as Record<string, unknown>
+NativeBluetoothSdkModule.setUnwornPowerOffTimeout = bindNativeMethod<(ms: number) => Promise<number>>(
+  nativeWearModule,
+  "setUnwornPowerOffTimeout",
+)
+const nativeGetWearStatus = bindNativeMethod<() => MaybePromise<WearStatus>>(nativeWearModule, "getWearStatus")
+NativeBluetoothSdkModule.getWearStatus = function () {
+  return Promise.resolve(nativeGetWearStatus())
+}
+const nativeGetWearSettings = bindNativeMethod<() => MaybePromise<Record<string, unknown>>>(
+  nativeWearModule,
+  "getWearSettings",
+)
+NativeBluetoothSdkModule.getWearSettings = function () {
+  return Promise.resolve(nativeGetWearSettings()).then(wearSettingsFromNative)
+}
 NativeBluetoothSdkModule.queryWearState = bindNativeMethod<() => Promise<void>>(nativeWearModule, "queryWearState")
 NativeBluetoothSdkModule.setWearReporting = bindNativeMethod<(enabled: boolean) => Promise<void>>(
   nativeWearModule,

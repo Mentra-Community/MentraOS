@@ -144,6 +144,7 @@ export type MessageType =
   | "transfer_complete"
   | "transfer_failed"
   | "unpair"
+  | "unworn_power_off_timeout"
   | "upload_incident_logs"
   | "user_email"
   | "version"
@@ -307,6 +308,7 @@ export const MESSAGE_TYPES: readonly MessageType[] = [
   "transfer_complete",
   "transfer_failed",
   "unpair",
+  "unworn_power_off_timeout",
   "upload_incident_logs",
   "user_email",
   "version",

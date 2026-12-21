@@ -2,7 +2,7 @@ import {useCallback, useEffect, useState} from "react"
 import {View} from "react-native"
 
 import BluetoothSdk from "@mentra/bluetooth-sdk-internal"
-import type {WearStateEvent, WearTuningEvent} from "@mentra/bluetooth-sdk-internal"
+import type {WearDiagnosticsEvent, WearTuningEvent} from "@mentra/bluetooth-sdk-internal"
 import {SETTINGS, isMentraLive, useSetting} from "@mentra/engine"
 
 import {Text} from "@/components/ignite"
@@ -36,7 +36,11 @@ function clampVote(next: Vote): Vote {
 }
 
 function presetOf(vote: Vote): string {
-  if (vote.interval === PRESETS.fast.interval && vote.count === PRESETS.fast.count && vote.majority === PRESETS.fast.majority) {
+  if (
+    vote.interval === PRESETS.fast.interval &&
+    vote.count === PRESETS.fast.count &&
+    vote.majority === PRESETS.fast.majority
+  ) {
     return "fast"
   }
   if (
@@ -82,7 +86,7 @@ export function WearDetectionSettings() {
 
   useEffect(() => {
     if (!liveGlasses) return
-    const stateSub = BluetoothSdk.addListener("wear_state", (event: WearStateEvent) => {
+    const stateSub = BluetoothSdk.addListener("wear_diagnostics", (event: WearDiagnosticsEvent) => {
       setWorn(event.worn)
     })
     const tuningSub = BluetoothSdk.addListener("wear_tuning", (event: WearTuningEvent) => {
@@ -129,15 +133,8 @@ export function WearDetectionSettings() {
     <View className="gap-6">
       <UnwornPowerOffSetting />
       <View className="gap-1">
-        <Text
-          text={`Worn: ${worn === null ? "unknown" : worn ? "yes" : "no"}`}
-          className="text-text text-sm"
-        />
-        <Text
-          text="Current voted state from sr_wrst."
-          style={{color: theme.colors.textDim}}
-          className="text-xs"
-        />
+        <Text text={`Worn: ${worn === null ? "unknown" : worn ? "yes" : "no"}`} className="text-text text-sm" />
+        <Text text="Current voted state from sr_wrst." style={{color: theme.colors.textDim}} className="text-xs" />
         <Text
           text={`Applied: ${vote.interval}ms × ${vote.count}, majority ${vote.majority} (gen ${applied?.generation ?? 0})`}
           style={{color: theme.colors.textDim}}

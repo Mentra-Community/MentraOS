@@ -105,6 +105,7 @@ describe("MiniappStreamType wire values", () => {
   test("GLASSES_BATTERY", () => expect(MiniappStreamType.GLASSES_BATTERY).toBe("glasses_battery"))
   test("PHONE_BATTERY", () => expect(MiniappStreamType.PHONE_BATTERY).toBe("phone_battery"))
   test("GLASSES_CONNECTION", () => expect(MiniappStreamType.GLASSES_CONNECTION).toBe("glasses_connection"))
+  test("GLASSES_WEAR", () => expect(MiniappStreamType.GLASSES_WEAR).toBe("glasses_wear"))
   test("TRANSCRIPTION", () => expect(MiniappStreamType.TRANSCRIPTION).toBe("transcription"))
   test("TRANSLATION", () => expect(MiniappStreamType.TRANSLATION).toBe("translation"))
   test("AUDIO_CHUNK", () => expect(MiniappStreamType.AUDIO_CHUNK).toBe("audio_chunk"))

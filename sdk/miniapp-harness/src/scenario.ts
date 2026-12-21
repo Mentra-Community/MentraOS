@@ -41,6 +41,8 @@ export type Step =
   | {connect: boolean}
   /** The glasses' battery. */
   | {battery: number; charging?: boolean}
+  /** The glasses are put on or taken off (`session.glasses.onWearState`); settings as the glasses ship. */
+  | {wear: "worn" | "not_worn" | "unknown"}
   /** A configuration value changes (a workspace's setting). */
   | {configure: string; value: unknown}
   /** The screen's own call, made by the script: an RPC answered by the background, or a broadcast. */
@@ -356,6 +358,14 @@ async function play<S extends Scenario>(
         else if ("connect" in step) fake.connect(step.connect, model)
         else if ("battery" in step)
           fake.emit(fake.session.glasses.onBattery, {level: step.battery, charging: step.charging ?? false})
+        else if ("wear" in step)
+          fake.emit(fake.session.glasses.onWearState, {
+            state: step.wear,
+            wearDetectionEnabled: true,
+            unwornPowerOffEnabled: false,
+            unwornPowerOffTimeoutMs: 1_200_000,
+            timestamp: Date.now(),
+          })
         else if ("configure" in step) fake.configure(step.configure, step.value)
         else if ("call" in step) await fake.request(step.call, step.payload as never)
         else if ("open" in step) {

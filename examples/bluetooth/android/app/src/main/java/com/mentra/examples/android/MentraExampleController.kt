@@ -69,6 +69,8 @@ import com.mentra.bluetoothsdk.VideoRecordingRequest
 import com.mentra.bluetoothsdk.VideoRecordingStatusEvent
 import com.mentra.bluetoothsdk.VersionInfoResult
 import com.mentra.bluetoothsdk.VoiceActivityDetectionStatusEvent
+import com.mentra.bluetoothsdk.WearSettings
+import com.mentra.bluetoothsdk.WearStatus
 import com.mentra.bluetoothsdk.WifiScanResult
 import com.mentra.bluetoothsdk.WifiStatus
 import com.mentra.bluetoothsdk.WifiStatusEvent
@@ -2175,6 +2177,18 @@ class MentraExampleController(context: Context) : MentraBluetoothSdkCallback(), 
     override fun onTouch(event: TouchEvent) {
         val gesture = event.gestureName ?: summarize(event.values)
         addEvent("LIVE", "${if (event.isSwipe) "swipe" else "touch"} $gesture")
+    }
+
+    override fun onWearStateChanged(status: WearStatus) {
+        addEvent("LIVE", "wear ${status.state.value}")
+    }
+
+    override fun onWearSettingsChanged(settings: WearSettings) {
+        val timeout = settings.unwornPowerOffTimeoutMs?.let { "${it / 1000} s" } ?: "--"
+        addEvent(
+            "STORE",
+            "wear detection ${settings.wearDetectionEnabled}, unworn power-off ${settings.unwornPowerOffEnabled} after $timeout",
+        )
     }
 
     override fun onBatteryStatus(event: BatteryStatusEvent) {

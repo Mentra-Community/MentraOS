@@ -99,6 +99,61 @@ describe("DeviceEventRouter", () => {
     })
   })
 
+  describe("glasses_wear forward (session.glasses.onWearState)", () => {
+    const wearForwards = (spy: jest.SpyInstance) =>
+      spy.mock.calls.filter(([stream]) => stream === "glasses_wear").map(([, data]) => data)
+    const settings = {
+      wearDetectionEnabled: true,
+      unwornPowerOffEnabled: true,
+      unwornPowerOffTimeoutMs: 600_000,
+      supported: {wearSensor: true, unwornPowerOffTimeout: true},
+    }
+
+    it("stores wear_settings and forwards the settings with the state", () => {
+      useGlassesStore.getState().setGlassesInfo({connection: {state: "connected"} as never})
+      const fwdSpy = jest.spyOn(localMiniappRuntime, "forwardEvent")
+      fwdSpy.mockClear()
+
+      emitBluetoothSdkEvent("wear_settings", settings)
+
+      expect(useGlassesStore.getState().wearSettings).toEqual(settings)
+      expect(wearForwards(fwdSpy).at(-1)).toEqual({
+        state: "unknown",
+        wearDetectionEnabled: true,
+        unwornPowerOffEnabled: true,
+        unwornPowerOffTimeoutMs: 600_000,
+        timestamp: expect.any(Number),
+      })
+    })
+
+    it("replaces settings left from an earlier run with what the getter reads now", async () => {
+      stopDeviceEventRouter()
+      useGlassesStore.getState().setGlassesInfo({wearSettings: {...settings, unwornPowerOffTimeoutMs: 1_200_000}})
+      const BluetoothSdk = jest.requireMock("@mentra/bluetooth-sdk").default
+      BluetoothSdk.getWearSettings.mockResolvedValueOnce(settings)
+
+      startDeviceEventRouter()
+      await new Promise((resolve) => setImmediate(resolve))
+
+      expect(useGlassesStore.getState().wearSettings).toEqual(settings)
+    })
+
+    it("forwards each change of the state once, and unknown on disconnect", () => {
+      useGlassesStore.getState().setGlassesInfo({connection: {state: "connected"} as never})
+      emitBluetoothSdkEvent("wear_settings", settings)
+      const fwdSpy = jest.spyOn(localMiniappRuntime, "forwardEvent")
+      fwdSpy.mockClear()
+
+      useGlassesStore.getState().setGlassesInfo({wearState: "worn"})
+      useGlassesStore.getState().setGlassesInfo({batteryLevel: 50})
+      useGlassesStore.getState().setGlassesInfo({wearState: "not_worn"})
+      useGlassesStore.getState().setGlassesInfo({connection: {state: "disconnected"} as never})
+
+      expect(wearForwards(fwdSpy).map((data) => data.state)).toEqual(["worn", "not_worn", "unknown"])
+      expect(useGlassesStore.getState().wearState).toBe("unknown")
+    })
+  })
+
   it("projects battery_status into the store and local miniapp stream", () => {
     const fwdSpy = jest.spyOn(localMiniappRuntime, "forwardEvent")
     emitBluetoothSdkEvent("battery_status", {

@@ -8,7 +8,7 @@
  *   - session.input.onButtonPress(...)
  *   - session.imu.onHeadPosition(...)
  *   - session.location.onUpdate(...)
- *   - session.glasses.onBattery(...) / onConnection(...)
+ *   - session.glasses.onBattery(...) / onConnection(...) / onWearState(...)
  *   - session.phone.notifications.on(...) / session.phone.onBattery(...)
  *
  * This module's only public method is `subscribe(rawStreamType, handler)` —
@@ -134,6 +134,26 @@ export interface WifiData {
   linkConnected?: boolean
   ssid?: string
   localIp?: string
+}
+
+/**
+ * Whether the glasses are on someone's face. `unknown` while the glasses are disconnected, on
+ * glasses without a wear sensor (Mentra Live and Mentra Live 2 have one), and until the sensor has a confirmed
+ * reading.
+ */
+export type WearState = "worn" | "not_worn" | "unknown"
+
+/** `session.glasses.onWearState`: whether the glasses are worn, and their wear settings. Read only. */
+export interface WearData {
+  state: WearState
+  /** Wear detection is on: a sound on put-on, no taps or swipes while unworn, media paused on removal. */
+  wearDetectionEnabled: boolean
+  /** The glasses power off after `unwornPowerOffTimeoutMs` unworn. */
+  unwornPowerOffEnabled: boolean
+  /** How long the glasses stay on unworn before powering off, as they last reported it; null until they do. */
+  unwornPowerOffTimeoutMs: number | null
+  /** Unix ms when the host sent this. */
+  timestamp: number
 }
 
 export interface PhoneNotificationData {

@@ -20,7 +20,27 @@ const es: LocaleTranslations = {
       "Reproduce un sonido al ponerte las gafas, ignora toques y deslizamientos mientras no las llevas puestas, pausa la reproducción al quitártelas y la reanuda al volver a ponértelas, y transfiere las llamadas al teléfono.",
     unwornPowerOff: "Apagar cuando no se usen",
     unwornPowerOffSubtitle:
-      "Apaga las gafas después de 20 minutos sin llevarlas puestas. La carga, las actualizaciones y las transferencias de la Galería retrasan el apagado.",
+      "Apaga las gafas cuando no las llevas puestas durante el tiempo configurado abajo. La carga, las actualizaciones y las transferencias de la Galería posponen el apagado.",
+    wearStateWorn: "Puestas",
+    wearStateNotWorn: "Sin poner",
+    wearStateUnknown: "Desconocido",
+    unwornPowerOffTimeout: "Apagar después de",
+    unwornPowerOffTimeoutDescription: "Cuánto tiempo siguen encendidas las gafas sin llevarlas puestas.",
+    unwornPowerOffTimeoutNeedsFirmware: "Requiere un firmware más reciente en las gafas",
+    unwornPowerOffTimeoutMinutes: "{{count}} minutos",
+    unwornPowerOffTimeoutMinutes_one: "{{count}} minuto",
+    unwornPowerOffTimeoutMinutes_other: "{{count}} minutos",
+    unwornPowerOffTimeoutMinutes_many: "{{count}} minutos",
+    unwornPowerOffTimeoutWaiting: "Esperando a las gafas…",
+    unwornPowerOffTimeoutNotReported: "Las gafas aún no lo han indicado.",
+    unwornPowerOffTimeoutSeconds: "{{count}} segundos",
+    unwornPowerOffTimeoutSeconds_one: "{{count}} segundo",
+    unwornPowerOffTimeoutSeconds_other: "{{count}} segundos",
+    unwornPowerOffTimeoutSeconds_many: "{{count}} segundos",
+    unwornPowerOffTimeoutReported: "Las gafas indican {{value}}.",
+    unwornPowerOffTimeoutOutOfRange: "Las gafas rechazaron ese valor (de 1 minuto a 24 horas).",
+    unwornPowerOffTimeoutSaveError:
+      "No se pudo cambiar el tiempo de espera. Revisa la conexión de las gafas e inténtalo de nuevo.",
     wearSettingSaveError:
       "No se pudo guardar ni verificar este ajuste. Revisa la conexión de las gafas e inténtalo de nuevo.",
     wearStatusHint:

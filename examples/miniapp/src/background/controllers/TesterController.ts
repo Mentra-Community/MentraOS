@@ -288,9 +288,11 @@ export class TesterController {
       case "glasses": {
         const b = this.session.glasses.onBattery((data) => emit("battery", data))
         const c = this.session.glasses.onConnection((data) => emit("connection", data))
+        const w = this.session.glasses.onWearState((data) => emit("wear", data))
         return () => {
           b()
           c()
+          w()
         }
       }
       case "phone": {

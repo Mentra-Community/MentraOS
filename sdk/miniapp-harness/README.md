@@ -50,7 +50,7 @@ of a miniapp's routine passes its recorder's pipe, and shows the video live at t
   frame goes through its `MentraUIRouter` to the session as the SDK's `UI_*` frames. The harness imports them, so a
   change to the bridge is the harness's change too, or fails to compile here.
 - **The background** is the miniapp's own code, started on `fakeSession` from `@mentra/miniapp/testing` (the whole
-  SDK session, typed against it): speech, photos, the glasses' connection and battery, configuration, permissions and
+  SDK session, typed against it): speech, photos, the glasses' connection, battery and wear state, configuration, permissions and
   storage are the scenario's.
 - **The backend** is whatever the miniapp gives: Docs runs its real backend in this process and answers the model and
   vPIC from each scenario. A scenario's `routes` answer or fail any route first (`"*": "offline"`). A screen that syncs
@@ -111,6 +111,7 @@ See `miniapps/documentation/scenarios/` for one, and `miniapps/notes/scenarios/`
     {say: "the VIN is 1HGCM82643A004352"},
     {photo: "dent"},                  // the glasses' button, with this photo in front of the camera
     {battery: 12}, {connect: false},  // the glasses
+    {wear: "not_worn"},               // taken off (session.glasses.onWearState)
     {tap: "Form"},
     {see: /doesn't check out/}, {notSee: "1HGCM82643A004352"},
     {neverSee: "Writing your report"}, // from here to the end, not even for a moment

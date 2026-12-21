@@ -1,4 +1,4 @@
-// Tester page — glasses battery + connection + Mentra Live Wi-Fi ADB.
+// Tester page — glasses battery + connection + wear state + Mentra Live Wi-Fi ADB.
 
 import {useNavigate} from "react-router-dom"
 import {MiniappHeader} from "@mentra/miniapp/ui"
@@ -17,6 +17,7 @@ export default function GlassesPage() {
   const isMentraLive = modelName.toLowerCase().includes("live")
   const lastBattery = latestByKind("battery")
   const lastConnection = latestByKind("connection")
+  const lastWear = latestByKind("wear")
 
   const runWifiAdb = (enabled: boolean) => {
     void invoke("setWifiAdbState", [enabled])
@@ -27,7 +28,7 @@ export default function GlassesPage() {
       <MiniappHeader title="session.glasses" onBack={() => navigate("/")} />
       <div className="flex-1 overflow-y-auto px-4 pb-6">
         <p className="mb-3 text-[13px] text-muted-foreground">
-          Glasses-side telemetry — battery + connection state.
+          Glasses-side telemetry — battery, connection and wear state.
         </p>
         <TableRow
           emoji="🔋"
@@ -40,6 +41,11 @@ export default function GlassesPage() {
           data={
             lastConnection ? ((lastConnection.payload as unknown) as Record<string, unknown>) : null
           }
+        />
+        <TableRow
+          emoji="👓"
+          label="last .onWearState()"
+          data={lastWear ? ((lastWear.payload as unknown) as Record<string, unknown>) : null}
         />
         <p className="mt-3 text-[12px] text-muted-foreground">{log.length} event(s) seen</p>
 

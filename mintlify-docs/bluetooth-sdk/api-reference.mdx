@@ -561,7 +561,7 @@ These are the supported React Native app developer entrypoints:
 | Camera and gallery | `capturePhoto`, `takePhoto`, `uploadPhoto`, `warmUpCamera`, `stopCameraWarmUp`, `holdCameraWarm`, `holdCameraLight`, `queryGalleryStatus`, `setGalleryModeEnabled`, `setPhotoCaptureDefaults` (deprecated), `setVideoRecordingDefaults`, `setMaxVideoRecordingDuration`, `setCameraFov`, `setCameraFovOverride`, `releaseCameraFovOverride`, `startVideoRecording`, `stopVideoRecording`, `queryVideoRecordingStatus` |
 | Streaming | `startStream`, `stopStream` |
 | Audio | `setMicState`, `setVoiceActivityDetectionEnabled`, `setLoudnessGateEnabled`, `setPreferredMic`, `setOwnAppAudioPlaying`, `getGlassesMediaVolume`, `setGlassesMediaVolume` |
-| Glasses behavior | `setWearDetectionEnabled`, `setUnwornPowerOffEnabled`, `setTouchGestureDefaultBehaviorEnabled` (see [Glasses Behavior Settings](#glasses-behavior-settings)) |
+| Glasses behavior | `getWearStatus`, `getWearSettings`, the `wear_state` and `wear_settings` events, `setWearDetectionEnabled`, `setUnwornPowerOffEnabled`, `setUnwornPowerOffTimeout`, `setTouchGestureDefaultBehaviorEnabled` (see [Glasses Behavior Settings](#glasses-behavior-settings)) |
 | LED, version, and OTA | `rgbLedControl`, `requestVersionInfo`, `checkForOtaUpdate`, `startOtaUpdate` |
 
 React Native helper exports include `DeviceModels`, `WifiForgetResult`, `WifiForgetOutcome`, `SavedWifiNetworksResult`, `SavedWifiNetworksOutcome`, `isConnectedGlassesConnectionStatus`, `isReadyGlassesConnectionStatus`, `isBusyGlassesConnectionStatus`, and `isConnectedWifiStatus`. The React subpath exports `useMentraBluetooth`, `useBluetoothScan`, and `useBluetoothEvent`.
@@ -763,16 +763,56 @@ These settings change what Mentra Live does on its own, without your app asking 
 
 Mentra Live knows when it's on the user's head. With wear detection on, putting the glasses on plays a short sound, taps and swipes are ignored while nobody wears them, taking them off pauses media and putting them back on soon after resumes it, and calls move to the phone while they're off. **This is on by default in the Bluetooth SDK.** Call `setWearDetectionEnabled(false)` to turn it off: taps and swipes then work whether the glasses are worn or not.
 
+### Wear state
+
+`getWearStatus()` says whether the glasses are on the user's head: `{state, changedAt?}`, where `state` is `"worn"`, `"not_worn"` or `"unknown"` and `changedAt` is when it last changed, in milliseconds since 1970. The `wear_state` event sends the same object on every change, and the connected glasses status has it as `wearState`.
+
+The state is `"unknown"` while the glasses are disconnected, before they have reported since connecting, on glasses without a wear sensor, and while the sensor can't tell (for example right after the glasses wake). Treat only `"worn"` and `"not_worn"` as facts. The state is reported whether or not wear detection is on: turning wear detection off only stops the glasses acting on it.
+
+<Tabs>
+  <Tab title="React Native">
+
+```ts
+const {state} = await BluetoothSdk.getWearStatus()
+const sub = BluetoothSdk.addListener("wear_state", ({state, changedAt}) => {
+  console.log(`glasses ${state}`)
+})
+// mentra.glasses.wearState in useMentraBluetooth() when connected
+```
+
+  </Tab>
+  <Tab title="Android">
+
+```kotlin
+val status: WearStatus = sdk.getWearStatus() // status.state == WearState.WORN
+// BluetoothListener.onWearStateChanged(status: WearStatus)
+// BluetoothListener.onWearSettingsChanged(settings: WearSettings)
+```
+
+  </Tab>
+  <Tab title="iOS">
+
+```swift
+let status: WearStatus = sdk.getWearStatus() // status.state == .worn
+// BluetoothEvent.wearState(WearStatus) and .wearSettings(WearSettings)
+```
+
+  </Tab>
+</Tabs>
+
+`getWearSettings()` returns the wear settings: `{wearDetectionEnabled, unwornPowerOffEnabled, unwornPowerOffTimeoutMs, supported: {wearSensor, unwornPowerOffTimeout}}`. `unwornPowerOffTimeoutMs` is `null` until the glasses have reported it. The `wear_settings` event sends it again whenever one of these changes.
+
 ### Power off when unworn
 
-Mentra Live can power itself off after it has been off the user's head for 20 minutes. **This is off by default in the Bluetooth SDK.** Call `setUnwornPowerOffEnabled(true)` to save battery on glasses left lying around. It needs firmware with the setting of its own: on older Mentra Live firmware, which powers off whenever wear detection is on, the SDK keeps wear detection off unless both are on.
+Mentra Live can power itself off after it has been off the user's head for a while: 20 minutes unless changed. **This is off by default in the Bluetooth SDK.** Call `setUnwornPowerOffEnabled(true)` to save battery on glasses left lying around. It needs firmware with the setting of its own: on older Mentra Live firmware, which powers off whenever wear detection is on, the SDK keeps wear detection off unless both are on.
 
 <Tabs>
   <Tab title="React Native">
 
 ```ts
 await BluetoothSdk.setWearDetectionEnabled(true)   // the default
-await BluetoothSdk.setUnwornPowerOffEnabled(false) // stay on when unworn (the default)
+await BluetoothSdk.setUnwornPowerOffEnabled(true)  // power off when unworn (off by default)
+const ms = await BluetoothSdk.setUnwornPowerOffTimeout(5 * 60_000) // after 5 minutes unworn
 ```
 
   </Tab>
@@ -780,7 +820,8 @@ await BluetoothSdk.setUnwornPowerOffEnabled(false) // stay on when unworn (the d
 
 ```kotlin
 sdk.setWearDetectionEnabled(true)
-sdk.setUnwornPowerOffEnabled(false)
+sdk.setUnwornPowerOffEnabled(true) // off by default
+val ms = sdk.setUnwornPowerOffTimeout(5 * 60_000) // suspend; after 5 minutes unworn
 ```
 
   </Tab>
@@ -788,17 +829,19 @@ sdk.setUnwornPowerOffEnabled(false)
 
 ```swift
 try await sdk.setWearDetectionEnabled(true)
-try await sdk.setUnwornPowerOffEnabled(false)
+try await sdk.setUnwornPowerOffEnabled(true) // off by default
+let ms = try await sdk.setUnwornPowerOffTimeout(5 * 60_000) // after 5 minutes unworn
 ```
 
   </Tab>
 </Tabs>
 
-- The SDK sends the value to the glasses at once when they are connected, and again on every connection. The glasses also save it, so it holds while they are away from the phone.
-- The SDK keeps the value only while your app runs. After a restart it is back to on until you call the method again, so call it at launch if your app wants it off.
-- Because the SDK sends its value on every connection, it replaces whatever another app, such as the Mentra App, set on the same glasses.
-- The call resolves once the command is queued; it does not wait for the glasses to confirm.
-- Putting the glasses back on restarts the 20 minutes. The glasses don't power off while charging, during a software update, or during a phone call. Audio playing to glasses nobody wears does not keep them on.
+- The SDK sends the two switches to the glasses at once when they are connected, and again on every connection. The glasses also save them, so they hold while they are away from the phone.
+- The SDK keeps the switches only while your app runs. After a restart they are back to their defaults until you call the methods again, so call them at launch if your app wants something else.
+- Because the SDK sends its switches on every connection, they replace whatever another app, such as the Mentra App, set on the same glasses.
+- The switch calls resolve once the command is queued; they do not wait for the glasses to confirm.
+- `setUnwornPowerOffTimeout(ms)` takes milliseconds, from 60,000 (1 minute) to 86,400,000 (24 hours). It is sent once and saved on the glasses, which keep it across connections and apps; the SDK does not send it again on connect. It resolves with the value the glasses confirm, and rejects with `out_of_range` outside that range or when the glasses refuse the value, with `unsupported` when the glasses are not connected or their firmware has no timeout setting (`getWearSettings().supported.unwornPowerOffTimeout`), and when the glasses don't answer in time.
+- Putting the glasses back on restarts the countdown. The glasses don't power off while charging, during a software update, or during a phone call. Audio playing to glasses nobody wears does not keep them on.
 
 ### Touch gesture stock actions
 

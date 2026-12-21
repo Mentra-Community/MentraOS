@@ -20,8 +20,19 @@ describe("public SDK surface", () => {
     }
   })
 
-  it("does not allowlist wear events for public addListener", () => {
-    expect(indexSource).not.toMatch(/"wear_state"/)
+  it("allowlists the public wear state and settings, not the wear diagnostics or tuning", () => {
+    // In the allowlist itself: addListener also names wear_settings to convert its payload.
+    const allowlist = indexSource.slice(
+      indexSource.indexOf("const PUBLIC_EVENT_NAMES"),
+      indexSource.indexOf("])", indexSource.indexOf("const PUBLIC_EVENT_NAMES")),
+    )
+    expect(allowlist).toMatch(/"wear_state"/)
+    expect(allowlist).toMatch(/"wear_settings"/)
+    expect(allowlist).not.toMatch(/"wear_diagnostics"/)
+    expect(indexSource).toMatch(/\bsetUnwornPowerOffTimeout\b/)
+    expect(indexSource).toMatch(/\bgetWearStatus\b/)
+    expect(indexSource).toMatch(/\bgetWearSettings\b/)
+    expect(indexSource).not.toMatch(/"wear_diagnostics"/)
     expect(indexSource).not.toMatch(/"wear_tuning"/)
     expect(indexSource).not.toMatch(/"mic_tuning_state"/)
   })

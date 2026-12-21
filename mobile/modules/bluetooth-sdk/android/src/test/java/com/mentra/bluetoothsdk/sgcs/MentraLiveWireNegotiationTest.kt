@@ -38,6 +38,16 @@ class MentraLiveWireNegotiationTest {
         assertFalse(wire.unwornPowerOff)
     }
 
+    @Test fun `the unworn power-off timeout is reported once and forgotten with the epoch`() {
+        assertFalse(wire.unwornPowerOffTimeout)
+        assertEquals(CapsChange(false, false, false, false, true), wire.applyCaps(caps("upt" to 1)))
+        assertEquals(CapsChange(false, false, false, false, false), wire.applyCaps(caps("upt" to true)))
+        assertTrue(wire.unwornPowerOffTimeout)
+        assertFalse(wire.unwornPowerOff)
+        wire.reset()
+        assertFalse(wire.unwornPowerOffTimeout)
+    }
+
     @Test fun `left-out caps keep their value and file payload v2 follows the latest`() {
         wire.applyCaps(caps("file_payload_v2" to true))
         wire.applyCaps(caps("binary" to true))

@@ -300,6 +300,10 @@ struct GlassesStatus: CustomStringConvertible {
         (values["heat"] as? String).flatMap(GlassesHeat.init(rawValue:)) ?? .ok
     }
 
+    var wearState: WearState {
+        (values[WearStore.stateKey] as? String).flatMap(WearState.init(rawValue:)) ?? .unknown
+    }
+
     var headUp: Bool {
         boolValue(values, "headUp") ?? false
     }
@@ -361,6 +365,10 @@ struct GlassesStatus: CustomStringConvertible {
         dictionary.removeValue(forKey: "hotspotPassword")
         dictionary.removeValue(forKey: "hotspotGatewayIp")
         dictionary.removeValue(forKey: "hotspotFrequency")
+        // The SDK's own wear bookkeeping: apps read it as WearStatus and WearSettings.
+        for key in WearStore.internalGlassesKeys {
+            dictionary.removeValue(forKey: key)
+        }
         return dictionary
     }
 

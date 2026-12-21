@@ -464,13 +464,16 @@ public class Bridge private constructor() {
             sendTypedMessage("mic_tuning_state", HashMap(state))
         }
 
-        /** Wear state from sr_wrst, or from a wear transition on the glasses. */
+        /**
+         * The raw wear report (sr_wrst / worn) for Super Mode tooling. Internal: the public wear
+         * state is [WearStore]'s, published as `wear_state`.
+         */
         @JvmStatic
-        fun sendWearState(worn: Boolean, extras: Map<String, Any> = emptyMap()) {
+        fun sendWearDiagnostics(worn: Boolean, extras: Map<String, Any> = emptyMap()) {
             val body = HashMap<String, Any>()
             body["worn"] = worn
             body.putAll(extras)
-            sendTypedMessage("wear_state", body)
+            sendTypedMessage("wear_diagnostics", body)
         }
 
         /** Wear vote config the glasses report as in force, from sr_weartun. */

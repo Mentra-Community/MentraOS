@@ -535,6 +535,11 @@ export enum MiniappStreamType {
   GLASSES_CONNECTION = "glasses_connection",
   /** Glasses Wi-Fi state (connected/ssid). Glasses with Wi-Fi only; needed for streaming. */
   GLASSES_WIFI = "glasses_wifi",
+  /**
+   * Whether the glasses are worn, and their wear settings (`session.glasses.onWearState`). Sent on
+   * subscribe and on every change. Hosts older than the stream accept the subscription and send nothing.
+   */
+  GLASSES_WEAR = "glasses_wear",
 
   // Speech / audio (cloud or local)
   TRANSCRIPTION = "transcription", // language variant: "transcription:en-US"

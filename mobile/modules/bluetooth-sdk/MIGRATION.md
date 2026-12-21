@@ -2,6 +2,13 @@
 
 Public API changes in `@mentra/bluetooth-sdk`, for apps upgrading from an earlier release.
 
+## Unreleased: wear state, wear settings and the unworn power-off time
+
+- New: `getWearStatus()` and the `wear_state` event give `{state: "worn" | "not_worn" | "unknown", changedAt?}`; the connected glasses status has `wearState`. New: `getWearSettings()` and the `wear_settings` event give `{wearDetectionEnabled, unwornPowerOffEnabled, unwornPowerOffTimeoutMs, supported: {wearSensor, unwornPowerOffTimeout}}`. New: `setUnwornPowerOffTimeout(ms)` (60,000 to 86,400,000), saved on the glasses and not replayed on connect. The same in Kotlin (`getWearStatus`, `getWearSettings`, `suspend setUnwornPowerOffTimeout`, `MentraBluetoothSdkListener.onWearStateChanged` / `onWearSettingsChanged`) and Swift (`getWearStatus`, `getWearSettings`, `setUnwornPowerOffTimeout`, `BluetoothEvent.wearState` / `.wearSettings`).
+- The SDK's internal wear event, which carried the glasses' raw report (`{type: "wear_state", worn, enabled, ...}`), is renamed `wear_diagnostics`, and its type `WearStateEvent` is now `WearDiagnosticsEvent`. The name `wear_state` now belongs to the public event above, with the new `WearStatus` payload. Anything that listened for the old payload under `wear_state`, through `onRawEvent` on Android, `BluetoothEvent.raw` on iOS or the module's raw events in React Native, has to listen for `wear_diagnostics` instead, or better, move to `wear_state` / `getWearStatus()`.
+- Swift: `GlassesRuntimeState.connected` has a new associated value, `wearState`, and `BluetoothEvent` has the new cases `.wearState` and `.wearSettings`. Exhaustive `switch` statements over either need updating. `GlassesRuntimeState.wearState` reads the value without a pattern.
+- Kotlin: `GlassesRuntimeState.Connected` and `GlassesStatus` gain `wearState`, and `MentraBluetoothSdkListener` gains two methods with default bodies.
+
 ## `3.6.0`: wear detection and the unworn power-off are two settings
 
 - `setAutoPowerOffEnabled` is removed, in TypeScript, Kotlin and Swift. It set one Mentra Live switch that both detected wear and powered the glasses off after 20 minutes unworn.

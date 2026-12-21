@@ -773,6 +773,16 @@ export function useBluetoothSdkExample(options: BluetoothSdkExampleOptions = {})
       BluetoothSdk.addListener('speaking_status', (payload: SpeakingStatusEvent) => {
         setSpeaking(payload.speaking);
       }),
+      BluetoothSdk.addListener('wear_state', (payload) => {
+        addEvent('LIVE', `wear ${payload.state}`);
+      }),
+      BluetoothSdk.addListener('wear_settings', (payload) => {
+        const timeout = payload.unwornPowerOffTimeoutMs == null ? '--' : `${payload.unwornPowerOffTimeoutMs / 60000} min`;
+        addEvent(
+          'STORE',
+          `wear detection ${payload.wearDetectionEnabled}, unworn power-off ${payload.unwornPowerOffEnabled} after ${timeout}`,
+        );
+      }),
       BluetoothSdk.addListener('battery_status', (payload) => {
         addEvent('STORE', `battery ${payload.level}%${payload.charging ? ' charging' : ''}`);
       }),

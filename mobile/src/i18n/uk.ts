@@ -20,7 +20,29 @@ const uk: LocaleTranslations = {
       "Відтворює звук, коли ви надягаєте окуляри, ігнорує дотики та свайпи, коли їх знято, призупиняє відтворення, коли ви знімаєте окуляри, відновлює його, коли надягаєте знову, і переводить виклики на телефон.",
     unwornPowerOff: "Вимикати, коли окуляри знято",
     unwornPowerOffSubtitle:
-      "Вимикає окуляри через 20 хвилин після зняття. Заряджання, оновлення та передавання файлів Галереї відкладають вимкнення.",
+      "Вимикає окуляри, якщо їх не носити протягом указаного нижче часу. Заряджання, оновлення та передавання файлів до Галереї відкладають вимкнення.",
+    wearStateWorn: "Надягнені",
+    wearStateNotWorn: "Не надягнені",
+    wearStateUnknown: "Невідомо",
+    unwornPowerOffTimeout: "Вимикати через",
+    unwornPowerOffTimeoutDescription: "Як довго окуляри залишаються ввімкненими, коли їх не носять.",
+    unwornPowerOffTimeoutNeedsFirmware: "Потрібна новіша прошивка окулярів",
+    unwornPowerOffTimeoutMinutes: "{{count}} хвилин",
+    unwornPowerOffTimeoutMinutes_one: "{{count}} хвилина",
+    unwornPowerOffTimeoutMinutes_other: "{{count}} хвилини",
+    unwornPowerOffTimeoutMinutes_few: "{{count}} хвилини",
+    unwornPowerOffTimeoutMinutes_many: "{{count}} хвилин",
+    unwornPowerOffTimeoutWaiting: "Очікування окулярів…",
+    unwornPowerOffTimeoutNotReported: "Окуляри ще не повідомили це значення.",
+    unwornPowerOffTimeoutSeconds: "{{count}} секунд",
+    unwornPowerOffTimeoutSeconds_one: "{{count}} секунда",
+    unwornPowerOffTimeoutSeconds_other: "{{count}} секунди",
+    unwornPowerOffTimeoutSeconds_few: "{{count}} секунди",
+    unwornPowerOffTimeoutSeconds_many: "{{count}} секунд",
+    unwornPowerOffTimeoutReported: "Окуляри повідомляють: {{value}}.",
+    unwornPowerOffTimeoutOutOfRange: "Окуляри відхилили це значення (від 1 хвилини до 24 годин).",
+    unwornPowerOffTimeoutSaveError:
+      "Не вдалося змінити час до вимкнення. Перевірте з’єднання з окулярами й спробуйте ще раз.",
     wearSettingSaveError:
       "Не вдалося зберегти або перевірити це налаштування. Перевірте з’єднання з окулярами та спробуйте ще раз.",
     wearStatusHint:
@@ -1568,7 +1590,8 @@ const uk: LocaleTranslations = {
   },
   fleet: {
     invitationTitle: "{{workspace}} запрошує вас приєднатися до свого робочого простору",
-    invitationTerms: "Якщо ви приєднаєтеся, вони керуватимуть вашим пристроєм і зможуть додавати мінізастосунки на ваш телефон.",
+    invitationTerms:
+      "Якщо ви приєднаєтеся, вони керуватимуть вашим пристроєм і зможуть додавати мінізастосунки на ваш телефон.",
     invitationJoin: "Приєднатися",
     invitationDecline: "Відхилити",
     invitationTermsKept:

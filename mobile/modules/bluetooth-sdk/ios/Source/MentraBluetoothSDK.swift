@@ -352,6 +352,12 @@ public final class MentraBluetoothSDK {
     // start with a lower seq reached the glasses' FIFO before this stop.
     private var pendingStreamStop: (streamId: String?, seq: Int, pending: PendingResponse<StreamStatusEvent>)?
     private var pendingGalleryStatus: PendingResponse<GalleryStatusEvent>?
+    private var pendingUnwornPowerOffTimeout: PendingResponse<[String: Any]>?
+    private var pendingUnwornPowerOffTimeoutMs = 0
+    private var unwornPowerOffTimeoutQueue: Task<Void, Never>?
+    /// The last wear status and settings told to the delegate, to tell it only of changes.
+    private var lastWearStatus: WearStatus?
+    private var lastWearSettings: WearSettings?
     private var pendingOtaQuery: PendingResponse<OtaQueryResult>?
     private var pendingOtaStart: PendingResponse<OtaStartAckEvent>?
     private var pendingWifiScan: PendingWifiScan?
@@ -414,6 +420,8 @@ public final class MentraBluetoothSDK {
             }
         }
         DeviceManager.shared.sgc?.replayStreamControlReady()
+        lastWearStatus = WearStore.status()
+        lastWearSettings = WearStore.settings()
         storeListenerId = DeviceStore.shared.store.addListener { [weak self] category, changes in
             Task { @MainActor [weak self] in
                 self?.dispatchStoreUpdate(category, changes)
@@ -864,10 +872,78 @@ public final class MentraBluetoothSDK {
         DeviceStore.shared.apply(ObservableStore.bluetoothCategory, "wear_detection_enabled", enabled)
     }
 
-    /// Mentra Live only. Power the glasses off after 20 minutes unworn. Off by default; the SDK
-    /// resends its value on every connection and forgets it when the app restarts.
+    /// Mentra Live only. Power the glasses off once they've been unworn for the unworn power-off
+    /// timeout (20 minutes unless `setUnwornPowerOffTimeout(_:)` changed it). Off by default; the
+    /// SDK resends its value on every connection and forgets it when the app restarts.
     public func setUnwornPowerOffEnabled(_ enabled: Bool) async throws {
         DeviceStore.shared.apply(ObservableStore.bluetoothCategory, "unworn_power_off_enabled", enabled)
+    }
+
+    /// Whether the glasses are worn, and when that last changed.
+    public func getWearStatus() -> WearStatus {
+        WearStore.status()
+    }
+
+    /// The wear settings the SDK holds, the timeout the glasses reported, and what they support.
+    public func getWearSettings() -> WearSettings {
+        WearStore.settings()
+    }
+
+    /// Mentra Live and Mentra Live 2 with newer firmware (`WearSupport.unwornPowerOffTimeout`). How
+    /// long the glasses stay on unworn before the unworn power-off, in milliseconds, from one minute
+    /// (60_000) to one day (86_400_000). The glasses keep it, through reboots and other phones: it is
+    /// sent once and not again on connect. Returns the value the glasses confirm.
+    ///
+    /// Throws `BluetoothSdkError` `out_of_range` outside that range or when the glasses refuse the
+    /// value, `unsupported` when the connected glasses can't take it, `request_timeout` without a reply.
+    @discardableResult
+    public func setUnwornPowerOffTimeout(_ ms: Int) async throws -> Int {
+        guard ms >= WearStore.timeoutMinMs, ms <= WearStore.timeoutMaxMs else {
+            throw BluetoothSdkError(
+                code: "out_of_range",
+                message: "The unworn power-off timeout must be \(WearStore.timeoutMinMs)...\(WearStore.timeoutMaxMs) ms, not \(ms)."
+            )
+        }
+        guard glassesStatus.connected, let sgc = DeviceManager.shared.sgc, sgc.unwornPowerOffTimeoutSupported else {
+            throw BluetoothSdkError(
+                code: "unsupported",
+                message: "The connected glasses can't set the unworn power-off timeout (none connected, or older firmware)."
+            )
+        }
+        // Calls queue: each waits for the one before it to be answered, as on Android.
+        let previous = unwornPowerOffTimeoutQueue
+        let mine = Task<Int, Error> {
+            await previous?.value
+            return try await self.sendUnwornPowerOffTimeoutAndWait(ms, sgc: sgc)
+        }
+        unwornPowerOffTimeoutQueue = Task { _ = await mine.result }
+        return try await mine.value
+    }
+
+    private func sendUnwornPowerOffTimeoutAndWait(_ ms: Int, sgc: SGCManager) async throws -> Int {
+        let pending = PendingResponse<[String: Any]>(operation: "set the unworn power-off timeout", onTimeout: requestTimeoutReporter)
+        pendingUnwornPowerOffTimeoutMs = ms
+        pendingUnwornPowerOffTimeout = pending
+        defer {
+            if pendingUnwornPowerOffTimeout === pending { pendingUnwornPowerOffTimeout = nil }
+        }
+        sgc.sendUnwornPowerOffTimeout(ms)
+        let reply = try await pending.wait()
+        let confirmed = (reply["ms"] as? NSNumber)?.intValue ?? 0
+        if let code = reply["code"] as? String {
+            // No value came back: an older Mentra Live 2 BES that doesn't know the type, or no answer.
+            throw BluetoothSdkError(
+                code: code == "unknown_type" ? "unsupported" : code,
+                message: "The glasses didn't set the unworn power-off timeout (\(code))."
+            )
+        }
+        guard WearStore.flag(reply, "ok") == true else {
+            throw BluetoothSdkError(
+                code: "out_of_range",
+                message: "The glasses refused an unworn power-off timeout of \(ms) ms; they keep \(confirmed) ms."
+            )
+        }
+        return confirmed
     }
 
     @available(*, deprecated, message: "Sticky action-button photo presets are deprecated. Prefer per-request uploadPhoto(...) options (e.g. mode .text for text sensor size/crop, or explicit per-shot fields). This method still works but will be removed in a future release.")
@@ -2714,7 +2790,20 @@ public final class MentraBluetoothSDK {
         return result
     }
 
+    /// Tell the delegate of a change of the wear status or settings, once per change.
+    private func dispatchWearChanges() {
+        let status = WearStore.status()
+        let settings = WearStore.settings()
+        let statusChanged = WearStore.isNewState(lastWearStatus, status)
+        let settingsChanged = lastWearSettings != settings
+        lastWearStatus = status
+        lastWearSettings = settings
+        if statusChanged { delegate?.mentraBluetoothSDK(self, didReceive: .wearState(status)) }
+        if settingsChanged { delegate?.mentraBluetoothSDK(self, didReceive: .wearSettings(settings)) }
+    }
+
     private func dispatchStoreUpdate(_ category: String, _ changes: [String: Any]) {
+        dispatchWearChanges()
         switch ObservableStore.normalizeCategory(category) {
         case "glasses":
             if changes["connected"] as? Bool == false {
@@ -3094,6 +3183,14 @@ public final class MentraBluetoothSDK {
         case "bes_crash_reported_ack":
             // Request-scoped: consumed by the waiting sendBesCrashReported call, never a delegate event.
             besCrashReports.onAck(data)
+        case "unworn_power_off_timeout_result":
+            // Request-scoped: consumed by the waiting setUnwornPowerOffTimeout call; the value
+            // itself reaches the delegate as wear settings.
+            // A read (`cs_upto {}` on connect) answers ok with the value held, which can differ
+            // from the one being set: only an answer to the set settles it.
+            if WearStore.answersTimeoutSet(data, requestedMs: pendingUnwornPowerOffTimeoutMs) {
+                pendingUnwornPowerOffTimeout?.resolve(data)
+            }
         case "settings_ack":
             let event = SettingsAckEvent(values: data)
             handleSettingsAckForRequests(event)

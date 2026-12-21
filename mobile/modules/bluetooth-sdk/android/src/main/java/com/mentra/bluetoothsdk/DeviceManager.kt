@@ -2567,6 +2567,7 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
         DeviceStore.apply("glasses", "fullyBooted", false)
         DeviceStore.apply("glasses", "connected", false)
         DeviceStore.apply("glasses", "heat", GlassesHeat.OK.value)
+        WearStore.clear()
         DeviceStore.apply(
             "glasses",
             "voiceActivityDetectionEnabled",

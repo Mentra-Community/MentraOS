@@ -51,6 +51,7 @@ import com.mentra.bluetoothsdk.BluetoothSdkDefaults
 import com.mentra.bluetoothsdk.BluetoothSdkException
 import com.mentra.bluetoothsdk.Bridge
 import com.mentra.bluetoothsdk.GlassesHeat
+import com.mentra.bluetoothsdk.WearStore
 import com.mentra.bluetoothsdk.DeviceManager
 import com.mentra.bluetoothsdk.PhotoPreview
 import com.mentra.bluetoothsdk.PhotoRequest
@@ -229,6 +230,18 @@ abstract class MentraLiveBase : SGCManager() {
      * detection. Older firmware's type 11 also powers off after 20 minutes unworn.
      */
     internal abstract val hasUnwornPowerOffSwitch: Boolean
+
+    /** The latest wear report this link carried `confirmed`: Mentra Live 2's sign of the timeout. */
+    internal var wornReportHasConfirmed = false
+
+    /** Mentra Live 2: this BES refused `unworn_power_off_timeout` as an unknown type. */
+    internal var unwornPowerOffTimeoutTypeUnknown = false
+
+    /** The firmware takes and keeps the unworn power-off timeout (cs_upto / unworn_power_off_timeout). */
+    override val unwornPowerOffTimeoutSupported: Boolean
+        get() = isConnected && hasUnwornPowerOffTimeout
+
+    internal abstract val hasUnwornPowerOffTimeout: Boolean
 
     /** Sets one of the BES's switches; false when it couldn't be sent. */
     internal abstract fun setSwitch(glassesSwitch: GlassesSwitch, on: Boolean): Boolean
@@ -1258,6 +1271,10 @@ abstract class MentraLiveBase : SGCManager() {
             DeviceStore.apply("glasses", "besFirmwareVersion", "")
             // The BES's battery reading, like its version, belongs to the link.
             DeviceStore.remove("glasses", "chargerConnected")
+            // The wear state and what the firmware can do belong to the link.
+            wornReportHasConfirmed = false
+            unwornPowerOffTimeoutTypeUnknown = false
+            WearStore.clear()
             // The ASG client's capabilities belong to these glasses while any link still reaches
             // them: Bluetooth dropping alone leaves Wi-Fi, and its photos, working.
             if (GlassesTransport.shared.routes(Nodes.ASG).none { it != GlassesTransport.BLUETOOTH }) {
@@ -6031,10 +6048,36 @@ abstract class MentraLiveBase : SGCManager() {
                         if (bodyObj.has("enabled")) extras["enabled"] = bodyObj.optInt("enabled") != 0
                         if (bodyObj.has("armed")) extras["armed"] = bodyObj.optInt("armed") != 0
                         if (bodyObj.has("inhibited")) extras["inhibited"] = bodyObj.optInt("inhibited") != 0
-                        Bridge.sendWearState(bodyObj.optInt("on", 0) != 0, extras)
+                        val confirmed = if (bodyObj.has("confirmed")) K900Codec.jsonFlagOn(bodyObj, "confirmed") else null
+                        val sensing = if (bodyObj.has("sensing")) K900Codec.jsonFlagOn(bodyObj, "sensing") else null
+                        confirmed?.let { extras["confirmed"] = it }
+                        sensing?.let { extras["sensing"] = it }
+                        val worn = K900Codec.jsonFlagOn(bodyObj, "on")
+                        Bridge.sendWearDiagnostics(worn, extras)
+                        wornReportHasConfirmed = confirmed != null
+                        WearStore.setTimeoutSupported(unwornPowerOffTimeoutSupported)
+                        WearStore.applyReport(
+                                worn,
+                                sensing,
+                                confirmed,
+                                if (bodyObj.has("timeout_ms")) bodyObj.optInt("timeout_ms") else null,
+                        )
                     }
                 } catch (e: Exception) {
                     Log.e(TAG, "Error parsing sr_wrst response", e)
+                }
+            }
+            "sr_upto", MessageType.UNWORN_POWER_OFF_TIMEOUT -> {
+                val bodyObj = optK900Body(json)
+                if (bodyObj != null && bodyObj.has("ms")) {
+                    val ms = bodyObj.optInt("ms")
+                    val ok = !bodyObj.has("ok") || K900Codec.jsonFlagOn(bodyObj, "ok")
+                    Bridge.log("LIVE: 🔋 Unworn power-off timeout ${ms} ms (ok=$ok)")
+                    if (ms > 0) WearStore.setTimeoutMs(ms)
+                    Bridge.sendTypedMessage(
+                            "unworn_power_off_timeout_result",
+                            hashMapOf<String, Any>("ms" to ms, "ok" to ok),
+                    )
                 }
             }
             MessageType.MIC_LEVEL -> sendMicLevel(
@@ -9613,6 +9656,11 @@ abstract class MentraLiveBase : SGCManager() {
             Bridge.log("LIVE: wire_caps upo (unworn power-off switch) supported")
             sendWearSettings()
         }
+        if (change.unwornPowerOffTimeout) {
+            Bridge.log("LIVE: wire_caps upt (unworn power-off timeout) supported")
+            WearStore.setTimeoutSupported(unwornPowerOffTimeoutSupported)
+            readUnwornPowerOffTimeout()
+        }
     }
 
 
@@ -11301,8 +11349,14 @@ abstract class MentraLiveBase : SGCManager() {
         // Send glasses-side loudness / Barrier gate setting.
         sendLoudnessGateSetting()
 
-        // Send glasses-side wear detection and unworn power-off.
+        // Send glasses-side wear detection and unworn power-off, then read the wear state: the
+        // public wear state is unknown until the glasses report it, and on Mentra Live 2 the
+        // report also says whether the firmware takes the unworn power-off timeout.
         sendWearSettings()
+        WearStore.setSensor(true)
+        WearStore.setTimeoutSupported(unwornPowerOffTimeoutSupported)
+        queryWearState()
+        readUnwornPowerOffTimeout()
 
         // Send mic tuning. With nothing authorized this sends a reset, which is
         // what returns a freshly connected pair of glasses to stock behaviour.
@@ -11370,6 +11424,25 @@ abstract class MentraLiveBase : SGCManager() {
         sendMicTuningCommand("cs_micst", MessageType.MIC_TUNING, JSONObject())
     }
 
+    /**
+     * Send the unworn power-off timeout, which the glasses keep. The reply (`sr_upto` on Mentra
+     * Live, `unworn_power_off_timeout` on Mentra Live 2) carries the value they hold.
+     */
+    override fun sendUnwornPowerOffTimeout(ms: Int) {
+        val body = JSONObject()
+        body.put("ms", ms)
+        sendWearCommandIfReady("cs_upto", MessageType.UNWORN_POWER_OFF_TIMEOUT, body)
+    }
+
+    /**
+     * Read the timeout the glasses hold (`cs_upto {}`) on Mentra Live with `upt`. Mentra Live 2's
+     * `worn` report carries it already.
+     */
+    internal fun readUnwornPowerOffTimeout() {
+        if (this is MentraLive2 || !hasUnwornPowerOffTimeout) return
+        sendWearCommandIfReady("cs_upto", MessageType.UNWORN_POWER_OFF_TIMEOUT, JSONObject())
+    }
+
     /** Read the current wear state (sr_wrst). Always available. */
     override fun queryWearState() {
         sendWearCommandIfReady("cs_wrst", MessageType.WORN, JSONObject())
@@ -11418,7 +11491,7 @@ abstract class MentraLiveBase : SGCManager() {
             Bridge.log("LIVE: Cannot send $command - not connected")
             return
         }
-        if (!wire.wearTuning && command != "cs_wrst") {
+        if (!wire.wearTuning && command != "cs_wrst" && command != "cs_upto") {
             Bridge.log("LIVE: wear_tuning cap not advertised; sending $command anyway")
         }
         sendWearCommand(command, type, body)

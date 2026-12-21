@@ -192,6 +192,10 @@ interface MentraBluetoothSdkListener {
     fun onTouch(event: TouchEvent) {}
     fun onSwipe(event: SwipeEvent) {}
     fun onHeadUpChanged(headUp: Boolean) {}
+    /** The wear state changed, to [WearState.UNKNOWN] too (on disconnect, for one). */
+    fun onWearStateChanged(status: WearStatus) {}
+    /** A wear setting, the timeout the glasses report, or what they support changed. */
+    fun onWearSettingsChanged(settings: WearSettings) {}
     fun onVoiceActivityDetectionStatus(event: VoiceActivityDetectionStatusEvent) {}
     fun onSpeakingStatus(event: SpeakingStatusEvent) {}
     fun onBatteryStatus(event: BatteryStatusEvent) {}

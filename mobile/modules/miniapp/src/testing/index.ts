@@ -455,6 +455,7 @@ export function fakeSession<TChannels extends object = any>(options: FakeSession
       onBattery: listener,
       onConnection: listener,
       onWifi: listener,
+      onWearState: listener,
       requestWifiSetup: ok,
       setWifiAdbState: ok,
     },

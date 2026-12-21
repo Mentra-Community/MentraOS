@@ -213,6 +213,14 @@ class BluetoothSdkModule : Module() {
                     sendEvent("head_up", mapOf("up" to headUp))
                 }
 
+                override fun onWearStateChanged(status: WearStatus) {
+                    sendEvent("wear_state", status.toMap())
+                }
+
+                override fun onWearSettingsChanged(settings: WearSettings) {
+                    sendEvent("wear_settings", settings.toMap())
+                }
+
                 override fun onVoiceActivityDetectionStatus(event: VoiceActivityDetectionStatusEvent) {
                     sendEvent("voice_activity_detection_status", event.values)
                 }
@@ -394,6 +402,8 @@ class BluetoothSdkModule : Module() {
             "mic_tuning_state",
             "mic_rms",
             "wear_state",
+            "wear_settings",
+            "wear_diagnostics",
             "wear_tuning",
             "rgb_led_control_response",
             "settings_ack",
@@ -727,7 +737,7 @@ class BluetoothSdkModule : Module() {
 
         // MARK: - Wear detection (internal SDK surface only)
 
-        // All fire-and-forget; answers arrive as wear_state / wear_tuning events.
+        // All fire-and-forget; answers arrive as wear_diagnostics / wear_tuning events.
         AsyncFunction("queryWearState") { deviceManager?.queryWearState() }
 
         AsyncFunction("setWearReporting") { enabled: Boolean ->
@@ -821,6 +831,14 @@ class BluetoothSdkModule : Module() {
         SdkAsyncFunction("setUnwornPowerOffEnabled") { enabled: Boolean ->
             sdk?.setUnwornPowerOffEnabled(enabled)
         }
+
+        SdkCoroutineFunction("setUnwornPowerOffTimeout") { ms: Int ->
+            requireSdk().setUnwornPowerOffTimeout(ms)
+        }
+
+        Function("getWearStatus") { (sdk?.getWearStatus() ?: WearStore.status()).toMap() }
+
+        Function("getWearSettings") { (sdk?.getWearSettings() ?: WearStore.settings()).toMap() }
 
         @Suppress("DEPRECATION")
         SdkCoroutineFunction("setPhotoCaptureDefaults") { params: Map<String, Any?> ->

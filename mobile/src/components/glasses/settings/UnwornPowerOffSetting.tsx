@@ -2,9 +2,10 @@ import {useEffect, useState} from "react"
 import {View} from "react-native"
 
 import BluetoothSdk from "@mentra/bluetooth-sdk-internal"
-import type {WearStateEvent} from "@mentra/bluetooth-sdk-internal"
+import type {WearDiagnosticsEvent, WearState, WearStatus} from "@mentra/bluetooth-sdk-internal"
 import {SETTINGS, useSetting} from "@mentra/engine"
 
+import {UnwornPowerOffTimeoutSetting} from "@/components/glasses/settings/UnwornPowerOffTimeoutSetting"
 import {Text} from "@/components/ignite"
 import ToggleSetting from "@/components/settings/ToggleSetting"
 import {useAppTheme} from "@/contexts/ThemeContext"
@@ -19,21 +20,26 @@ function formatRemaining(elapsedMs: number, timeoutMs: number): string {
   return `${minutes}:${seconds.toString().padStart(2, "0")}`
 }
 
-function statusLine(status: WearStateEvent | null): {worn: string; timer: string} {
-  if (!status) return {worn: "Unknown", timer: "Waiting for the glasses…"}
-  const worn = status.worn ? "Worn" : "Not worn"
-  if (status.elapsedMs == null || status.timeoutMs == null) {
-    return {worn, timer: "Timer unavailable on this firmware"}
-  }
-  if (status.enabled === false) return {worn, timer: "Auto-off is off"}
-  if (!status.armed || status.worn) return {worn, timer: "Timer idle"}
+const WORN_LABEL = {
+  worn: "deviceSettings:wearStateWorn",
+  not_worn: "deviceSettings:wearStateNotWorn",
+  unknown: "deviceSettings:wearStateUnknown",
+} as const satisfies Record<WearState, string>
+
+/** The shutdown countdown, from the Super Mode diagnostics. */
+function timerLine(status: WearDiagnosticsEvent | null): string {
+  if (!status) return "Waiting for the glasses…"
+  if (status.elapsedMs == null || status.timeoutMs == null) return "Timer unavailable on this firmware"
+  if (status.enabled === false) return "Auto-off is off"
+  if (!status.armed || status.worn) return "Timer idle"
   const remaining = formatRemaining(status.elapsedMs, status.timeoutMs)
-  return {worn, timer: status.inhibited ? `Powers off in ${remaining} (held)` : `Powers off in ${remaining}`}
+  return status.inhibited ? `Powers off in ${remaining} (held)` : `Powers off in ${remaining}`
 }
 
 /**
- * Super Mode controls for wear detection and the 20-minute unworn shutdown, two settings the
- * glasses keep apart (switch types 11 and 12), plus a live readout of the shutdown timer.
+ * Super Mode controls for wear detection and the unworn shutdown, two settings the glasses keep
+ * apart (switch types 11 and 12), the shutdown timeout, whether the glasses are worn (the public
+ * `wear_state`) and a live readout of the shutdown timer (`wear_diagnostics`).
  */
 export function UnwornPowerOffSetting() {
   const {theme} = useAppTheme()
@@ -41,11 +47,29 @@ export function UnwornPowerOffSetting() {
   const [powerOff, setPowerOff] = useSetting<boolean>(SETTINGS.unworn_power_off_enabled.key)
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
-  const [status, setStatus] = useState<WearStateEvent | null>(null)
-  const line = statusLine(status)
+  const [status, setStatus] = useState<WearDiagnosticsEvent | null>(null)
+  const [wear, setWear] = useState<WearStatus | null>(null)
 
   useEffect(() => {
-    const sub = BluetoothSdk.addListener("wear_state", (event: WearStateEvent) => {
+    let heard = false
+    let mounted = true
+    const wearSub = BluetoothSdk.addListener("wear_state", (event: WearStatus) => {
+      heard = true
+      setWear(event)
+    })
+    BluetoothSdk.getWearStatus()
+      .then((current) => {
+        if (mounted && !heard) setWear(current)
+      })
+      .catch(() => undefined)
+    return () => {
+      mounted = false
+      wearSub.remove()
+    }
+  }, [])
+
+  useEffect(() => {
+    const sub = BluetoothSdk.addListener("wear_diagnostics", (event: WearDiagnosticsEvent) => {
       setStatus(event)
     })
     const poll = () => {
@@ -94,10 +118,15 @@ export function UnwornPowerOffSetting() {
         onValueChange={(value) => save(setPowerOff, value)}
         isLast
       />
-      <Text text={line.worn} className="text-text text-sm" />
+      <UnwornPowerOffTimeoutSetting />
+      <Text
+        testID="glasses.wearState"
+        text={translate(WORN_LABEL[wear?.state ?? "unknown"])}
+        className="text-text text-sm"
+      />
       <Text
         testID="glasses.unwornPowerOff.status"
-        text={saveError ?? line.timer}
+        text={saveError ?? timerLine(status)}
         style={{color: theme.colors.textDim}}
         className="text-sm"
       />

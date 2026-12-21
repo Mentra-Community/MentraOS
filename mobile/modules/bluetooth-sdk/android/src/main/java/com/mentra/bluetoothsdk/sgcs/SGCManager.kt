@@ -372,6 +372,13 @@ abstract class SGCManager {
 
     // Wear detection (Mentra Live only; super-mode tooling).
     open fun queryWearState() {}
+
+    /** The glasses take and keep the unworn power-off timeout ([sendUnwornPowerOffTimeout]). */
+    open val unwornPowerOffTimeoutSupported: Boolean
+        get() = false
+
+    /** Send the unworn power-off timeout in milliseconds; the glasses answer with the value they keep. */
+    open fun sendUnwornPowerOffTimeout(ms: Int) {}
     open fun setWearReporting(enabled: Boolean) {}
     open fun setWearTuning(intervalMs: Int, count: Int, majority: Int) {}
     open fun requestWearTuning() {}

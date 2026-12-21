@@ -38,6 +38,9 @@ internal class MentraLiveWireNegotiation(
      */
     var unwornPowerOff = false
         private set
+    /** The firmware takes cs_upto, the unworn power-off timeout, and keeps it (`upt`). */
+    var unwornPowerOffTimeout = false
+        private set
     private var peerBinary = false
     private var handshakeQueued = false
     private var handshakeAttempts = 0
@@ -52,6 +55,7 @@ internal class MentraLiveWireNegotiation(
             val wearTuning: Boolean,
             val micTuning: Boolean,
             val unwornPowerOff: Boolean = false,
+            val unwornPowerOffTimeout: Boolean = false,
     )
 
     fun reset() {
@@ -65,6 +69,7 @@ internal class MentraLiveWireNegotiation(
         wearTuning = false
         micTuning = false
         unwornPowerOff = false
+        unwornPowerOffTimeout = false
         handshakeSentEpoch = -1
     }
 
@@ -99,7 +104,13 @@ internal class MentraLiveWireNegotiation(
             unwornPowerOff = K900Codec.jsonFlagOn(caps, "upo")
             unwornPowerOffOn = unwornPowerOff
         }
-        return CapsChange(k900LeOn, wearTuningOn, micTuningOn, unwornPowerOffOn)
+        var unwornPowerOffTimeoutOn = false
+        // "upt": cs_upto, the unworn power-off timeout the glasses keep in NV.
+        if (caps.has("upt") && !unwornPowerOffTimeout) {
+            unwornPowerOffTimeout = K900Codec.jsonFlagOn(caps, "upt")
+            unwornPowerOffTimeoutOn = unwornPowerOffTimeout
+        }
+        return CapsChange(k900LeOn, wearTuningOn, micTuningOn, unwornPowerOffOn, unwornPowerOffTimeoutOn)
     }
 
     /**

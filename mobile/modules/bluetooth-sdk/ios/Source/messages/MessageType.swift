@@ -144,6 +144,7 @@ public enum MessageType: String, CaseIterable {
     case transferComplete = "transfer_complete"
     case transferFailed = "transfer_failed"
     case unpair = "unpair"
+    case unwornPowerOffTimeout = "unworn_power_off_timeout"
     case uploadIncidentLogs = "upload_incident_logs"
     case userEmail = "user_email"
     case version = "version"

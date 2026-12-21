@@ -29,6 +29,8 @@ export type {
   BatteryData,
   ConnectionData,
   WifiData,
+  WearData,
+  WearState,
   HeadPositionData,
   AccelData,
   LocationData,

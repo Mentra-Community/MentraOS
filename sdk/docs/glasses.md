@@ -1,7 +1,8 @@
 # `session.glasses`
 
 Device-state events for the glasses hardware itself. Reports battery level +
-charging state and connection status (connected/disconnected, model name).
+charging state, connection status (connected/disconnected, model name), Wi-Fi,
+and whether the glasses are worn, with their wear settings.
 
 The phone has its own battery and connection telemetry on `session.phone` —
 use this module specifically for what's happening on the glasses.
@@ -75,6 +76,41 @@ interface ConnectionData {
 
 ---
 
+### `onWearState(handler)` — `UnsubscribeFn`
+
+Subscribes to whether the glasses are worn, with their wear settings. Fires
+the current value on subscribe and again on every change of the state or of
+a setting.
+
+**Handler signature:** `(data: WearData) => void`
+
+```ts
+type WearState = "worn" | "not_worn" | "unknown"
+
+interface WearData {
+  state: WearState
+  wearDetectionEnabled: boolean
+  unwornPowerOffEnabled: boolean
+  /** As the glasses last reported it; null until they do. */
+  unwornPowerOffTimeoutMs: number | null
+  timestamp: number
+}
+```
+
+`state` is `"unknown"` while the glasses are disconnected, on glasses without
+a wear sensor (only Mentra Live 1 and 2 have one), before their first report
+of a connection, and while the sensor has no confirmed reading. It doesn't
+depend on `wearDetectionEnabled`: the sensor runs either way.
+
+Read only. Miniapps can't change these settings; the person does, in the
+Mentra App. No permission is needed. A Mentra App older than this stream
+accepts the subscription and never fires the handler, so treat "no event" as
+"unknown".
+
+**Returns:** `UnsubscribeFn` — call to detach.
+
+---
+
 ## Errors
 
 This module has no synchronous throws. Subscriptions return an
@@ -94,6 +130,8 @@ For host implementors — streams this module subscribes to:
 | --- | --- | --- |
 | `onBattery` | `GLASSES_BATTERY` | `BatteryData` |
 | `onConnection` | `GLASSES_CONNECTION` | `ConnectionData` |
+| `onWifi` | `GLASSES_WIFI` | `WifiData` |
+| `onWearState` | `GLASSES_WEAR` (`glasses_wear`) | `WearData`, sent on subscribe and every change |
 
 This module does not emit any request types — it is purely subscription-based.
 

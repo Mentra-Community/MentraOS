@@ -3,6 +3,8 @@ package com.mentra.bluetoothsdk.sgcs
 import com.mentra.bluetoothsdk.status.GlassesAppCapabilities
 import com.mentra.bluetoothsdk.besbleota.BesUpdateFileLink
 import com.mentra.glasses.messages.Codes
+import com.mentra.bluetoothsdk.WearState
+import com.mentra.bluetoothsdk.WearStore
 import com.mentra.glasses.messages.Envelope
 import com.mentra.glasses.messages.MessageNode
 import com.mentra.glasses.messages.MessageType
@@ -544,7 +546,31 @@ open class MentraLive2 : MentraLiveBase() {
     /** [command] with [body] on Mentra Live, request [type] on Mentra Live 2. */
     override fun sendWearCommand(command: String, type: String, body: JSONObject) {
         Bridge.log("LIVE: 👓 $type $body")
-        besRequest(type, body)
+        when (type) {
+            // While the board's wear source isn't valid the BES fails `worn` ("wear status not
+            // known yet"): the state is unknown, not an error.
+            MessageType.WORN -> requestMessage(Nodes.BES, type, body) { answer ->
+                if (answer.ok) processBesCommand(type, answer.body ?: JSONObject())
+                else if (answer.code != Codes.UNREACHABLE) WearStore.applyState(WearState.UNKNOWN)
+            }
+            // The BES answers ok even when it refuses a value ({ms, ok:false}); a failure means
+            // an older BES that doesn't know the type, or no answer.
+            MessageType.UNWORN_POWER_OFF_TIMEOUT -> requestMessage(Nodes.BES, type, body) { answer ->
+                if (answer.ok) {
+                    processBesCommand(type, answer.body ?: JSONObject())
+                } else {
+                    if (answer.code == Codes.UNKNOWN_TYPE) {
+                        unwornPowerOffTimeoutTypeUnknown = true
+                        WearStore.setTimeoutSupported(false)
+                    }
+                    Bridge.sendTypedMessage(
+                            "unworn_power_off_timeout_result",
+                            hashMapOf<String, Any>("ok" to false, "code" to (answer.code ?: Codes.FAILED)),
+                    )
+                }
+            }
+            else -> besRequest(type, body)
+        }
     }
 
     /** [command] with [body] on Mentra Live, request [type] on Mentra Live 2. */
@@ -562,6 +588,14 @@ open class MentraLive2 : MentraLiveBase() {
      */
     override val hasUnwornPowerOffSwitch: Boolean
         get() = true
+
+    /**
+     * The BES that takes unworn_power_off_timeout is the one whose `worn` report carries
+     * `confirmed`; older ones refuse the unknown type. Its `worn` report also carries the
+     * timeout in use (`timeout_ms`), so it needs no separate read on connect.
+     */
+    override val hasUnwornPowerOffTimeout: Boolean
+        get() = wornReportHasConfirmed && !unwornPowerOffTimeoutTypeUnknown
 
     override fun setSwitch(glassesSwitch: GlassesSwitch, on: Boolean): Boolean {
         setLive2Switch(glassesSwitch.live2Name, on)

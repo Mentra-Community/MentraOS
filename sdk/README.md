@@ -126,6 +126,11 @@ arguments, fields or answer change gets a new name** (`miniapp_camera_capture`
 runs it. Adding a new request needs nothing more: an app without it doesn't
 list it.
 
+**Streams.** A subscription to an event stream the Mentra App doesn't know
+(`session.glasses.onWearState` on an app older than `glasses_wear`) is
+accepted and never fires. A stream's docs say so; a miniapp treats "no event
+yet" as "unknown".
+
 **Settings.** When the Mentra App meets a setting value it doesn't understand
 (a type or form field a newer release added), it reports the key as
 `configurationUnsupported` instead of dropping it, and

@@ -1,6 +1,6 @@
 import {parsePhotoCompression} from "@mentra/cloud-protocol/photo-compression"
 import PrivateBluetoothSdkModule from "./_private/BluetoothSdkModule"
-import {publicGlassesStatus} from "./BluetoothSdk.types"
+import {publicGlassesStatus, wearSettingsFromNative} from "./BluetoothSdk.types"
 import type {
   BluetoothSdkEventListener,
   BluetoothSdkEventName,
@@ -38,6 +38,8 @@ const PUBLIC_EVENT_NAMES = new Set<BluetoothSdkEventName>([
   "voice_activity_detection_status",
   "speaking_status",
   "battery_status",
+  "wear_state",
+  "wear_settings",
   "local_transcription",
   "wake_word",
   "speech_activity",
@@ -85,6 +87,13 @@ const addListener: BluetoothSdkPublicModule["addListener"] = (eventName, listene
   if (!PUBLIC_EVENT_NAMES.has(eventName)) {
     throw new Error(`Unsupported BluetoothSdk event "${eventName}". Use @mentra/bluetooth-sdk/react for status state.`)
   }
+  if (eventName === "wear_settings") {
+    return PrivateBluetoothSdkModule.addListener("wear_settings", (event) =>
+      (listener as BluetoothSdkEventListener<"wear_settings">)(
+        wearSettingsFromNative(event as unknown as Record<string, unknown>),
+      ),
+    )
+  }
   return PrivateBluetoothSdkModule.addListener(eventName, listener as BluetoothSdkEventListener<BluetoothSdkEventName>)
 }
 
@@ -111,7 +120,11 @@ export const BluetoothSdk: BluetoothSdkPublicModule = Object.freeze({
   configureNativeNotifications: bindPublicMethod("configureNativeNotifications"),
   getNativeNotificationStatus: bindPublicMethod("getNativeNotificationStatus"),
   addListener,
-  getGlassesStatus: async () => publicGlassesStatus(await PrivateBluetoothSdkModule.getGlassesStatus()),
+  getGlassesStatus: async () => {
+    const status = await PrivateBluetoothSdkModule.getGlassesStatus()
+    // A native build that predates the wear state leaves it out of the snapshot.
+    return publicGlassesStatus({...status, wearState: status.wearState ?? "unknown"})
+  },
   getBluetoothStatus: bindPublicMethod("getBluetoothStatus"),
   subscribeGlassesStatus: (listener: (changed: Partial<PublicGlassesStatus>) => void) =>
     PrivateBluetoothSdkModule.onGlassesStatus((changed) => listener(publicGlassesStatus(changed))),
@@ -151,6 +164,9 @@ export const BluetoothSdk: BluetoothSdkPublicModule = Object.freeze({
   setLoudnessGateEnabled: bindPublicMethod("setLoudnessGateEnabled"),
   setWearDetectionEnabled: bindPublicMethod("setWearDetectionEnabled"),
   setUnwornPowerOffEnabled: bindPublicMethod("setUnwornPowerOffEnabled"),
+  setUnwornPowerOffTimeout: bindPublicMethod("setUnwornPowerOffTimeout"),
+  getWearStatus: bindPublicMethod("getWearStatus"),
+  getWearSettings: bindPublicMethod("getWearSettings"),
   /**
    * @deprecated Sticky action-button photo presets are deprecated. Prefer per-request
    * `uploadPhoto(...)` options (e.g. `mode: "text"` for text sensor size/crop, or explicit per-shot
@@ -265,6 +281,8 @@ export {
   isConnectedGlassesConnectionStatus,
   isConnectedWifiStatus,
   isReadyGlassesConnectionStatus,
+  UNWORN_POWER_OFF_TIMEOUT_MAX_MS,
+  UNWORN_POWER_OFF_TIMEOUT_MIN_MS,
 } from "./BluetoothSdk.types"
 
 export type {
@@ -311,6 +329,9 @@ export type {
   LocalTranscriptionEvent,
   WakeWordEngine,
   WakeWordEvent,
+  WearSettings,
+  WearState,
+  WearStatus,
   SpeechActivityEvent,
   LogEvent,
   MicLc3Event,

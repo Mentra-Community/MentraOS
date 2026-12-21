@@ -89,6 +89,7 @@ sealed interface GlassesRuntimeState {
         val voiceActivityDetectionEnabled: Boolean,
         val wifi: WifiStatus,
         val heat: GlassesHeat = GlassesHeat.OK,
+        val wearState: WearState = WearState.UNKNOWN,
     ) : GlassesRuntimeState {
         override val connected: Boolean = true
     }
@@ -112,6 +113,7 @@ sealed interface GlassesRuntimeState {
                 voiceActivityDetectionEnabled = status.voiceActivityDetectionEnabled,
                 wifi = status.wifi,
                 heat = status.heat,
+                wearState = status.wearState,
             )
         }
 

@@ -100,6 +100,13 @@ class MentraBluetoothSdk private constructor(
     private var pendingHotspotStatus: PendingHotspotStatusRequest? = null
     private val hotspotMutex = Mutex()
     private var pendingVersionInfo: PendingVersionInfoRequest? = null
+    @Volatile private var pendingUnwornPowerOffTimeout: PendingResponse<Map<String, Any>>? = null
+    @Volatile private var pendingUnwornPowerOffTimeoutMs = 0
+    private val unwornPowerOffTimeoutMutex = Mutex()
+    // The last wear status and settings told to listeners, to tell them only of changes.
+    private var lastWearStatus: WearStatus? = null
+    private var lastWearSettings: WearSettings? = null
+    private val wearDispatchLock = Any()
     private val besCrashReports = BesCrashReportWaiters()
     private val wifiSessionCapabilities = WifiSessionCapabilities()
     @Volatile private var configuredOtaVersionUrl: String? = null
@@ -121,6 +128,8 @@ class MentraBluetoothSdk private constructor(
         // connected status observed before the baseline would be reported as a fresh
         // bluetooth_sdk_glasses_connected transition.
         analytics.initializeGlassesStatus(getRawGlassesStatus())
+        lastWearStatus = WearStore.status()
+        lastWearSettings = WearStore.settings()
         storeListenerId = DeviceStore.store.addListener { category, changes -> dispatchStoreUpdate(category, changes) }
         analytics.captureStarted()
         updateCheck.start()
@@ -802,11 +811,72 @@ class MentraBluetoothSdk private constructor(
     }
 
     /**
-     * Mentra Live only. Power the glasses off after 20 minutes unworn. Off by default; the SDK
+     * Mentra Live only. Power the glasses off once they've been unworn for the unworn power-off
+     * timeout (20 minutes unless [setUnwornPowerOffTimeout] changed it). Off by default; the SDK
      * resends its value on every connection and forgets it when the app restarts.
      */
     fun setUnwornPowerOffEnabled(enabled: Boolean) {
         DeviceStore.apply(ObservableStore.BLUETOOTH_CATEGORY, "unworn_power_off_enabled", enabled)
+    }
+
+    /** Whether the glasses are worn, and when that last changed. */
+    fun getWearStatus(): WearStatus = WearStore.status()
+
+    /** The wear settings the SDK holds, the timeout the glasses reported, and what they support. */
+    fun getWearSettings(): WearSettings = WearStore.settings()
+
+    /**
+     * Mentra Live and Mentra Live 2 with newer firmware ([WearSupport.unwornPowerOffTimeout]). How
+     * long the glasses stay on unworn before the unworn power-off, in milliseconds, from one minute
+     * (60_000) to one day (86_400_000). The glasses keep it, through reboots and other phones: it is
+     * sent once and not again on connect. Returns the value the glasses confirm.
+     *
+     * Throws [BluetoothSdkException] `out_of_range` outside that range or when the glasses refuse
+     * the value, `unsupported` when the connected glasses can't take it, `request_timeout` without a
+     * reply.
+     */
+    suspend fun setUnwornPowerOffTimeout(ms: Int): Int {
+        if (ms < WearStore.TIMEOUT_MIN_MS || ms > WearStore.TIMEOUT_MAX_MS) {
+            throw BluetoothSdkException(
+                "out_of_range",
+                "The unworn power-off timeout must be ${WearStore.TIMEOUT_MIN_MS}..${WearStore.TIMEOUT_MAX_MS} ms, not $ms.",
+            )
+        }
+        val sgc = deviceManager.sgc
+        if (sgc == null || !getRawGlassesStatus().connected || !sgc.unwornPowerOffTimeoutSupported) {
+            throw BluetoothSdkException(
+                "unsupported",
+                "The connected glasses can't set the unworn power-off timeout (none connected, or older firmware).",
+            )
+        }
+        return unwornPowerOffTimeoutMutex.withLock {
+            val pending = PendingResponse<Map<String, Any>>("set the unworn power-off timeout")
+            pendingUnwornPowerOffTimeoutMs = ms
+            pendingUnwornPowerOffTimeout = pending
+            try {
+                sgc.sendUnwornPowerOffTimeout(ms)
+                val reply = pending.await()
+                val confirmed = (reply["ms"] as? Number)?.toInt() ?: 0
+                val code = reply["code"] as? String
+                if (code != null) {
+                    // No value came back: an older Mentra Live 2 BES that doesn't know the type,
+                    // or no answer.
+                    throw BluetoothSdkException(
+                        if (code == "unknown_type") "unsupported" else code,
+                        "The glasses didn't set the unworn power-off timeout ($code).",
+                    )
+                }
+                if (reply["ok"] != true) {
+                    throw BluetoothSdkException(
+                        "out_of_range",
+                        "The glasses refused an unworn power-off timeout of $ms ms; they keep $confirmed ms.",
+                    )
+                }
+                confirmed
+            } finally {
+                if (pendingUnwornPowerOffTimeout === pending) pendingUnwornPowerOffTimeout = null
+            }
+        }
     }
 
     @Deprecated(
@@ -1907,6 +1977,7 @@ class MentraBluetoothSdk private constructor(
     }
 
     private fun dispatchStoreUpdate(category: String, changes: Map<String, Any>) {
+        dispatchWearChanges()
         when (ObservableStore.normalizeCategory(category)) {
             "glasses" -> {
                 if (changes["connected"] == false) {
@@ -1925,6 +1996,7 @@ class MentraBluetoothSdk private constructor(
                     it.onGlassesChanged(state.glasses)
                 }
             }
+
             ObservableStore.BLUETOOTH_CATEGORY -> {
                 if (analytics.isEnabled && changes.keys.any { it in MIC_STATE_KEYS }) {
                     val bluetooth = getRawBluetoothStatus()
@@ -1947,6 +2019,22 @@ class MentraBluetoothSdk private constructor(
                 dispatchDiscoveredDevices(changes["searchResults"])
             }
         }
+    }
+
+    /** Tell listeners of a change of the wear status or settings, once per change. */
+    private fun dispatchWearChanges() {
+        val status = WearStore.status()
+        val settings = WearStore.settings()
+        val (statusChanged, settingsChanged) =
+            synchronized(wearDispatchLock) {
+                val statusChanged = WearStore.isNewState(lastWearStatus, status)
+                val settingsChanged = lastWearSettings != null && lastWearSettings != settings
+                lastWearStatus = status
+                lastWearSettings = settings
+                statusChanged to settingsChanged
+            }
+        if (statusChanged) dispatchToListeners { it.onWearStateChanged(status) }
+        if (settingsChanged) dispatchToListeners { it.onWearSettingsChanged(settings) }
     }
 
     private fun dispatchDefaultDeviceChanged() {
@@ -2330,6 +2418,15 @@ class MentraBluetoothSdk private constructor(
             }
             // Request-scoped: consumed by the waiting sendBesCrashReported call, never a listener event.
             "bes_crash_reported_ack" -> besCrashReports.onAck(data)
+            // Request-scoped: consumed by the waiting setUnwornPowerOffTimeout call; the value
+            // itself reaches listeners as wear settings.
+            // A read (`cs_upto {}` on connect) answers ok with the value held, which can differ
+            // from the one being set: only an answer to the set settles it.
+            "unworn_power_off_timeout_result" -> {
+                if (WearStore.answersTimeoutSet(data, pendingUnwornPowerOffTimeoutMs)) {
+                    pendingUnwornPowerOffTimeout?.resolve(data)
+                }
+            }
             "mic_health" -> {
                 dispatchToListeners { it.onMicHealth(MicHealthEvent.fromMap(data)) }
             }

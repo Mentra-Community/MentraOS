@@ -857,6 +857,10 @@ class MentraLiveBase: NSObject, SGCManager {
             DeviceStore.shared.apply("glasses", "besFirmwareVersion", "")
             // The BES's battery reading, like its version, belongs to the link.
             DeviceStore.shared.remove("glasses", "chargerConnected")
+            // The wear state and what the firmware can do belong to the link.
+            wornReportHasConfirmed = false
+            unwornPowerOffTimeoutTypeUnknown = false
+            WearStore.clear()
             // The ASG client's capabilities belong to these glasses while any link still reaches
             // them: Bluetooth dropping alone leaves Wi-Fi, and its photos, working.
             if !GlassesTransport.shared.routes(Nodes.asg).contains(where: { $0 != GlassesTransport.bluetooth }) {
@@ -1196,6 +1200,12 @@ class MentraLiveBase: NSObject, SGCManager {
     /// Firmware has cs_swit type 12, the unworn power-off, apart from type 11,
     /// wear detection. Without it type 11 also powers off unworn.
     var peerUnwornPowerOff = false
+    /// Firmware takes cs_upto, the unworn power-off timeout, and keeps it (`upt` in wire_caps).
+    var peerUnwornPowerOffTimeout = false
+    /// The latest wear report this link carried `confirmed`: Mentra Live 2's sign of the timeout.
+    var wornReportHasConfirmed = false
+    /// Mentra Live 2: this BES refused `unworn_power_off_timeout` as an unknown type.
+    var unwornPowerOffTimeoutTypeUnknown = false
     /// Firmware understands cs_weartun / cs_wearst. Wear reporting stays off
     /// until Super Mode asks for it; this flag only gates those commands.
     private var peerWearTuning = false
@@ -1505,6 +1515,14 @@ class MentraLiveBase: NSObject, SGCManager {
     /// Whether the BES has switch type 12, the unworn power-off, apart from type 11, wear
     /// detection. Older firmware's type 11 also powers off after 20 minutes unworn.
     var hasUnwornPowerOffSwitch: Bool { modelStep() }
+
+    /// Whether the BES takes and keeps the unworn power-off timeout.
+    var hasUnwornPowerOffTimeout: Bool { modelStep() }
+
+    /// The connected glasses take and keep the unworn power-off timeout.
+    var unwornPowerOffTimeoutSupported: Bool {
+        connectedPeripheral != nil && txCharacteristic != nil && hasUnwornPowerOffTimeout
+    }
 
     /// The name the glasses read the wear poll's interval by.
     var wearIntervalKey: String { modelStep() }
@@ -3720,14 +3738,31 @@ class MentraLiveBase: NSObject, SGCManager {
 
         case "sr_wrst", MessageType.worn.rawValue:
             if let body = parsedBody {
-                Bridge.sendWearState(
-                    worn: (K900Codec.jsonInt(body, "on") ?? 0) != 0,
+                let worn = WearStore.flag(body, "on") ?? false
+                let confirmed = WearStore.flag(body, "confirmed")
+                let sensing = WearStore.flag(body, "sensing")
+                let timeoutMs = K900Codec.jsonInt(body, "timeout_ms")
+                Bridge.sendWearDiagnostics(
+                    worn: worn,
                     elapsedMs: K900Codec.jsonInt(body, "elapsed_ms"),
-                    timeoutMs: K900Codec.jsonInt(body, "timeout_ms"),
+                    timeoutMs: timeoutMs,
                     enabled: body["enabled"] == nil ? nil : (K900Codec.jsonInt(body, "enabled") ?? 0) != 0,
                     armed: body["armed"] == nil ? nil : (K900Codec.jsonInt(body, "armed") ?? 0) != 0,
-                    inhibited: body["inhibited"] == nil ? nil : (K900Codec.jsonInt(body, "inhibited") ?? 0) != 0
+                    inhibited: body["inhibited"] == nil ? nil : (K900Codec.jsonInt(body, "inhibited") ?? 0) != 0,
+                    confirmed: confirmed,
+                    sensing: sensing
                 )
+                wornReportHasConfirmed = confirmed != nil
+                WearStore.setTimeoutSupported(unwornPowerOffTimeoutSupported)
+                WearStore.applyReport(on: worn, sensing: sensing, confirmed: confirmed, timeoutMs: timeoutMs)
+            }
+
+        case "sr_upto", MessageType.unwornPowerOffTimeout.rawValue:
+            if let body = parsedBody, let ms = K900Codec.jsonInt(body, "ms") {
+                let ok = WearStore.flag(body, "ok") ?? true
+                Bridge.log("LIVE: 🔋 Unworn power-off timeout \(ms) ms (ok=\(ok))")
+                if ms > 0 { WearStore.setTimeoutMs(ms) }
+                Bridge.sendTypedMessage("unworn_power_off_timeout_result", body: ["ms": ms, "ok": ok])
             }
 
         case MessageType.micLevel.rawValue:
@@ -6277,6 +6312,7 @@ extension MentraLiveBase {
         peerWearTuning = false
         peerMicTuning = false
         peerUnwornPowerOff = false
+        peerUnwornPowerOffTimeout = false
         micTuningGeneration = 0
         BleJsonCompact.resetSession()
     }
@@ -6399,6 +6435,17 @@ extension MentraLiveBase {
                 // firmware takes it. Send both switches as they are now.
                 Bridge.log("LIVE: wire_caps upo (unworn power-off switch) supported")
                 sendWearSettings()
+            }
+        }
+        // "upt": cs_upto, the unworn power-off timeout the glasses keep in NV.
+        if caps.keys.contains("upt"), !peerUnwornPowerOffTimeout {
+            let supported = (caps["upt"] as? Bool) == true
+                || ((caps["upt"] as? NSNumber)?.intValue ?? 0) != 0
+            if supported {
+                peerUnwornPowerOffTimeout = true
+                Bridge.log("LIVE: wire_caps upt (unworn power-off timeout) supported")
+                WearStore.setTimeoutSupported(unwornPowerOffTimeoutSupported)
+                readUnwornPowerOffTimeout()
             }
         }
     }
@@ -6833,8 +6880,14 @@ extension MentraLiveBase {
         // Send glasses-side loudness / Barrier gate setting.
         sendLoudnessGateSetting()
 
-        // Send glasses-side wear detection and unworn power-off.
+        // Send glasses-side wear detection and unworn power-off, then read the wear state: the
+        // public wear state is unknown until the glasses report it, and on Mentra Live 2 the
+        // report also says whether the firmware takes the unworn power-off timeout.
         sendWearSettings()
+        WearStore.setSensor(true)
+        WearStore.setTimeoutSupported(unwornPowerOffTimeoutSupported)
+        queryWearState()
+        readUnwornPowerOffTimeout()
 
         // Send mic tuning. With nothing authorized this sends a reset, which is
         // what returns a freshly connected pair of glasses to stock behaviour.
@@ -6908,6 +6961,19 @@ extension MentraLiveBase {
         sendMicTuningCommand("cs_micrms", .micLevel, body: ["on": enabled ? 1 : 0])
     }
 
+    /// Send the unworn power-off timeout, which the glasses keep. The reply (`sr_upto` on Mentra
+    /// Live, `unworn_power_off_timeout` on Mentra Live 2) carries the value they hold.
+    func sendUnwornPowerOffTimeout(_ ms: Int) {
+        sendWearCommandIfReady("cs_upto", .unwornPowerOffTimeout, body: ["ms": ms])
+    }
+
+    /// Read the timeout the glasses hold (`cs_upto {}`) on Mentra Live with `upt`. Mentra Live 2's
+    /// `worn` report carries it already.
+    func readUnwornPowerOffTimeout() {
+        guard !(self is MentraLive2), hasUnwornPowerOffTimeout else { return }
+        sendWearCommandIfReady("cs_upto", .unwornPowerOffTimeout, body: [:])
+    }
+
     /// Read the current wear state (sr_wrst). Always available.
     @objc func queryWearState() {
         sendWearCommandIfReady("cs_wrst", .worn, body: [:])
@@ -6948,7 +7014,7 @@ extension MentraLiveBase {
             Bridge.log("LIVE: Cannot send \(name) - BLE write path not ready")
             return
         }
-        if !peerWearTuning && name != "cs_wrst" {
+        if !peerWearTuning && name != "cs_wrst" && name != "cs_upto" {
             Bridge.log("LIVE: wear_tuning cap not advertised; sending \(name) anyway")
         }
         sendMicTuningCommand(name, type, body: body)

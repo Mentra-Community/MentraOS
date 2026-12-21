@@ -35,7 +35,8 @@ Use this checklist before shipping an app with the Mentra Bluetooth SDK.
 - React Native apps remove every SDK event subscription when screens/session owners unmount.
 - App uses typed settings APIs for gallery mode, camera, LED, Wi-Fi, streaming, and microphone settings.
 - Advanced controls are gated behind SDK capability/status checks.
-- App decides whether Mentra Live uses wear detection (`setWearDetectionEnabled`, on by default) and powers off when unworn (`setUnwornPowerOffEnabled`, off by default), and sets any it changes at every launch.
+- App decides whether Mentra Live uses wear detection (`setWearDetectionEnabled`, on by default) and powers off when unworn (`setUnwornPowerOffEnabled`, off by default), and sets any it changes at every launch. An app that changes the unworn power-off time (`setUnwornPowerOffTimeout`) sets it once: the glasses save it.
+- App reads whether the glasses are worn from `getWearStatus()` / the `wear_state` event and treats `"unknown"` as not known, never as worn or not worn.
 
 ## Privacy And Compliance
 

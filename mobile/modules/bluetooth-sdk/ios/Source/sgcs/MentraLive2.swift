@@ -568,7 +568,37 @@ class MentraLive2: MentraLiveBase {
     override func setSwipeVolumeControl(_: Bool) {}
 
     override func sendMicTuningCommand(_ name: String, _ type: MessageType, body: [String: Any]) {
-        requestLive2Bes(type, body)
+        switch type {
+        case .worn:
+            // While the board's wear source isn't valid the BES fails `worn` ("wear status not
+            // known yet"): the state is unknown, not an error.
+            requestLive2(Nodes.bes, type, body) { [weak self] answer in
+                if answer.ok {
+                    self?.handleLive2BesMessage(type.rawValue, answer.body ?? [:])
+                } else if answer.code != Codes.unreachable {
+                    WearStore.applyState(.unknown)
+                }
+            }
+        case .unwornPowerOffTimeout:
+            // The BES answers ok even when it refuses a value ({ms, ok:false}); a failure means
+            // an older BES that doesn't know the type, or no answer.
+            requestLive2(Nodes.bes, type, body) { [weak self] answer in
+                guard let self else { return }
+                if answer.ok {
+                    self.handleLive2BesMessage(type.rawValue, answer.body ?? [:])
+                    return
+                }
+                if answer.code == Codes.unknownType {
+                    self.unwornPowerOffTimeoutTypeUnknown = true
+                    WearStore.setTimeoutSupported(false)
+                }
+                Bridge.sendTypedMessage(
+                    "unworn_power_off_timeout_result", body: ["ok": false, "code": answer.code ?? Codes.failed]
+                )
+            }
+        default:
+            requestLive2Bes(type, body)
+        }
     }
 
     override func sendUnpair() {
@@ -638,6 +668,11 @@ class MentraLive2: MentraLiveBase {
     /// Every Mentra Live 2 BES that knows the name has it: older ones refuse the unknown names
     /// wear_detection and unworn_power_off, so their wear behavior stays as it was.
     override var hasUnwornPowerOffSwitch: Bool { true }
+
+    /// The BES that takes unworn_power_off_timeout is the one whose `worn` report carries
+    /// `confirmed`; older ones refuse the unknown type. Its `worn` report also carries the
+    /// timeout in use (`timeout_ms`), so it needs no separate read on connect.
+    override var hasUnwornPowerOffTimeout: Bool { wornReportHasConfirmed && !unwornPowerOffTimeoutTypeUnknown }
 
     override var wearIntervalKey: String { "interval_ms" }
 
