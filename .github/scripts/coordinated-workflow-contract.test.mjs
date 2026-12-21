@@ -617,10 +617,10 @@ test("mobile destinations use real TestFlight groups without changing the releas
   assert.match(example, /testflight_audience/)
   assert.match(example, /destination="\$GITHUB_WORKSPACE\/release-output\/mentra-example-react-native-/)
   assert.doesNotMatch(mobileIos, /app-store-connect-build\.mjs assign/)
-  assert.match(mobileStore, /^    runs-on: blacksmith-\d+vcpu-ubuntu-2404$/m)
+  assert.match(mobileStore, /^    runs-on: ubuntu-latest$/m)
   assert.match(mobileStore, /app-store-connect-build\.mjs assign/)
   assert.doesNotMatch(exampleIos, /app-store-connect-build\.mjs assign/)
-  assert.match(exampleStore, /^    runs-on: blacksmith-\d+vcpu-ubuntu-2404$/m)
+  assert.match(exampleStore, /^    runs-on: ubuntu-latest$/m)
   assert.match(exampleStore, /app-store-connect-build\.mjs assign/)
   assert.match(exampleStore, /--review-notes ""/)
 })
@@ -805,7 +805,7 @@ test("the Starter Kit export is scheduled, stops cheaply, and pushes only to the
   assert.match(exporter, /channel: \[dev, beta, production\]/)
   assert.match(exporter, /group: starter-kit-export-\$\{\{ matrix\.channel \}\}/)
   assert.match(exporter, /cancel-in-progress: false/)
-  assert.match(exporter, /runs-on: blacksmith-2vcpu-ubuntu-2404/)
+  assert.match(exporter, /runs-on: ubuntu-latest/)
   // The first step needs no checkout, Node or clone.
   const steps = exporter.split("\n    steps:\n")[1]
   const first = steps.split(/\n      - /)[1]
@@ -957,7 +957,7 @@ test("iOS publishes the signed artifact before submitting those same bytes to Ap
   assert.doesNotMatch(build, /publish-immutable-release-asset\.mjs|app-store-connect-build\.mjs upload/)
   assert.match(build, /actions\/upload-artifact@v4/)
   assert.match(publish, /needs: \[prepare, ios\]/)
-  assert.match(publish, /runs-on: blacksmith-\d+vcpu-ubuntu-2404/)
+  assert.match(publish, /runs-on: ubuntu-latest/)
   assert.match(publish, /timeout-minutes: 5/)
   assert.match(publish, /needs\.ios\.outputs\.upload_artifact/)
   assert.match(publish, /publish-immutable-release-asset\.mjs/)

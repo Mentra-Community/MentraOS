@@ -49,7 +49,7 @@ env:
 jobs:
   preflight:
     name: Check example TestFlight distribution availability
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
       skip: ${{ steps.preflight.outputs.skip }}
@@ -535,7 +535,7 @@ jobs:
       always() &&
       needs.preflight.result == 'success' &&
       needs.ios.result == 'success'
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 70
     outputs:
       result_artifact: ${{ steps.coordinates.outputs.result_artifact }}

@@ -65,7 +65,7 @@ env:
 jobs:
   prepare:
     name: Resolve example build identity
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       release: ${{ steps.identity.outputs.release }}
@@ -102,7 +102,7 @@ jobs:
   android:
     name: Native Android example
     needs: prepare
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - name: Checkout
@@ -209,7 +209,7 @@ jobs:
   react-native:
     name: React Native example
     needs: prepare
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
       - name: Checkout
@@ -365,7 +365,7 @@ jobs:
   react-native-elevenlabs-audio:
     name: React Native ElevenLabs audio example
     needs: prepare
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - name: Checkout
@@ -695,7 +695,7 @@ jobs:
     name: Upload the release's example apps
     needs: [prepare, android, react-native, react-native-elevenlabs-audio, ios]
     if: needs.prepare.outputs.release == 'true'
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
       react_native_name: ${{ steps.names.outputs.react_native_name }}

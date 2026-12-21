@@ -29,7 +29,7 @@ concurrency:
 jobs:
   validate:
     name: Validate ${{ matrix.miniapp }}
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
@@ -81,7 +81,7 @@ jobs:
 
   publisher:
     name: Test the publisher
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
@@ -94,7 +94,7 @@ jobs:
   hosts:
     name: Choose this branch's host
     if: github.event_name != 'pull_request'
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     outputs:
       hosts: ${{ steps.choose.outputs.hosts }}
     steps:
@@ -118,7 +118,7 @@ jobs:
     name: Publish ${{ matrix.miniapp }} to ${{ matrix.host.name }}
     needs: [validate, publisher, hosts]
     if: needs.hosts.outputs.hosts != '[]'
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     # The host's credentials are in its GitHub environment, which only the branch that publishes to it may
     # use, so another branch can neither publish there nor read them.
     environment: ${{ matrix.host.environment }}

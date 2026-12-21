@@ -34,7 +34,7 @@ permissions:
 jobs:
   deploy:
     name: Import and deploy Azure Private Deployment
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 60
     concurrency:
       # Preserve deployment order if coordinated runs overlap. The calling

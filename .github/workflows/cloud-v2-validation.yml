@@ -25,7 +25,7 @@ permissions:
 jobs:
   deployment-image:
     name: Build deployment image
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -37,7 +37,7 @@ jobs:
 
   validate:
     name: Typecheck, test, and build
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - name: Checkout code
@@ -138,7 +138,7 @@ jobs:
 
   workspace-integration:
     name: Sign-in and workspace integration tests (Mongo 7 replica set)
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - name: Checkout code

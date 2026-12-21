@@ -1,6 +1,6 @@
 ---
 name: configure-workflow-runners
-description: Choose Mentra GitHub Actions runners when adding or editing workflows, reusable workflows, or runner matrices. Use the monorepo's own EC2 runners (or Blacksmith in this public repository) for Linux, and the office Mac mini for macOS.
+description: Choose Mentra GitHub Actions runners when adding or editing workflows, reusable workflows, or runner matrices. Use the monorepo's own EC2 runners (GitHub-hosted `ubuntu-latest` in this public repository) for Linux, and the office Mac mini for macOS.
 ---
 
 # Configure workflow runners
@@ -8,7 +8,8 @@ description: Choose Mentra GitHub Actions runners when adding or editing workflo
 The monorepo's Linux jobs run on its own runners: spot EC2 instances in
 Mentra's AWS account, reused from job to job, started by github-aws-runners
 (the monorepo's `deploy/ci/runners/README.md`). This public repository's own workflows run on
-Blacksmith. macOS
+GitHub-hosted runners, free for a public repository, and never on Mentra's
+own, which would run fork code in Mentra's AWS account. macOS
 jobs run on the office Mac mini and the lab MacBook. GitHub-hosted Linux jobs
 in private repos consume the organization's shared Actions allowance. Neither
 runner app redirects jobs: each job's `runs-on` must select one of its runners.
@@ -37,14 +38,25 @@ In the monorepo, `.github/AGENTS.md` gives the CI's intent and constraints
   size goes on the left. A job that only waits (gh and bash, no build) takes
   `linux-arm-2`, Graviton, the cheapest. The runners are defined in
   `deploy/ci/runners/main.tf`; add one there rather than writing a new label
-  in a workflow. The deploy workflows
-  (Cloud, Porter, miniapps, the website, internal tools) still name Blacksmith
-  labels directly until they move.
-- Linux in this public repository's own workflows: an existing Blacksmith x64
-  Ubuntu label. Start with `blacksmith-2vcpu-ubuntu-2404` for lightweight jobs
-  and `blacksmith-4vcpu-ubuntu-2404` for heavier builds and tests. Preserve an
-  intentionally pinned Ubuntu 22.04 environment with the corresponding
-  `ubuntu-2204` label. Choose ARM only when the job supports it.
+  in a workflow.
+- A deploy or release job in the monorepo, or any job with a GitHub
+  environment, an OIDC role, or keys in a scheduled or dispatched workflow,
+  always asks for a one-job runner of its size, so nothing an earlier job left
+  on the machine reaches its secrets, and nothing it leaves reaches the next
+  job. The exception is `pr-builds`, every pull request's signed-build
+  environment, whose secrets any company branch already reads in its own run:
+  those jobs take the reused form.
+
+  ```yaml
+  runs-on: ${{ vars.LINUX_RUNNERS == 'blacksmith' && 'blacksmith-4vcpu-ubuntu-2404' || 'linux-4-once' }}
+  ```
+
+  Its secret-free `plan` job takes the reused form above.
+- Linux in this public repository's own workflows: `ubuntu-latest`
+  (GitHub-hosted, 4 vCPU and 16 GB for a public repository). Preserve an
+  intentionally pinned Ubuntu version with its own label (`ubuntu-24.04`,
+  `ubuntu-22.04`). Choose ARM (`ubuntu-24.04-arm`) only when the job supports
+  it.
 - macOS: use `runs-on: [self-hosted, macOS, ARM64, shared]`. A signed PR
   build asks for `[pr-signing]` instead, as in
   [the Mentra App iOS build](../../../.github/workflows/mentra-app-ios-build.yml):
@@ -147,7 +159,7 @@ local action, so it runs after the checkout, which must include
 `public/mentraos/.github/actions/setup-bun`. Linux jobs keep
 `oven-sh/setup-bun`: an EC2 machine runs one job at a time and is cleaned
 between jobs (its `~/.bun/bin` included), imported MentraOS PRs and forks get
-a one-job machine, and Blacksmith gives each job a fresh one. In the monorepo, the
+a one-job machine, and a GitHub-hosted runner is fresh for each job. In the monorepo, the
 `maintain-mac-ci-runners` skill covers the failure it prevents.
 
 ## Check the complete workflow
@@ -158,8 +170,8 @@ inside a reusable workflow. Apply the policy to each relevant deployment branch;
 changing `main` does not update `dev` or existing feature branches.
 
 Keep triggers, permissions, secrets, deployment targets, and build commands
-unchanged when only migrating runners. Confirm the runner's GitHub app (Mentra
-CI Runners or Blacksmith) includes the target repository. Run `actionlint` when available
+unchanged when only migrating runners. For Mentra's own runners, confirm the Mentra CI Runners
+App and the runners' repository allow list include the target repository. Run `actionlint` when available
 (the monorepo's `.github/actionlint.yaml` lists its self-hosted runner labels), inspect the
 diff, and verify a resulting job's
 runner labels/name after publication. Static validation is not a passing CI run.

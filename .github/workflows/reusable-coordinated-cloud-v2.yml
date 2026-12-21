@@ -38,7 +38,7 @@ permissions:
 jobs:
   deploy:
     name: Deploy and verify Cloud V2 ${{ inputs.deployment_environment }}
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 60
     environment:
       name: ${{ inputs.approval_environment || inputs.deployment_environment }}

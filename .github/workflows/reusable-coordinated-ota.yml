@@ -68,7 +68,7 @@ jobs:
     name: Select ASG and publish immutable OTA bundle
     # Match the standalone production-signed ASG build. Signing credentials
     # are injected from secrets and public artifacts use multipart R2 uploads.
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
       # Keep the Gradle home inside the workspace so a failed build stays a

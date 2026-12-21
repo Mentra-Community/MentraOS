@@ -90,7 +90,7 @@ env:
 
 jobs:
   routine-pr:
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       merge_sha: ${{ steps.resolve.outputs.merge_sha }}
@@ -120,7 +120,7 @@ jobs:
     # (~17 min of assembleRelease on 4 vCPU). The Expo plugin already sets
     # -Xmx8192m, which is tight on the 16 GB box and leaves Gradle
     # under-paralleled. Stays off the Mac minis so iOS keeps that capacity.
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
       EXPO_PUBLIC_AR99_RELEASE_DEVELOPER_ID: ${{ secrets.EXPO_PUBLIC_AR99_RELEASE_DEVELOPER_ID }}

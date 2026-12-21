@@ -93,7 +93,7 @@ env:
 
 jobs:
   routine-pr:
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       merge_sha: ${{ steps.resolve.outputs.merge_sha }}
@@ -122,7 +122,7 @@ jobs:
     if: (github.event_name == 'pull_request' || inputs.routine_pr != '')
     # Blacksmith like the build itself: a GitHub-hosted gate stalls every ASG
     # PR build whenever GitHub-hosted runners are unavailable.
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
       mode: ${{ steps.select.outputs.mode }}
@@ -241,7 +241,7 @@ jobs:
     # (no longer needs the mac runners' ~/.mentra/credentials), keeping mac
     # capacity free for iOS + staging/release builds. Faster than the free
     # ubuntu-latest tier (more vCPU + NVMe); same provider as our cloud builds.
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
 
     steps:
       - name: Update PR comment - Build started

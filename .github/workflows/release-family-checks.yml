@@ -50,7 +50,7 @@ permissions:
 jobs:
   validate:
     name: Validate release family
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/setup-node@v4

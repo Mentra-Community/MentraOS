@@ -31,7 +31,7 @@ permissions:
 jobs:
   publish:
     name: Build and attest canonical Mentra Cloud image
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 60
     outputs:
       result_artifact: ${{ steps.artifact.outputs.name }}

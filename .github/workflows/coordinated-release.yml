@@ -39,7 +39,7 @@ jobs:
     name: Allocate immutable release identity
     # A monorepo npm dispatch runs only monorepo-npm; every other job needs plan.
     if: github.event_name != 'repository_dispatch'
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
       source_commit: ${{ steps.release.outputs.source_commit }}
@@ -382,7 +382,7 @@ jobs:
     if: >-
       always() && needs.plan.outputs.dry_run != 'true' && needs.runtime-image.result == 'success' &&
       needs.private-deployment.result == 'success'
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     concurrency:
       group: private-cloud-channel-${{ github.ref_name }}
@@ -494,7 +494,7 @@ jobs:
       needs.npm.result == 'success' &&
       needs.sdk-native.result == 'success' &&
       needs.mobile.result == 'success'
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -739,7 +739,7 @@ jobs:
     name: Publish versioned release download page
     needs: [plan, finalize, examples]
     if: always() && needs.plan.outputs.dry_run != 'true' && needs.finalize.result == 'success'
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -828,7 +828,7 @@ jobs:
     # not a prerequisite for this deployment.
     name: Publish release-matched documentation
     needs: [plan, examples, example-testflight]
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:
       docs_url: ${{ steps.target.outputs.docs_url }}
@@ -1020,7 +1020,7 @@ jobs:
         docs,
       ]
     if: always() && github.event_name == 'push'
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -1091,7 +1091,7 @@ jobs:
   monorepo-npm-intent:
     name: npm for monorepo request ${{ github.event.client_payload.request_id }}
     if: github.event_name == 'repository_dispatch'
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
       source_commit: ${{ steps.intent.outputs.source_commit }}
@@ -1181,7 +1181,7 @@ jobs:
   monorepo-npm-record:
     name: Publish the monorepo npm record
     needs: [monorepo-npm-intent, monorepo-npm]
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4

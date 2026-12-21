@@ -138,7 +138,7 @@ env:
 jobs:
   prepare:
     name: Prepare immutable mobile release
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     outputs:
       release_tag: ${{ steps.release.outputs.release_tag }}
       release_identity: ${{ steps.release.outputs.release_identity }}
@@ -296,7 +296,7 @@ jobs:
   android:
     name: Build and distribute coordinated Android app
     needs: prepare
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 60
     outputs:
       play_install_url: ${{ steps.play-link.outputs.install_url }}
@@ -1027,7 +1027,7 @@ jobs:
       mac_url: ${{ steps.downloads.outputs.mac_url }}
     name: Publish immutable iOS app from Ubuntu
     needs: [prepare, ios]
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -1151,7 +1151,7 @@ jobs:
   ios-store:
     name: Process iOS upload and assign TestFlight group
     needs: [prepare, ios, ios-upload]
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 70
     outputs:
       install_url: ${{ steps.distribution.outputs.install_url }}
@@ -1296,7 +1296,7 @@ jobs:
   result:
     name: Assemble coordinated mobile result
     needs: [prepare, android, ios-store]
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     outputs:
       result_artifact: ${{ steps.name.outputs.value }}
     steps:
@@ -1345,7 +1345,7 @@ jobs:
     name: Export mobile build status
     needs: [prepare, android, ios, ios-publish, ios-upload, ios-store]
     if: always()
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     outputs:
       android_result: ${{ steps.status.outputs.android_result }}
       ios_result: ${{ steps.status.outputs.ios_result }}

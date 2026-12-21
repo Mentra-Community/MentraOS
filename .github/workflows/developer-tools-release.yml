@@ -70,7 +70,7 @@ env:
 jobs:
   detect:
     name: Detect version changes
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.info.outputs.matrix }}
       has_publishes: ${{ steps.info.outputs.has_publishes }}

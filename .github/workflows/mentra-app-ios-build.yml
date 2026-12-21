@@ -80,7 +80,7 @@ env:
 
 jobs:
   routine-pr:
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       merge_sha: ${{ steps.resolve.outputs.merge_sha }}
@@ -813,7 +813,7 @@ jobs:
     if: (github.event_name == 'pull_request' || inputs.routine_pr != '') && (github.event.pull_request.head.repo.full_name == github.repository || (github.event_name == 'workflow_dispatch' && inputs.routine_pr != '' && github.ref == 'refs/heads/dev'))
     # Blacksmith: a GitHub-hosted publish step stalls PR builds whenever
     # GitHub-hosted runners are unavailable.
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
       ARTIFACTS_R2_ACCOUNT_ID: ${{ vars.ARTIFACTS_R2_ACCOUNT_ID }}

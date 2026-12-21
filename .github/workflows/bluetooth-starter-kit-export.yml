@@ -33,7 +33,7 @@ env:
 jobs:
   export:
     name: Export the ${{ matrix.channel }} Starter Kit
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false

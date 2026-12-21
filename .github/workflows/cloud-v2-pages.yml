@@ -34,7 +34,7 @@ jobs:
     # MentraOS dev mirrors Mentra's monorepo, whose own CI deploys dev
     # (cloud-v2-pages.yml there); staging and main still deploy from here.
     if: github.ref_name != 'dev'
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     env:
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_PAGES_API_TOKEN }}
