@@ -34,7 +34,7 @@ export type MessageType =
   | "factory_reset"
   | "factory_reset_start"
   | "fetch_photo"
-  | "file"
+  | "file_result"
   | "firmware_update"
   | "forget_all_phones"
   | "forget_wifi"
@@ -191,7 +191,7 @@ export const MESSAGE_TYPES: readonly MessageType[] = [
   "factory_reset",
   "factory_reset_start",
   "fetch_photo",
-  "file",
+  "file_result",
   "firmware_update",
   "forget_all_phones",
   "forget_wifi",

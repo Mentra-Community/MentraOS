@@ -7,8 +7,13 @@
     "Links take frames from the node's queues only up to their window (default 4); a frame leaves the window on {\"linkSent\": link, \"n\": k}. A link coming up takes what it can at once.",
     "Steps: link (up or down); linkSent; send (an evt: to, type, body, optional pri, key, ttl; 'as' names its result); request (to, type, body, optional pri, key, ttl, timeoutMs; 'as' names it); receive (an envelope object, 'on' a link); handle (a type whose requests the test answers); answer (type, then one of prog, ok, or fail [code, message], for the oldest open request of that type); advance (ms); listeners ('none': the node has no event listener from here on); expect.",
     "expect compares lists since the previous expect: 'sent' per link (frames as objects; only the fields listed are compared), 'delivered' (what reached the node's handlers: kind, type, from, body), 'results' (as, then one of acked, prog, ok, or err with its code), 'unhandled' (messages for the node that nothing took, each logged as 'glasses message unhandled: <type> from <node> id <id>': type, or the kind of an answer without one; from; id, or an event's seq). Omitted lists aren't checked; an empty list means nothing happened. A peer's new ses shows in 'delivered' as {kind: session, from} before the message that revealed it. 'reachable' maps destinations to whether any route to them is up.",
-    "bodies: body field renames per type for messages to and from the BES: old key -> readable name (units in the name: _mv, _ms, _percent). A request's reply is listed as '<type>:ok'. A type or key not listed keeps its keys."
+    "bodies: body field renames per type for messages to and from the BES: old key -> readable name (units in the name: _mv, _ms, _percent). A request's reply is listed as '<type>:ok'. A type or key not listed keeps its keys.",
+    "fileRecords: one file as a link carries it, in hex: a header record, then its data in two. Both receivers read it, however it is split."
   ],
+  "fileRecords": {
+    "stream": "01720000007b226964223a226631222c226e616d65223a2270686f746f2f7231222c2273697a65223a332c22736861323536223a2262613738313662663866303163666561343134313430646535646165323232336230303336316133393631373761396362343130666636316632303031356164227d02020000006162020100000063",
+    "id": "f1", "name": "photo/r1", "content": "abc"
+  },
   "defaultNode": {
     "self": "asg",
     "links": {"uart": {"up": true, "window": 4}, "wifi": {"up": true, "window": 4}},
@@ -46,7 +51,7 @@
     "camera_fov_setting", "camera_light_hold", "camera_light_release", "camera_status",
     "camera_tuning_config", "camera_warm_up", "camera_warm_up_stop", "classic_link", "connect_wifi",
     "custom_audio_tx", "debug_button", "disable_android_audio", "disconnect_wifi", "download",
-    "enable_android_audio", "factory_reset", "factory_reset_start", "fetch_photo", "file", "firmware_update",
+    "enable_android_audio", "factory_reset", "factory_reset_start", "fetch_photo", "file_result", "firmware_update",
     "forget_all_phones", "forget_wifi", "gallery_status", "get_pairing_owner",
     "get_stream_status", "get_video_recording_status", "get_wear_switches", "glasses_heat", "heat", "hello",
     "hotspot", "hotspot_error", "hotspot_keepalive", "i2s_ready", "imu_error",
@@ -106,8 +111,7 @@
       "stream_status": 1,
       "heat": 2,
       "imu_sample": 2,
-      "mic_level": 2,
-      "file": 2
+      "mic_level": 2
     },
     "bes": {
       "touch": 0,

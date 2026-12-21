@@ -278,7 +278,7 @@ final class MessageNode: @unchecked Sendable {
     /// arrived, `timeout` when no answer came `timeoutMs` after it arrived or after its last progress.
     func request(_ to: String, _ type: String, _ body: [String: Any], options: Options = Options(),
                  timeoutMs: Int64 = MessageNode.requestTimeoutMs, onProgress: @escaping ([String: Any]) -> Void = { _ in },
-                 onDelivered: @escaping () -> Void = {}, done: @escaping (Answer) -> Void)
+                 done: @escaping (Answer) -> Void)
     {
         let (id, entry): (Int64, Outstanding) = lock.withLock {
             nextId += 1
@@ -290,7 +290,6 @@ final class MessageNode: @unchecked Sendable {
         post(message, options: options) { [weak self] result in
             if result.acked {
                 self?.armTimeout(id, entry)
-                onDelivered()
             } else {
                 self?.finish(id, Answer(body: nil, code: result.code, message: result.reason))
             }

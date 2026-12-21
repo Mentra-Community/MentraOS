@@ -56,15 +56,16 @@ public final class GlassesWifiNetwork {
     }
 
     /// Opens a WebSocket and completes once it answered a ping. Its text messages come to
-    /// `onMessage`, its end to `onClosed`, once.
+    /// `onMessage`, its binary ones to `onData`, its end to `onClosed`, once.
     public func openSocket(
         socketId: String, url: String, timeoutMs: Int,
         onMessage: @escaping (String) -> Void,
+        onData: @escaping (Data) -> Void = { _ in },
         onClosed: @escaping (_ reason: String) -> Void,
         completion: @escaping (Result<Void, GlassesWifiCodedError>) -> Void
     ) {
-        transport.openSocket(socketId: socketId, url: url, timeoutMs: timeoutMs, onMessage: onMessage, onClosed: onClosed,
-                             completion: completion)
+        transport.openSocket(socketId: socketId, url: url, timeoutMs: timeoutMs, onMessage: onMessage, onData: onData,
+                             onClosed: onClosed, completion: completion)
     }
 
     /// False when the socket is gone; a failed send ends the socket, which reports its close.
@@ -325,7 +326,7 @@ private final class GlassesWifiConnections: NSObject, URLSessionTaskDelegate {
     }
 
     func openSocket(socketId: String, url: String, timeoutMs: Int, onMessage: @escaping (String) -> Void,
-                    onClosed: @escaping (String) -> Void, completion: @escaping (Result<Void, GlassesWifiCodedError>) -> Void)
+                    onData: @escaping (Data) -> Void, onClosed: @escaping (String) -> Void, completion: @escaping (Result<Void, GlassesWifiCodedError>) -> Void)
     {
         guard let target = URL(string: url), target.scheme == "ws" else {
             completion(.failure(GlassesWifiCodedError(code: "ERR_LOCAL_SOCKET", message: "Invalid socket URL"))); return
@@ -346,21 +347,24 @@ private final class GlassesWifiConnections: NSObject, URLSessionTaskDelegate {
                 return
             }
             completion(.success(()))
-            self.receive(socketId, socket, onMessage, onClosed)
+            self.receive(socketId, socket, onMessage, onData, onClosed)
         }
     }
 
     private func receive(_ socketId: String, _ socket: URLSessionWebSocketTask, _ onMessage: @escaping (String) -> Void,
-                         _ onClosed: @escaping (String) -> Void)
+                         _ onData: @escaping (Data) -> Void, _ onClosed: @escaping (String) -> Void)
     {
         socket.receive { [weak self] result in
             guard let self else { return }
             switch result {
             case let .success(.string(text)):
                 onMessage(text)
-                self.receive(socketId, socket, onMessage, onClosed)
+                self.receive(socketId, socket, onMessage, onData, onClosed)
+            case let .success(.data(data)):
+                onData(data)
+                self.receive(socketId, socket, onMessage, onData, onClosed)
             case .success:
-                self.receive(socketId, socket, onMessage, onClosed)
+                self.receive(socketId, socket, onMessage, onData, onClosed)
             case let .failure(error):
                 self.drop(socketId, socket)
                 onClosed(error.localizedDescription)

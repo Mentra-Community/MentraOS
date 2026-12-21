@@ -11,6 +11,7 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import kotlinx.coroutines.launch
 import okhttp3.WebSocketListener
+import okio.ByteString
 
 /**
  * The transport's Wi-Fi link: one WebSocket to the glasses' camera server
@@ -19,9 +20,11 @@ import okhttp3.WebSocketListener
  * when it goes down, and the socket goes with it. A socket that closes while the link stays up is
  * opened again, backing off from [RETRY_MS] to [RETRY_MAX_MS].
  *
- * It carries files too, while the socket is up: one POST of the whole file, or of the range sent,
- * to the camera server (`/transport/file`), holding the glasses Wi-Fi link for its duration so it
- * isn't taken down under it. It never brings the link up itself.
+ * It carries files too, while the socket is up: to the glasses, one POST of the whole file, or of
+ * the range sent, to the camera server (`/transport/file`), holding the glasses Wi-Fi link for its
+ * duration so it isn't taken down under it; from the glasses, the socket's binary frames, a file's
+ * header and then its bytes, which go to the transport's [GlassesTransport.incomingFiles]. It never
+ * brings the link up itself.
  *
  * Every edge is reported to the transport, which then tries its waiting sends again.
  */
@@ -41,9 +44,16 @@ internal class TransportWifiLink(
     fun interface Sockets {
         /**
          * Opens [url]. [opened] hears once: the socket, or null when it didn't open. Once open,
-         * [onMessage] hears its text frames and [onClosed] its end, once.
+         * [onMessage] hears its text frames, [onBytes] its binary frames and [onClosed] its end,
+         * once.
          */
-        fun open(url: String, onMessage: (String) -> Unit, onClosed: (String) -> Unit, opened: (Socket?) -> Unit)
+        fun open(
+            url: String,
+            onMessage: (String) -> Unit,
+            onBytes: (ByteArray) -> Unit,
+            onClosed: (String) -> Unit,
+            opened: (Socket?) -> Unit,
+        )
     }
 
     /** Posts files over the glasses Wi-Fi link. */
@@ -137,7 +147,10 @@ internal class TransportWifiLink(
                 socket.also { socket = null }
             }
         dropped?.close()
-        if (dropped != null) transport.linkChanged()
+        if (dropped != null) {
+            transport.incomingFiles.linkClosed(name)
+            transport.linkChanged()
+        }
         refresh()
     }
 
@@ -154,6 +167,7 @@ internal class TransportWifiLink(
         from.open(
             url,
             { text -> if (current(mine)) transport.receive(text, this) },
+            { bytes -> if (current(mine)) transport.incomingFiles.add(name, bytes) },
             { reason -> closed(mine, reason) },
         ) { opened -> opened(mine, opened) }
     }
@@ -190,6 +204,7 @@ internal class TransportWifiLink(
                 true
             }
         Log.w(TAG, "The transport's Wi-Fi socket closed: $reason")
+        transport.incomingFiles.linkClosed(name)
         if (wasUp) transport.linkChanged()
     }
 
@@ -218,6 +233,7 @@ internal class GlassesWifiSockets(private val network: GlassesWifiNetwork) : Tra
     override fun open(
         url: String,
         onMessage: (String) -> Unit,
+        onBytes: (ByteArray) -> Unit,
         onClosed: (String) -> Unit,
         opened: (TransportWifiLink.Socket?) -> Unit,
     ) {
@@ -258,6 +274,8 @@ internal class GlassesWifiSockets(private val network: GlassesWifiNetwork) : Tra
                 }
 
                 override fun onMessage(webSocket: WebSocket, text: String) = onMessage(text)
+
+                override fun onMessage(webSocket: WebSocket, bytes: ByteString) = onBytes(bytes.toByteArray())
 
                 override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
                     webSocket.close(1000, null)

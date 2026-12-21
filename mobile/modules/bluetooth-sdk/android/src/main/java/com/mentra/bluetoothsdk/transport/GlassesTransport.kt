@@ -3,10 +3,14 @@ package com.mentra.bluetoothsdk.transport
 import android.util.Log
 import com.mentra.glasses.messages.Codes
 import com.mentra.glasses.messages.Envelope
+import com.mentra.glasses.messages.IncomingFiles
 import com.mentra.glasses.messages.MessageClock
 import com.mentra.glasses.messages.MessageLink
 import com.mentra.glasses.messages.MessageNode
+import com.mentra.glasses.messages.MessageType
 import com.mentra.glasses.messages.Nodes
+import com.mentra.glasses.messages.OutgoingFiles
+import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
@@ -19,8 +23,11 @@ import org.json.JSONObject
  * the phone's [MessageNode], shared with the glasses' ASG client, on the phone's links, plus whole
  * files and whether the glasses are reachable.
  *
- * Files go whole over the first link to their node that is up and carries them, waiting up to
- * [fileWaitMs] for one. A link that failed a file is passed over until a link changes.
+ * The transport owns each route, by type of send: messages take [MESSAGE_ROUTE], files
+ * [FILE_ROUTE], the first link up in the list. Devices only say which links reach a node; no
+ * feature picks a link. Files go whole over the first link to their node that is up and carries
+ * them, waiting up to [fileWaitMs] for one. A link that failed a file is passed over until a link
+ * changes. Files from the glasses arrive in [incomingFiles], whichever link carried their bytes.
  */
 internal class GlassesTransport(
     val clock: MessageClock,
@@ -32,8 +39,25 @@ internal class GlassesTransport(
     /** The phone's node: messages and requests to the glasses' nodes. */
     val messages = if (ses == null) MessageNode(Nodes.PHONE, clock) else MessageNode(Nodes.PHONE, clock, ses)
 
+    /** Files to the glasses over Bluetooth, and how each ended. */
+    val outgoingFiles = OutgoingFiles(clock)
+
+    /** Files from the glasses: one receiver for every link's file bytes. */
+    val incomingFiles =
+        IncomingFiles(
+            clock,
+            File(System.getProperty("java.io.tmpdir"), "glasses-files"),
+            answer = { id, code ->
+                val body = JSONObject().put("id", id)
+                if (code != null) body.put("code", code)
+                messages.send(Nodes.ASG, MessageType.FILE_RESULT, body) {}
+            },
+            log = { Log.w(TAG, it) },
+        )
+
     init {
         messages.onUnhandled = { type, from, id -> Log.w(TAG, MessageNode.unhandledLine(type, from, id)) }
+        messages.addEventListener { if (it.type == MessageType.FILE_RESULT) outgoingFiles.result(it.body) }
     }
 
     /**
@@ -113,14 +137,16 @@ internal class GlassesTransport(
         reachabilityListener = listener
     }
 
-    /** The links that reach [to], first choice first. */
-    fun setLinks(to: String, routes: List<MessageLink>) {
-        synchronized(lock) { links[to] = routes }
+    /** The links that carry messages to [to]; they are tried in [MESSAGE_ROUTE]'s order. */
+    fun setLinks(to: String, links: List<MessageLink>) {
+        val routes = links.sortedBy { routeIndex(MESSAGE_ROUTE, it.name) }
+        synchronized(lock) { this.links[to] = routes }
         messages.setRoutes(to, routes)
     }
 
-    /** The links that carry files to [to], first choice first. */
-    fun setFileLinks(to: String, routes: List<FileLink>) {
+    /** The links that carry files to [to]; they are tried in [FILE_ROUTE]'s order. */
+    fun setFileLinks(to: String, links: List<FileLink>) {
+        val routes = links.sortedBy { routeIndex(FILE_ROUTE, it.name) }
         synchronized(lock) { fileLinks[to] = routes }
     }
 
@@ -258,6 +284,15 @@ internal class GlassesTransport(
         const val BES_UPDATE = "bes-update"
         const val FILE_WAIT_MS = 3 * 60_000L
         const val FILE_LOOK_MS = 3_000L
+
+        /** Messages' route by priority: Bluetooth, then Wi-Fi while Bluetooth is down. */
+        val MESSAGE_ROUTE = listOf(BLUETOOTH, WIFI)
+
+        /** Files' route by priority, both directions: Wi-Fi, then Bluetooth while Wi-Fi is down. */
+        val FILE_ROUTE = listOf(WIFI, BLUETOOTH)
+
+        /** A link's place in [route]; one not in it (the BES update channel) comes last. */
+        private fun routeIndex(route: List<String>, name: String) = route.indexOf(name).let { if (it < 0) route.size else it }
 
         /**
          * Whether the glasses serve the transport: Mentra Live 2 while connected, and the glasses

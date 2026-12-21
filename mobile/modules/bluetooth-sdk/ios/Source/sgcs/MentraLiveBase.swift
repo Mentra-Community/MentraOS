@@ -26,10 +26,8 @@ struct MentraLiveDevice {
 }
 
 struct BlePhotoTransfer {
-    /// A deferred photo's preview, of this size.
+    /// A deferred photo's preview.
     var preview = false
-    var previewWidth: Int?
-    var previewHeight: Int?
     /// The photo stays on the phone as a file instead of being uploaded.
     var localFile = false
     let bleImgId: String
@@ -4447,8 +4445,6 @@ class MentraLiveBase: NSObject, SGCManager {
             var transfer = BlePhotoTransfer(bleImgId: bleImgId, requestId: requestId, webhookUrl: "")
             transfer.preview = json["preview"] as? Bool == true
             transfer.localFile = !transfer.preview
-            transfer.previewWidth = (json["width"] as? NSNumber)?.intValue
-            transfer.previewHeight = (json["height"] as? NSNumber)?.intValue
             blePhotoTransfers[bleImgId] = transfer
         }
 
@@ -5132,12 +5128,36 @@ class MentraLiveBase: NSObject, SGCManager {
         }.resume()
     }
 
+    /// The photo the glasses' file `name` carries, or nil: a deferred photo's preview or full size,
+    /// which names its request (`preview/<request>`, `photo/<request>`), or one the phone named.
+    func photo(of name: String) -> BlePhotoTransfer? {
+        let parts = name.split(separator: "/", maxSplits: 1).map(String.init)
+        guard parts.count == 2, parts[0] == "preview" || parts[0] == "photo" else {
+            return blePhotoTransfers[MentraLiveFileRouting.idWithoutPathExtension(name)]
+        }
+        var photo = BlePhotoTransfer(bleImgId: name, requestId: parts[1], webhookUrl: "")
+        photo.preview = parts[0] == "preview"
+        photo.localFile = !photo.preview
+        return photo
+    }
+
+    /// The glasses' file `name` started: a photo is `transferring`; a preview says nothing.
+    func reportPhotoTransferring(_ name: String) {
+        guard let photo = photo(of: name), !photo.preview else { return }
+        emitPhotoStatus([
+            "requestId": photo.requestId, "status": "transferring",
+            "timestamp": Int64(Date().timeIntervalSince1970 * 1000),
+        ])
+    }
+
     func processAndUploadBlePhoto(_ transfer: BlePhotoTransfer, imageData: Data) {
         if transfer.preview {
+            let source = CGImageSourceCreateWithData(imageData as CFData, nil)
+            let size = source.flatMap { CGImageSourceCopyPropertiesAtIndex($0, 0, nil) as? [CFString: Any] }
             let preview = PhotoPreview(
                 url: "data:image/jpeg;base64," + imageData.base64EncodedString(),
-                width: transfer.previewWidth,
-                height: transfer.previewHeight
+                width: size?[kCGImagePropertyPixelWidth] as? Int,
+                height: size?[kCGImagePropertyPixelHeight] as? Int
             )
             Bridge.sendTypedMessage("photo_preview", body: preview.values.merging(["requestId": transfer.requestId]) { $1 })
             return

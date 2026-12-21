@@ -17,7 +17,7 @@ let nativeThumbnail: jest.Mock
 
 const thumbnail = {fileUri: "file:///cache/p1.thumb.jpg", width: 512, height: 384, mimeType: "image/jpeg", size: 30_000}
 
-function load(deferredPhotosVersion: number): BluetoothSdkInternalModule {
+function load(deferredPhotosVersion: number, deviceModel = "Mentra Live"): BluetoothSdkInternalModule {
   for (const key of Object.keys(mockNative)) delete mockNative[key]
   // What the module binds when it loads.
   for (const name of [
@@ -33,7 +33,7 @@ function load(deferredPhotosVersion: number): BluetoothSdkInternalModule {
     mockNative[name] = jest.fn()
   }
   mockNative.addListener = jest.fn(() => ({remove: jest.fn()}))
-  mockNative.getGlassesStatus = jest.fn(async () => ({deferredPhotosVersion}))
+  mockNative.getGlassesStatus = jest.fn(async () => ({deferredPhotosVersion, deviceModel}))
   mockNative.capturePhoto = jest.fn(async (params: {requestId: string}) => params.requestId)
   mockNative.releasePhotoCapture = jest.fn(async () => undefined)
   mockNative.photoCaptureStage = jest.fn(async (_requestId: string, stage: string) =>
@@ -76,6 +76,14 @@ describe("a photo's thumbnail", () => {
       size: 2_000_000,
       thumbnail,
     })
+    expect(nativeThumbnail).not.toHaveBeenCalled()
+  })
+
+  it("comes with Mentra Live 2's photo as the transport's file, never an HTTP fetch", async () => {
+    mockWifi.file = {uri: "file:///cache/glasses-file-p1", bytes: 1_500_000}
+    const sdk = load(2, "Mentra Live 2")
+    const photo = await sdk.capturePhoto({requestId: "p1", size: "medium"}).photo()
+    expect(photo.fileUri).toBe("file:///cache/p1.jpg")
     expect(nativeThumbnail).not.toHaveBeenCalled()
   })
 

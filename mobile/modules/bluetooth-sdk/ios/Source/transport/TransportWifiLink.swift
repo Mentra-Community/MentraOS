@@ -10,9 +10,9 @@ protocol TransportWifiSocket: AnyObject {
 /// Opens sockets over the glasses Wi-Fi link.
 protocol TransportWifiSockets: AnyObject {
     /// Opens `url`. `opened` hears once: the socket, or nil when it didn't open. Once open,
-    /// `onMessage` hears its text frames and `onClosed` its end, once.
-    func open(_ url: String, onMessage: @escaping (String) -> Void, onClosed: @escaping (String) -> Void,
-              opened: @escaping (TransportWifiSocket?) -> Void)
+    /// `onMessage` hears its text frames, `onData` its binary frames and `onClosed` its end, once.
+    func open(_ url: String, onMessage: @escaping (String) -> Void, onData: @escaping (Data) -> Void,
+              onClosed: @escaping (String) -> Void, opened: @escaping (TransportWifiSocket?) -> Void)
 }
 
 /// Posts files over the glasses Wi-Fi link.
@@ -29,9 +29,11 @@ protocol TransportWifiFiles: AnyObject {
 /// it: whoever brought the link up decides when it goes down, and the socket goes with it. A socket
 /// that closes while the link stays up is opened again, backing off from `retryMs` to `retryMaxMs`.
 ///
-/// It carries files too, while the socket is up: one POST of the whole file, or of the range sent,
-/// to the camera server (`/transport/file`), holding the glasses Wi-Fi link for its duration so it
-/// isn't taken down under it. It never brings the link up itself.
+/// It carries files too, while the socket is up: to the glasses, one POST of the whole file, or of
+/// the range sent, to the camera server (`/transport/file`), holding the glasses Wi-Fi link for its
+/// duration so it isn't taken down under it; from the glasses, the socket's binary frames, a file's
+/// header and then its bytes, which go to the transport's `incomingFiles`. It never brings the link
+/// up itself.
 ///
 /// Every edge is reported to the transport, which then tries its waiting sends again.
 final class TransportWifiLink: MessageLink, TransportFileLink, @unchecked Sendable {
@@ -114,6 +116,7 @@ final class TransportWifiLink: MessageLink, TransportFileLink, @unchecked Sendab
         }
         if let dropped {
             dropped.close()
+            transport.incomingFiles.linkClosed(name)
             transport.linkChanged()
         }
         refresh()
@@ -134,6 +137,10 @@ final class TransportWifiLink: MessageLink, TransportFileLink, @unchecked Sendab
             onMessage: { [weak self] text in
                 guard let self, self.locked({ self.generation == mine }) else { return }
                 _ = self.transport.receive(text, on: self)
+            },
+            onData: { [weak self] data in
+                guard let self, self.locked({ self.generation == mine }) else { return }
+                self.transport.incomingFiles.add(self.name, [UInt8](data))
             },
             onClosed: { [weak self] reason in self?.closed(mine, reason) },
             opened: { [weak self] socket in self?.opened(mine, socket) }
@@ -169,6 +176,7 @@ final class TransportWifiLink: MessageLink, TransportFileLink, @unchecked Sendab
         }
         guard wasUp else { return }
         NSLog("TransportWifiLink: the transport's Wi-Fi socket closed: \(reason)")
+        transport.incomingFiles.linkClosed(name)
         transport.linkChanged()
     }
 
@@ -222,11 +230,12 @@ final class GlassesWifiSockets: TransportWifiSockets {
         }
     }
 
-    func open(_ url: String, onMessage: @escaping (String) -> Void, onClosed: @escaping (String) -> Void,
-              opened: @escaping (TransportWifiSocket?) -> Void)
+    func open(_ url: String, onMessage: @escaping (String) -> Void, onData: @escaping (Data) -> Void,
+              onClosed: @escaping (String) -> Void, opened: @escaping (TransportWifiSocket?) -> Void)
     {
         let id = "transport-\(UUID().uuidString)"
-        network.openSocket(socketId: id, url: url, timeoutMs: Self.openTimeoutMs, onMessage: onMessage, onClosed: onClosed) {
+        network.openSocket(socketId: id, url: url, timeoutMs: Self.openTimeoutMs, onMessage: onMessage, onData: onData,
+                           onClosed: onClosed) {
             [network] result in
             switch result {
             case .success: opened(Socket(id: id, network: network))

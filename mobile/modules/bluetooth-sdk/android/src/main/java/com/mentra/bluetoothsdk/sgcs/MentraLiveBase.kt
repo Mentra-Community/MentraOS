@@ -980,10 +980,8 @@ abstract class MentraLiveBase : SGCManager() {
             var requestId: String,
             var webhookUrl: String?
     ) {
-        /** A deferred photo's preview, of this size. */
+        /** A deferred photo's preview. */
         var preview: Boolean = false
-        var previewWidth: Int? = null
-        var previewHeight: Int? = null
         /** The photo stays on the phone as a file instead of being uploaded. */
         var localFile: Boolean = false
         var authToken: String? = null
@@ -5654,8 +5652,6 @@ abstract class MentraLiveBase : SGCManager() {
                     BlePhotoTransfer(bleImgId, requestId, null).apply {
                         preview = json.optBoolean("preview", false)
                         localFile = !preview
-                        previewWidth = json.optInt("width", 0).takeIf { it > 0 }
-                        previewHeight = json.optInt("height", 0).takeIf { it > 0 }
                     }
                 }
             }
@@ -11375,13 +11371,41 @@ abstract class MentraLiveBase : SGCManager() {
         }
     }
 
+    /**
+     * The photo the glasses' file [name] carries, or null: a deferred photo's preview or full size,
+     * which names its request (`preview/<request>`, `photo/<request>`), or one the phone named.
+     */
+    internal fun photoOf(name: String): BlePhotoTransfer? {
+        val request = name.substringAfter('/', "")
+        return when (name.substringBefore('/')) {
+            "preview" -> BlePhotoTransfer(name, request, null).apply { preview = true }
+            "photo" -> BlePhotoTransfer(name, request, null).apply { localFile = true }
+            else -> blePhotoTransfers[name.substringBeforeLast('.')]
+        }
+    }
+
+    /** The glasses' file [name] started: a photo is `transferring`; a preview says nothing. */
+    internal fun reportPhotoTransferring(name: String) {
+        val photo = photoOf(name)?.takeIf { !it.preview } ?: return
+        Bridge.sendPhotoStatus(
+                mapOf(
+                        "type" to "photo_status",
+                        "requestId" to photo.requestId,
+                        "status" to "transferring",
+                        "timestamp" to System.currentTimeMillis(),
+                )
+        )
+    }
+
     /** Process and upload a BLE photo transfer */
     internal fun processAndUploadBlePhoto(transfer: BlePhotoTransfer, imageData: ByteArray) {
         if (transfer.preview) {
+            val size = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeByteArray(imageData, 0, imageData.size, size)
             val preview = PhotoPreview(
                 "data:image/jpeg;base64," + android.util.Base64.encodeToString(imageData, android.util.Base64.NO_WRAP),
-                transfer.previewWidth,
-                transfer.previewHeight,
+                size.outWidth.takeIf { it > 0 },
+                size.outHeight.takeIf { it > 0 },
             )
             Bridge.sendTypedMessage("photo_preview", preview.values + ("requestId" to transfer.requestId))
             return

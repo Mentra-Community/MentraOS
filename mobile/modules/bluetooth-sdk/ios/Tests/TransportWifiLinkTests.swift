@@ -48,14 +48,16 @@ final class TransportWifiLinkTests: XCTestCase {
     private final class Opening {
         let url: String
         let onMessage: (String) -> Void
+        let onData: (Data) -> Void
         let onClosed: (String) -> Void
         let opened: (TransportWifiSocket?) -> Void
 
-        init(_ url: String, _ onMessage: @escaping (String) -> Void, _ onClosed: @escaping (String) -> Void,
-             _ opened: @escaping (TransportWifiSocket?) -> Void)
+        init(_ url: String, _ onMessage: @escaping (String) -> Void, _ onData: @escaping (Data) -> Void,
+             _ onClosed: @escaping (String) -> Void, _ opened: @escaping (TransportWifiSocket?) -> Void)
         {
             self.url = url
             self.onMessage = onMessage
+            self.onData = onData
             self.onClosed = onClosed
             self.opened = opened
         }
@@ -64,10 +66,10 @@ final class TransportWifiLinkTests: XCTestCase {
     private final class FakeSockets: TransportWifiSockets {
         var openings: [Opening] = []
 
-        func open(_ url: String, onMessage: @escaping (String) -> Void, onClosed: @escaping (String) -> Void,
-                  opened: @escaping (TransportWifiSocket?) -> Void)
+        func open(_ url: String, onMessage: @escaping (String) -> Void, onData: @escaping (Data) -> Void,
+                  onClosed: @escaping (String) -> Void, opened: @escaping (TransportWifiSocket?) -> Void)
         {
-            openings.append(Opening(url, onMessage, onClosed, opened))
+            openings.append(Opening(url, onMessage, onData, onClosed, opened))
         }
     }
 
@@ -83,6 +85,28 @@ final class TransportWifiLinkTests: XCTestCase {
         transport.setLinks(Nodes.asg, [link])
         sockets = FakeSockets()
         link.attach(sockets)
+    }
+
+    func testBinaryFramesCompleteAFileTheGlassesAnnounced() throws {
+        var files: [(String, Data)] = []
+        transport.incomingFiles.onFile = { name, file, _ in
+            files.append((name, (try? Data(contentsOf: file)) ?? Data()))
+            return true
+        }
+        link.linkChanged("192.168.43.1")
+        let socket = FakeSocket()
+        sockets.openings[0].opened(socket)
+        let data = Data((0 ..< 100).map { UInt8($0) })
+        let header = FileRecords.header(id: "f1", name: "I1.jpg", size: 100, sha256: IncomingFiles.sha256Hex(data))
+        sockets.openings[0].onData(header)
+        sockets.openings[0].onData(FileRecords.record(FileRecords.data, data.prefix(60)))
+        sockets.openings[0].onData(FileRecords.record(FileRecords.data, data.suffix(40)))
+        XCTAssertEqual(files.map(\.0), ["I1.jpg"])
+        XCTAssertEqual(files.first?.1, data)
+        let answers = socket.sent.compactMap { Envelope.decode($0) }
+        let result = answers.first { $0.type == MessageType.fileResult.rawValue }
+        XCTAssertEqual(result?.body?["id"] as? String, "f1")
+        XCTAssertNil(result?.body?["code"])
     }
 
     func testTheSocketOpensToTheGlassesWhileTheLinkIsUpAndClosesWithIt() {

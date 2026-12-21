@@ -124,7 +124,8 @@ class GlassesTransportCasesTest {
         val clock = ManualClock()
         val transport = GlassesTransport(clock, fileWaitMs = 600, fileLookMs = 100, ses = 1)
         val links = linkedMapOf("wifi" to FakeFileLink("wifi", true), "bluetooth" to FakeFileLink("bluetooth", false))
-        transport.setFileLinks(Nodes.ASG, links.values.toList())
+        // Given in the wrong order: the transport's file route puts Wi-Fi first.
+        transport.setFileLinks(Nodes.ASG, links.values.reversed())
         val results = mutableListOf<String>()
 
         val steps = case.getJSONArray("steps")

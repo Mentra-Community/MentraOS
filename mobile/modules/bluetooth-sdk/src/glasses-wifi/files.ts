@@ -5,7 +5,7 @@ import {holdGlassesWifiIfUp} from "./service"
 const GLASSES_FILE_SERVER_PORT = 8089
 
 /**
- * A file the glasses keep for the phone (a deferred photo), fetched over the glasses Wi-Fi link
+ * A file Mentra Live 1 keeps for the phone (a deferred photo), fetched over the glasses Wi-Fi link
  * into this app's cache folder when that link is up, held for the fetch's duration so it isn't
  * taken down underneath it. Null when the link is down or the fetch failed: the caller then asks
  * for it over Bluetooth.

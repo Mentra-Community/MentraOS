@@ -160,25 +160,22 @@ open class MentraLive2 : MentraLiveBase() {
     }
 
     /**
-     * Mentra Live 2: raw file bytes, each file announced by a `file` request (BluetoothFileLink).
-     * Never the old frame, never its acks.
+     * Mentra Live 2: files as the glasses' file records, a header and then its bytes. Never the old
+     * frame, never its acks.
      */
     override fun newFileChannel(): MentraLiveL2capChannel {
         lateinit var fileChannel: MentraLiveL2capChannel
         fileChannel =
                 MentraLiveL2capChannel(
                         "file",
-                        onBytes = bluetoothFileLink.receiver::add,
+                        onBytes = { GlassesTransport.shared.incomingFiles.add(GlassesTransport.BLUETOOTH, it) },
                         onOpen = { GlassesTransport.shared.linkChanged() },
                         onClosed = {
-                            bluetoothFileLink.receiver.channelClosed()
+                            GlassesTransport.shared.incomingFiles.linkClosed(GlassesTransport.BLUETOOTH)
                             gattLifecycleHandler.post { if (l2capFileChannel === fileChannel) l2capFileChannel = null }
                             GlassesTransport.shared.linkChanged()
                         },
                 )
-        // Files from the glasses arrive here; the ASG client takes none over Bluetooth yet, so
-        // the phone sends it files over Wi-Fi only.
-        GlassesTransport.shared.setFileLinks(Nodes.ASG, listOf(TransportWifiLink.shared))
         return fileChannel
     }
 
@@ -190,17 +187,18 @@ open class MentraLive2 : MentraLiveBase() {
                 override fun send(bytes: ByteArray) = l2capFileChannel?.send(bytes) == true
             }
 
-    /** Mentra Live 2's files over Bluetooth, both ways; a received one goes where the old frame's did. */
-    private val bluetoothFileLink =
-            BluetoothFileLink(GlassesTransport.shared.messages, GlassesTransport.shared.clock, bluetoothFileChannel) { _, name, data ->
-                handler.post { handleBluetoothFile(name, data) }
-            }
+    /** Mentra Live 2's files to the glasses over Bluetooth. */
+    private val bluetoothFileLink = BluetoothFileLink(GlassesTransport.shared.outgoingFiles, bluetoothFileChannel)
 
-    /** A whole, checked file from Mentra Live 2: to its photo, incident relay or the received files. */
-    private fun handleBluetoothFile(fileName: String, data: ByteArray) {
+    /**
+     * A whole, checked file from Mentra Live 2, over whichever link carried it: to its photo,
+     * incident relay or the received files.
+     */
+    private fun handleGlassesFile(fileName: String, data: ByteArray) {
         val id = fileName.substringBeforeLast('.')
         val relay = bleIncidentLogRelays[id]
-        val photo = blePhotoTransfers.remove(id)
+        val photo = photoOf(fileName)
+        blePhotoTransfers.remove(id)
         when {
             relay != null -> uploadBleIncidentLogPayload(relay, fileName, data)
             photo != null -> processAndUploadBlePhoto(photo, data)
@@ -470,6 +468,14 @@ open class MentraLive2 : MentraLiveBase() {
         // message channel.
         GlassesTransport.shared.setLinks(Nodes.ASG, listOf(transportBluetoothLink, TransportWifiLink.shared))
         GlassesTransport.shared.setLinks(Nodes.BES, listOf(transportBluetoothLink))
+        // Files to the ASG client: the transport orders the links by its file route.
+        GlassesTransport.shared.setFileLinks(Nodes.ASG, listOf(TransportWifiLink.shared, bluetoothFileLink))
+        GlassesTransport.shared.incomingFiles.onStart = { name -> handler.post { reportPhotoTransferring(name) } }
+        GlassesTransport.shared.incomingFiles.onFile = { name, file, _ ->
+            val data = file.readBytes()
+            file.delete()
+            handler.post { handleGlassesFile(name, data) }
+        }
         // The glasses' events, each to the reader of its type; a type Mentra Live 2 doesn't
         // have is dropped.
         removeEventListener = GlassesTransport.shared.messages.addEventListener { event ->

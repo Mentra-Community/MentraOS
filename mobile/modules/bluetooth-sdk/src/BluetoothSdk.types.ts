@@ -932,7 +932,8 @@ export interface PhotoCapture {
   /**
    * The full photo. The first call asks the glasses to send it; until then it waits on the
    * glasses (deferred delivery), for 30 minutes at most. It comes over the glasses Wi-Fi link
-   * when that link is up (`link.openFast()`), else over Bluetooth.
+   * when that link is up (`link.openFast()`), else over Bluetooth: Mentra Live 2 sends it as a
+   * transport file on its file route.
    * Later calls return the same photo.
    */
   photo(): Promise<PhotoTaken>

@@ -135,7 +135,8 @@ final class GlassesTransportCasesTests: XCTestCase {
         let clock = ManualClock()
         let transport = GlassesTransport(clock: clock, fileWaitMs: 600, fileLookMs: 100, ses: 1)
         let links = ["wifi": FakeFileLink("wifi", fast: true), "bluetooth": FakeFileLink("bluetooth", fast: false)]
-        transport.setFileLinks(Nodes.asg, [links["wifi"]!, links["bluetooth"]!])
+        // Given in the wrong order: the transport's file route puts Wi-Fi first.
+        transport.setFileLinks(Nodes.asg, [links["bluetooth"]!, links["wifi"]!])
         var results: [String] = []
 
         for (index, step) in (item["steps"] as! [[String: Any]]).enumerated() {

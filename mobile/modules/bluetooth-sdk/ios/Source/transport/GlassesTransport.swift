@@ -36,12 +36,24 @@ protocol TransportFileLink: AnyObject, Sendable {
 /// reachable. The Swift port of the Android SDK's `transport/GlassesTransport.kt`, with the same
 /// cases (test-cases/glasses-transport.json).
 ///
-/// Files go whole over the first link to their node that is up and carries them, waiting up to
-/// `fileWaitMs` for one. A link that failed a file is passed over until a link changes.
+/// The transport owns each route, by type of send: messages take `messageRoute`, files
+/// `fileRoute`, the first link up in the list. Devices only say which links reach a node; no
+/// feature picks a link. Files go whole over the first link to their node that is up and carries
+/// them, waiting up to `fileWaitMs` for one. A link that failed a file is passed over until a link
+/// changes. Files from the glasses arrive in `incomingFiles`, whichever link carried their bytes.
 final class GlassesTransport: @unchecked Sendable {
     static let bluetooth = "bluetooth"
     static let wifi = "wifi"
     static let besUpdate = "bes-update"
+    /// Messages' route by priority: Bluetooth, then Wi-Fi while Bluetooth is down.
+    static let messageRoute = [bluetooth, wifi]
+    /// Files' route by priority, both directions: Wi-Fi, then Bluetooth while Wi-Fi is down.
+    static let fileRoute = [wifi, bluetooth]
+
+    /// A link's place in `route`; one not in it (the BES update channel) comes last.
+    private static func routeIndex(_ route: [String], _ name: String) -> Int {
+        route.firstIndex(of: name) ?? route.count
+    }
 
     private final class FileSend: @unchecked Sendable {
         let to: String
@@ -70,6 +82,8 @@ final class GlassesTransport: @unchecked Sendable {
 
     /// The phone's node: messages and requests to the glasses' nodes.
     let messages: MessageNode
+    /// Files from the glasses: one receiver for every link's file bytes.
+    let incomingFiles: IncomingFiles
     let clock: MessageClock
     private let fileWaitMs: Int64
     private let fileLookMs: Int64
@@ -92,6 +106,12 @@ final class GlassesTransport: @unchecked Sendable {
         self.fileLookMs = fileLookMs
         messages = ses.map { MessageNode(self: Nodes.phone, clock: clock, ses: $0) } ?? MessageNode(self: Nodes.phone, clock: clock)
         messages.onUnhandled = { type, from, id in Bridge.log(MessageNode.unhandledLine(type, from, id)) }
+        let node = messages
+        incomingFiles = IncomingFiles(clock: clock) { id, code in
+            var body: [String: Any] = ["id": id]
+            if let code { body["code"] = code }
+            node.send(Nodes.asg, MessageType.fileResult.rawValue, body) { _ in }
+        }
     }
 
     /// Whether a message reaches the glasses' ASG client now: over a route of the glasses messages,
@@ -106,15 +126,24 @@ final class GlassesTransport: @unchecked Sendable {
         lock.withLock { reachabilityListener = listener }
     }
 
-    /// The links that reach `to`, first choice first.
-    func setLinks(_ to: String, _ routes: [MessageLink]) {
-        lock.withLock { links[to] = routes }
+    /// The links that carry messages to `to`; they are tried in `messageRoute`'s order.
+    func setLinks(_ to: String, _ links: [MessageLink]) {
+        let routes = Self.ordered(links, Self.messageRoute) { $0.name }
+        lock.withLock { self.links[to] = routes }
         messages.setRoutes(to, routes)
     }
 
-    /// The links that carry files to `to`, first choice first.
-    func setFileLinks(_ to: String, _ routes: [TransportFileLink]) {
+    /// The links that carry files to `to`; they are tried in `fileRoute`'s order.
+    func setFileLinks(_ to: String, _ links: [TransportFileLink]) {
+        let routes = Self.ordered(links, Self.fileRoute) { $0.name }
         lock.withLock { fileLinks[to] = routes }
+    }
+
+    /// `links` in `route`'s order, keeping the given order among equals.
+    private static func ordered<L>(_ links: [L], _ route: [String], _ name: (L) -> String) -> [L] {
+        links.enumerated()
+            .sorted { (routeIndex(route, name($0.element)), $0.offset) < (routeIndex(route, name($1.element)), $1.offset) }
+            .map(\.element)
     }
 
     /// The links up now to `to`, for status.

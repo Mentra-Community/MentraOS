@@ -885,6 +885,14 @@ NativeBluetoothSdkModule.takePhoto = async function (params: PhotoCaptureParams)
 /** Glasses from this `deferredPhotosVersion` on keep the full photo; the native SDKs decide the same way. */
 const DEFERRED_PHOTOS_VERSION = 2
 
+/**
+ * Whether the glasses have the glasses transport, which sends their full photos as transport files
+ * on its file route (Wi-Fi, then Bluetooth): Mentra Live 2.
+ */
+function glassesHaveTransport(status: {deviceModel?: string} | null): boolean {
+  return status?.deviceModel === DeviceModels.MentraLive2
+}
+
 NativeBluetoothSdkModule.capturePhoto = function (params: CapturePhotoParams): PhotoCapture {
   const requestId =
     params.requestId?.trim() || `photo-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
@@ -898,7 +906,8 @@ NativeBluetoothSdkModule.capturePhoto = function (params: CapturePhotoParams): P
   )
   const stage = (name: "captured" | "preview" | "photo") =>
     quiet(started.then(() => nativePhotoCaptureStage(requestId, name)))
-  const overBluetooth = () =>
+  // The native capture's photo: the transport's file, or the Bluetooth photo of glasses without it.
+  const nativePhoto = () =>
     stage("photo").then((value): PhotoTaken => {
       const response = value as PhotoSuccessResponseEvent & {thumbnail?: unknown}
       // The native capture makes the thumbnail when the photo arrives.
@@ -911,15 +920,16 @@ NativeBluetoothSdkModule.capturePhoto = function (params: CapturePhotoParams): P
         ...(thumbnail ? {thumbnail} : {}),
       }
     })
-  // Glasses that keep the full photo serve it by ID, over the glasses Wi-Fi link when it is up.
   const fetchPhoto = async (): Promise<PhotoTaken> => {
     // The native capture has the glasses' version once it has started: read it after, not before.
     await started
     const status = await NativeBluetoothSdkModule.getGlassesStatus().catch(() => null)
-    if ((status?.deferredPhotosVersion ?? 0) < DEFERRED_PHOTOS_VERSION) return overBluetooth()
+    if (glassesHaveTransport(status)) return nativePhoto()
+    if ((status?.deferredPhotosVersion ?? 0) < DEFERRED_PHOTOS_VERSION) return nativePhoto()
+    // Mentra Live 1's /api/deferred fetch, until the Live 1 transport PR deletes it.
     await capture.captured
     const overWifi = await fetchGlassesFileOverWifi(requestId)
-    if (!overWifi) return overBluetooth()
+    if (!overWifi) return nativePhoto()
     const thumbnail = await thumbnailFor(overWifi.uri)
     return {
       requestId,

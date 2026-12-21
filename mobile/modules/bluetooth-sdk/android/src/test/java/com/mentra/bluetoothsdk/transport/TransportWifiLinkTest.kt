@@ -1,9 +1,12 @@
 package com.mentra.bluetoothsdk.transport
 
 import com.mentra.glasses.messages.Envelope
+import com.mentra.glasses.messages.FileRecords
 import com.mentra.glasses.messages.MessageClock
 import com.mentra.glasses.messages.MessageNode
+import com.mentra.glasses.messages.MessageType
 import com.mentra.glasses.messages.Nodes
+import java.security.MessageDigest
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -55,6 +58,7 @@ class TransportWifiLinkTest {
     private class Opening(
         val url: String,
         val onMessage: (String) -> Unit,
+        val onBytes: (ByteArray) -> Unit,
         val onClosed: (String) -> Unit,
         val opened: (TransportWifiLink.Socket?) -> Unit,
     )
@@ -66,7 +70,25 @@ class TransportWifiLinkTest {
 
     init {
         transport.setLinks(Nodes.ASG, listOf(link))
-        link.attach { url, onMessage, onClosed, opened -> openings += Opening(url, onMessage, onClosed, opened) }
+        link.attach { url, onMessage, onBytes, onClosed, opened -> openings += Opening(url, onMessage, onBytes, onClosed, opened) }
+    }
+
+    @Test
+    fun binaryFramesCompleteAFileTheGlassesAnnounced() {
+        val files = mutableListOf<Pair<String, ByteArray>>()
+        transport.incomingFiles.onFile = { name, file, _ -> files.add(name to file.readBytes()) }
+        link.linkChanged("192.168.43.1")
+        val socket = FakeSocket()
+        openings[0].opened(socket)
+        val data = ByteArray(100) { it.toByte() }
+        val sha256 = MessageDigest.getInstance("SHA-256").digest(data).joinToString("") { "%02x".format(it) }
+        openings[0].onBytes(FileRecords.header("f1", "I1.jpg", 100, sha256))
+        openings[0].onBytes(FileRecords.data(data.copyOfRange(0, 60), 60))
+        openings[0].onBytes(FileRecords.data(data.copyOfRange(60, 100), 40))
+        assertEquals("I1.jpg", files.single().first)
+        assertTrue(data.contentEquals(files.single().second))
+        val result = socket.sent.map { JSONObject(it) }.single { it.optString("type") == MessageType.FILE_RESULT }
+        assertEquals("{\"id\":\"f1\"}", result.getJSONObject("body").toString())
     }
 
     @Test

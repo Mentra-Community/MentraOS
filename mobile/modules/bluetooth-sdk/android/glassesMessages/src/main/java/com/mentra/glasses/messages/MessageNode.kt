@@ -225,8 +225,6 @@ class MessageNode(
         options: Options = Options(),
         timeoutMs: Long = REQUEST_TIMEOUT_MS,
         onProgress: (JSONObject) -> Unit = {},
-        /** Runs once [to] acknowledged the request, before any answer. */
-        onDelivered: () -> Unit = {},
         done: (Answer) -> Unit,
     ) {
         val (id, entry) =
@@ -239,10 +237,7 @@ class MessageNode(
         val message = Envelope(to = to, from = self, ses = ses, kind = Envelope.Kind.REQUEST, type = type, id = id, body = body)
         entry.sent = post(message, options) { result ->
             if (result.acked) {
-                if (!entry.delivered) {
-                    entry.delivered = true
-                    onDelivered()
-                }
+                entry.delivered = true
                 armTimeout(id, entry)
             } else {
                 finish(id, Answer(null, result.code, result.reason))
