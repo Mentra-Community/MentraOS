@@ -237,16 +237,16 @@ describe("camera session", () => {
   it("a plain capture waits until the camera is free, and isn't queued", async () => {
     const {shots, options, take} = handCamera()
     const session = openCameraSession(take, {sound: false}, "test")
-    for (let i = 0; i < 3; i++) void session.capture({queue: true})
+    for (let i = 0; i < CAMERA_DEPTH; i++) void session.capture({queue: true})
     await settle()
     const asked = session.capture({sound: true})
     shots[0]()
     await settle()
     // The queued ones are still on the camera: the tap waits for them.
-    expect(shots).toHaveLength(3)
+    expect(shots).toHaveLength(CAMERA_DEPTH)
     for (const shot of shots.slice(1)) shot()
     await asked
-    expect(options[3]).toEqual({sound: true})
+    expect(options[CAMERA_DEPTH]).toEqual({sound: true})
     void session.close()
   })
 

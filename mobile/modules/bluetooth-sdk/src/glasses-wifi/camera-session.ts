@@ -37,14 +37,14 @@ export const PENDING_GUARD = 12
  */
 export const BLUETOOTH_PENDING = 1
 /**
- * How many queued captures the glasses camera has at once: the one being taken and the next ones,
- * asked with `queue: true` so they wait in the camera's queue. The camera starts each the moment
- * it is free and sets the pace itself. A `captured` status, which frees a place, took up to about
- * 2.3 s over Bluetooth on the lab (air-2, Nov 2026) while photos came every 0.35 s at the fastest:
- * 7 waiting cover that. The glasses let 10 wait. A plain capture is not queued: it goes once the
- * camera is free.
+ * How many queued captures the glasses camera has at once: the one being taken and the next one,
+ * asked with `queue: true` so it waits in the camera's queue. The camera starts it the moment it is
+ * free and sets the pace itself: a `captured` status, which frees a place, reaches the phone in
+ * under 0.1 s, well inside a capture's 0.35 s at the fastest. More would only wait: each photo then
+ * shows what was in front of the glasses seconds after it was asked for, and a button press comes
+ * after them. A plain capture is not queued: it goes once the camera is free.
  */
-export const CAMERA_DEPTH = 8
+export const CAMERA_DEPTH = 2
 /** How long a session waits before asking again for a fast link that could not come up. */
 const LINK_RETRY_MS = 30_000
 /**
