@@ -1,26 +1,50 @@
 ---
 name: configure-workflow-runners
-description: Choose Mentra GitHub Actions runners when adding or editing workflows, reusable workflows, or runner matrices. Use Blacksmith for Linux and the office Mac mini for macOS.
+description: Choose Mentra GitHub Actions runners when adding or editing workflows, reusable workflows, or runner matrices. Use the monorepo's own EC2 runners (or Blacksmith in this public repository) for Linux, and the office Mac mini for macOS.
 ---
 
 # Configure workflow runners
 
-Mentra uses Blacksmith for Linux compute and an office Mac mini for macOS.
-GitHub-hosted Linux jobs in private repos consume the organization's shared
-Actions allowance. A Blacksmith app installation does not redirect jobs:
-each job's `runs-on` must select a Blacksmith runner.
+The monorepo's Linux jobs run on its own runners: spot EC2 instances in
+Mentra's AWS account, reused from job to job, started by github-aws-runners
+(the monorepo's `deploy/ci/runners/README.md`). This public repository's own workflows run on
+Blacksmith. macOS
+jobs run on the office Mac mini and the lab MacBook. GitHub-hosted Linux jobs
+in private repos consume the organization's shared Actions allowance. Neither
+runner app redirects jobs: each job's `runs-on` must select one of its runners.
 
 In the monorepo, `.github/AGENTS.md` gives the CI's intent and constraints
 (parallel jobs per component, reuse by fingerprint); keep to them.
 
 ## Select the runner
 
-- Linux: use an existing Blacksmith x64 Ubuntu label. Start with
-  `blacksmith-2vcpu-ubuntu-2404` for lightweight jobs and the equivalent of a
-  standard private-repo Ubuntu runner. Use `blacksmith-4vcpu-ubuntu-2404` for
-  heavier builds/tests; follow existing 8-vCPU Android build examples when needed.
-  Preserve an intentionally pinned Ubuntu 22.04 environment with the corresponding
-  `ubuntu-2204` Blacksmith label. Choose ARM only when the job supports it.
+- Linux in the monorepo: one of its runner labels, written so the repository
+  variable `LINUX_RUNNERS=blacksmith` sends the job back to
+  Blacksmith without a commit, and so code from outside the company (imported
+  MentraOS PRs, forks) gets a one-job runner, `<label>-once`, never a reused
+  one. Copy it whole, changing only the two labels:
+
+  ```yaml
+  runs-on: ${{ vars.LINUX_RUNNERS == 'blacksmith' && 'blacksmith-2vcpu-ubuntu-2404' || format('{0}{1}', 'linux-2', ((github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository) || startsWith(github.event.pull_request.head.ref || github.ref_name, 'mentraos-pr/')) && '-once' || '') }}
+  ```
+
+  In a reusable workflow given the PR's `head_ref` and `pr_is_fork` as
+  inputs and called by a `workflow_run` event (pr-agent-cycle.yml), the
+  condition checks those inputs too.
+
+  `linux-2` (2 vCPU, 8 GB) for lightweight jobs, `linux-4` for heavier builds
+  and tests, `linux-8` for the Android builds; the Blacksmith label of the same
+  size goes on the left. A job that only waits (gh and bash, no build) takes
+  `linux-arm-2`, Graviton, the cheapest. The runners are defined in
+  `deploy/ci/runners/main.tf`; add one there rather than writing a new label
+  in a workflow. The deploy workflows
+  (Cloud, Porter, miniapps, the website, internal tools) still name Blacksmith
+  labels directly until they move.
+- Linux in this public repository's own workflows: an existing Blacksmith x64
+  Ubuntu label. Start with `blacksmith-2vcpu-ubuntu-2404` for lightweight jobs
+  and `blacksmith-4vcpu-ubuntu-2404` for heavier builds and tests. Preserve an
+  intentionally pinned Ubuntu 22.04 environment with the corresponding
+  `ubuntu-2204` label. Choose ARM only when the job supports it.
 - macOS: use `runs-on: [self-hosted, macOS, ARM64, shared]`. A signed PR
   build asks for `[pr-signing]` instead, as in
   [the Mentra App iOS build](../../../.github/workflows/mentra-app-ios-build.yml):
@@ -55,7 +79,7 @@ Hardware/device-test jobs must stay on the configured self-hosted runner that
 owns their attached devices. In the monorepo that's `runs-on: [lab]`:
 pro-1-lab, the lab's main machine as its own user, which runs suites across the
 lab from its clone (`testing/agent`), one job at a time. Give it no secrets and
-no checkout; it never builds. Use Blacksmith for general Linux CI compute.
+no checkout; it never builds. Use the Linux runners above for general CI compute.
 
 Do not introduce `ubuntu-latest`, `ubuntu-24.04`, `ubuntu-22.04`, or another
 GitHub-hosted Linux label unless the user explicitly requests an exception.
@@ -120,8 +144,10 @@ share each Mac as one user, with jobs asking for different Bun versions: one
 job's install rewrote the binary under another job's `bun`. The action gives
 each self-hosted runner its own install and changes nothing elsewhere. It's a
 local action, so it runs after the checkout, which must include
-`public/mentraos/.github/actions/setup-bun`. Linux jobs on Blacksmith get a
-fresh machine each and keep `oven-sh/setup-bun`. In the monorepo, the
+`public/mentraos/.github/actions/setup-bun`. Linux jobs keep
+`oven-sh/setup-bun`: an EC2 machine runs one job at a time and is cleaned
+between jobs (its `~/.bun/bin` included), imported MentraOS PRs and forks get
+a one-job machine, and Blacksmith gives each job a fresh one. In the monorepo, the
 `maintain-mac-ci-runners` skill covers the failure it prevents.
 
 ## Check the complete workflow
@@ -132,7 +158,8 @@ inside a reusable workflow. Apply the policy to each relevant deployment branch;
 changing `main` does not update `dev` or existing feature branches.
 
 Keep triggers, permissions, secrets, deployment targets, and build commands
-unchanged when only migrating runners. Confirm the Blacksmith GitHub app includes
-the target repository. Run `actionlint` when available (configure its self-hosted
-runner allowlist for Blacksmith), inspect the diff, and verify a resulting job's
+unchanged when only migrating runners. Confirm the runner's GitHub app (Mentra
+CI Runners or Blacksmith) includes the target repository. Run `actionlint` when available
+(the monorepo's `.github/actionlint.yaml` lists its self-hosted runner labels), inspect the
+diff, and verify a resulting job's
 runner labels/name after publication. Static validation is not a passing CI run.

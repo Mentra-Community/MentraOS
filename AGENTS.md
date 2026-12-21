@@ -160,8 +160,9 @@ Cloud V2 services use Bun tests via `cd cloud-v2 && bun run test`; add suites in
 
 When adding or editing GitHub Actions workflows, use the
 [`configure-workflow-runners` skill](.agents/skills/configure-workflow-runners/SKILL.md).
-Use Blacksmith for Linux jobs and the existing office Mac mini self-hosted runner
-for macOS jobs. Do not add GitHub-hosted Linux runners unless the user explicitly
+In the Mentra monorepo, Linux jobs run on its own EC2 runners; in this
+repository's own workflows, on Blacksmith; macOS jobs run on the office Mac mini's self-hosted
+runners. Do not add GitHub-hosted Linux runners unless the user explicitly
 requests an exception. Apply this to reusable workflows and runner matrices too.
 
 ## Commit & Pull Request Guidelines
