@@ -90,7 +90,7 @@ async function glassesAdmissionCase(mode) {
     const shell = (script) => realExecFileSync("/bin/sh", ["-c", script], {encoding: "utf8"}).trim();
     const alive = (pid) => { try { process.kill(pid, 0); return true } catch { return false } };
     const quit = (pid) => shell("kill " + pid + "; while kill -0 " + pid + " 2>/dev/null; do sleep 0.05; done");
-    let launched;
+    let launched, anotherApp = false;
     process.on("exit", () => { if (launched && alive(launched)) process.kill(launched) }); // never outlives this test
     childProcess.execFileSync = (name, args) => {
       calls.push({name, args});
@@ -109,6 +109,7 @@ async function glassesAdmissionCase(mode) {
         throw new Error("fake invalid Apple signature");
       if (name === "/usr/bin/codesign" && mode === "launch-adopt-failure" && launched)
         throw new Error("fake invalid Apple signature");
+      if (name === "/usr/libexec/PlistBuddy" && anotherApp && args[2].startsWith(root)) return "another.app";
       if (name === "/usr/libexec/PlistBuddy") return args[1].includes("CFBundleIdentifier") ? "com.mentra.mentra" : "Mentra";
       if (name === "/usr/bin/codesign") return "verified fixture signature";
       if (name === "/usr/bin/security") return "fixture provisioning profile";
@@ -211,6 +212,18 @@ async function glassesAdmissionCase(mode) {
         launch ? ["--quit", path.join(root, "Mentra.app")] : ["--quit"]);
       assert.equal(await readFile(path.join(root, "Mentra.app/Wrapper/Mentra.app/Mentra"), "utf8"), "fixture executable");
     }
+    if (mode === "install-wrong-record") {
+      const record = path.join(root, "installed-build.json"), right = JSON.parse(await readFile(record, "utf8")).executableSha256;
+      for (const wrong of ['{"headSha":"abc","runId":7}', "not JSON"]) {
+        await writeFile(record, wrong);
+        await installBuild(manifestPath, options);
+        assert.equal(JSON.parse(await readFile(record, "utf8")).executableSha256, right);
+      }
+      anotherApp = true;
+      const kept = await readFile(record, "utf8");
+      await assert.rejects(installBuild(manifestPath, options), /App identity mismatch/);
+      assert.equal(await readFile(record, "utf8"), kept);
+    }
     if (launched) {
       // After the launcher returned, the app lock belongs to the launched app's own process: held while it runs.
       const opened = await readFile(appLock, "utf8");
@@ -267,6 +280,10 @@ test("a launching installation refuses while a physical glasses lease is held, b
 
 test("a file-only installation needs no glasses and proceeds beside a held glasses lease", async () => {
   await glassesAdmissionCase("no-launch-held")
+})
+
+test("an installation replaces our app whatever its record says, and refuses another app", async () => {
+  await glassesAdmissionCase("install-wrong-record")
 })
 
 test("a launched app owns the app lock after the launcher returns, until its own process exits", async () => {

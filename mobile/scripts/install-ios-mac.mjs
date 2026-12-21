@@ -118,22 +118,27 @@ async function regularDirectory(directory) {
   if (!info.isDirectory() || info.isSymbolicLink()) throw new Error(`Expected a real directory: ${directory}`)
 }
 
-export async function verifyApp(app, manifest) {
+/** Checks that an app is `bundleId`, signed through Apple and unmodified since. Returns its executable's name. */
+async function verifySignedApp(app, bundleId) {
   await regularDirectory(app)
   const plist = path.join(app, "Info.plist")
-  const bundleId = command("/usr/libexec/PlistBuddy", ["-c", "Print :CFBundleIdentifier", plist])
+  const found = command("/usr/libexec/PlistBuddy", ["-c", "Print :CFBundleIdentifier", plist])
   const executable = command("/usr/libexec/PlistBuddy", ["-c", "Print :CFBundleExecutable", plist])
-  if (bundleId !== manifest.bundleId || path.basename(executable) !== executable)
-    throw new Error("App identity mismatch")
+  if (found !== bundleId || path.basename(executable) !== executable) throw new Error("App identity mismatch")
+  command("/usr/bin/codesign", ["--verify", "--deep", "--strict", app])
+  // Require Apple-issued signing rather than ad hoc signing. Preserve the
+  // original signature and UUID; permission stability is not a reason to resign.
+  command("/usr/bin/codesign", ["--verify", "-R", "=anchor apple generic", app])
+  return executable
+}
+
+export async function verifyApp(app, manifest) {
+  const executable = await verifySignedApp(app, manifest.bundleId)
   if ((await hash(path.join(app, executable))) !== manifest.executableSha256)
     throw new Error("Executable hash mismatch")
   if (manifest.javascriptSha256 && (await hash(path.join(app, "main.jsbundle"))) !== manifest.javascriptSha256) {
     throw new Error("JavaScript hash mismatch")
   }
-  command("/usr/bin/codesign", ["--verify", "--deep", "--strict", app])
-  // Require Apple-issued signing rather than ad hoc signing. Preserve the
-  // original signature and UUID; permission stability is not a reason to resign.
-  command("/usr/bin/codesign", ["--verify", "-R", "=anchor apple generic", app])
   const codeRequirement = command("/usr/bin/codesign", ["-dr", "-", app])
   // Portable PR downloads must not require Xcode on the receiving Mac.
   const executableUUID = isPortableMacPackage(manifest)
@@ -347,9 +352,8 @@ async function installOwnedBuild(
       await regularDirectory(destination)
       if ((await readlink(path.join(destination, "WrappedBundle"))) !== `Wrapper/${product}`)
         throw new Error("Installed wrapper target changed; refusing replacement")
-      const previousManifest = JSON.parse(await readFile(path.join(root, "installed-build.json"), "utf8"))
-      if (previousManifest.bundleId !== manifest.bundleId) throw new Error("Installed app identity changed")
-      await verifyApp(path.join(destination, "Wrapper", product), previousManifest)
+      // The app itself says whether it's ours to replace: its record may be wrong or missing, and gets written anew.
+      await verifySignedApp(path.join(destination, "Wrapper", product), manifest.bundleId)
       // A recoverable ZIP replaces live duplicate .app backups.
       const backup = path.join(staging, "previous-installation.zip")
       command("/usr/bin/ditto", ["-c", "-k", "--keepParent", destination, backup])
