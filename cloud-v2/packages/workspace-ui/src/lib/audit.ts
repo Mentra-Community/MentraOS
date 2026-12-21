@@ -57,6 +57,7 @@ const ACTION_LABELS: Record<string, string> = {
   "seat.released": "Subscription released",
   "company_sign_in.connected": "Company sign-in connected",
   "company_sign_in.reconnected": "Company sign-in reconnected",
+  "company_sign_in.disconnected": "Company sign-in disconnected",
   "company_sign_in.require_microsoft_changed": "Microsoft sign-in requirement changed",
   "company_sign_in.allowed_back": "Allowed back through company sign-in",
 };
@@ -202,6 +203,13 @@ export function describeAuditEvent(event: AuditEventView): AuditDescription {
         domain
           ? [`${again} the Microsoft directory of `, strong(domain), " for company sign-in"]
           : [`${again} a Microsoft directory for company sign-in`],
+      );
+    }
+    case "company_sign_in.disconnected": {
+      const domain = text(after.domain);
+      return done(
+        domain ? ["Disconnected the Microsoft directory of ", strong(domain)] : ["Disconnected a Microsoft directory"],
+        ["Its people can't sign in with Microsoft until it's connected again."],
       );
     }
     case "company_sign_in.require_microsoft_changed":

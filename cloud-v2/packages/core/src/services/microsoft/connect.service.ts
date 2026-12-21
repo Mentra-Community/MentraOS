@@ -40,6 +40,7 @@
  * is used once.
  */
 
+import {COMPANY_APPROVED_PERMISSIONS} from "@mentra/cloud-protocol/company-sign-in"
 import {createLogger} from "@mentra/cloud-shared"
 import {ulid} from "ulid"
 
@@ -371,12 +372,14 @@ export async function finishConnectApproval(args: {
     const code = microsoftErrorCode(args.query.error_description) ?? microsoftErrorCode(args.query.error)
     // The approval may have happened even so (the person came back by another way): the role decides below.
     if (!(await directoryApproval(attempt.tid)).approved) throw new ConnectRefused(approvalErrorRefusal(code), code)
+    // The Connect role is an earlier approval's: this one granted nothing, so what the directory approved stays.
+    return completeConnect(attempt, {granted: false})
   } else if (!(await directoryApproval(attempt.tid)).approved) {
     // Microsoft said it approved, and the person can approve: an admin. Microsoft hasn't put the role in its app
     // tokens yet, or the approval didn't take; the page offers to check again.
     throw new ConnectRefused("approval_pending")
   }
-  return completeConnect(attempt)
+  return completeConnect(attempt, {granted: true})
 }
 
 /**
@@ -390,11 +393,16 @@ export async function checkConnectApproval(cookieValue: string | undefined): Pro
   }
   if (attempt.consentAdmin !== true) throw new ConnectRefused("not_admin")
   if (!(await directoryApproval(attempt.tid)).approved) throw new ConnectRefused("approval_pending")
-  return completeConnect(attempt)
+  // Only an attempt whose approval Microsoft answered with success gets here (`approvalAnsweredAt`).
+  return completeConnect(attempt, {granted: true})
 }
 
-/** Links the attempt's directory to its workspace, now that both proofs hold, and spends the attempt. */
-async function completeConnect(attempt: CompanyConnectAttemptRow): Promise<ConnectDone> {
+/**
+ * Links the attempt's directory to its workspace, now that both proofs hold, and spends the attempt. `granted`: Microsoft's
+ * approval page answered with success, so the directory approved everything the registration lists now; otherwise the
+ * permissions it approved before stay recorded as they were.
+ */
+async function completeConnect(attempt: CompanyConnectAttemptRow, {granted}: {granted: boolean}): Promise<ConnectDone> {
   const tid = attempt.tid!
   if (!attempt.oid || !attempt.mentraUserId) throw new ConnectRefused("expired")
   // `email` names the admin in the workspace (their verified email, else their sign-in name); it is display only.
@@ -447,6 +455,8 @@ async function completeConnect(attempt: CompanyConnectAttemptRow): Promise<Conne
           connectedAt: existing?.status === "connected" ? existing.connectedAt : now,
           approvalCheckedAt: now,
           disconnectedAt: null,
+          // Microsoft's approval page granted everything the registration lists now.
+          ...(granted ? {approvedPermissions: [...COMPANY_APPROVED_PERMISSIONS]} : {}),
         },
       },
       {upsert: true, session},

@@ -8,9 +8,15 @@
  * as `(entra:<tid>, oid)` and land in `workspaceId`. A workspace may have
  * several directories; a directory has one workspace.
  *
- * `status: "disconnected"` keeps the row (and who connected it) after the
- * company withdrew its approval or the workspace was deleted: nobody from the
- * directory signs in until it connects again.
+ * `status: "disconnected"` keeps the row (and who connected it) after an Owner
+ * disconnected the directory in Settings (`disconnectDirectory`, `company-sign-in.service.ts`): nobody from
+ * the directory signs in until it connects again, through the connect page.
+ *
+ * `approvedPermissions` is the set of Microsoft permissions Mentra's app asked
+ * for when the directory last connected (`COMPANY_APPROVED_PERMISSIONS`), which
+ * its admin approved. When Mentra's app asks for more, Settings tells the
+ * directory to reconnect. A connection from before Core recorded it has none:
+ * what it approved is unknown, and it is asked to reconnect too.
  */
 
 import {Schema, type InferSchemaType} from "mongoose"
@@ -32,6 +38,8 @@ const CompanyConnectionSchema = new Schema(
     /** When Core last saw the `Connect` role in the directory's app token. */
     approvalCheckedAt: {type: Date, default: null},
     disconnectedAt: {type: Date, default: null},
+    /** The permissions approved at the last connect (`graph/<name>`, `acs/<name>`); absent when unknown. */
+    approvedPermissions: {type: [String], default: undefined},
   },
   {timestamps: true, collection: "company_connections"},
 )

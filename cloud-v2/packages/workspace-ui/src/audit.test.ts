@@ -314,6 +314,18 @@ describe("company sign-in events", () => {
     expect(say({ ...connected, after: { status: "connected" } })).toBe("Connected a Microsoft directory for company sign-in");
   });
 
+  test("disconnecting names the directory's domain and says its people can't sign in", () => {
+    const disconnected = event("company_sign_in.disconnected", {
+      target: { workspaceId: "ws_1", directoryId: "4a1c2b3d-0000-4000-8000-00000000a001" },
+      before: { status: "connected" },
+      after: { status: "disconnected", domain: "acme.test" },
+    });
+    expect(actionLabel("company_sign_in.disconnected")).toBe("Company sign-in disconnected");
+    expect(say(disconnected)).toBe("Disconnected the Microsoft directory of acme.test");
+    expect(notes(disconnected)).toEqual(["Its people can't sign in with Microsoft until it's connected again."]);
+    expect(say({ ...disconnected, after: { status: "disconnected" } })).toBe("Disconnected a Microsoft directory");
+  });
+
   test("the Microsoft requirement says which way it changed", () => {
     const on = event("company_sign_in.require_microsoft_changed", {
       before: { requireMicrosoftSignIn: false },

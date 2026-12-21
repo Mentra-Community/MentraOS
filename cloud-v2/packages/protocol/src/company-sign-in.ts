@@ -32,3 +32,43 @@ export const PERSONAL_EMAIL_DOMAINS: ReadonlySet<string> = new Set([
 export function isPersonalEmailDomain(domain: string): boolean {
   return PERSONAL_EMAIL_DOMAINS.has(domain.trim().toLowerCase().replace(/\.$/, ""));
 }
+
+/**
+ * The delegated permissions Mentra's multitenant Microsoft app lists (`requiredResourceAccess`), which a company's
+ * admin approves for everyone at connect. `deploy/azure/hosted-app/register.ts` puts them on the app registration;
+ * Core records them on the directory's connection when it connects, and Settings asks a directory that approved an
+ * older set to reconnect. Change the registration with `register.ts` before a change here ships.
+ *
+ * Microsoft Graph: sign-in, then the directory search the Mentra App answers miniapps' `contacts.search` with:
+ * `User.Read.All` for colleagues with their job titles, departments and offices, `People.Read` for the people the
+ * person works with most, and `Presence.Read.All` for whether they're available.
+ */
+export const COMPANY_GRAPH_PERMISSIONS = [
+  "openid",
+  "profile",
+  "email",
+  "offline_access",
+  "User.Read",
+  "User.Read.All",
+  "People.Read",
+  "Presence.Read.All",
+] as const;
+
+/** Azure Communication Services: Teams calling as the person who's signed in. */
+export const COMPANY_ACS_PERMISSIONS = ["Teams.ManageCalls", "Teams.ManageChats"] as const;
+
+/**
+ * Every permission an admin approves at connect, as Core records it on the connection: `graph/<name>` or
+ * `acs/<name>`. Mentra's own `mentra.session` scope and `Connect` role never change, so they aren't listed.
+ */
+export const COMPANY_APPROVED_PERMISSIONS: readonly string[] = [
+  ...COMPANY_GRAPH_PERMISSIONS.map(name => `graph/${name}`),
+  ...COMPANY_ACS_PERMISSIONS.map(name => `acs/${name}`),
+];
+
+/** The permissions Mentra asks for now that `approved` lacks; all of them when `approved` is unknown. */
+export function newCompanyPermissions(approved: readonly string[] | null | undefined): string[] {
+  if (!approved) return [...COMPANY_APPROVED_PERMISSIONS];
+  const had = new Set(approved);
+  return COMPANY_APPROVED_PERMISSIONS.filter(permission => !had.has(permission));
+}

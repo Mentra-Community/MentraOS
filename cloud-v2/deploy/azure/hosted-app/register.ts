@@ -40,25 +40,17 @@ import {mkdtempSync, readFileSync, rmSync, writeFileSync} from "node:fs"
 import {tmpdir} from "node:os"
 import {join} from "node:path"
 
+import {COMPANY_ACS_PERMISSIONS, COMPANY_GRAPH_PERMISSIONS} from "../../../packages/protocol/src/company-sign-in"
+
 const GRAPH = "https://graph.microsoft.com/v1.0"
 const GRAPH_APP_ID = "00000003-0000-0000-c000-000000000000"
 const ACS_APP_ID = "1fd5118e-2576-4263-8130-9503064c837a"
 const TAG = "mentra-hosted-company-sign-in"
 
-// Sign-in, then the directory search the Mentra App answers miniapps' `contacts.search` with: `User.Read.All` for
-// colleagues with their job titles, departments and offices (`User.ReadBasic.All`, which it replaces, has names only),
-// `People.Read` for the people the person works with most, and `Presence.Read.All` for whether they're available.
-const GRAPH_DELEGATED = [
-  "openid",
-  "profile",
-  "email",
-  "offline_access",
-  "User.Read",
-  "User.Read.All",
-  "People.Read",
-  "Presence.Read.All",
-]
-const ACS_DELEGATED = ["Teams.ManageCalls", "Teams.ManageChats"]
+// What a company's admin approves at connect, shared with Core, which records it on the directory's connection
+// (`@mentra/cloud-protocol/company-sign-in`, imported by path: this script runs outside the packages).
+const GRAPH_DELEGATED: readonly string[] = COMPANY_GRAPH_PERMISSIONS
+const ACS_DELEGATED: readonly string[] = COMPANY_ACS_PERMISSIONS
 
 export interface HostedAppConfig {
   displayName: string

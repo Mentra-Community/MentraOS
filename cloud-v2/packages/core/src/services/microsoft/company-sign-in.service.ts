@@ -4,7 +4,20 @@
  *
  * Status: the directories connected to the workspace, each with whether
  * Mentra is still approved there (the `Connect` role in a fresh app token, as
- * at connect), and the setting.
+ * at connect), the permissions Mentra's app asks for now that its last connect
+ * didn't approve (`newPermissions`: Settings says "Reconnect to approve new
+ * permissions"), and how many of the workspace's members sign in with it; and
+ * the setting.
+ *
+ * Disconnect (`disconnectDirectory`, an Owner's): the directory's people can't
+ * sign in with Microsoft any more, from the moment it's done: the phone's
+ * exchange and the website sign-in refuse a directory that isn't connected.
+ * Company sessions last at most an hour and renew only with a fresh exchange,
+ * so a session already running ends at its next renewal. Their memberships
+ * stay, so reconnecting (through the connect page, as any connect) brings the
+ * same people back with their roles. Require Microsoft sign-in stays as it is:
+ * with no directory connected, only the workspace's Owners act in it until one
+ * is again, or an Owner turns it off.
  *
  * Require Microsoft sign-in: only people signed in with one of the
  * workspace's connected directories act as its members. Core checks the
@@ -16,8 +29,12 @@
  * connected directory, and is an Owner's decision (`workspace.memberPolicy.manage`).
  */
 
+import {newCompanyPermissions} from "@mentra/cloud-protocol/company-sign-in"
+import {createLogger} from "@mentra/cloud-shared"
+
 import {CompanyConnectionModel} from "../../models/company-connection.model"
 import {UserModel} from "../../models/user.model"
+import {WorkspaceMembershipModel} from "../../models/workspace-membership.model"
 import {WorkspaceModel} from "../../models/workspace.model"
 import {withTransaction} from "../../connections/mongo.connection"
 import {IdentityProviderUnavailableError} from "../signin/idp-tokens"
@@ -29,6 +46,8 @@ import {directoryApproval} from "./connect.service"
 import {connectionsOfWorkspace} from "./connection.service"
 import {microsoftTenantId} from "./tokens"
 
+const logger = createLogger("core").child({service: "company-sign-in"})
+
 export interface CompanySignInStatus {
   /** Whether this Core offers company sign-in with Microsoft at all. */
   offered: boolean
@@ -38,14 +57,26 @@ export interface CompanySignInStatus {
     connectedAt: string
     /** Mentra is still approved in the directory; null when Microsoft couldn't be asked just now. */
     approved: boolean | null
+    /**
+     * The permissions Mentra's app asks for that the directory's last connect didn't approve (`graph/<name>`,
+     * `acs/<name>`): empty when it approved them all. For a connection from before Core recorded them, all of them.
+     */
+    newPermissions: string[]
+    /** The workspace's active members who sign in with this directory: who loses access if it's disconnected. */
+    members: number
+    /** The person asking signs in with this directory (and would lose access with the rest). */
+    you: boolean
   }>
   requireMicrosoftSignIn: boolean
 }
 
-export async function companySignInStatus(workspaceId: string): Promise<CompanySignInStatus> {
+/** The status for Settings; `viewer` is the person asking, whose own directory is marked `you`. */
+export async function companySignInStatus(workspaceId: string, viewer?: Actor): Promise<CompanySignInStatus> {
   const workspace = await WorkspaceModel.findOne({workspaceId, status: "active"}, {requireMicrosoftSignIn: 1}).lean()
   if (!workspace) fail("not_found", "workspace not found")
   const connections = await connectionsOfWorkspace(workspaceId)
+  const viewerTenant =
+    viewer?.kind === "user" ? ((await UserModel.findOne({mentraUserId: viewer.mentraUserId}, {tenantId: 1}).lean())?.tenantId ?? null) : null
   const directories = await Promise.all(
     connections.map(async connection => {
       let approved: boolean | null = null
@@ -62,10 +93,50 @@ export async function companySignInStatus(workspaceId: string): Promise<CompanyS
         domain: connection.domain ?? null,
         connectedAt: connection.connectedAt.toISOString(),
         approved,
+        newPermissions: newCompanyPermissions(connection.approvedPermissions?.length ? connection.approvedPermissions : null),
+        members: await membersFromDirectory(workspaceId, connection.tid),
+        you: viewerTenant === microsoftTenantId(connection.tid),
       }
     }),
   )
   return {offered: microsoftAppConfigured(), directories, requireMicrosoftSignIn: workspace.requireMicrosoftSignIn === true}
+}
+
+/** How many of the workspace's active members sign in with directory `tid`. */
+async function membersFromDirectory(workspaceId: string, tid: string): Promise<number> {
+  const ids = await WorkspaceMembershipModel.distinct("mentraUserId", {workspaceId, status: "active"})
+  if (ids.length === 0) return 0
+  return UserModel.countDocuments({mentraUserId: {$in: ids}, tenantId: microsoftTenantId(tid)})
+}
+
+/**
+ * Disconnect directory `directoryId` from the workspace (see the file header): its people can't sign in with
+ * Microsoft until it is connected again. An Owner's (`workspace.memberPolicy.manage`, checked by the route), recorded
+ * as `company_sign_in.disconnected`. Answers the status, as GET does.
+ */
+export async function disconnectDirectory(actor: Actor, workspaceId: string, directoryId: string): Promise<CompanySignInStatus> {
+  if (typeof directoryId !== "string" || !directoryId) fail("invalid_request", "directoryId is required")
+  await withTransaction(async session => {
+    const connection = await CompanyConnectionModel.findOne({tid: directoryId, workspaceId, status: "connected"}).session(session).lean()
+    if (!connection) fail("not_found", "this directory isn't connected to the workspace")
+    // Who acts as a member may change (Require Microsoft sign-in reads the connected directories): a new revision.
+    await bumpRevision(session, workspaceId, undefined)
+    await CompanyConnectionModel.updateOne(
+      {tid: directoryId, workspaceId, status: "connected"},
+      {$set: {status: "disconnected", disconnectedAt: new Date()}},
+      {session},
+    )
+    await recordWorkspaceEvent(session, {
+      workspaceId,
+      action: "company_sign_in.disconnected",
+      actor: auditActor(actor),
+      target: {workspaceId, directoryId},
+      before: {status: "connected"},
+      after: {status: "disconnected", ...(connection.domain ? {domain: connection.domain} : {})},
+    })
+  })
+  logger.info({workspaceId, tid: directoryId}, "company directory disconnected")
+  return companySignInStatus(workspaceId, actor)
 }
 
 export async function setRequireMicrosoftSignIn(actor: Actor, workspaceId: string, value: boolean): Promise<CompanySignInStatus> {
@@ -89,7 +160,7 @@ export async function setRequireMicrosoftSignIn(actor: Actor, workspaceId: strin
     })
   })
   // The same status GET gives, approvals checked, so the settings page shows the same thing after the change.
-  return companySignInStatus(workspaceId)
+  return companySignInStatus(workspaceId, actor)
 }
 
 /**

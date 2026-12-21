@@ -52,6 +52,7 @@ import {WorkspaceAuditCounterModel} from "../packages/core/src/models/workspace-
 import {WorkspaceInvitationModel} from "../packages/core/src/models/workspace-invitation.model"
 import {WorkspaceMembershipModel} from "../packages/core/src/models/workspace-membership.model"
 import {WorkspaceModel} from "../packages/core/src/models/workspace.model"
+import {COMPANY_APPROVED_PERMISSIONS} from "../packages/protocol/src/company-sign-in"
 import {resetMicrosoftApp} from "../packages/core/src/services/microsoft/app"
 import {placeInWorkspace} from "../packages/core/src/services/microsoft/connection.service"
 import {resetDiscoveryCache} from "../packages/core/src/services/microsoft/discovery"
@@ -1120,6 +1121,147 @@ describe("Require Microsoft sign-in", () => {
     )
     const {setRequireMicrosoftSignIn} = await import("../packages/core/src/services/microsoft/company-sign-in.service")
     await expect(setRequireMicrosoftSignIn({kind: "system"}, workspace.workspaceId, true)).rejects.toMatchObject({code: "invalid_request"})
+  })
+})
+
+// --- disconnecting a directory -------------------------------------------------------------
+
+describe("disconnecting a directory", () => {
+  const settings = (cookie: string, workspaceId: string, init: {method?: string; body?: unknown; path?: string} = {}) =>
+    portalApi(cookie, `/company-sign-in/${workspaceId}${init.path ?? ""}`, init)
+
+  test("an Owner disconnects: its people can't sign in, their sessions don't renew, and reconnecting brings them back", async () => {
+    const ada = acmeAdmin()
+    const {done} = await connect(ada)
+    const workspaceId = done!.searchParams.get("connected")!
+    const owner = await signInAdminToPortal(ada)
+    const bob: MsPerson = {tid: ACME, oid: randomUUID(), name: "Bob", email: "bob@acme.test"}
+    const phone = await exchange(await ms.sessionToken(bob))
+    expect(phone.status).toBe(200)
+    const bobUser = await UserModel.findOne({tenantId: `entra:${ACME}`, tenantUserId: bob.oid}).lean()
+    // A Mentra account in the workspace isn't the directory's: it isn't counted, and keeps its access.
+    const mentra = await findOrCreateUser({tenantId: "mentra", tenantUserId: "supa-carol"})
+    await placeInWorkspace({workspaceId, mentraUserId: mentra.mentraUserId, email: "carol@example.com", role: "member"})
+
+    // Settings says who would lose access: the workspace's members who sign in with the directory.
+    const before = (await (await settings(owner, workspaceId)).json()) as {directories: Array<Record<string, unknown>>}
+    expect(before.directories).toEqual([
+      expect.objectContaining({directoryId: ACME, domain: "acme.test", approved: true, newPermissions: [], members: 2, you: true}),
+    ])
+
+    const disconnected = await settings(owner, workspaceId, {method: "DELETE", path: `/directories/${ACME}`})
+    expect(disconnected.status).toBe(200)
+    expect(await disconnected.json()).toMatchObject({directories: [], requireMicrosoftSignIn: false})
+    expect(await CompanyConnectionModel.findOne({tid: ACME}).lean()).toMatchObject({workspaceId, status: "disconnected"})
+    const event = await WorkspaceAuditEventModel.findOne({workspaceId, action: "company_sign_in.disconnected"}).lean()
+    expect(event).toMatchObject({target: {workspaceId, directoryId: ACME}, before: {status: "connected"}, after: {status: "disconnected", domain: "acme.test"}})
+    // Again: nothing is connected.
+    expect((await settings(owner, workspaceId, {method: "DELETE", path: `/directories/${ACME}`})).status).toBe(404)
+
+    // Nobody from the directory signs in, on the phone (a new sign-in, or the renewal of a running session, which is
+    // a new exchange) or on the web.
+    const refused = await exchange(await ms.sessionToken(bob))
+    expect(refused.status).toBe(401)
+    // The session Bob had before stays usable until it expires (at most an hour, by design): Core doesn't track live
+    // access tokens. It's never renewed.
+    const running = await app.request(`${PORTAL_ORIGIN}/api/client/workspaces/mine`, {headers: {authorization: `Bearer ${phone.body.access_token}`}})
+    expect(running.status).toBe(200)
+    expect(refused.body).toEqual({error: "unauthorized_client", error_description: "organization_not_connected"})
+    await expect(signInAdminToPortal(bob)).rejects.toThrow()
+    expect((await discover("bob@acme.test")).body.result).toBe("not_connected")
+    // Their memberships stay, for when the directory connects again; the Mentra account keeps its access.
+    expect(await WorkspaceMembershipModel.countDocuments({workspaceId, mentraUserId: bobUser!.mentraUserId, status: "active"})).toBe(1)
+    const carol = {kind: "user" as const, mentraUserId: mentra.mentraUserId, email: "carol@example.com", emailVerified: true, isOrganizationAdmin: false}
+    expect((await authorize(carol as any, {workspaceId})).allowed).toBe(true)
+
+    // Reconnecting is the connect page's, as any connect: the same people come back to the same workspace.
+    const again = await connect(ada, {choice: {workspaceId}})
+    expect(again.error).toBeNull()
+    expect(await CompanyConnectionModel.findOne({tid: ACME}).lean()).toMatchObject({workspaceId, status: "connected", disconnectedAt: null})
+    expect((await exchange(await ms.sessionToken(bob))).status).toBe(200)
+    expect(await WorkspaceMembershipModel.countDocuments({workspaceId, mentraUserId: bobUser!.mentraUserId})).toBe(1)
+    const actions = (await WorkspaceAuditEventModel.find({workspaceId, action: /^company_sign_in\./}).sort({_id: 1}).lean()).map(e => e.action)
+    expect(actions).toEqual(["company_sign_in.connected", "company_sign_in.disconnected", "company_sign_in.connected"])
+  })
+
+  test("only an Owner disconnects, and only a directory connected to that workspace", async () => {
+    const ada = acmeAdmin()
+    const {done} = await connect(ada)
+    const workspaceId = done!.searchParams.get("connected")!
+    const globexAdmin: MsPerson = {tid: GLOBEX, oid: randomUUID(), name: "Gil", email: "gil@globex.test", roles: [GLOBAL_ADMINISTRATOR]}
+    const globex = await connect(globexAdmin, {choice: {newWorkspaceName: "Globex"}})
+    const globexWorkspace = globex.done!.searchParams.get("connected")!
+
+    const bob: MsPerson = {tid: ACME, oid: randomUUID(), name: "Bob", email: "bob@acme.test"}
+    const member = await signInAdminToPortal(bob)
+    expect((await settings(member, workspaceId, {method: "DELETE", path: `/directories/${ACME}`})).status).toBe(403)
+    // An Admin manages Settings and sees the directory, but disconnecting is an Owner's decision.
+    const bobUser = await UserModel.findOne({tenantUserId: bob.oid}).lean()
+    await WorkspaceMembershipModel.updateOne({workspaceId, mentraUserId: bobUser!.mentraUserId, status: "active"}, {$set: {role: "admin"}})
+    expect((await settings(member, workspaceId)).status).toBe(200)
+    expect((await settings(member, workspaceId, {method: "DELETE", path: `/directories/${ACME}`})).status).toBe(403)
+
+    // Another workspace's directory, or one never connected, isn't this workspace's to disconnect.
+    const owner = await signInAdminToPortal(ada)
+    expect((await settings(owner, workspaceId, {method: "DELETE", path: `/directories/${GLOBEX}`})).status).toBe(404)
+    expect((await settings(owner, workspaceId, {method: "DELETE", path: `/directories/${CONSUMER}`})).status).toBe(404)
+    expect(await CompanyConnectionModel.findOne({tid: GLOBEX}).lean()).toMatchObject({workspaceId: globexWorkspace, status: "connected"})
+    expect(await CompanyConnectionModel.findOne({tid: ACME}).lean()).toMatchObject({workspaceId, status: "connected"})
+  })
+
+  test("Require Microsoft sign-in stays on: with no directory connected, only Owners act until an Owner turns it off", async () => {
+    const ada = acmeAdmin()
+    const {done} = await connect(ada)
+    const workspaceId = done!.searchParams.get("connected")!
+    const owner = await signInAdminToPortal(ada)
+    const mentra = await findOrCreateUser({tenantId: "mentra", tenantUserId: "supa-dave"})
+    await placeInWorkspace({workspaceId, mentraUserId: mentra.mentraUserId, email: "dave@example.com", role: "member"})
+    const dave = {kind: "user" as const, mentraUserId: mentra.mentraUserId, email: "dave@example.com", emailVerified: true, isOrganizationAdmin: false}
+    expect((await settings(owner, workspaceId, {method: "PUT", body: {requireMicrosoftSignIn: true}})).status).toBe(200)
+
+    const answer = await settings(owner, workspaceId, {method: "DELETE", path: `/directories/${ACME}`})
+    expect(await answer.json()).toMatchObject({directories: [], requireMicrosoftSignIn: true})
+    expect((await authorize(dave as any, {workspaceId})).allowed).toBe(false)
+    const adaUser = await UserModel.findOne({tenantUserId: ada.oid}).lean()
+    expect((await authorize({kind: "user", mentraUserId: adaUser!.mentraUserId, email: "ada@acme.test", emailVerified: true, isOrganizationAdmin: false} as any, {workspaceId})).allowed).toBe(true)
+    expect((await settings(owner, workspaceId, {method: "PUT", body: {requireMicrosoftSignIn: false}})).status).toBe(200)
+    expect((await authorize(dave as any, {workspaceId})).allowed).toBe(true)
+  })
+})
+
+describe("the permissions a directory approved", () => {
+  test("recorded at connect; a directory that approved fewer than Mentra asks for now is asked to reconnect", async () => {
+    const ada = acmeAdmin()
+    const {done} = await connect(ada)
+    const workspaceId = done!.searchParams.get("connected")!
+    expect((await CompanyConnectionModel.findOne({tid: ACME}).lean())?.approvedPermissions).toEqual([...COMPANY_APPROVED_PERMISSIONS])
+    const owner = await signInAdminToPortal(ada)
+    const read = async () => ((await (await portalApi(owner, `/company-sign-in/${workspaceId}`)).json()) as {directories: Array<Record<string, unknown>>}).directories[0]
+
+    expect(await read()).toMatchObject({approved: true, newPermissions: []})
+    // A directory that connected before the directory search's permissions were added.
+    await CompanyConnectionModel.updateOne(
+      {tid: ACME},
+      {$set: {approvedPermissions: COMPANY_APPROVED_PERMISSIONS.filter(p => !["graph/User.Read.All", "graph/People.Read"].includes(p))}},
+    )
+    expect(await read()).toMatchObject({approved: true, newPermissions: ["graph/User.Read.All", "graph/People.Read"]})
+    // One that connected before Core recorded them: unknown, so all of them.
+    await CompanyConnectionModel.updateOne({tid: ACME}, {$unset: {approvedPermissions: 1}})
+    expect(await read()).toMatchObject({approved: true, newPermissions: [...COMPANY_APPROVED_PERMISSIONS]})
+
+    // A reconnect whose admin declines Microsoft's page still finds the earlier approval's Connect role, but granted
+    // nothing new: the directory is still asked to reconnect.
+    const older = COMPANY_APPROVED_PERMISSIONS.filter(p => p !== "graph/People.Read")
+    await CompanyConnectionModel.updateOne({tid: ACME}, {$set: {approvedPermissions: older}})
+    const declined = await connect(ada, {choice: {workspaceId}, approve: false})
+    expect(declined.done!.searchParams.get("connected")).toBe(workspaceId)
+    expect((await CompanyConnectionModel.findOne({tid: ACME}).lean())?.approvedPermissions).toEqual(older)
+    expect(await read()).toMatchObject({approved: true, newPermissions: ["graph/People.Read"]})
+
+    // Reconnecting approves what the app asks for now.
+    expect((await connect(ada, {choice: {workspaceId}})).error).toBeNull()
+    expect(await read()).toMatchObject({approved: true, newPermissions: []})
+    expect(await WorkspaceAuditEventModel.countDocuments({workspaceId, action: "company_sign_in.reconnected"})).toBe(2)
   })
 })
 
