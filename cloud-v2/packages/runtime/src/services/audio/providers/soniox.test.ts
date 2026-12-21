@@ -11,7 +11,7 @@
  * We inject a fake Soniox client/session so we can drive `result` / `endpoint`
  * events deterministically without a network or API key.
  */
-import { describe, test, expect } from "bun:test";
+import { describe, test, expect, setSystemTime } from "bun:test";
 
 // Shrink the self-heal backoff so reconnect tests run in milliseconds. Read
 // per-provider inside createSonioxProvider, so setting it here (before any
@@ -142,6 +142,14 @@ function multiSessionClient(): { client: any; sessions: FakeSession[] } {
 /** Resolve after `ms` of real time (kept small so tests stay fast). */
 function wait(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * Yield to the provider's timers until `cond` holds. Bounded by turns of the
+ * event loop, not by elapsed time, so a slow machine only makes it slower.
+ */
+async function until(cond: () => boolean, turns = 1000): Promise<void> {
+  for (let i = 0; i < turns && !cond(); i++) await wait(1);
 }
 
 async function withFastGapConfig<T>(fn: () => Promise<T>): Promise<T> {
@@ -968,45 +976,56 @@ describe("SonioxProvider self-heal reconnect", () => {
   });
 
   test("tries again once the cooldown after giving up has passed", async () => {
+    // The cooldown runs on Date.now(), so the test sets the clock instead of
+    // sleeping through it: a busy CI machine can then neither stall past the
+    // cooldown before the check inside it, nor leave the give-up unreached.
+    // Sessions are killed one at a time, each once it is open and has audio.
     const prev = process.env.SONIOX_RECONNECT_COOLDOWN_MS;
-    process.env.SONIOX_RECONNECT_COOLDOWN_MS = "200";
+    const cooldownMs = 300_000;
+    process.env.SONIOX_RECONNECT_COOLDOWN_MS = String(cooldownMs);
+    const start = new Date("2026-01-01T00:00:00Z").getTime();
+    setSystemTime(new Date(start));
+    let provider: Awaited<ReturnType<typeof createSonioxProvider>> | undefined;
     try {
       const { client, sessions } = multiSessionClient();
       const errors: Error[] = [];
-      const provider = await createSonioxProvider({
+      provider = await createSonioxProvider({
         scope: "user_cooldown",
         language: "auto",
         client: client as never,
         onTranscript: () => {},
         onError: (e) => errors.push(e),
       });
-      const pump = setInterval(() => {
-        provider.writeAudio(new Int16Array([1]));
-        sessions.at(-1)!.disconnect();
-      }, 2);
-      // Until it gives up, which is when the fifth session dies: stopping at the
-      // fifth session's creation could leave it alive, and the frames below
-      // would go to it.
       const gaveUp = () => errors.some((e) => e.message.includes("could not reconnect"));
-      const deadline = Date.now() + 1000;
-      while (!gaveUp() && Date.now() < deadline) await wait(1);
-      clearInterval(pump);
+
+      // SONIOX_RECONNECT_MAX_ATTEMPTS=5: the initial session and four
+      // replacements die before turning healthy, and the fifth drop gives up.
+      for (let i = 0; i < 5; i++) {
+        expect(gaveUp()).toBe(false);
+        provider.writeAudio(new Int16Array([1]));
+        await until(() => (sessions[i]?.sendAudioCount ?? 0) > 0);
+        expect(sessions.length).toBe(i + 1);
+        expect(sessions[i]!.sendAudioCount).toBe(1);
+        sessions[i]!.disconnect();
+      }
       expect(gaveUp()).toBe(true);
-      await wait(5);
-      expect(sessions.length).toBe(5);
-      // Inside the cooldown, a frame opens nothing.
-      provider.writeAudio(new Int16Array([1]));
-      await wait(5);
       expect(sessions.length).toBe(5);
 
-      await wait(220);
+      // Until the last millisecond of the cooldown, a frame opens nothing.
+      setSystemTime(new Date(start + cooldownMs - 1));
       provider.writeAudio(new Int16Array([1]));
       await wait(20);
+      expect(sessions.length).toBe(5);
+
+      // Once it has passed, the next frame opens a session and reaches it.
+      setSystemTime(new Date(start + cooldownMs));
+      provider.writeAudio(new Int16Array([1]));
+      await until(() => sessions.length > 5 && sessions[5]!.sendAudioCount > 0);
       expect(sessions.length).toBe(6);
       expect(sessions[5]!.sendAudioCount).toBe(1);
-
-      await provider.close();
     } finally {
+      await provider?.close();
+      setSystemTime();
       if (prev == null) delete process.env.SONIOX_RECONNECT_COOLDOWN_MS;
       else process.env.SONIOX_RECONNECT_COOLDOWN_MS = prev;
     }
