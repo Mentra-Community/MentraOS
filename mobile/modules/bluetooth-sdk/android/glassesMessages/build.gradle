@@ -123,6 +123,8 @@ android {
 
 kotlin {
     compilerOptions {
+        // The ASG clients' Java links take the interfaces' defaults.
+        freeCompilerArgs.add('-Xjvm-default=all-compatibility')
         jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
     }
 }

@@ -13,6 +13,12 @@ interface MessageLink {
     val window: Int
         get() = Int.MAX_VALUE
 
+    /**
+     * How many bytes for [to] it may hold until [to] acknowledges them: what the node that passes
+     * them on has room for (the BES, whose link to the phone is slower than its link here).
+     */
+    fun unackedBytes(to: String): Int = Int.MAX_VALUE
+
     fun isUp(): Boolean
 
     /** Hands one frame to the link; false when it can't take it now. */
@@ -133,6 +139,8 @@ class MessageNode(
     private class Entry(var message: Envelope, val expiresAt: Long?, val done: ((Result) -> Unit)?, val forwarded: Boolean) {
         /** The link it is on until acknowledged; null while queued. */
         var link: MessageLink? = null
+        /** Its size on the link, with what a node that passes it on adds to hold it. */
+        val held: Int by lazy { message.encode().toByteArray().size + HOLD_OVERHEAD }
         var cancelGiveUp: (() -> Unit)? = null
     }
 
@@ -172,9 +180,15 @@ class MessageNode(
     private var pumping = false
     private var pumpAgain = false
 
-    /** The links that reach [to], first choice first. */
+    /**
+     * The links that reach [to], first choice first. What one no longer among them held for [to]
+     * goes back to its queue: the BES losing the phone leaves the UART link up.
+     */
     fun setRoutes(to: String, links: List<MessageLink>) {
-        synchronized(lock) { routes[to] = links }
+        synchronized(lock) {
+            routes[to] = links
+            requeue(pending.values.filter { it.message.to == to && it.link != null && it.link !in links })
+        }
         pump()
     }
 
@@ -278,19 +292,24 @@ class MessageNode(
      */
     fun linkLost(link: MessageLink) {
         synchronized(lock) {
-            val lost = pending.values.filter { it.link === link }
-            for (entry in lost.sortedByDescending { it.message.seq }) {
-                val id = entry.message.id
-                if (entry.message.kind == Envelope.Kind.REQUEST && id != null && requests[id] == null) {
-                    pending.remove(entry.message.seq)
-                    continue
-                }
-                entry.link = null
-                queueOf(entry.message.to)[entry.message.pri].addFirst(entry)
-            }
+            requeue(pending.values.filter { it.link === link })
             load[link] = 0
         }
         pump()
+    }
+
+    /** Under the lock: puts back what a link lost, in order, but for requests already answered. */
+    private fun requeue(lost: List<Entry>) {
+        for (entry in lost.sortedByDescending { it.message.seq }) {
+            val id = entry.message.id
+            if (entry.message.kind == Envelope.Kind.REQUEST && id != null && requests[id] == null) {
+                pending.remove(entry.message.seq)
+                entry.cancelGiveUp?.invoke()
+                continue
+            }
+            entry.link = null
+            queueOf(entry.message.to)[entry.message.pri].addFirst(entry)
+        }
     }
 
     /**
@@ -458,6 +477,7 @@ class MessageNode(
             if (entry.link == null) queues[entry.message.to]?.get(entry.message.pri)?.remove(entry)
         }
         entry.done?.invoke(Result(null, Codes.UNREACHABLE, "not acknowledged in ${giveUpMs / 1000} s"))
+        pump()
     }
 
     private fun acked(seq: Long, link: MessageLink, by: Long) {
@@ -472,6 +492,7 @@ class MessageNode(
             }
         entry.cancelGiveUp?.invoke()
         entry.done?.invoke(Result(link.name, null, null))
+        pump()
     }
 
     /**
@@ -525,7 +546,7 @@ class MessageNode(
 
     /** Under the lock: the next frame and the link to take it, or null. Collects [expired]. */
     private fun nextFrame(refused: Set<String>, expired: MutableList<Entry>): Pair<Entry, MessageLink>? {
-        for ((to, levels) in queues) {
+        destinations@ for ((to, levels) in queues) {
             val link = routes[to].orEmpty().firstOrNull { it.isUp() } ?: continue
             if (link.name in refused || (load[link] ?: 0) >= link.window) continue
             for (queue in levels) {
@@ -535,6 +556,14 @@ class MessageNode(
                         entry.cancelGiveUp?.invoke()
                         if (!entry.forwarded && pending.remove(entry.message.seq) != null) expired += entry
                         continue
+                    }
+                    val limit = link.unackedBytes(to)
+                    if (limit != Int.MAX_VALUE) {
+                        val held = pending.values.sumOf { if (it.link === link && it.message.to == to) it.held else 0 }
+                        if (held > 0 && held + entry.held > limit) {
+                            queue.addFirst(entry) // it waits for an ack; other destinations don't
+                            continue@destinations
+                        }
                     }
                     if (!entry.forwarded) entry.link = link
                     load[link] = (load[link] ?: 0) + 1
@@ -667,6 +696,8 @@ class MessageNode(
     companion object {
         const val REQUEST_TIMEOUT_MS = 10_000L
         const val GIVE_UP_MS = 30_000L
+        /** What a node that passes a message on keeps with it: the BES's queue entry, rounded up. */
+        private const val HOLD_OVERHEAD = 80
 
         /** The line a message nothing took is logged as: the gate's runs fail on any. */
         fun unhandledLine(type: String, from: String, id: Long) = "glasses message unhandled: $type from $from id $id"
