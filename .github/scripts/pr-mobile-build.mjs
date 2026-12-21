@@ -4,7 +4,7 @@ import {appendFileSync, readFileSync, writeFileSync} from "node:fs"
 import path from "node:path"
 import {fileURLToPath} from "node:url"
 import {MOBILE_SOURCE_GLOBS, MOBILE_SOURCE_PATHS} from "./mobile-build-inputs.mjs"
-import {downloadAsset, mergeAssets, readArtifactIndex} from "./release-artifact-storage.mjs"
+import {downloadAsset, mergeAssets, readPublicIndex} from "./release-artifact-storage.mjs"
 
 // Include shared Metro sources and native inputs, not just mobile/. Firmware
 // selection and per-run packaging metadata do not change the compiled app.
@@ -190,8 +190,11 @@ const hash = (value) => createHash("sha256").update(value).digest("hex")
 const transientNetworkCodes = new Set(["ETIMEDOUT", "EHOSTUNREACH", "ENETUNREACH", "ECONNRESET", "EAI_AGAIN"])
 
 function transientCacheFailure(error) {
-  if (transientNetworkCodes.has(error?.code)) return error.code
-  const status = error?.$metadata?.httpStatusCode
+  // fetch reports a network failure's code on its cause.
+  const code = error?.code ?? error?.cause?.code
+  if (transientNetworkCodes.has(code)) return code
+  if (error?.name === "TimeoutError") return "timeout"
+  const status = error?.status
   if ([429, 500, 502, 503, 504].includes(status)) return `HTTP ${status}`
   return null
 }
@@ -236,7 +239,7 @@ export async function selectMobile({
   env = process.env,
   exec = execFileSync,
   download = downloadAsset,
-  readIndex = readArtifactIndex,
+  readIndex = readPublicIndex,
 }) {
   const fingerprint = env.MENTRA_MOBILE_FINGERPRINT
   const candidate = platform === "ios" ? "pr-mobile-candidate.ipa" : "pr-mobile-candidate.apk"

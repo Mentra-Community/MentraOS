@@ -124,6 +124,9 @@ export function validateIndex(index, repository, tag) {
   return index
 }
 
+// The committed index, read-only. The one to use for an optional lookup (is a
+// build cached?): readArtifactIndex also lists the whole release, downloads what
+// other jobs are still publishing and rewrites the index they are writing.
 export async function readPublicIndex(repository, tag, fetchImpl = fetch) {
   const url = keyUrl(artifactPrefix(repository, tag) + INDEX_NAME)
   const response = await fetchImpl(`${url}?read=${randomUUID()}`, {
@@ -131,7 +134,8 @@ export async function readPublicIndex(repository, tag, fetchImpl = fetch) {
     cache: "no-store",
   })
   if (response.status === 404) return {schemaVersion: 1, repository, tag, assets: []}
-  if (!response.ok) throw new Error(`Reading artifact index failed with HTTP ${response.status}`)
+  if (!response.ok)
+    throw Object.assign(new Error(`Reading artifact index failed with HTTP ${response.status}`), {status: response.status})
   return validateIndex(await response.json(), repository, tag)
 }
 

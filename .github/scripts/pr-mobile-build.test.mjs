@@ -305,11 +305,10 @@ function selectionWithoutCandidates(readIndex) {
 test("temporary reuse index transport failures fall back to compilation with a sanitized reason", async () => {
   const failures = [
     ...["ETIMEDOUT", "EHOSTUNREACH", "ENETUNREACH", "ECONNRESET", "EAI_AGAIN"].map((code) =>
-      Object.assign(new Error("must not print provider details"), {code}),
+      Object.assign(new Error("must not print provider details"), {cause: {code}}),
     ),
-    ...[429, 500, 502, 503, 504].map((httpStatusCode) =>
-      Object.assign(new Error("must not print provider details"), {$metadata: {httpStatusCode}}),
-    ),
+    Object.assign(new Error("must not print provider details"), {name: "TimeoutError"}),
+    ...[429, 500, 502, 503, 504].map((status) => Object.assign(new Error("must not print provider details"), {status})),
   ]
   for (const failure of failures) {
     const {args, outputs, warnings} = selectionWithoutCandidates(async () => {
@@ -325,8 +324,7 @@ test("temporary reuse index transport failures fall back to compilation with a s
 
 test("reuse index authentication, configuration and malformed-data failures remain fatal", async () => {
   const failures = [
-    Object.assign(new Error("denied"), {$metadata: {httpStatusCode: 403}}),
-    new Error("ARTIFACTS_R2_ACCOUNT_ID is required"),
+    Object.assign(new Error("denied"), {status: 403}),
     new Error("Artifact index does not match its release"),
     new SyntaxError("Unexpected token"),
   ]

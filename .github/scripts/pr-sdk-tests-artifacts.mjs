@@ -7,7 +7,7 @@ import path from "node:path"
 import {fileURLToPath} from "node:url"
 import {PR_BUILD_REPOSITORIES} from "./pr-android-artifacts.mjs"
 import {UNCHANGED_MAX_AGE_DAYS} from "./pr-mobile-build-unchanged.mjs"
-import {readArtifactIndex} from "./release-artifact-storage.mjs"
+import {readPublicIndex} from "./release-artifact-storage.mjs"
 
 // The Bluetooth SDK's hardware tests (the Mentra monorepo's testing/routines/*/android): the instrumentation APK a
 // lab run installs on its phone, published for a PR head beside its app builds in the pr-builds release, as
@@ -76,7 +76,7 @@ export async function publishSdkTestsArtifacts(apk, env = process.env, {exec = e
 }
 
 /** Publish this head's receipt for an APK built from the same inputs, if one is published. Says whether it did. */
-export async function reuseSdkTestsApk(env = process.env, {readIndex = readArtifactIndex, publish = publishSdkTestsArtifacts} = {}) {
+export async function reuseSdkTestsApk(env = process.env, {readIndex = readPublicIndex, publish = publishSdkTestsArtifacts} = {}) {
   const {assets} = await readIndex(env.GITHUB_REPOSITORY, "pr-builds")
   const apk = reusableSdkTestsApk(assets, env.SDK_TESTS_FINGERPRINT)
   if (!apk) {

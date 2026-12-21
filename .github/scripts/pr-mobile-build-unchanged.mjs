@@ -12,7 +12,7 @@ import {androidReceiptName, validateAndroidReceipt} from "./pr-android-artifacts
 import {iosReceiptName, validateIosReceipt} from "./pr-ios-artifacts.mjs"
 import {OTA_MODELS, download, isOtaIndex, resolveModelManifest} from "./ota-index.mjs"
 import {packagingFingerprint, prApp} from "./pr-mobile-build.mjs"
-import {artifactUrl, readArtifactIndex} from "./release-artifact-storage.mjs"
+import {artifactUrl, readPublicIndex} from "./release-artifact-storage.mjs"
 
 // A push that changes neither the app nor the glasses software it pins
 // publishes only a receipt for this head that names an earlier push's
@@ -223,7 +223,7 @@ export async function findUnchangedBuild({
   platform = "android",
   env = process.env,
   fetchImpl = fetch,
-  readIndex = readArtifactIndex,
+  readIndex = readPublicIndex,
   wait = sleep,
   now = Date.now,
   packaging = () => packagingFingerprint(platform),
