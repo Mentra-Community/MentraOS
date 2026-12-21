@@ -280,8 +280,9 @@ describe("startDevSidecar: a save that touches both layers", () => {
   })
 
   test("respawns the background and reloads the screen", async () => {
-    const port = 47_000 + Math.floor(Math.random() * 2_000)
-    sidecar = startDevSidecar({port, watchDir: dir, silent: true})
+    // Port 0: the OS gives a free port. A random one can be taken on a busy machine.
+    sidecar = startDevSidecar({port: 0, watchDir: dir, silent: true})
+    const port = sidecar.port
     const received: string[] = []
     const ws = new WebSocket(`ws://127.0.0.1:${port}/__mentra_dev`)
     await new Promise<void>((resolve, reject) => {
@@ -303,8 +304,8 @@ describe("startDevSidecar: a save that touches both layers", () => {
   }, 20_000)
 
   test("with hot reload off, a save sends nothing, and the console connection still answers", async () => {
-    const port = 49_000 + Math.floor(Math.random() * 2_000)
-    sidecar = startDevSidecar({port, watchDir: dir, silent: true, hotReload: false})
+    sidecar = startDevSidecar({port: 0, watchDir: dir, silent: true, hotReload: false})
+    const port = sidecar.port
     const received: string[] = []
     const ws = new WebSocket(`ws://127.0.0.1:${port}/__mentra_dev`)
     await new Promise<void>((resolve, reject) => {
@@ -321,9 +322,9 @@ describe("startDevSidecar: a save that touches both layers", () => {
   }, 20_000)
 
   test("serves the ZIP it is given at its own bundle path, in place of the project's", async () => {
-    const port = 51_000 + Math.floor(Math.random() * 2_000)
     const production = new TextEncoder().encode("the production bundle")
-    sidecar = startDevSidecar({port, watchDir: dir, silent: true, hotReload: false, bundleZip: async () => production})
+    sidecar = startDevSidecar({port: 0, watchDir: dir, silent: true, hotReload: false, bundleZip: async () => production})
+    const port = sidecar.port
     const response = await fetch(`http://127.0.0.1:${port}/__mentra_dev/bundle.zip`)
     expect(response.headers.get("content-type")).toBe("application/zip")
     expect(new Uint8Array(await response.arrayBuffer())).toEqual(production)
