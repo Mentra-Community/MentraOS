@@ -937,8 +937,6 @@ abstract class MentraLiveBase : SGCManager() {
     private var micOnCount = 0
     private var micOffCount = 0
 
-    private var lastSendTimeMs = 0L // Timestamp of last send
-
     // Local state tracking (not in parent SGCManager)
     private var isCharging = false // Charging status (batteryLevel is in parent)
     @Volatile internal var wifiAdbPeerIdentity: Pair<Long, String>? = null
@@ -3308,7 +3306,7 @@ abstract class MentraLiveBase : SGCManager() {
         }
     }
 
-    /** Process the send queue with rate limiting */
+    /** Sends the queue's next operation, once the last one's callback came. */
     private fun processSendQueue() {
         if (!gattQueueOpen || !isConnected || bluetoothGatt == null || txCharacteristic == null) {
             return
@@ -3337,44 +3335,14 @@ abstract class MentraLiveBase : SGCManager() {
                         },
                         mayStart = { it.target == GattTarget.MESSAGE || !rssiReadInProgress },
                 ) ?: return
-        val currentTimeMs = System.currentTimeMillis()
-        val timeSinceLastSendMs = currentTimeMs - lastSendTimeMs
-
         if (queuedWrite.payload.target == GattTarget.MESSAGE) {
-            // Messages are paced; the BES update channel is not.
-            val remainingDelayMs = MentraLiveSendPacing.sendPacingDelayMs(timeSinceLastSendMs)
-            if (remainingDelayMs > 0) {
-                sendQueue.addFirst(queuedWrite)
-                Bridge.log(
-                        "LIVE: Rate limiting: Waiting " + remainingDelayMs + "ms before next BLE send"
-                )
-                logBleWriteTrace(
-                        "rate_limited",
-                        queuedWrite.payload.trace,
-                        mapOf(
-                                "remainingDelayMs" to remainingDelayMs,
-                                "timeSinceLastSendMs" to timeSinceLastSendMs,
-                                "queueSize" to sendQueue.size
-                        )
-                )
-                handler.postDelayed(processSendQueueRunnable!!, remainingDelayMs)
-                return
-            }
-            lastSendTimeMs = currentTimeMs
-            Bridge.log(
-                    "LIVE: 📤 Sending queued data - Queue size: " +
-                            sendQueue.size +
-                            ", Time since last send: " +
-                            timeSinceLastSendMs +
-                            "ms"
-            )
+            Bridge.log("LIVE: 📤 Sending queued data - Queue size: " + sendQueue.size)
             logBleWriteTrace(
                     "dequeued",
                     queuedWrite.payload.trace,
                     mapOf(
                             "queueDelayMs" to
-                                    (queuedWrite.payload.trace?.let { currentTimeMs - it.queuedAtMs }),
-                            "timeSinceLastSendMs" to timeSinceLastSendMs,
+                                    (queuedWrite.payload.trace?.let { System.currentTimeMillis() - it.queuedAtMs }),
                             "queueSizeAfterPoll" to sendQueue.size
                     )
             )
@@ -3399,6 +3367,8 @@ abstract class MentraLiveBase : SGCManager() {
                             val characteristic = txCharacteristic
                             characteristic != null &&
                                     run {
+                                        // The callback comes once the glasses have it, which paces the messages.
+                                        characteristic.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
                                         characteristic.value = op.data
                                         gatt.writeCharacteristic(characteristic)
                                     }
@@ -3475,21 +3445,12 @@ abstract class MentraLiveBase : SGCManager() {
         handler.post(processSendQueueRunnable!!)
     }
 
-    /** A message write finished: trace it and run the queue again once pacing allows. */
+    /** A message write finished: trace it and run the queue again. */
     private fun onMessageWritten(write: QueuedBleWrite, status: Int, startedAtMs: Long) {
         val trace = write.trace
-        val callbackAtMs = System.currentTimeMillis()
-        val callbackDelayMs = callbackAtMs - startedAtMs
+        val callbackDelayMs = System.currentTimeMillis() - startedAtMs
 
         if (status == BluetoothGatt.GATT_SUCCESS) {
-            // Bridge.log("LIVE: Characteristic write successful");
-
-            // Calculate time since last send to enforce rate limiting
-            val currentTimeMs = callbackAtMs
-            val timeSinceLastSendMs = currentTimeMs - lastSendTimeMs
-            val nextProcessDelayMs = MentraLiveSendPacing.sendPacingDelayMs(timeSinceLastSendMs)
-
-            // Schedule the next queue processing with appropriate delay
             logBleWriteTrace(
                     "write_callback",
                     trace,
@@ -3497,12 +3458,10 @@ abstract class MentraLiveBase : SGCManager() {
                             "status" to status,
                             "success" to true,
                             "callbackDelayMs" to callbackDelayMs,
-                            "timeSinceLastSendMs" to timeSinceLastSendMs,
-                            "nextProcessDelayMs" to nextProcessDelayMs,
                             "queueSize" to sendQueue.size
                     )
             )
-            handler.postDelayed(processSendQueueRunnable!!, nextProcessDelayMs)
+            handler.post(processSendQueueRunnable!!)
         } else {
             Log.e(TAG, "Characteristic write failed with status: " + status)
             logBleWriteTrace(
@@ -3516,7 +3475,8 @@ abstract class MentraLiveBase : SGCManager() {
                             "queueSize" to sendQueue.size
                     )
             )
-            // If write fails, try again with a longer delay
+            reportNotTaken(trace?.commandType, trace?.messageId, "write_failed")
+            // The next message waits a little longer.
             handler.postDelayed(processSendQueueRunnable!!, 500L)
         }
     }
@@ -3881,6 +3841,19 @@ abstract class MentraLiveBase : SGCManager() {
                 "unknown"
             }
 
+    /**
+     * The BES didn't take a message, or couldn't hand it to the glasses' app. One waiting for its
+     * msg_ack is sent again until it comes, and reported once given up on; any other is lost.
+     */
+    private fun reportNotTaken(commandType: String?, messageId: Long?, reason: String) {
+        val type = commandType?.ifEmpty { null } ?: "unknown"
+        if (messageId != null && ackTracker.isTracking(messageId)) {
+            Bridge.log("LIVE: $type (mId $messageId) not taken: $reason; it is sent again without an ack")
+            return
+        }
+        reportDeliveryFailed(type, messageId, reason)
+    }
+
     /** A message that never reached the glasses: the SDK's listeners hear it, not only the log. */
     private fun reportDeliveryFailed(commandType: String, messageId: Long?, reason: String) {
         Bridge.log("LIVE: ❌ $commandType" + (messageId?.let { " (mId $it)" } ?: "") + " not delivered: $reason")
@@ -4093,12 +4066,12 @@ abstract class MentraLiveBase : SGCManager() {
 
 
 
-    // Debug burst for routines (dev and debuggable builds only): sends `count` wire_test messages
-    // of `size` bytes, `gap_ms` apart, on the normal message path. The ASG logs each one it gets
+    // Debug burst for routines (dev and debuggable builds only): sends `count` wire_test messages,
+    // each of the next of `sizes` in turn, `gap_ms` apart, on the normal message path. The ASG logs each one it gets
     // ("WIRETEST rx", WireTestCommandHandler), so a routine can count what arrived. Only adb's
     // shell holds DUMP, so no other app can send it.
     //   adb shell am broadcast -a com.mentra.DEBUG_WIRE_TEST -p com.mentra.mentra.dev \
-    //     --ei count 30 --ei size 1500 --ei gap_ms 0 --es run burst1 [--ez after_reconnect true]
+    //     --ei count 30 --eia sizes 100,1500 --ei gap_ms 0 --es run burst1 [--ez after_reconnect true]
     // With after_reconnect, the burst waits for the link to drop and leaves the moment it is back, as
     // an app's start-up traffic does right after a connect.
     //   adb logcat -s WireTest
@@ -4114,12 +4087,12 @@ abstract class MentraLiveBase : SGCManager() {
                     override fun onReceive(c: Context?, intent: Intent?) {
                         intent ?: return
                         val count = intent.getIntExtra("count", 1).coerceIn(1, 1000)
-                        val size = intent.getIntExtra("size", 1500).coerceIn(64, 2031)
+                        val sizes = (intent.getIntArrayExtra("sizes") ?: intArrayOf(1500)).map { it.coerceIn(64, 2031) }
                         val gapMs = intent.getIntExtra("gap_ms", 0).coerceIn(0, 60_000).toLong()
                         val run = intent.getStringExtra("run") ?: "r${SystemClock.elapsedRealtime() % 100000}"
                         val afterReconnect = intent.getBooleanExtra("after_reconnect", false)
                         wireTestExecutor.execute {
-                            if (!afterReconnect || awaitWireTestReconnect(run)) sendWireTestBurst(run, count, size, gapMs)
+                            if (!afterReconnect || awaitWireTestReconnect(run)) sendWireTestBurst(run, count, sizes, gapMs)
                         }
                     }
                 }
@@ -4169,10 +4142,10 @@ abstract class MentraLiveBase : SGCManager() {
         }
     }
 
-    private fun sendWireTestBurst(run: String, count: Int, size: Int, gapMs: Long) {
+    private fun sendWireTestBurst(run: String, count: Int, sizes: List<Int>, gapMs: Long) {
         var sent = 0
         for (seq in 0 until count) {
-            val json = buildWireTest(run, seq, size)
+            val json = buildWireTest(run, seq, sizes[seq % sizes.size])
             val ok = sendJson(json, false, false)
             if (ok) sent++
             Log.i("WireTest", "WIRETEST tx run=$run seq=$seq len=${json.toString().length} ok=$ok")
@@ -6221,7 +6194,10 @@ abstract class MentraLiveBase : SGCManager() {
             "sr_fbvol" -> Log.d(TAG, "BES set the swipe volume: ${json.opt("B")}")
             MessageType.LOG -> Bridge.log("LIVE: BES log #${json.opt("packet_index") ?: "?"}: ${json.optString("body")}")
             "sr_log" -> Bridge.log("LIVE: BES log: ${json.opt("B")}")
-            "sr_mdfail" -> besBody(json).let { Log.d(TAG, "BES couldn't deliver ${it?.optString("type")}: ${it?.optString("reason")}") }
+            "sr_mdfail" ->
+                    besBody(json)?.let {
+                        reportNotTaken(it.optString("type"), it.optString("mId").toLongOrNull(), it.optString("reason"))
+                    }
             else -> {
                 Log.d(TAG, "Unknown K900 command: " + command)
 
@@ -9979,15 +9955,6 @@ abstract class MentraLiveBase : SGCManager() {
                             sessionGeneration,
                             onSent.takeIf { i == chunks.size - 1 },
                     )
-
-                    // Add small delay between chunks to avoid overwhelming the connection
-                    if (i < chunks.size - 1) {
-                        try {
-                            Thread.sleep(50) // 50ms delay between chunks
-                        } catch (e: InterruptedException) {
-                            Log.w(TAG, "Interrupted during chunk delay")
-                        }
-                    }
                 }
 
                 transportLog("LIVE: All chunks queued for transmission", bridgeLogging)
@@ -10105,14 +10072,6 @@ abstract class MentraLiveBase : SGCManager() {
                     sessionGeneration,
                     onSent.takeIf { i == fragments.size - 1 },
             )
-
-            if (i < fragments.size - 1) {
-                try {
-                    Thread.sleep(50)
-                } catch (e: InterruptedException) {
-                    Log.w(TAG, "Interrupted during binary fragment delay")
-                }
-            }
         }
 
         logWireMetrics(

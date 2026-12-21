@@ -1,10 +1,32 @@
 import CoreBluetooth
 import Foundation
+import notify
 
 /// Mentra Live's SGC: JSON and K900 commands on GATT, each acknowledged by its mId, and the
 /// phone_ready/glasses_ready handshake. What it shares with Mentra Live 2 is in MentraLiveBase.
 @MainActor
 class MentraLive: MentraLiveBase {
+    private func takeWireTestBursts() {
+        guard ProcessInfo.processInfo.isiOSAppOnMac else { return }
+        var token: Int32 = 0
+        notify_register_dispatch("com.mentra.DEBUG_WIRE_TEST", &token, .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.sendWireTestBurst() }
+        }
+    }
+
+    /// Debug burst for routines, only in the app on a Mac: `notifyutil -p com.mentra.DEBUG_WIRE_TEST` sends
+    /// 300 wire_test messages of mixed sizes at once on the normal message path. The glasses log each one
+    /// they get ("WIRETEST rx"), so a routine can count what arrived. Android's is DEBUG_WIRE_TEST in MentraLiveBase.
+    private func sendWireTestBurst() {
+        let run = "mac\(Int(Date().timeIntervalSince1970))"
+        for seq in 0 ..< 300 {
+            let letters = (0 ..< [30, 430, 1400][seq % 3]).map { UInt8(97 + (seq + $0) % 26) }
+            let pad = String(decoding: letters, as: UTF8.self)
+            let crc = String(format: "%08x", Data(letters).crc32)
+            sendJson(["type": "wire_test", "run": run, "seq": seq, "crc": crc, "pad": pad], wakeUp: false, requireAck: false) // not a message type
+        }
+    }
+
     override func enqueueJson(
         _ jsonOriginal: [String: Any],
         wakeUp wakeRequested: Bool,
@@ -107,11 +129,6 @@ class MentraLive: MentraLiveBase {
                             ])
                             guard !packedData.isEmpty else { return false }
                             queueSend(packedData, id: chunkTrackingId, trace: trace)
-
-                            // Add small delay between chunks to avoid overwhelming the connection
-                            if index < chunks.count - 1 {
-                                Thread.sleep(forTimeInterval: 0.05) // 50ms delay between chunks
-                            }
                         }
                     }
 
@@ -514,6 +531,7 @@ class MentraLive: MentraLiveBase {
             if let mId = json["mId"] as? Int {
                 Bridge.log("LIVE: Received msg_ack for mId: \(mId)")
                 finishDelivery(String(mId), delivered: true)
+                defer { sendQueuedWritesSoon() }
                 switch sendQueue.acknowledge(String(mId)) {
                 case .expected:
                     Bridge.log("LIVE: Received expected ACK! clearing pending")
@@ -554,6 +572,7 @@ class MentraLive: MentraLiveBase {
 
     override init() {
         super.init()
+        takeWireTestBursts()
         // The ASG client's glasses messages: inside K900 messages over Bluetooth, or on Wi-Fi.
         // The BES speaks only K900.
         GlassesTransport.shared.setLinks(Nodes.asg, [k900MessageLink, TransportWifiLink.shared])

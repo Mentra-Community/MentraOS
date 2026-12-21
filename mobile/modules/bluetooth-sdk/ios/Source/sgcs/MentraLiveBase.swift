@@ -677,7 +677,7 @@ extension MentraLiveBase: CBPeripheralDelegate {
         }
     }
 
-    nonisolated func peripheral(_: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
+    nonisolated func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
         let errorDescription = error?.localizedDescription
         let uuid = characteristic.uuid
         DispatchQueue.main.async { [weak self] in
@@ -694,6 +694,14 @@ extension MentraLiveBase: CBPeripheralDelegate {
             } else {
                 Bridge.log("LIVE: Characteristic write successful")
             }
+            guard let self, let written = self.writing, written.to === peripheral else { return }
+            self.writing = nil
+            if errorDescription != nil {
+                self.reportNotTaken(
+                    commandType: written.message.trace?.commandType, messageId: written.message.id, reason: "write_failed"
+                )
+            }
+            self.sendQueuedWrites()
         }
     }
 
@@ -1323,7 +1331,6 @@ class MentraLiveBase: NSObject, SGCManager {
 
     override init() {
         super.init()
-        setupCommandQueue()
         let transport = GlassesTransport.shared
         transport.ownLinkReady = { [ownLinkState] in ownLinkState.get() }
         // The glasses count as connected while any link reaches them, Wi-Fi alone included.
@@ -2394,6 +2401,7 @@ class MentraLiveBase: NSObject, SGCManager {
     /// is outstanding, keeping `pending` set permanently blocks the command queue because the
     /// timeout timer is stopped during disconnect. Release both together before reconnecting.
     private func resetPendingAckState(reason: String) {
+        writing = nil
         guard let pendingMessage = sendQueue.dropAwaitedAck() else { return }
         finishDelivery(pendingMessage.id, delivered: false)
         Bridge.log("LIVE: Cleared pending ACK mId \(pendingMessage.id) because \(reason)")
@@ -2407,16 +2415,18 @@ class MentraLiveBase: NSObject, SGCManager {
         sendQueue.afterQueuedWritesLeave(callback)
     }
 
-    private func setupCommandQueue() {
-        Task.detached { [weak self] in
-            guard let self else { return }
-            while true {
-                let pendingIsNil = await MainActor.run { self.sendQueue.awaitingAck == nil }
-                if pendingIsNil, let command = await self.dequeueCurrentGenerationWrite() {
-                    await self.processSendQueue(command)
-                }
-                try? await Task.sleep(nanoseconds: 100_000_000) // 100ms
-            }
+    /// The link whose last message write isn't confirmed yet. The glasses confirm a write once they
+    /// have it, so the next one goes out then.
+    private var writing: (to: CBPeripheral, message: PendingMessage)?
+
+    func sendQueuedWritesSoon() {
+        DispatchQueue.main.async { [weak self] in self?.sendQueuedWrites() }
+    }
+
+    /// Writes the queue's next message, once the last write is confirmed and no `msg_ack` is awaited.
+    private func sendQueuedWrites() {
+        while writing == nil, sendQueue.awaitingAck == nil, let command = dequeueCurrentGenerationWrite() {
+            write(command)
         }
     }
 
@@ -2431,7 +2441,7 @@ class MentraLiveBase: NSObject, SGCManager {
         return next.command
     }
 
-    private func processSendQueue(_ message: PendingMessage) async {
+    private func write(_ message: PendingMessage) {
         // Reply timers start once the write is out of the queue, written or dropped.
         defer { message.leftQueue() }
         guard let peripheral = connectedPeripheral,
@@ -2449,15 +2459,12 @@ class MentraLiveBase: NSObject, SGCManager {
             return
         }
 
-        // Enforce rate limiting
         let currentTime = Date().timeIntervalSince1970 * 1000
         let timeSinceLastSend = currentTime - lastSendTimeMs
         let queueDelayMs = message.trace.map { currentTime - $0.queuedAtMs }
 
-        try? await Task.sleep(nanoseconds: UInt64(1_000_000))
-        lastSendTimeMs = Date().timeIntervalSince1970 * 1000
-
-        // Send the data
+        lastSendTimeMs = currentTime
+        writing = (peripheral, message)
         peripheral.writeValue(message.data, for: txChar, type: .withResponse)
         logBleWriteTrace("write_requested", message.trace, extra: [
             "queueDelayMs": queueDelayMs,
@@ -2482,6 +2489,7 @@ class MentraLiveBase: NSObject, SGCManager {
     }
 
     private func handleAckTimeout(_ timeout: MentraLiveSendQueue.AckTimeout) {
+        defer { sendQueuedWritesSoon() }
         switch timeout {
         case let .retry(timedOut, retryMessage, queueSize):
             Bridge.log(
@@ -3879,8 +3887,11 @@ class MentraLiveBase: NSObject, SGCManager {
             Bridge.log("LIVE: BES log: \(raw ?? "")")
 
         case "sr_mdfail":
-            let body = parsedBody
-            Bridge.log("LIVE: BES couldn't deliver \(body?["type"] ?? "?"): \(body?["reason"] ?? "?")")
+            reportNotTaken(
+                commandType: parsedBody?["type"] as? String,
+                messageId: parsedBody?["mId"] as? String,
+                reason: parsedBody?["reason"] as? String ?? "unknown"
+            )
 
         default:
             // Bridge.log("Unknown K900 command: \(command)")
@@ -5081,6 +5092,7 @@ class MentraLiveBase: NSObject, SGCManager {
         let queueSize = sendQueue.enqueue(PendingMessage(
             data: data, id: id, retries: 0, trace: trace, wireEpoch: wireEpoch, onDequeued: onDequeued
         ))
+        sendQueuedWritesSoon()
         if trace != nil, queueSize >= significantQueueSize {
             logBleChunkTrace("queued", trace, extra: [
                 "queueSizeAfterAdd": queueSize,
@@ -5438,10 +5450,6 @@ class MentraLiveBase: NSObject, SGCManager {
             let isFinalChunk = index == fragments.count - 1
             let chunkTrackingId = (requireAck && isFinalChunk) ? trackingId : "-1"
             queueSend(packed, id: chunkTrackingId)
-
-            if index < fragments.count - 1 {
-                Thread.sleep(forTimeInterval: 0.05)
-            }
         }
 
         logWireMetrics(
@@ -5516,6 +5524,17 @@ class MentraLiveBase: NSObject, SGCManager {
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
             self?.requestVersionInfoUntilAnswered(session: session, attempt: attempt + 1)
         }
+    }
+
+    /// The BES didn't take a message, or couldn't hand it to the glasses' app. The one waiting for its
+    /// `msg_ack` is sent again until it comes, and reported once given up on; any other is lost.
+    private func reportNotTaken(commandType: String?, messageId: String?, reason: String) {
+        let type = commandType ?? "unknown"
+        if let messageId, sendQueue.awaitingAck?.id == messageId {
+            Bridge.log("LIVE: \(type) (mId \(messageId)) not taken: \(reason); it is sent again without an ack")
+            return
+        }
+        reportDeliveryFailed(commandType: type, messageId: messageId.flatMap(Int64.init).flatMap { $0 < 0 ? nil : $0 }, reason: reason)
     }
 
     /// A message that never reached the glasses: the SDK's delegate hears it, not only the log.

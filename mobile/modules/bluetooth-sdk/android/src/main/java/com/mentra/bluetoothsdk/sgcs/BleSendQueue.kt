@@ -1,10 +1,10 @@
 package com.mentra.bluetoothsdk.sgcs
 
 /**
- * The paced queue of BLE writes to the glasses, one entry per GATT write.
+ * The queue of BLE writes to the glasses, one entry per GATT write.
  *
  * A command that waits for a reply must not count the time it spends here: right after connect
- * the queue can hold a dozen writes paced 160 ms apart. So a write can carry callbacks that run
+ * the queue can hold a dozen writes. So a write can carry callbacks that run
  * once when it leaves the queue — handed to GATT, or dropped with its BLE session — and whoever
  * waits for a reply starts its timer there. Because a dropped write runs them too, a timer armed
  * there always runs, and the wait always ends.
@@ -43,11 +43,6 @@ internal class BleSendQueue<T> {
 
     fun add(entry: Entry<T>) {
         synchronized(entries) { entries.addLast(entry) }
-    }
-
-    /** Puts [entry] back at the head, to leave the queue next. */
-    fun addFirst(entry: Entry<T>) {
-        synchronized(entries) { entries.addFirst(entry) }
     }
 
     fun peek(): T? = synchronized(entries) { entries.firstOrNull()?.payload }

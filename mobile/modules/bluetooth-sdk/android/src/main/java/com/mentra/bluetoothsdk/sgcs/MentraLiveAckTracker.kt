@@ -46,6 +46,8 @@ internal class MentraLiveAckTracker(
     val size: Int
         get() = pending.size
 
+    fun isTracking(messageId: Long): Boolean = pending.containsKey(messageId)
+
     /** Waits for message [messageId]'s ACK; its first timer starts with [armTimeout]. */
     fun track(messageId: Long, data: String, sessionGeneration: Long, wakeup: Boolean) {
         pending[messageId] = Pending(data, 0, sessionGeneration, wakeup)
