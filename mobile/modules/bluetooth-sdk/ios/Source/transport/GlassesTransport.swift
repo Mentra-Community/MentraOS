@@ -100,6 +100,34 @@ final class GlassesTransport: @unchecked Sendable {
     /// the glasses messages (Mentra Live): set by the device that connects them.
     var ownLinkReady: () -> Bool = { false }
 
+    /// The name prefix of gallery media from the glasses: `gallery/<their gallery name>`.
+    static let galleryFiles = "gallery/"
+
+    /// An incoming file as `appFiles` hears it: `path` is set once it arrived whole and checked.
+    struct AppFile {
+        let name: String
+        let received: Int64
+        let size: Int64
+        let path: String?
+        let sha256: String?
+    }
+
+    /// Gallery media (files named `galleryFiles`…), which the app's gallery sync takes: their
+    /// progress, then the whole file, which is then the listener's. Without a listener they're refused.
+    var appFiles: ((AppFile) -> Void)? {
+        get { lock.withLock { appFileListener } }
+        set { lock.withLock { appFileListener = newValue } }
+    }
+
+    /// Every other file from the glasses, whole and checked, as bytes: the connected device's.
+    var deviceFiles: (String, Data) -> Void {
+        get { lock.withLock { deviceFileListener } }
+        set { lock.withLock { deviceFileListener = newValue } }
+    }
+
+    private var appFileListener: ((AppFile) -> Void)?
+    private var deviceFileListener: (String, Data) -> Void = { _, _ in }
+
     init(clock: MessageClock, fileWaitMs: Int64 = 180_000, fileLookMs: Int64 = 3000, ses: Int64? = nil) {
         self.clock = clock
         self.fileWaitMs = fileWaitMs
@@ -111,6 +139,23 @@ final class GlassesTransport: @unchecked Sendable {
             var body: [String: Any] = ["id": id]
             if let code { body["code"] = code }
             node.send(Nodes.asg, MessageType.fileResult.rawValue, body) { _ in }
+        }
+        incomingFiles.onProgress = { [weak self] name, received, size in
+            guard name.hasPrefix(Self.galleryFiles) else { return }
+            self?.appFiles?(AppFile(name: name, received: received, size: size, path: nil, sha256: nil))
+        }
+        incomingFiles.onFile = { [weak self] name, file, sha256 in
+            guard let self else { return false }
+            if name.hasPrefix(Self.galleryFiles) {
+                guard let listener = appFiles else { return false }
+                let size = (try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? NSNumber)?.int64Value ?? 0
+                listener(AppFile(name: name, received: size, size: size, path: file.path, sha256: sha256))
+                return true
+            }
+            guard let data = try? Data(contentsOf: file) else { return false }
+            try? FileManager.default.removeItem(at: file)
+            deviceFiles(name, data)
+            return true
         }
     }
 

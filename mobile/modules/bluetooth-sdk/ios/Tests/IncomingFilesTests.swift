@@ -38,8 +38,8 @@ final class IncomingFilesTests: XCTestCase {
         return receiver
     }()
 
-    private func records(_ data: Data) -> [[UInt8]] {
-        var records = [FileRecords.header(id: "f1", name: "photo/r1", size: Int64(data.count), sha256: IncomingFiles.sha256Hex(data))]
+    private func records(_ data: Data, name: String = "photo/r1") -> [[UInt8]] {
+        var records = [FileRecords.header(id: "f1", name: name, size: Int64(data.count), sha256: IncomingFiles.sha256Hex(data))]
         for at in stride(from: 0, to: data.count, by: 100) {
             records.append(FileRecords.record(FileRecords.data, data.subdata(in: at ..< min(at + 100, data.count))))
         }
@@ -91,5 +91,23 @@ final class IncomingFilesTests: XCTestCase {
         receiver.add("wifi", header)
         receiver.linkClosed("wifi")
         XCTAssertEqual(answers, [IncomingFiles.fileTimeout, IncomingFiles.fileTimeout])
+    }
+
+    func testGalleryMediaGoToTheAppAsAFileAndTheRestToTheDevice() throws {
+        let transport = GlassesTransport(clock: clock)
+        var app: [GlassesTransport.AppFile] = []
+        var device: [String] = []
+        transport.appFiles = { app.append($0) }
+        transport.deviceFiles = { name, _ in device.append(name) }
+        let video = Data((0 ..< 200).map { UInt8($0) })
+        records(video, name: "gallery/VID_1/base.mp4").forEach { transport.incomingFiles.add("wifi", $0) }
+        records(video).forEach { transport.incomingFiles.add("wifi", $0) }
+
+        let whole = try XCTUnwrap(app.last)
+        XCTAssertEqual(whole.name, "gallery/VID_1/base.mp4")
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: XCTUnwrap(whole.path))), video)
+        XCTAssertEqual(whole.sha256, IncomingFiles.sha256Hex(video))
+        XCTAssertEqual(app.dropLast().map(\.received), [100, 200]) // progress before it
+        XCTAssertEqual(device, ["photo/r1"])
     }
 }

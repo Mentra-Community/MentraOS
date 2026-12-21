@@ -12,6 +12,7 @@ import android.util.Log
 import com.mentra.bluetoothsdk.glasseswifi.GlassesWifi
 import com.mentra.bluetoothsdk.sgcs.MentraLiveBase
 import com.mentra.bluetoothsdk.streaming.StreamSessionState
+import com.mentra.bluetoothsdk.transport.GlassesTransport
 import com.mentra.bluetoothsdk.transport.GlassesWifiFiles
 import com.mentra.bluetoothsdk.transport.GlassesWifiSockets
 import com.mentra.bluetoothsdk.transport.TransportWifiLink
@@ -328,6 +329,12 @@ class MentraBluetoothSdk private constructor(
         }
 
     }
+
+    /**
+     * The glasses' gallery: list the captures on the glasses, fetch their files over the glasses
+     * transport, and acknowledge them so the glasses move them to their trash. See [GlassesGallery].
+     */
+    val gallery: GlassesGallery by lazy { GlassesGallery(GlassesTransport.shared) }
 
     /**
      * The phone's Wi-Fi link to the glasses: hold it for photos, files and updates that need more
@@ -728,6 +735,9 @@ class MentraBluetoothSdk private constructor(
      * Enable or disable persistent, unauthenticated HTTP gallery access on the glasses' Wi-Fi.
      * Defaults off and survives glasses restarts. Only enable on a trusted network.
      * The ack reports saved enabled state and current listening/url separately.
+     *
+     * Undocumented on purpose: kept only for the factory clients that already pull their photos
+     * over the site Wi-Fi. Use [gallery] instead.
      */
     suspend fun setGalleryServerEnabled(enabled: Boolean): SettingsAckEvent =
         performSettingsCommand(

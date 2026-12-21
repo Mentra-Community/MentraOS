@@ -55,7 +55,34 @@ internal class GlassesTransport(
             log = { Log.w(TAG, it) },
         )
 
+    /** An incoming file as [appFiles] hears it: [path] is set once it arrived whole and checked. */
+    data class AppFile(val name: String, val received: Long, val size: Long, val path: String?, val sha256: String?)
+
+    /**
+     * Gallery media (files named [GALLERY_FILES]…), which the app's gallery sync takes: their
+     * progress, then the whole file, which is then the listener's. Without a listener they're refused.
+     */
+    @Volatile var appFiles: ((AppFile) -> Unit)? = null
+
+    /** Every other file from the glasses, whole and checked, as bytes: the connected device's. */
+    @Volatile var deviceFiles: (name: String, data: ByteArray) -> Unit = { _, _ -> }
+
     init {
+        incomingFiles.onProgress = { name, received, size ->
+            if (name.startsWith(GALLERY_FILES)) appFiles?.invoke(AppFile(name, received, size, null, null))
+        }
+        incomingFiles.onFile = { name, file, sha256 ->
+            if (name.startsWith(GALLERY_FILES)) {
+                val listener = appFiles
+                listener?.invoke(AppFile(name, file.length(), file.length(), file.path, sha256))
+                listener != null
+            } else {
+                val data = file.readBytes()
+                file.delete()
+                deviceFiles(name, data)
+                true
+            }
+        }
         messages.onUnhandled = { type, from, id -> Log.w(TAG, MessageNode.unhandledLine(type, from, id)) }
         messages.addEventListener { if (it.type == MessageType.FILE_RESULT) outgoingFiles.result(it.body) }
     }
@@ -284,6 +311,9 @@ internal class GlassesTransport(
         const val BES_UPDATE = "bes-update"
         const val FILE_WAIT_MS = 3 * 60_000L
         const val FILE_LOOK_MS = 3_000L
+
+        /** The name prefix of gallery media from the glasses: `gallery/<their gallery name>`. */
+        const val GALLERY_FILES = "gallery/"
 
         /** Messages' route by priority: Bluetooth, then Wi-Fi while Bluetooth is down. */
         val MESSAGE_ROUTE = listOf(BLUETOOTH, WIFI)

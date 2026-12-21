@@ -29,6 +29,7 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
             "transport_event",
             "transport_session",
             "transport_file_progress",
+            "transport_file",
             "glasses_status",
             "bluetooth_status",
             "log",
@@ -119,7 +120,15 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
                 transport.messages.addSessionListener { [weak self] node in
                     self?.sendEvent("transport_session", ["node": node])
                 },
+                { transport.appFiles = nil },
             ]
+            // Gallery media from the glasses: progress, then the whole file, which JavaScript moves.
+            transport.appFiles = { [weak self] file in
+                var event: [String: Any] = ["name": file.name, "received": file.received, "size": file.size]
+                if let path = file.path { event["path"] = path }
+                if let sha256 = file.sha256 { event["sha256"] = sha256 }
+                self?.sendEvent("transport_file", event)
+            }
             JSCExperiment.maybeAutoBenchmark()
             InternetPathMonitor.shared.start()
             Task { @MainActor [weak self] in

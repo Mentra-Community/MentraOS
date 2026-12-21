@@ -53,6 +53,9 @@ class FakeNative implements NativeTransport {
     onProgress?.(file.size, file.size)
     return {link: "wifi" as Link}
   }
+  onFile() {
+    return () => {}
+  }
   routes() {
     return {messages: ["bluetooth"] as Link[], files: ["wifi"] as Link[]}
   }

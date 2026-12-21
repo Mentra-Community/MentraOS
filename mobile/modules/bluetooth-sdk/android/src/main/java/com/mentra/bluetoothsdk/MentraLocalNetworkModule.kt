@@ -56,7 +56,6 @@ class MentraLocalNetworkModule : Module() {
     override fun definition() = ModuleDefinition {
         Name("MentraLocalNetwork")
         Events(
-            "downloadProgress",
             "uploadProgress",
             "socketMessage",
             "socketClosed",
@@ -214,54 +213,6 @@ class MentraLocalNetworkModule : Module() {
                     )
                 } catch (error: Exception) {
                     promise.reject("ERR_LOCAL_HTTP", error.message ?: "Local HTTP request failed", error)
-                }
-            }
-        }
-
-        AsyncFunction("download") {
-            requestId: String,
-            url: String,
-            destination: String,
-            headers: Map<String, String>,
-            connectionTimeoutMs: Int,
-            readTimeoutMs: Int,
-            promise: Promise ->
-            executor.execute {
-                try {
-                    val result =
-                        glassesWifi().network.download(
-                            url,
-                            File(destination),
-                            headers,
-                            connectionTimeoutMs,
-                            readTimeoutMs,
-                            requestId,
-                            // Match RNFS's begin callback contract before the first response byte. Gallery
-                            // resumable downloads need the real status and Content-Range to validate segments.
-                            onBegin = { status, contentLength, responseHeaders ->
-                                sendEvent(
-                                    "downloadProgress",
-                                    mapOf(
-                                        "requestId" to requestId,
-                                        "bytesWritten" to 0L,
-                                        "contentLength" to contentLength,
-                                        "statusCode" to status,
-                                        "headers" to responseHeaders,
-                                    ),
-                                )
-                            },
-                            onProgress = { done, total ->
-                                sendEvent(
-                                    "downloadProgress",
-                                    mapOf("requestId" to requestId, "bytesWritten" to done, "contentLength" to total),
-                                )
-                            },
-                        )
-                    promise.resolve(
-                        mapOf("statusCode" to result.statusCode, "bytesWritten" to result.bytesWritten, "headers" to result.headers),
-                    )
-                } catch (error: Exception) {
-                    promise.reject("ERR_LOCAL_DOWNLOAD", error.message ?: "Local download failed", error)
                 }
             }
         }

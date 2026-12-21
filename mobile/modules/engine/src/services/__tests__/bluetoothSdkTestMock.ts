@@ -36,9 +36,7 @@ const glassesWifi = {
   glassesWifiLink: {
     isScoped: () => false,
     request: async () => ({status: 200, headers: {}, bodyBase64: ""}),
-    download: async () => ({statusCode: 200, bytesWritten: 0, headers: {}}),
     cancel: async () => {},
-    onDownloadProgress: () => () => {},
   },
   openCameraSession: () => ({
     capture: async () => {

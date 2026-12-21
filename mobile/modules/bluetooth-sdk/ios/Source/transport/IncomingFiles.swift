@@ -28,6 +28,7 @@ final class IncomingFiles: @unchecked Sendable {
         let out: FileHandle
         var hasher = SHA256()
         var received: Int64 = 0
+        var percent: Int64 = 0
         var cancelStall: (() -> Void)?
 
         init(link: String, id: String, name: String, size: Int64, sha256: String, file: URL, out: FileHandle) {
@@ -48,12 +49,19 @@ final class IncomingFiles: @unchecked Sendable {
     private var readers: [String: FileRecords.Reader] = [:]
     private var current: Incoming?
     private var startHandler: (String) -> Void = { _ in }
+    private var progressHandler: (String, Int64, Int64) -> Void = { _, _, _ in }
     private var fileHandler: (String, URL, String) -> Bool = { _, _, _ in false }
 
     /// A file's header arrived: its bytes follow.
     var onStart: (_ name: String) -> Void {
         get { lock.withLock { startHandler } }
         set { lock.withLock { startHandler = newValue } }
+    }
+
+    /// Bytes received of a file, at most once a percent.
+    var onProgress: (_ name: String, _ received: Int64, _ size: Int64) -> Void {
+        get { lock.withLock { progressHandler } }
+        set { lock.withLock { progressHandler = newValue } }
     }
 
     /// A whole, checked file: its name, where it lies and its sha256. True when taken: it is then
@@ -132,6 +140,7 @@ final class IncomingFiles: @unchecked Sendable {
 
     private func append(_ link: String, _ data: ArraySlice<UInt8>) {
         var broken: Incoming?
+        var progress: Incoming?
         let complete: Bool = lock.withLock {
             // Data of a file refused or given up: it goes nowhere, up to the next header.
             guard let incoming = current, incoming.link == link else { return false }
@@ -145,9 +154,15 @@ final class IncomingFiles: @unchecked Sendable {
             incoming.hasher.update(data: data)
             incoming.received += Int64(data.count)
             armStall(incoming)
+            let percent = incoming.size > 0 ? incoming.received * 100 / incoming.size : 100
+            if percent != incoming.percent {
+                incoming.percent = percent
+                progress = incoming
+            }
             return incoming.received >= incoming.size
         }
         if let broken { fail(broken, Self.failed) }
+        if let progress { onProgress(progress.name, progress.received, progress.size) }
         if complete { finish(link) }
     }
 

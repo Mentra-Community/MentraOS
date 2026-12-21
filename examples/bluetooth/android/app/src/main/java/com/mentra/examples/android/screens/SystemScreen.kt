@@ -244,14 +244,7 @@ fun SystemScreen(controller: MentraExampleController) {
                 Spacer(Modifier.height(10.dp))
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Top) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Gallery server", color = AppColor.ink, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                        Text(
-                            galleryUrl ?: "Enable hotspot to expose local gallery access",
-                            color = if (galleryUrl != null) AppColor.greenAccent else AppColor.muted,
-                            fontSize = 11.sp,
-                            lineHeight = 15.sp,
-                            fontWeight = FontWeight.Medium,
-                        )
+                        Text("Hotspot access", color = AppColor.ink, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                         if (galleryHotspotPassword != null) {
                             Text(
                                 "Join ${galleryHotspotSsidLabel(state.glassesStatus)} · password $galleryHotspotPassword",
@@ -263,11 +256,7 @@ fun SystemScreen(controller: MentraExampleController) {
                     }
                     Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            HotspotActionChip("Open", enabled = galleryUrl != null, onClick = controller::openGalleryServer)
-                            HotspotActionChip("Wi-Fi", enabled = galleryUrl != null, onClick = controller::openWifiSettings)
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            HotspotActionChip("Copy URL", enabled = galleryUrl != null, onClick = controller::copyGalleryServerUrl)
+                            HotspotActionChip("Wi-Fi", enabled = galleryHotspotPassword != null, onClick = controller::openWifiSettings)
                             HotspotActionChip("Copy pwd", enabled = galleryHotspotPassword != null, onClick = controller::copyGalleryHotspotPassword)
                         }
                     }

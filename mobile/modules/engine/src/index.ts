@@ -80,7 +80,13 @@ export type {
 // (the hook layer, same precedent as the apps hooks below), and the pure
 // device-model key helpers. The raw useSettingsStore stays internal;
 // imperative access goes through engine.settings.
-export {DEBUG_SETTING_KEYS, PHONE_WIDE_SETTING_KEYS, SETTINGS, SIGN_OUT_ERASED_SETTING_KEYS, useSetting} from "./stores/settings"
+export {
+  DEBUG_SETTING_KEYS,
+  PHONE_WIDE_SETTING_KEYS,
+  SETTINGS,
+  SIGN_OUT_ERASED_SETTING_KEYS,
+  useSetting,
+} from "./stores/settings"
 export {MENTRA_LIVE_SETTING_KEYS, getBluetoothSettingKeysForDevice} from "./stores/bluetoothSettingKeys"
 
 // Runtime-shared constants and contract DTOs.
@@ -178,15 +184,7 @@ export type {GalleryNotice, GalleryNoticeCode} from "./services/asg/galleryNotic
 export {MediaLibraryPermissions} from "./utils/permissions/MediaLibraryPermissions"
 export type {AppPermissionReceipt, AppPermissionSnapshot, AppPermissionStatus} from "@mentra/crust"
 export {deriveGalleryDisplayName} from "./utils/permissions/galleryDisplayName"
-export type {
-  PhotoInfo,
-  CaptureFile,
-  CaptureGroup,
-  GalleryResponse,
-  ServerStatus,
-  HealthResponse,
-  GalleryEvent,
-} from "./types/asg"
+export type {PhotoInfo, CaptureFile, CaptureGroup, GalleryEvent} from "./types/asg"
 
 // Bluetooth SDK event types host UI subscribes to via engine facades (the
 // BluetoothSdk singleton passthrough itself is internal).

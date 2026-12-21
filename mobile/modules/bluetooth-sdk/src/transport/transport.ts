@@ -11,6 +11,18 @@ export type Body = Record<string, unknown>
 /** An event from the glasses. */
 export type GlassesEvent = {from: Node; type: MessageType; body: Body}
 
+/**
+ * Gallery media the glasses send the phone, named `gallery/<their gallery name>`: progress first,
+ * then, with `path` and `sha256` set, the whole file, checked, at `path`; the listener moves it.
+ */
+export type IncomingFile = {
+  name: string
+  received: number
+  size: number
+  path?: string
+  sha256?: string
+}
+
 /** The glasses accepted a message or a file, over `link`. */
 export type Reply = {link: Link}
 
@@ -77,6 +89,8 @@ export interface Transport {
    * Rejects with `GlassesError`.
    */
   sendFile(to: Node, file: OutgoingFile, onProgress?: (sent: number, total: number) => void): Promise<Reply>
+  /** Hears the gallery media the glasses send, until the returned function is called. */
+  onFile(listener: (file: IncomingFile) => void): () => void
   /** The links up now to `to`, for status only. */
   routes(to: Node): {messages: Link[]; files: Link[]}
 }
@@ -99,6 +113,7 @@ export type NativeTransport = {
   on(listener: (event: GlassesEvent) => void): () => void
   onSession(listener: (node: Node) => void): () => void
   sendFile(to: Node, file: OutgoingFile, onProgress?: (sent: number, total: number) => void): Promise<Reply>
+  onFile(listener: (file: IncomingFile) => void): () => void
   routes(to: Node): {messages: Link[]; files: Link[]}
 }
 
@@ -135,6 +150,7 @@ export function createTransport(native: NativeTransport): Transport {
     on: (listener) => native.on(listener),
     onSession: (listener) => native.onSession(listener),
     sendFile: (to, file, onProgress) => wrap(() => native.sendFile(to, file, onProgress)),
+    onFile: (listener) => native.onFile(listener),
     routes: (to) => native.routes(to),
   }
 }

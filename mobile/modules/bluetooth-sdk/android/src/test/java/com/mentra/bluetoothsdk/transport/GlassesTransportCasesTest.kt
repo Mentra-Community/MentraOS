@@ -1,9 +1,11 @@
 package com.mentra.bluetoothsdk.transport
 
+import com.mentra.glasses.messages.FileRecords
 import com.mentra.glasses.messages.MessageClock
 import com.mentra.glasses.messages.MessageLink
 import com.mentra.glasses.messages.Nodes
 import java.io.File
+import java.security.MessageDigest
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -164,6 +166,29 @@ class GlassesTransportCasesTest {
                 else -> error("$where: unknown step $step")
             }
         }
+    }
+
+    @Test
+    fun `gallery media go to the app as a file, and the rest to the device`() {
+        val transport = GlassesTransport(ManualClock())
+        val app = mutableListOf<GlassesTransport.AppFile>()
+        val device = mutableListOf<String>()
+        transport.appFiles = { app += it }
+        transport.deviceFiles = { name, _ -> device += name }
+        val video = ByteArray(3000) { it.toByte() }
+        val sha256 = MessageDigest.getInstance("SHA-256").digest(video).joinToString("") { "%02x".format(it) }
+        for (name in listOf("gallery/VID_1/base.mp4", "photo/r1")) {
+            transport.incomingFiles.add("wifi", FileRecords.header("f", name, video.size.toLong(), sha256))
+            video.toList().chunked(1000).map { it.toByteArray() }
+                .forEach { transport.incomingFiles.add("wifi", FileRecords.data(it, it.size)) }
+        }
+
+        val whole = app.last()
+        assertEquals("gallery/VID_1/base.mp4", whole.name)
+        assertEquals(sha256, whole.sha256)
+        assertEquals(video.toList(), File(whole.path!!).readBytes().toList())
+        assertEquals(listOf(1000L, 2000L, 3000L), app.filter { it.path == null }.map { it.received }) // progress before it
+        assertEquals(listOf("photo/r1"), device)
     }
 
     private fun strings(array: JSONArray) = (0 until array.length()).map { array.getString(it) }

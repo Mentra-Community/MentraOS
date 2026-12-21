@@ -20,6 +20,7 @@ export {
   REQUEST_TIMEOUT_MS,
   type Body,
   type GlassesEvent,
+  type IncomingFile,
   type Link,
   type MessageOptions,
   type Node,
@@ -98,6 +99,16 @@ export function glassesTransport(): Transport {
       } finally {
         subscription?.remove()
       }
+    },
+    onFile(listener) {
+      const subscription = PrivateBluetoothSdkModule.addListener("transport_file", (event) =>
+        listener({
+          ...event,
+          path: event.path ?? undefined,
+          sha256: event.sha256 ?? undefined,
+        }),
+      )
+      return () => subscription.remove()
     },
     routes: (to: Node) =>
       JSON.parse(PrivateBluetoothSdkModule.transportRoutes(to)) as {messages: Link[]; files: Link[]},

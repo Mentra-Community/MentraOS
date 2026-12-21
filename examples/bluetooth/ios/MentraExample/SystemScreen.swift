@@ -312,12 +312,7 @@ struct SystemScreen: View {
 
             HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Gallery server").font(.system(size: 13, weight: .bold)).foregroundColor(AppColor.ink)
-                    Text(galleryUrl ?? "Enable hotspot to expose local gallery access")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundColor(galleryUrl == nil ? AppColor.muted : AppColor.greenAccent)
-                        .lineLimit(2)
-                        .minimumScaleFactor(0.8)
+                    Text("Hotspot access").font(.system(size: 13, weight: .bold)).foregroundColor(AppColor.ink)
                     if let galleryHotspotPassword {
                         Text("Join \(galleryHotspotSsidLabel(model.glassesValues)) · password \(galleryHotspotPassword)")
                             .font(.system(size: 11, weight: .medium))
@@ -331,11 +326,7 @@ struct SystemScreen: View {
 
                 VStack(alignment: .trailing, spacing: 6) {
                     HStack(spacing: 6) {
-                        HotspotActionChip(title: "Open", enabled: galleryUrl != nil, action: model.openGalleryServer)
                         HotspotActionChip(title: "Join help", enabled: galleryUrl != nil, action: model.openWifiSettings)
-                    }
-                    HStack(spacing: 6) {
-                        HotspotActionChip(title: "Copy URL", enabled: galleryUrl != nil, action: model.copyGalleryServerUrl)
                         HotspotActionChip(title: "Copy pwd", enabled: galleryHotspotPassword != nil, action: model.copyGalleryHotspotPassword)
                     }
                 }

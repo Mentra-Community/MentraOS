@@ -62,7 +62,6 @@ mock.module("../../stores/settings", () => ({useSettingsStore: {getState: () => 
 mock.module("../../stores/apps", () => ({useAppStatusStore: {getState: () => ({apps: []})}}))
 mock.module("../PairingIdentity", () => ({retirePendingSelectionOnPromotion: () => {}}))
 mock.module("../../utils/GlobalEventEmitter", () => ({default: {emit: () => {}}}))
-mock.module("../asg/asgCameraApi", () => ({asgCameraApi: {}}))
 
 const {startDeviceEventRouter, stopDeviceEventRouter} = await import("../DeviceEventRouter")
 

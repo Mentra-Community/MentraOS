@@ -181,9 +181,8 @@ export {
 // Gallery cluster — sync orchestrator, glasses-camera HTTP API, media/storage,
 // settings, validation and the service-to-service notice bus. Host gallery UI
 // renders engine.gallery; these are the underlying services.
-export {detectClockSkew, isSyncManifestEmpty, CLOCK_SKEW_TOLERANCE_MS} from "./services/gallerySyncClock"
+export {detectClockSkew, CLOCK_SKEW_TOLERANCE_MS} from "./services/gallerySyncClock"
 export {gallerySyncService} from "./services/asg/gallerySyncService"
-export {asgCameraApi} from "./services/asg/asgCameraApi"
 export {localStorageService} from "./services/asg/localStorageService"
 export {mediaProcessingQueue} from "./services/asg/mediaProcessingQueue"
 export {gallerySettingsService} from "./services/asg/gallerySettingsService"

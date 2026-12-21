@@ -28,6 +28,9 @@ class IncomingFiles(
     /** A file's header arrived: its bytes follow. */
     @Volatile var onStart: (name: String) -> Unit = {}
 
+    /** Bytes received of a file, at most once a percent. */
+    @Volatile var onProgress: (name: String, received: Long, size: Long) -> Unit = { _, _, _ -> }
+
     private class Incoming(
         val link: String,
         val id: String,
@@ -39,6 +42,7 @@ class IncomingFiles(
         val out = FileOutputStream(file)
         val digest: MessageDigest = MessageDigest.getInstance("SHA-256")
         var received = 0L
+        var percent = 0L
         var cancelStall: (() -> Unit)? = null
     }
 
@@ -114,6 +118,7 @@ class IncomingFiles(
 
     private fun append(link: String, bytes: ByteArray, offset: Int, length: Int) {
         var broken: Incoming? = null
+        var progress: Incoming? = null
         val complete =
             synchronized(lock) {
                 // Data of a file refused or given up: it goes nowhere, up to the next header.
@@ -129,9 +134,15 @@ class IncomingFiles(
                 incoming.digest.update(bytes, offset, length)
                 incoming.received += length
                 armStall(incoming)
+                val percent = if (incoming.size > 0) incoming.received * 100 / incoming.size else 100
+                if (percent != incoming.percent) {
+                    incoming.percent = percent
+                    progress = incoming
+                }
                 incoming.received >= incoming.size
             }
         broken?.let { fail(it, Codes.FAILED) }
+        progress?.let { onProgress(it.name, it.received, it.size) }
         if (complete) finish(link)
     }
 

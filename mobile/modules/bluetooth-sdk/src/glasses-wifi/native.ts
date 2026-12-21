@@ -72,35 +72,9 @@ export function request(
   return native().request(requestId, url, method, headers, body, timeoutMs)
 }
 
-/** A download from the glasses over the link into `destination`, a path; progress comes by `onDownloadProgress`. */
-export function download(
-  requestId: string,
-  url: string,
-  destination: string,
-  headers: Record<string, string>,
-  connectionTimeoutMs: number,
-  readTimeoutMs: number,
-): Promise<{statusCode: number; bytesWritten: number; headers: Record<string, string>}> {
-  return native().download(requestId, url, destination, headers, connectionTimeoutMs, readTimeoutMs)
-}
-
-/** Stop a request or download in progress. */
+/** Stop a request in progress. */
 export async function cancel(requestId: string): Promise<void> {
   await MentraLocalNetwork?.cancel(requestId)
-}
-
-export function onDownloadProgress(
-  listener: (event: {
-    requestId: string
-    bytesWritten: number
-    contentLength: number
-    statusCode?: number
-    headers?: Record<string, string>
-  }) => void,
-): () => void {
-  if (!MentraLocalNetwork) return () => {}
-  const subscription = MentraLocalNetwork.addListener("downloadProgress", listener)
-  return () => subscription.remove()
 }
 
 /** POST the file at `source` to the glasses over the link; progress comes by `onUploadProgress`. */

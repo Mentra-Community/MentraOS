@@ -10,7 +10,6 @@ import GlobalEventEmitter from "../../../modules/engine/src/utils/GlobalEventEmi
 import {phonePhotoCoordinator} from "../../../modules/engine/src/services/PhonePhotoCoordinator"
 import localMiniappRuntime from "../../../modules/engine/src/services/LocalMiniappRuntime"
 import localSttFallbackCoordinator from "../../../modules/engine/src/services/LocalSttFallbackCoordinator"
-import {asgCameraApi} from "../../../modules/engine/src/services/asg/asgCameraApi"
 import {emitBluetoothSdkEvent, resetBluetoothSdkMock} from "@/test-utils/mockBluetoothSdk"
 
 // The store object is shared across tests, so a spy created earlier can still hold its calls.
@@ -34,7 +33,6 @@ describe("DeviceEventRouter", () => {
 
   it("projects hotspot_status_change into the store AND onto the event bus (the gallery-sync feed)", () => {
     const emitSpy = jest.spyOn(GlobalEventEmitter, "emit")
-    const setServerSpy = jest.spyOn(asgCameraApi, "setServer")
     emitBluetoothSdkEvent("hotspot_status_change", {
       type: "hotspot_status_change",
       state: "enabled",
@@ -43,7 +41,6 @@ describe("DeviceEventRouter", () => {
       localIp: "192.168.1.1",
     })
     expect(useGlassesStore.getState().hotspot).toMatchObject({state: "enabled", ssid: "MentraHotspot"})
-    expect(setServerSpy).toHaveBeenCalledWith("192.168.1.1", 8089)
     expect(emitSpy).toHaveBeenCalledWith(
       "hotspot_status_change",
       expect.objectContaining({enabled: true, ssid: "MentraHotspot", local_ip: "192.168.1.1"}),

@@ -42,7 +42,6 @@ export const mentraLocalNetworkMock = {
   cancel: jest.fn(() => Promise.resolve()),
   connect: jest.fn((ssid: string) => Promise.resolve({connected: true, ssid})),
   disconnect: jest.fn(() => Promise.resolve()),
-  download: jest.fn(() => Promise.resolve({statusCode: 200, bytesWritten: 3, headers: {}})),
   request: jest.fn(() =>
     Promise.resolve({
       status: 200,
@@ -74,12 +73,7 @@ export const glassesWifiMock = {
   glassesWifiLink: {
     isScoped: jest.fn(() => false),
     request: (...args: unknown[]) => (mentraLocalNetworkMock.request as (...a: unknown[]) => unknown)(...args),
-    download: (...args: unknown[]) => (mentraLocalNetworkMock.download as (...a: unknown[]) => unknown)(...args),
     cancel: (...args: unknown[]) => (mentraLocalNetworkMock.cancel as (...a: unknown[]) => unknown)(...args),
-    onDownloadProgress: (listener: Listener) => {
-      const subscription = mentraLocalNetworkMock.addListener("downloadProgress", listener)
-      return () => subscription.remove()
-    },
   },
   openCameraSession: jest.fn(() => ({
     capture: jest.fn(async () => {

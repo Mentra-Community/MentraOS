@@ -24,22 +24,23 @@ import GlobalEventEmitter from "../../utils/GlobalEventEmitter"
 import {BgTimer} from "../../utils/timers"
 import {GlassesWifiError, holdGlassesWifi, type GlassesWifiHold} from "@mentra/bluetooth-sdk/glasses-wifi"
 import {fixGlassesClockIfSkewed} from "../glassesClockSync"
-import {detectClockSkew, isSyncManifestEmpty} from "../gallerySyncClock"
+import {detectClockSkew} from "../gallerySyncClock"
 import {MediaLibraryPermissions} from "../../utils/permissions/MediaLibraryPermissions"
 import {permissions, PermissionFeatures} from "../../facades/permissions"
 
-import {asgCameraApi} from "./asgCameraApi"
+import {fetchFile, listCaptures} from "./glassesGallery"
 import {gallerySettingsService} from "./gallerySettingsService"
 import {gallerySyncNotifications} from "./gallerySyncNotifications"
-import {localNetworkErrorDetails, localNetworkTransport} from "./localNetworkTransport"
+import {localNetworkErrorDetails} from "./localNetworkTransport"
 import {localStorageService} from "./localStorageService"
 import {mediaProcessingQueue} from "./mediaProcessingQueue"
-import {validateCaptureMetadataForDownload} from "./galleryMediaValidation"
+import {validateCaptureMetadataForDownload, validateDownloadedMediaFile} from "./galleryMediaValidation"
+import {reportInvalidGalleryMedia} from "./GalleryMediaIntegrityReportService"
 import {emitGalleryNotice} from "./galleryNotices"
 import {phoneReadiness} from "./phoneReadiness"
 import {galleryTransferLedger} from "./galleryTransferLedger"
 import {cameraRollExportCoordinator} from "./cameraRollExportCoordinator"
-import {orderCapturesForTransfer, orderFilesForTransfer, runCaptureTransfers} from "./gallerySyncTransferOrder"
+import {orderCapturesForTransfer, runCaptureTransfers} from "./gallerySyncTransferOrder"
 
 // Timing constants
 const TIMING = {
@@ -73,14 +74,9 @@ function assertSyncNotAborted(signal?: AbortSignal): void {
 }
 
 type SyncManifestData = {
-  api_version?: number
   client_id: string
-  captures?: CaptureGroup[]
-  changed_files: PhotoInfo[]
-  deleted_files?: string[]
+  captures: CaptureGroup[]
   server_time: number
-  total_changed?: number
-  total_size?: number
 }
 
 class GallerySyncService {
@@ -93,10 +89,6 @@ class GallerySyncService {
   private glassesStoreUnsubscribe: (() => void) | null = null
   private appStateSubscription: ReturnType<typeof AppState.addEventListener> | null = null
   private waitingForWifiRetry = false
-  // Guards full-sync recovery so we don't re-download the entire gallery every sync
-  // when glasses retain leftover files (e.g. a previous delete-from-glasses failed).
-  // Keyed by `${client_id}:${last_sync_time}` — same pair = already tried, skip.
-  private lastFullSyncRetryKey: string | null = null
   private wifiSettingsOpenedAt: number | null = null // Timestamp when user was sent to WiFi settings
   private syncStartPromise: Promise<void> | null = null
   private cleanupPromise: Promise<void> | null = null
@@ -651,17 +643,11 @@ class GallerySyncService {
       store.setSyncError(error instanceof Error ? error.message : "Failed to connect to glasses WiFi")
       return
     }
-    // A link that goes down mid-transfer kills the download; resume from what has arrived.
-    this.wifi.onChange((event) => {
-      if (event.type !== "restored") this.interruptTransfer(`the glasses Wi-Fi link went down: ${event.reason}`)
-    })
     const {ssid, password, gateway} = this.wifi.binding
     const hotspotInfo: HotspotInfo = {ssid, password, ip: gateway}
     store.setHotspotInfo(hotspotInfo)
     store.setSyncState("connecting_wifi")
     try {
-      if (Platform.OS === "ios") await this.waitForGlassesServer(gateway, signal)
-      if (signal.aborted) return
       await this.startFileDownload(hotspotInfo, signal)
     } catch (error) {
       if (signal.aborted) return
@@ -726,128 +712,48 @@ class GallerySyncService {
     })
   }
 
-  /**
-   * iOS joins with the SSID right, then needs a moment for its routing table to reach the
-   * glasses: probe their HTTP server until it answers, for up to ten seconds.
-   */
-  private async waitForGlassesServer(ip: string, signal: AbortSignal): Promise<void> {
-    for (let probe = 1; probe <= 20; probe++) {
-      if (signal.aborted) return
-      // Cleared in finally: an un-cleared BgTimer is a live native timer.
-      const probeController = new AbortController()
-      const probeTimeout = BgTimer.setTimeout(() => probeController.abort(), 1000)
-      try {
-        const response = await localNetworkTransport.fetch(`http://${ip}:8089/api/health`, {
-          method: "GET",
-          signal: probeController.signal,
-        })
-        // 200 = health endpoint exists, 404 = glasses responded without one; either way it works.
-        if (response.status === 200 || response.status === 404) return
-      } catch {
-        // Not reachable yet.
-      } finally {
-        BgTimer.clearTimeout(probeTimeout)
-      }
-      await new Promise<void>((resolve) => BgTimer.setTimeout(() => resolve(), 500))
-    }
-    throw new Error(`iOS network not ready - could not reach ${ip}:8089 after 20 attempts`)
-  }
-
-  private async fetchSyncManifest(
-    clientId: string,
-    lastSyncTime: number,
-    signal?: AbortSignal,
-  ): Promise<SyncManifestData> {
+  /** The glasses' list, less what the phone already holds. */
+  private async fetchSyncManifest(clientId: string, signal?: AbortSignal): Promise<SyncManifestData> {
     assertSyncNotAborted(signal)
-    const v3 = typeof asgCameraApi.getV3Manifest === "function" ? await asgCameraApi.getV3Manifest() : null
+    const list = await listCaptures(signal)
     assertSyncNotAborted(signal)
-    if (v3) {
-      const downloadedFiles = await localStorageService.getDownloadedFiles()
-      assertSyncNotAborted(signal)
-      await localStorageService.reconcileRemoteCaptures(
-        v3.captures.map((capture) => capture.capture_id),
-        downloadedFiles,
-      )
-      return {
-        api_version: 3,
-        client_id: clientId,
-        // The ledger is a crash-recovery journal, not proof that app-private media survived an
-        // Android restore or reinstall. Suppress a remote capture only when both records agree.
-        captures: v3.captures.filter(
-          (capture) =>
-            !downloadedFiles[capture.capture_id] || !galleryTransferLedger.isLocallyCommitted(capture.capture_id),
-        ),
-        changed_files: [],
-        deleted_files: [],
-        server_time: v3.server_time,
-        total_changed: v3.captures.length,
-        total_size: v3.captures.reduce((total, capture) => total + capture.total_size, 0),
-      }
-    }
-    // Old firmware remains on the exact v2 endpoint/schema. Avoid expensive inline thumbnails;
-    // video thumbnails are fetched as small side downloads with their primary media.
-    const syncResponse = await asgCameraApi.syncWithServer(clientId, lastSyncTime, false)
+    const downloadedFiles = await localStorageService.getDownloadedFiles()
     assertSyncNotAborted(signal)
-    const data = (syncResponse.data || syncResponse) as SyncManifestData
-    if (data.captures) {
-      data.captures = data.captures.filter((capture) => !galleryTransferLedger.isLocallyCommitted(capture.capture_id))
-    }
-    data.changed_files = (data.changed_files || []).filter(
-      (file) => !galleryTransferLedger.isFileLocallyCommitted(file.name),
+    await localStorageService.reconcileRemoteCaptures(
+      list.captures.map((capture) => capture.capture_id),
+      downloadedFiles,
     )
-    return data
+    return {
+      client_id: clientId,
+      // The ledger is a crash-recovery journal, not proof that app-private media survived an
+      // Android restore or reinstall. Suppress a remote capture only when both records agree.
+      captures: list.captures.filter(
+        (capture) =>
+          !downloadedFiles[capture.capture_id] || !galleryTransferLedger.isLocallyCommitted(capture.capture_id),
+      ),
+      server_time: list.server_time,
+    }
   }
 
-  /**
-   * Resolve sync manifest: detect skew, optionally fix clock, retry full sync when needed.
-   */
+  /** The sync manifest, after fixing the glasses' clock if it is off. */
   private async resolveSyncManifest(
     clientId: string,
     lastSyncTime: number,
     signal?: AbortSignal,
-  ): Promise<{syncData: SyncManifestData; usedFullSync: boolean} | null> {
+  ): Promise<SyncManifestData | null> {
     const store = useGallerySyncStore.getState()
-    let syncData = await this.fetchSyncManifest(clientId, lastSyncTime, signal)
-    let clockFixed = false
-
-    const skewOnFirst = detectClockSkew(Date.now(), syncData.server_time, lastSyncTime)
-    if (skewOnFirst.skewed) {
-      clockFixed = await fixGlassesClockIfSkewed(syncData.server_time, lastSyncTime)
-      assertSyncNotAborted(signal)
-      if (clockFixed) {
-        console.log("[GallerySyncService]   🔄 Retrying /api/sync with last_sync_time=0 after clock fix")
-        syncData = await this.fetchSyncManifest(clientId, 0, signal)
+    let syncData = await this.fetchSyncManifest(clientId, signal)
+    if (detectClockSkew(Date.now(), syncData.server_time, lastSyncTime).skewed) {
+      if (await fixGlassesClockIfSkewed(syncData.server_time, lastSyncTime)) {
+        assertSyncNotAborted(signal)
+        syncData = await this.fetchSyncManifest(clientId, signal)
       }
     }
-
-    if (!isSyncManifestEmpty(syncData)) {
-      return {syncData, usedFullSync: clockFixed || lastSyncTime === 0}
-    }
-
-    // Guard against re-firing the full-sync retry every sync when glasses retain leftover files
-    // from a failed delete-from-glasses: at most one retry per (client_id, last_sync_time) pair
-    // per process lifetime. Without this, we'd re-download the entire gallery on every sync.
-    const retryKey = `${clientId}:${lastSyncTime}`
-    const alreadyRetriedForThisWatermark = this.lastFullSyncRetryKey === retryKey
-    if (!clockFixed && store.glassesHasContent && lastSyncTime !== 0 && !alreadyRetriedForThisWatermark) {
-      this.lastFullSyncRetryKey = retryKey
-      console.log("[GallerySyncService]   🔄 Empty sync but glasses report content — retrying with last_sync_time=0")
-      syncData = await this.fetchSyncManifest(clientId, 0, signal)
-      if (!isSyncManifestEmpty(syncData)) {
-        return {syncData, usedFullSync: true}
-      }
-    } else if (!clockFixed && store.glassesHasContent && lastSyncTime !== 0 && alreadyRetriedForThisWatermark) {
-      console.warn(
-        "[GallerySyncService]   ⚠️ Glasses still report content but /api/sync empty — already retried this watermark, skipping to avoid re-download loop",
-      )
-    }
-
-    if (store.glassesHasContent) {
-      console.warn("[GallerySyncService]   ⚠️ Empty sync while glasses still report gallery content")
+    if (syncData.captures.length === 0 && store.glassesHasContent) {
+      console.warn("[GallerySyncService]   ⚠️ Empty gallery list while glasses still report gallery content")
       return null
     }
-
-    return {syncData, usedFullSync: false}
+    return syncData
   }
 
   /**
@@ -860,13 +766,8 @@ class GallerySyncService {
     console.log("[GallerySyncService] ========================================")
     console.log("[GallerySyncService] 📥 Step 5/6: Starting file download phase")
     console.log("[GallerySyncService] ========================================")
-    console.log(`[GallerySyncService]   🌐 Server: ${hotspotInfo.ip}:8089`)
 
     try {
-      // Set up the API client
-      asgCameraApi.setServer(hotspotInfo.ip, 8089)
-      console.log("[GallerySyncService]   ✅ API client configured")
-
       // Wi-Fi is ready. Inventory/recovery can take time for large galleries and must
       // render as preparation. Preserve the display queue until a new manifest is ready;
       // setSyncing([]) would discard retained thumbnails and recovery progress on failure.
@@ -895,28 +796,24 @@ class GallerySyncService {
         total_size: `${(syncState.total_size / 1024 / 1024).toFixed(2)} MB`,
       })
 
-      console.log("[GallerySyncService]   📡 Calling /api/sync endpoint...")
+      console.log("[GallerySyncService]   📡 Asking the glasses for their gallery list...")
       const syncStartTime = Date.now()
-      const resolved = await this.resolveSyncManifest(syncState.client_id, syncState.last_sync_time, signal)
+      const syncData = await this.resolveSyncManifest(syncState.client_id, syncState.last_sync_time, signal)
       if (signal?.aborted) return
-      const _syncDuration = Date.now() - syncStartTime
-      console.log(`[GallerySyncService]   ✅ /api/sync completed in ${_syncDuration}ms`)
+      console.log(`[GallerySyncService]   ✅ Gallery list in ${Date.now() - syncStartTime}ms`)
 
-      if (!resolved) {
+      if (!syncData) {
         const syncErrorMessage = "Could not sync gallery — try again"
         store.setSyncError(syncErrorMessage)
         await gallerySyncNotifications.showSyncError(syncErrorMessage)
         return
       }
 
-      const {syncData} = resolved
-
       console.log("[GallerySyncService]   📋 Sync response received:")
       console.log(`[GallerySyncService]      - Server time: ${syncData.server_time}`)
-      console.log(`[GallerySyncService]      - Changed files: ${syncData.changed_files?.length || 0}`)
-      console.log(`[GallerySyncService]      - Captures: ${syncData.captures?.length || 0}`)
+      console.log(`[GallerySyncService]      - Captures: ${syncData.captures.length}`)
 
-      if (isSyncManifestEmpty(syncData)) {
+      if (syncData.captures.length === 0) {
         console.log("[GallerySyncService]   ✅ No new files to sync - already up to date!")
         if (galleryTransferLedger.hasPendingRecovery()) {
           store.setSyncError("Gallery export or acknowledgement needs retry")
@@ -927,92 +824,41 @@ class GallerySyncService {
         return
       }
 
-      // Detect API version and route to appropriate download path
-      const useCaptures = (syncData.api_version || 0) >= 2 && syncData.captures && syncData.captures.length > 0
+      // Smallest first; the gallery still lists them by capture time. The saved queue uses
+      // this same order so its resume index matches the transfer loop.
+      const captures: CaptureGroup[] = orderCapturesForTransfer(syncData.captures)
+      console.log(`[GallerySyncService]   📊 Found ${captures.length} captures to download`)
+      console.log(
+        `[GallerySyncService]   ↕️ Transfer order (smallest first): ${captures
+          .map((c) => `${c.capture_id}=${c.total_size}B@${c.timestamp}`)
+          .join(", ")}`,
+      )
 
-      if (useCaptures) {
-        // New capture-aware sync path
-        // Smallest first; the gallery still lists them by capture time. The saved queue uses
-        // this same order so its resume index matches the transfer loop.
-        const captures: CaptureGroup[] = orderCapturesForTransfer(syncData.captures!)
-        console.log(
-          `[GallerySyncService]   📊 Found ${captures.length} captures to download (api_version=${syncData.api_version})`,
-        )
-        console.log(
-          `[GallerySyncService]   ↕️ Transfer order (smallest first): ${captures
-            .map((c) => `${c.capture_id}=${c.total_size}B@${c.timestamp}`)
-            .join(", ")}`,
-        )
+      // One PhotoInfo per capture for the store; it has no local file yet.
+      const capturePhotoInfos: PhotoInfo[] = captures.map((c) => ({
+        name: c.capture_id,
+        url: "",
+        download: "",
+        size: c.total_size,
+        modified: c.timestamp,
+        is_video: c.type === "video",
+      }))
 
-        // Build a PhotoInfo[] for the store (one per capture, using primary file info)
-        const capturePhotoInfos: PhotoInfo[] = captures.map((c) => {
-          const primaryFile = c.files.find((f) => f.role === "primary") || c.files[0]
-          return {
-            name: c.capture_id,
-            url: `/api/photo?file=${encodeURIComponent(primaryFile.name)}`,
-            download: `/api/download?file=${encodeURIComponent(primaryFile.name)}`,
-            size: c.total_size,
-            modified: c.timestamp,
-            is_video: c.type === "video",
-            thumbnail_data: c.thumbnail_data,
-            duration: c.duration,
-          }
-        })
+      store.setSyncing(capturePhotoInfos)
 
-        store.setSyncing(capturePhotoInfos)
+      await localStorageService.saveSyncQueue({
+        files: capturePhotoInfos,
+        currentIndex: 0,
+        startedAt: Date.now(),
+        hotspotInfo,
+      })
 
-        await localStorageService.saveSyncQueue({
-          files: capturePhotoInfos,
-          currentIndex: 0,
-          startedAt: Date.now(),
-          hotspotInfo,
-        })
+      if (signal?.aborted) return
+      await gallerySyncNotifications.showSyncStarted(captures.length)
+      if (signal?.aborted) return
 
-        if (signal?.aborted) return
-        await gallerySyncNotifications.showSyncStarted(captures.length)
-        if (signal?.aborted) return
-
-        console.log("[GallerySyncService]   🚀 Beginning capture download execution...")
-        await this.executeCaptureDownload(captures, syncData.server_time, signal)
-      } else {
-        // Legacy flat file sync path
-        const filesToSync = orderFilesForTransfer(syncData.changed_files)
-        // Count only user-visible media files (exclude HDR brackets and IMU sidecars)
-        const userVisibleCount = filesToSync.filter(
-          (f: any) => !f.name?.match(/_ev-?\d+\.(jpg|jpeg)$/i) && !f.name?.match(/\.imu\.json$/i),
-        ).length
-        console.log(
-          `[GallerySyncService]   📊 Found ${filesToSync.length} files to download (${userVisibleCount} media items, legacy path):`,
-        )
-
-        console.log("[GallerySyncService]   📋 First 5 files:")
-        filesToSync.slice(0, 5).forEach((_file: any, _idx: number) => {
-          console.log(
-            `[GallerySyncService]      ${_idx + 1}. ${_file.name} (${_file.is_video ? "video" : "photo"}, ${(
-              _file.size / 1024
-            ).toFixed(1)} KB)`,
-          )
-        })
-        if (filesToSync.length > 5) {
-          console.log(`[GallerySyncService]      ... and ${filesToSync.length - 5} more files`)
-        }
-
-        store.setSyncing(filesToSync)
-
-        await localStorageService.saveSyncQueue({
-          files: filesToSync,
-          currentIndex: 0,
-          startedAt: Date.now(),
-          hotspotInfo,
-        })
-
-        if (signal?.aborted) return
-        await gallerySyncNotifications.showSyncStarted(userVisibleCount)
-        if (signal?.aborted) return
-
-        console.log("[GallerySyncService]   🚀 Beginning download execution (legacy)...")
-        await this.executeDownload(filesToSync, syncData.server_time, signal)
-      }
+      console.log("[GallerySyncService]   🚀 Beginning capture download execution...")
+      await this.executeCaptureDownload(captures, syncData.server_time, signal)
     } catch (error: any) {
       if (signal?.aborted) return
       console.error("[GallerySyncService] Failed to start download:", error)
@@ -1026,293 +872,6 @@ class GallerySyncService {
         const failure = await this.closeHotspot()
         if (failure) throw failure
       }
-    }
-  }
-
-  /**
-   * Execute the actual file download.
-   * Used for old asg_client firmware that doesn't send api_version=2 / captures.
-   * NOTE: The sidecar/bracket filtering within is likely dead code — old firmware
-   * only produces flat photos/videos with no sidecars or HDR brackets.
-   */
-  private async executeDownload(files: PhotoInfo[], serverTime: number, signal?: AbortSignal): Promise<void> {
-    if (signal?.aborted) return
-    const downloadStartTime = Date.now()
-    console.log("[GallerySyncService] ========================================")
-    console.log("[GallerySyncService] ⬇️ DOWNLOAD EXECUTION STARTED")
-    console.log("[GallerySyncService] ========================================")
-    console.log(`[GallerySyncService]   📊 Files to download: ${files.length}`)
-
-    const store = useGallerySyncStore.getState()
-    const settingsStore = useSettingsStore.getState()
-    const defaultWearable = settingsStore.getSetting(SETTINGS.default_wearable.key)
-
-    let downloadedCount = 0
-    let failedCount = 0
-
-    // Check if auto-save to camera roll is enabled (we'll save each file immediately after download)
-    const shouldAutoSave = await gallerySettingsService.getAutoSaveToCameraRoll()
-    if (signal?.aborted) return
-    const shouldProcessImages = useSettingsStore.getState().getSetting(SETTINGS.media_post_processing.key)
-    console.log(`[GallerySyncService]   📸 Auto-save to camera roll: ${shouldAutoSave}`)
-    console.log(`[GallerySyncService]   🎨 Image processing: ${shouldProcessImages}`)
-
-    try {
-      const downloadResult = await asgCameraApi.batchSyncFiles(
-        files,
-        true,
-        (current, total, fileName, fileProgress, downloadedFile) => {
-          // CRITICAL: This callback MUST NOT throw!
-          // RNFS progress callbacks run inside native bridge — throwing here causes
-          // EXC_BAD_ACCESS. Cancellation is handled via AbortSignal → the active transport.
-
-          // Check if cancelled — just return, abort signal will stop the download
-          if (signal?.aborted) {
-            return
-          }
-
-          // Update store
-          const currentStore = useGallerySyncStore.getState()
-
-          if (fileProgress === 0 || fileProgress === undefined) {
-            // Starting a new file - but only mark previous complete if this is a NEW file
-            // (not just another 0% progress report for the same file)
-            // This prevents double-counting when both batchSyncFiles and RNFS report 0%
-            const isNewFile = currentStore.currentFile !== fileName
-
-            if (isNewFile) {
-              // Mark previous file as complete when moving to next
-              if (current > 1 && currentStore.currentFile) {
-                currentStore.onFileComplete(currentStore.currentFile)
-                // Persist queue index so we can resume from here if app is killed
-                localStorageService.updateSyncQueueIndex(current - 1).catch((err) => {
-                  console.error("[GallerySyncService] Failed to persist queue index:", err)
-                })
-              }
-              // Now set the new current file
-              currentStore.setCurrentFile(fileName, 0)
-            }
-          } else {
-            currentStore.onFileProgress(fileName, fileProgress || 0)
-          }
-
-          // When file completes (100%), update it in the queue with downloaded paths
-          if (fileProgress === 100 && downloadedFile) {
-            // Update file with local paths and URLs for immediate preview display
-            const localFileUrl = downloadedFile.filePath
-              ? downloadedFile.filePath.startsWith("file://")
-                ? downloadedFile.filePath
-                : `file://${downloadedFile.filePath}`
-              : downloadedFile.url
-
-            const localThumbnailUrl = downloadedFile.thumbnailPath
-              ? downloadedFile.thumbnailPath.startsWith("file://")
-                ? downloadedFile.thumbnailPath
-                : `file://${downloadedFile.thumbnailPath}`
-              : undefined
-
-            const updatedFile = {
-              ...downloadedFile,
-              url: localFileUrl, // Update URL to local file for immediate preview
-              download: localFileUrl, // Update download URL for videos
-              filePath: downloadedFile.filePath,
-              thumbnailPath: localThumbnailUrl,
-            }
-            currentStore.updateFileInQueue(fileName, updatedFile)
-
-            // 🎯 IMMEDIATELY process + save to camera roll if enabled
-            if (downloadedFile.filePath) {
-              // Parse the capture timestamp from the photo metadata
-              let captureTime: number | undefined
-              if (downloadedFile.modified) {
-                captureTime =
-                  typeof downloadedFile.modified === "string"
-                    ? parseInt(downloadedFile.modified, 10)
-                    : downloadedFile.modified
-                if (isNaN(captureTime)) {
-                  console.warn(
-                    `[GallerySyncService] Invalid modified timestamp for ${downloadedFile.name}:`,
-                    downloadedFile.modified,
-                  )
-                  captureTime = undefined
-                }
-              }
-
-              // Enqueue for background processing (non-blocking)
-              const isVideo = downloadedFile.name?.match(/\.(mp4|mov)$/i)
-              const leaf = downloadedFile.name?.includes("/")
-                ? downloadedFile.name.substring(downloadedFile.name.lastIndexOf("/") + 1)
-                : downloadedFile.name
-              const isImuSidecar = leaf?.match(/^imu\.json$/i)
-              const isHdrBracket = leaf?.match(/^ev-?\d+\.jpe?g$/i)
-
-              if (!isImuSidecar && !isHdrBracket && downloadedFile.filePath) {
-                const imuSidecarPath = downloadedFile.filePath.replace(/\.[^.]+$/, ".imu.json")
-                mediaProcessingQueue.enqueue({
-                  id: downloadedFile.name,
-                  type: isVideo ? "video" : "photo",
-                  primaryPath: downloadedFile.filePath,
-                  sidecarPath: isVideo ? imuSidecarPath : undefined,
-                  timestamp: captureTime,
-                  totalSize: downloadedFile.size,
-                  duration: downloadedFile.duration,
-                  glassesModel: defaultWearable,
-                  shouldProcess: !!shouldProcessImages,
-                  shouldAutoSave: !!shouldAutoSave,
-                  thumbnailPath: downloadedFile.thumbnailPath,
-                  deleteFromGlasses: [downloadedFile.name],
-                  protocolVersion: 1,
-                })
-              }
-            }
-          }
-
-          // Update notification
-          gallerySyncNotifications.updateProgress(current, total, fileName, fileProgress || 0)
-        },
-        signal,
-      )
-
-      if (signal?.aborted) return
-      downloadedCount = downloadResult.downloaded.length
-      failedCount = downloadResult.failed.length
-
-      const downloadDuration = Date.now() - downloadStartTime
-      console.log("[GallerySyncService] ========================================")
-      console.log("[GallerySyncService] ✅ DOWNLOAD EXECUTION COMPLETE")
-      console.log("[GallerySyncService] ========================================")
-      console.log("[GallerySyncService]   📊 Results:")
-      console.log(`[GallerySyncService]      - Downloaded: ${downloadedCount}`)
-      console.log(`[GallerySyncService]      - Failed: ${failedCount}`)
-      console.log(`[GallerySyncService]      - Duration: ${(downloadDuration / 1000).toFixed(1)}s`)
-      console.log(`[GallerySyncService]      - Total size: ${(downloadResult.total_size / 1024 / 1024).toFixed(2)} MB`)
-      if (downloadDuration > 0 && downloadResult.total_size > 0) {
-        const _speedMbps = downloadResult.total_size / 1024 / 1024 / (downloadDuration / 1000)
-        console.log(`[GallerySyncService]      - Avg speed: ${_speedMbps.toFixed(2)} MB/s`)
-      }
-
-      // Mark the last file as complete (if any files were downloaded)
-      if (downloadResult.downloaded.length > 0) {
-        const lastFileName = downloadResult.downloaded[downloadResult.downloaded.length - 1]?.name
-        if (lastFileName) {
-          const currentStore = useGallerySyncStore.getState()
-          currentStore.onFileComplete(lastFileName)
-        }
-      }
-
-      // Update queue index to final position
-      await localStorageService.updateSyncQueueIndex(files.length)
-      if (signal?.aborted) return
-
-      // Mark failed files in store
-      for (const failedFileName of downloadResult.failed) {
-        const currentStore = useGallerySyncStore.getState()
-        currentStore.onFileFailed(failedFileName)
-      }
-
-      // Wait for processing queue to finish before marking complete
-      console.log("[GallerySyncService]   ⏳ Waiting for processing queue to drain...")
-      await this.drainProcessingQueue()
-      if (signal?.aborted) return
-      console.log("[GallerySyncService]   ✅ Processing queue drained")
-
-      // Download success is not destination success. Export, validation, metadata, and
-      // acknowledgement failures are reported asynchronously by the processing queue; fold them
-      // back into the legacy result so its timestamp watermark cannot skip the source forever.
-      const processingFailures = new Set(useGallerySyncStore.getState().failedFiles)
-      for (const file of files) {
-        if (processingFailures.has(file.name) && !downloadResult.failed.includes(file.name)) {
-          downloadResult.failed.push(file.name)
-        }
-      }
-      failedCount = downloadResult.failed.length
-
-      // Update sync state — only advance watermark if files were downloaded.
-      // If any failed, set it before the oldest failure so they get retried.
-      let syncWatermark = serverTime
-      if (downloadedCount === 0) {
-        const currentSyncState = await localStorageService.getSyncState()
-        if (signal?.aborted) return
-        syncWatermark = currentSyncState.last_sync_time
-        console.log("[GallerySyncService]   ℹ️ No files downloaded — last_sync_time unchanged")
-      } else if (downloadResult.failed.length > 0) {
-        const failedSet = new Set(downloadResult.failed)
-        let oldestFailed = Infinity
-        for (const f of files) {
-          if (failedSet.has(f.name)) {
-            const ts = typeof f.modified === "number" ? f.modified : parseInt(String(f.modified), 10)
-            if (!isNaN(ts) && ts < oldestFailed) oldestFailed = ts
-          }
-        }
-        if (oldestFailed < Infinity) {
-          syncWatermark = Math.max(0, oldestFailed - 1)
-          console.log(
-            `[GallerySyncService]   ⚠️ ${downloadResult.failed.length} files failed — sync watermark set to ${syncWatermark} instead of ${serverTime}`,
-          )
-        }
-      } else {
-        let maxModified = 0
-        const failedSet = new Set(downloadResult.failed)
-        for (const f of files) {
-          if (failedSet.has(f.name)) continue
-          const ts = typeof f.modified === "number" ? f.modified : parseInt(String(f.modified), 10)
-          if (!isNaN(ts)) maxModified = Math.max(maxModified, ts)
-        }
-        if (maxModified > 0) {
-          syncWatermark = maxModified
-        }
-      }
-      console.log("[GallerySyncService]   💾 Updating sync state in local storage...")
-      const currentSyncState = await localStorageService.getSyncState()
-      if (signal?.aborted) return
-      // Persist if we downloaded anything OR if a failure needs the watermark rolled back.
-      // (Otherwise a clock-skew-triggered full sync where every legacy file fails would
-      // leave the stale future watermark on disk and never retry those files.)
-      if (downloadedCount > 0 || downloadResult.failed.length > 0) {
-        await localStorageService.updateSyncState({
-          last_sync_time: syncWatermark,
-          total_downloaded: currentSyncState.total_downloaded + downloadedCount,
-          total_size: currentSyncState.total_size + downloadResult.total_size,
-        })
-      }
-      console.log("[GallerySyncService]   ✅ Sync state updated:")
-      console.log(
-        `[GallerySyncService]      - New last_sync_time: ${syncWatermark} (${new Date(syncWatermark).toISOString()})`,
-      )
-      console.log(
-        `[GallerySyncService]      - Total downloads (lifetime): ${
-          currentSyncState.total_downloaded + downloadedCount
-        }`,
-      )
-      console.log(
-        `[GallerySyncService]      - Total data (lifetime): ${(
-          (currentSyncState.total_size + downloadResult.total_size) /
-          1024 /
-          1024
-        ).toFixed(2)} MB`,
-      )
-
-      if (signal?.aborted) return
-      if (failedCount > 0 || galleryTransferLedger.hasPendingRecovery()) {
-        store.setSyncError(`${failedCount || "Some"} gallery items need retry`)
-      } else {
-        store.setSyncComplete()
-      }
-      await this.onSyncComplete(downloadedCount, failedCount, signal)
-    } catch (error: any) {
-      if (signal?.aborted) return
-      mediaProcessingQueue.abort()
-      if (error?.message === "Sync cancelled") {
-        console.log("[GallerySyncService] Sync was cancelled")
-        store.setSyncCancelled()
-        await gallerySyncNotifications.showSyncCancelled()
-      } else {
-        console.error("[GallerySyncService] Download failed:", error)
-        store.setSyncError(error?.message || "Download failed")
-        await gallerySyncNotifications.showSyncError(error?.message || "Download failed")
-      }
-
-      if (!signal?.aborted) await this.closeHotspot()
     }
   }
 
@@ -1369,7 +928,7 @@ class GallerySyncService {
           validateCaptureMetadataForDownload(capture)
           // Every file of the capture is written to a staging path, verified, then renamed
           // to its final path before this resolves.
-          return asgCameraApi.downloadCapture(
+          return this.downloadCapture(
             capture,
             (bytesDownloaded, totalBytes) => {
               // Don't throw in progress callbacks — abort signal stops the download
@@ -1404,7 +963,6 @@ class GallerySyncService {
             bracketPaths: result.bracketPaths,
             sidecarPath: result.sidecarPath,
             thumbnailData: capture.thumbnail_data,
-            thumbnailPath: result.thumbnailPath,
             captureDir: result.captureDir,
             timestamp: capture.timestamp,
             totalSize: capture.total_size,
@@ -1413,7 +971,6 @@ class GallerySyncService {
             shouldProcess: !!shouldProcessImages,
             shouldAutoSave: !!shouldAutoSave,
             deleteFromGlasses: [capture.capture_id],
-            protocolVersion: capture.files.some((file) => !!file.etag) ? 3 : 2,
           })
         },
         onFailure: (capture, captureError: any) => {
@@ -1531,6 +1088,68 @@ class GallerySyncService {
   }
 
   /**
+   * Fetches every file of a capture from the glasses into its folder, each checked against the
+   * glasses' SHA-256 as it arrives, then validated as media.
+   */
+  private async downloadCapture(
+    capture: CaptureGroup,
+    onProgress: (bytesDownloaded: number, totalBytes: number) => void,
+    signal?: AbortSignal,
+  ): Promise<{captureDir: string; primaryPath: string; bracketPaths: string[]; sidecarPath?: string}> {
+    const captureDir = localStorageService.getPhotoFilePath(capture.capture_id)
+    if (!(await RNFS.exists(captureDir))) await RNFS.mkdir(captureDir)
+    galleryTransferLedger.ensureCapture(capture)
+    galleryTransferLedger.transition(capture.capture_id, "TRANSFERRING")
+    const order = {bracket: 0, primary: 1, sidecar: 2}
+    const files = [...capture.files].sort((a, b) => (order[a.role] ?? 1) - (order[b.role] ?? 1))
+    let done = 0
+    let primaryPath = ""
+    const bracketPaths: string[] = []
+    let sidecarPath: string | undefined
+    try {
+      for (const file of files) {
+        const path = `${captureDir}/${file.name.split("/").pop()}`
+        const sha256 = await fetchFile(
+          file.name,
+          file.size,
+          path,
+          (received) => onProgress(done + received, capture.total_size),
+          signal,
+        )
+        const mediaKind =
+          file.role === "sidecar" ? "unknown" : /\.(mp4|mov|avi|webm|mkv)$/i.test(file.name) ? "video" : "photo"
+        try {
+          await validateDownloadedMediaFile({path, name: file.name, expectedSize: file.size, mediaKind})
+        } catch (validationError: any) {
+          reportInvalidGalleryMedia({
+            name: file.name,
+            path,
+            mediaKind,
+            stage: "download_capture_validation",
+            reason: validationError?.message || String(validationError),
+            expectedSize: file.size,
+            captureId: capture.capture_id,
+            duration: capture.duration,
+          })
+          await RNFS.moveFile(path, `${path}.invalid.${Date.now()}`).catch(() => {})
+          throw validationError
+        }
+        galleryTransferLedger.markFileHash(capture.capture_id, file.name, sha256)
+        done += file.size
+        if (file.role === "bracket") bracketPaths.push(path)
+        else if (file.role === "sidecar") sidecarPath = path
+        else if (!primaryPath) primaryPath = path
+      }
+      galleryTransferLedger.transition(capture.capture_id, "VERIFIED")
+      onProgress(capture.total_size, capture.total_size)
+      return {captureDir, primaryPath, bracketPaths, sidecarPath}
+    } catch (error) {
+      galleryTransferLedger.recordFailure(capture.capture_id, error)
+      throw error
+    }
+  }
+
+  /**
    * Handle sync completion
    */
   /**
@@ -1542,11 +1161,11 @@ class GallerySyncService {
    */
   private async indexCaptureOnArrival(
     capture: CaptureGroup,
-    result: {captureDir: string; primaryPath: string; thumbnailPath?: string},
+    result: {captureDir: string; primaryPath: string},
     glassesModel?: string,
   ): Promise<void> {
-    let thumbnailPath = result.thumbnailPath
-    if (!thumbnailPath && capture.thumbnail_data && result.captureDir) {
+    let thumbnailPath: string | undefined
+    if (capture.thumbnail_data && result.captureDir) {
       try {
         const path = `${result.captureDir}/.thumb.jpg`
         const data = capture.thumbnail_data.startsWith("data:")
@@ -1829,10 +1448,6 @@ class GallerySyncService {
       return
     }
     if (!this.isTransferring()) return
-    if (useGlassesStore.getState().hotspot?.state === "disabled") {
-      this.interruptTransfer("the glasses hotspot is off")
-      return
-    }
     this.checkTransferStalled()
   }
 

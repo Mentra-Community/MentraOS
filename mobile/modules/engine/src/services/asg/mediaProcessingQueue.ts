@@ -8,7 +8,7 @@
 import * as RNFS from "@dr.pogodin/react-native-fs"
 import CrustModule from "@mentra/crust"
 
-import {asgCameraApi} from "./asgCameraApi"
+import {acknowledgeCapture, restoreCapture} from "./glassesGallery"
 import {localStorageService} from "./localStorageService"
 import {INVALID_DOWNLOADED_MEDIA, validateDownloadedMediaFile} from "./galleryMediaValidation"
 import {reportInvalidGalleryMedia} from "./GalleryMediaIntegrityReportService"
@@ -45,12 +45,8 @@ export interface ProcessingItem {
   shouldProcess: boolean
   /** Whether to auto-save to camera roll */
   shouldAutoSave: boolean
-  /** Pre-downloaded thumbnail path (v1 legacy sync) */
-  thumbnailPath?: string
   /** File names to delete from glasses after processing completes */
   deleteFromGlasses?: string[]
-  /** Negotiated gallery protocol; absent entries are inferred from the transfer ledger. */
-  protocolVersion?: number
 }
 
 class MediaProcessingQueue {
@@ -122,7 +118,7 @@ class MediaProcessingQueue {
     for (let entry of galleryTransferLedger.pendingRecovery()) {
       try {
         if (entry.state === "RESTORE_PENDING") {
-          await asgCameraApi.restoreCapture(entry.captureId)
+          await restoreCapture(entry.captureId)
           galleryTransferLedger.transition(entry.captureId, "DISCOVERED", {lastError: undefined})
           retried++
           continue
@@ -168,16 +164,7 @@ class MediaProcessingQueue {
   }
 
   private async acknowledgeEntry(entry: GalleryTransferEntry): Promise<void> {
-    if (entry.protocolVersion >= 3) {
-      await asgCameraApi.acknowledgeCapture(entry.captureId, entry.ackId)
-      return
-    }
-    const result = await asgCameraApi.deleteFilesFromServer(
-      entry.deleteFromGlasses.length > 0 ? entry.deleteFromGlasses : [entry.captureId],
-    )
-    if (result.failed.length > 0 || result.deleted.length === 0) {
-      throw new Error(`Glasses did not acknowledge ${entry.captureId}`)
-    }
+    await acknowledgeCapture(entry.captureId, entry.ackId)
   }
 
   /** Process items one at a time. */
@@ -231,20 +218,17 @@ class MediaProcessingQueue {
     let filePathToSave = item.primaryPath
     let ledgerEntry = galleryTransferLedger.get(item.id)
     if (!ledgerEntry) {
-      ledgerEntry = galleryTransferLedger.ensureCapture(
-        {
-          capture_id: item.id,
-          type: item.type,
-          timestamp: item.timestamp || Date.now(),
-          total_size: item.totalSize,
-          files: (item.deleteFromGlasses?.length ? item.deleteFromGlasses : [item.id]).map((name, index) => ({
-            name,
-            size: index === 0 ? item.totalSize : 0,
-            role: index === 0 ? "primary" : "sidecar",
-          })),
-        },
-        item.protocolVersion || 2,
-      )
+      ledgerEntry = galleryTransferLedger.ensureCapture({
+        capture_id: item.id,
+        type: item.type,
+        timestamp: item.timestamp || Date.now(),
+        total_size: item.totalSize,
+        files: (item.deleteFromGlasses?.length ? item.deleteFromGlasses : [item.id]).map((name, index) => ({
+          name,
+          size: index === 0 ? item.totalSize : 0,
+          role: index === 0 ? "primary" : "sidecar",
+        })),
+      })
     }
 
     // 1. HDR merge (photos with brackets only)
@@ -297,7 +281,7 @@ class MediaProcessingQueue {
     }
 
     // 4. Save thumbnail to disk (or use pre-downloaded thumbnail from v1 sync)
-    let localThumbnailPath: string | undefined = item.thumbnailPath
+    let localThumbnailPath: string | undefined
     if (item.thumbnailData && item.captureDir) {
       try {
         const thumbPath = `${item.captureDir}/.thumb.jpg`

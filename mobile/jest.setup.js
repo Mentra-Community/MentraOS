@@ -978,12 +978,6 @@ const mockIslandEntries = () => {
       getSyncState: jest.fn(() => Promise.resolve({total_downloaded: 0, total_size: 0})),
       updateSyncState: jest.fn(() => Promise.resolve()),
     },
-    asgCameraApi: {
-      setServer: jest.fn(),
-      syncWithServer: jest.fn(() => Promise.resolve()),
-      downloadCapture: jest.fn(() => Promise.resolve()),
-      deleteFilesFromServer: jest.fn(() => Promise.resolve()),
-    },
     gallerySettingsService: {
       getSettings: jest.fn(() => Promise.resolve({})),
       getAutoSaveToCameraRoll: jest.fn(() => Promise.resolve(false)),

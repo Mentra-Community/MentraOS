@@ -37,6 +37,10 @@ export type MessageType =
   | "firmware_update"
   | "forget_all_phones"
   | "forget_wifi"
+  | "gallery_ack"
+  | "gallery_fetch"
+  | "gallery_list"
+  | "gallery_restore"
   | "gallery_status"
   | "get_pairing_owner"
   | "get_stream_status"
@@ -193,6 +197,10 @@ export const MESSAGE_TYPES: readonly MessageType[] = [
   "firmware_update",
   "forget_all_phones",
   "forget_wifi",
+  "gallery_ack",
+  "gallery_fetch",
+  "gallery_list",
+  "gallery_restore",
   "gallery_status",
   "get_pairing_owner",
   "get_stream_status",

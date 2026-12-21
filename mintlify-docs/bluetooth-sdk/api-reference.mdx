@@ -561,7 +561,7 @@ These are the supported React Native app developer entrypoints:
 | Camera and gallery | `capturePhoto`, `takePhoto`, `uploadPhoto`, `warmUpCamera`, `stopCameraWarmUp`, `holdCameraWarm`, `holdCameraLight`, `queryGalleryStatus`, `setGalleryModeEnabled`, `setPhotoCaptureDefaults` (deprecated), `setVideoRecordingDefaults`, `setMaxVideoRecordingDuration`, `setCameraFov`, `setCameraFovOverride`, `releaseCameraFovOverride`, `startVideoRecording`, `stopVideoRecording`, `queryVideoRecordingStatus` |
 | Streaming | `startStream`, `stopStream` |
 | Audio | `setMicState`, `setVoiceActivityDetectionEnabled`, `setLoudnessGateEnabled`, `setPreferredMic`, `setOwnAppAudioPlaying`, `getGlassesMediaVolume`, `setGlassesMediaVolume` |
-| Glasses behavior | `setWearDetectionEnabled`, `setUnwornPowerOffEnabled`, `setTouchGestureDefaultBehaviorEnabled`, `setGalleryServerEnabled` (see [Glasses Behavior Settings](#glasses-behavior-settings)) |
+| Glasses behavior | `setWearDetectionEnabled`, `setUnwornPowerOffEnabled`, `setTouchGestureDefaultBehaviorEnabled` (see [Glasses Behavior Settings](#glasses-behavior-settings)) |
 | LED, version, and OTA | `rgbLedControl`, `requestVersionInfo`, `checkForOtaUpdate`, `startOtaUpdate` |
 
 React Native helper exports include `DeviceModels`, `WifiForgetResult`, `WifiForgetOutcome`, `SavedWifiNetworksResult`, `SavedWifiNetworksOutcome`, `isConnectedGlassesConnectionStatus`, `isReadyGlassesConnectionStatus`, `isBusyGlassesConnectionStatus`, and `isConnectedWifiStatus`. The React subpath exports `useMentraBluetooth`, `useBluetoothScan`, and `useBluetoothEvent`.
@@ -688,7 +688,6 @@ React Native exposes the narrowest return types for clear branching after `await
 | `link.openFast()` (React Native) | Nothing, once the fast link (the glasses Wi-Fi) is up; at once if your app already holds it and it is up. | The link can't come up; photos keep going over Bluetooth. |
 | `link.closeFast()` (React Native) | Nothing, once your hold is given back; the link goes down when nobody else holds it. | Idempotent: closing a link your app doesn't hold does nothing. |
 | `setTouchGestureDefaultBehaviorEnabled(gesture, enabled)` | `SettingsAckSuccessEvent` with `status: "applied"`, the echoed `gesture`, and the applied `enabled` value. | `status: "error"` (for example `invalid_touch_gesture_setting`), timeout on firmware without the command, or send failure. |
-| `setGalleryServerEnabled(enabled)` | `SettingsAckSuccessEvent` with the saved enabled state, plus whether the server is listening now and its URL. Without Wi-Fi it is saved but not listening. | Failure status, timeout, or send failure. |
 | `requestVersionInfo()` | `VersionInfoResult` from the ASG `version_info` response. | Timeout, send failure, or another version query in flight. |
 | Gallery capture settings | `SettingsAckSuccessEvent` with a non-failure status such as `applied` or `ready`; the SDK local settings store updates only after this ASG ack resolves. | `settings_ack.status` of `error`, `failed`, `failure`, or `rejected`; timeout; or send failure. |
 | `setCameraFov(...)` | `CameraFovResult` with `fov`, `roiPosition`, `requestId`, and `timestamp` after the ASG client reports the setting was applied to camera hardware after the restart cooldown; the SDK local FOV setting updates only after this result resolves. | Glasses-side FOV/settings error, persist-only/no hardware-application ack, timeout, or send failure. |
@@ -722,6 +721,39 @@ Use `setGalleryModeEnabled(true)` to enable local button capture, and `setGaller
 `warmUpCamera(...)` accepts optional `requestId` plus `size`, `exposureTimeNs`, and `durationMs`. Omit or pass a non-positive `durationMs` for the default 15 second warm hold; values above 60 seconds are capped. `camera_status` reports `warming`, `ready`, `stopped`, or `error`; the method resolves on `ready` and rejects on `error`. Call `stopCameraWarmUp(requestId)` to release a known lease. Cancelling before `ready` rejects the pending warm-up with `camera_warm_up_cancelled`; cancelling after `ready` emits `stopped`. Compatible ready leases share the camera and expire independently.
 
 `setPhotoCaptureDefaults(...)` is **deprecated**. It still accepts `size`, `zsl`, `mfnr`, `noiseReduction`, `edgeEnhancement`, `ispDigitalGain`, `ispAnalogGain`, `aeExposureDivisor`, `isoCap`, `compress`, `sound`, and `resetCaptureTuning`, but prefer per-request `uploadPhoto(...)` options (for example `mode: "text"` for text sensor size/crop, or explicit `aeExposureDivisor`) instead of sticky button-photo presets. Its independent `zsl` and `mfnr` values are persisted for physical camera-button photos; when either is omitted, that field inherits the corresponding global device default. Omitted fields leave existing action-button photo defaults unchanged. `resetCaptureTuning: true` clears the optional action-button tuning overrides without changing global ZSL/MFNR settings or photo size unless `size` is also provided.
+
+## Glasses Gallery
+
+On Android (Kotlin) and iOS (Swift), `sdk.gallery` reads the photos and videos saved on Mentra Live (for example with gallery mode, or a photo request with `save`). It rides the glasses' transport, so files come over Wi-Fi when the fast link is up and over Bluetooth otherwise.
+
+| Call | What it does | Returns |
+| --- | --- | --- |
+| `listCaptures()` | Lists every capture on the glasses, newest first. | Captures, each with `captureId`, `type` (`photo` or `video`), `timestamp`, `totalSize`, its `files` (`name`, `size`, `role`; the main file's role is `primary`) and, for a photo you requested, its `requestId`. |
+| `fetchFile(name, size, destination)` | Copies one file of a capture to `destination` on the phone. An optional callback hears the bytes received so far. | The file's SHA-256, in lowercase hex. |
+| `acknowledgeCapture(captureId, ackId)` | Tells the glasses the capture is safely on the phone: they move it to their trash. `ackId` is any ID you choose for this acknowledgement. | Nothing, once the glasses moved it. |
+
+The calls throw when the glasses report an error or don't answer.
+
+Kotlin:
+
+```kotlin
+val capture = sdk.gallery.listCaptures().firstOrNull() ?: return
+val file = capture.files.first { it.role == "primary" }
+val destination = File(context.filesDir, file.name.substringAfterLast('/'))
+sdk.gallery.fetchFile(file.name, file.size, destination)
+sdk.gallery.acknowledgeCapture(capture.captureId, UUID.randomUUID().toString())
+```
+
+Swift:
+
+```swift
+guard let capture = try await sdk.gallery.listCaptures().first,
+      let file = capture.files.first(where: { $0.role == "primary" }) else { return }
+let destination = FileManager.default.temporaryDirectory
+    .appendingPathComponent((file.name as NSString).lastPathComponent)
+_ = try await sdk.gallery.fetchFile(name: file.name, size: file.size, to: destination)
+try await sdk.gallery.acknowledgeCapture(captureId: capture.captureId, ackId: UUID().uuidString)
+```
 
 ## Glasses Behavior Settings
 
@@ -778,10 +810,6 @@ await BluetoothSdk.setTouchGestureDefaultBehaviorEnabled("double_tap", false)
 
 The glasses keep this only for the current connection: every gesture's stock action comes back when the phone disconnects or the glasses restart, so set it again after each connection. The call resolves with the glasses' acknowledgement; firmware without the command never answers, so the call times out there.
 
-### Gallery HTTP server
-
-`setGalleryServerEnabled(true)` keeps the glasses' web server running on their Wi-Fi network, not only on their hotspot. **It has no authentication**: any device on that network can list and download the photos and videos on the glasses, delete them, and take a photo. It is off by default, and once enabled it stays on across reconnects and glasses restarts until you turn it off. Enable it only on networks you trust. The acknowledgement reports the saved state, whether the server is listening now, and its URL; without Wi-Fi the setting is saved but the server is not listening.
-
 ## Common Commands
 
 | Area | Commands |
@@ -792,7 +820,7 @@ The glasses keep this only for the current connection: every gesture's stock act
 | Camera | `capturePhoto`, `takePhoto`, `uploadPhoto`, gallery mode, photo capture defaults, video recording defaults, camera field of view |
 | Streaming | `startStream`, `stopStream` |
 | Audio | `setMicState`, Voice Activity Detection setting and events, audio callbacks, local transcription, media volume |
-| Settings | Gallery mode, camera options, microphone route, Wi-Fi, hotspot, OTA, power-off when unworn, touch gesture stock actions, and the gallery HTTP server |
+| Settings | Gallery mode, camera options, microphone route, Wi-Fi, hotspot, OTA, power-off when unworn, and touch gesture stock actions |
 | LEDs | `rgbLedControl` on supported glasses |
 | System | `requestVersionInfo`, `checkForOtaUpdate`, `startOtaUpdate` |
 

@@ -419,18 +419,6 @@ func mentraBluetoothSDK(_ sdk: MentraBluetoothSDK, didReceive event: BluetoothEv
   </Tab>
 </Tabs>
 
-In Android and iOS apps, to find the saved photo file, turn on the glasses hotspot with `setHotspotState(true)`, join it, and request the gallery list. React Native apps don't join the glasses hotspot: to get a photo onto the phone, take it with [`capturePhoto`](#photos-to-the-phone-react-native). Each photo includes `request_id`, `name`, `url`, `mime_type`, and `size`. Match on `request_id` to find your capture:
-
-```ts
-const gallery = await fetch(`${galleryBaseUrl}/api/gallery?limit=100`).then((res) => res.json());
-const savedPhoto = gallery.data.photos.find((p) => p.request_id === requestId);
-console.log('saved as', savedPhoto?.name, 'at', savedPhoto?.url);
-```
-
-<Warning>
-  The gallery server is only reachable over the glasses Wi-Fi hotspot. Connect the phone to that hotspot before querying `/api/gallery`.
-</Warning>
-
 ### Action-Button Photo Defaults
 
 <Warning>

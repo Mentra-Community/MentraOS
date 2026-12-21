@@ -38,9 +38,7 @@ private struct WebhookReachability {
 
 private struct GalleryPhoto {
     let name: String
-    let mimeType: String?
-    let size: Int?
-    let url: String?
+    let size: Int64
 }
 
 private struct PendingHotspotConnection {
@@ -437,7 +435,7 @@ final class BluetoothViewModel: NSObject, ObservableObject, MentraBluetoothSDKDe
     /// Optimistic local toggle — glasses do not report Wi-Fi ADB status.
     @Published private(set) var wifiAdbEnabled = false
     @Published private(set) var galleryServerReachable: Bool?
-    @Published private(set) var galleryServerStatus = "Gallery server: enable hotspot to check"
+    @Published private(set) var galleryServerStatus = "Glasses server: enable hotspot to check"
     @Published private(set) var micRecording = false
     @Published private(set) var micPlaying = false
     @Published private(set) var micElapsedSeconds = 0
@@ -562,7 +560,7 @@ final class BluetoothViewModel: NSObject, ObservableObject, MentraBluetoothSDKDe
         glassesValues = mentraBluetoothSdk.glasses
         hotspotEnabled = enabledHotspotStatus(glassesValues) != nil
         mentraLiveVersions = resolveMentraLiveVersions(glassesValues, versionInfo: latestVersionInfo)
-        refreshGalleryServerStatusForCurrentHotspot(defaultStatus: "Gallery server: enable hotspot to check")
+        refreshGalleryServerStatusForCurrentHotspot(defaultStatus: "Glasses server: enable hotspot to check")
         applySdkState(mentraBluetoothSdk.sdkState)
         if isMentraLiveRuntime(glassesValues) {
             refreshMentraLiveVersionInfo()
@@ -820,7 +818,7 @@ final class BluetoothViewModel: NSObject, ObservableObject, MentraBluetoothSDKDe
         let hotspotSsid = pendingHotspotConnection?.ssid ?? enabledHotspotStatus(glassesValues)?.ssid
         pendingHotspotConnection = nil
         galleryServerReachable = nil
-        galleryServerStatus = "Gallery server: hotspot off"
+        galleryServerStatus = "Glasses server: hotspot off"
         runAsyncAction("Disable glasses photo hotspot") { [self] in
             if let hotspotSsid {
                 glassesHotspotConnector.disconnect(ssid: hotspotSsid)
@@ -847,7 +845,7 @@ final class BluetoothViewModel: NSObject, ObservableObject, MentraBluetoothSDKDe
         let generation = galleryConnectionGeneration
         cameraStatus = "Camera: preparing glasses hotspot"
         galleryServerReachable = nil
-        galleryServerStatus = "Gallery server: starting glasses hotspot"
+        galleryServerStatus = "Glasses server: starting glasses hotspot"
 
         let hotspot: (ssid: String, password: String, localIp: String)
         if let current = enabledHotspotStatus(glassesValues) {
@@ -884,7 +882,7 @@ final class BluetoothViewModel: NSObject, ObservableObject, MentraBluetoothSDKDe
         let generation = galleryConnectionGeneration
         cameraStatus = "Camera: connecting to \(pending.ssid)"
         galleryServerReachable = nil
-        galleryServerStatus = "Gallery server: connecting to \(pending.ssid)"
+        galleryServerStatus = "Glasses server: connecting to \(pending.ssid)"
         do {
             try await glassesHotspotConnector.connect(ssid: pending.ssid, password: pending.password)
             guard generation == galleryConnectionGeneration else { return }
@@ -898,7 +896,7 @@ final class BluetoothViewModel: NSObject, ObservableObject, MentraBluetoothSDKDe
             guard generation == galleryConnectionGeneration else { return }
             cameraStatus = "Camera: connect to the glasses hotspot to enable capture"
             galleryServerReachable = false
-            galleryServerStatus = "Gallery server: \(error.localizedDescription)"
+            galleryServerStatus = "Glasses server: \(error.localizedDescription)"
             throw error
         }
     }
@@ -918,8 +916,8 @@ final class BluetoothViewModel: NSObject, ObservableObject, MentraBluetoothSDKDe
     private func markGalleryServerReady(_ baseUrl: String) {
         cameraStatus = "Camera: ready to save and preview from glasses"
         galleryServerReachable = true
-        galleryServerStatus = "Gallery server: ready at \(baseUrl)"
-        append(tag: "LIVE", text: "gallery server ready \(baseUrl)")
+        galleryServerStatus = "Glasses server: ready at \(baseUrl)"
+        append(tag: "LIVE", text: "glasses server ready \(baseUrl)")
     }
 
     func setPhotoSize(_ size: PhotoSize) {
@@ -1316,70 +1314,48 @@ final class BluetoothViewModel: NSObject, ObservableObject, MentraBluetoothSDKDe
         requestId: String,
         generation: Int
     ) async throws {
-        guard let baseUrl = galleryServerUrl(glassesValues, fallbackEnabled: hotspotEnabled)
-                ?? pendingHotspotConnection?.baseUrl,
-              galleryServerReachable == true else {
-            throw ExampleActionError(message: "The glasses hotspot is not ready for preview downloads.")
-        }
         let galleryGeneration = galleryConnectionGeneration
 
-        galleryServerStatus = "Gallery server: finding \(requestId)"
+        galleryServerStatus = "Glasses server: finding \(requestId)"
         var consecutiveFailures = 0
         for attempt in 0 ..< glassesPhotoPollAttempts {
             guard activePhotoRequestId == requestId,
                   pollGeneration == generation,
                   galleryConnectionGeneration == galleryGeneration else { return }
             do {
-                let photo = try await findGalleryPhoto(baseUrl: baseUrl, requestId: requestId)
+                let photo = try await findGalleryPhoto(requestId: requestId)
                 guard galleryConnectionGeneration == galleryGeneration else { return }
                 consecutiveFailures = 0
                 galleryServerReachable = true
-                galleryServerStatus = "Gallery server: connected; finding \(requestId)"
+                galleryServerStatus = "Glasses server: connected; finding \(requestId)"
                 guard let photo else {
                     try? await Task.sleep(nanoseconds: 1_000_000_000)
                     continue
                 }
-                let remoteUrl: URL
-                if let path = photo.url, let url = URL(string: path, relativeTo: URL(string: baseUrl)) {
-                    remoteUrl = url.absoluteURL
-                } else {
-                    var components = URLComponents(string: "\(baseUrl)/api/photo")!
-                    components.queryItems = [URLQueryItem(name: "file", value: photo.name)]
-                    guard let url = components.url else {
-                        throw ExampleActionError(message: "The glasses photo URL is invalid.")
-                    }
-                    remoteUrl = url
-                }
-                var request = URLRequest(url: remoteUrl)
-                request.cachePolicy = .reloadIgnoringLocalCacheData
-                request.timeoutInterval = 30
-                let (data, response) = try await URLSession.shared.data(for: request)
-                guard galleryConnectionGeneration == galleryGeneration else { return }
-                guard let http = response as? HTTPURLResponse, (200 ... 299).contains(http.statusCode) else {
-                    let statusCode = (response as? HTTPURLResponse)?.statusCode ?? -1
-                    throw ExampleActionError(message: "Gallery server returned HTTP \(statusCode).")
-                }
-                guard let image = UIImage(data: data) else {
-                    throw ExampleActionError(message: "The downloaded glasses photo is not a JPEG image.")
-                }
+                // The SDK's gallery fetches it over the glasses transport, by its route for files.
                 let localUrl = FileManager.default.temporaryDirectory
                     .appendingPathComponent("mentra-gallery-\(requestId).jpg")
-                try data.write(to: localUrl, options: .atomic)
+                _ = try await mentraBluetoothSdk.gallery.fetchFile(name: photo.name, size: photo.size, to: localUrl)
+                guard galleryConnectionGeneration == galleryGeneration else { return }
+                let data = try Data(contentsOf: localUrl)
+                guard let image = UIImage(data: data) else {
+                    throw ExampleActionError(message: "The fetched glasses photo is not a JPEG image.")
+                }
                 activePhotoRequestId = nil
                 photoPreviewUrl = localUrl
                 photoPreviewImage = image
                 photoPreviewDetails = (photoPreviewDetails ?? .waiting(source: "Glasses gallery")).uploaded(
-                    byteCount: photo.size ?? data.count,
-                    contentType: photo.mimeType ?? http.value(forHTTPHeaderField: "Content-Type") ?? "image/jpeg",
+                    byteCount: data.count,
+                    contentType: "image/jpeg",
                     fileName: photo.name,
                     height: Int(image.size.height * image.scale),
-                    previewUrl: remoteUrl.absoluteString,
+                    previewUrl: localUrl.absoluteString,
                     requestId: requestId,
                     source: "Glasses gallery",
                     width: Int(image.size.width * image.scale)
                 )
                 galleryServerReachable = true
-                galleryServerStatus = "Gallery server: downloaded \(photo.name)"
+                galleryServerStatus = "Glasses server: downloaded \(photo.name)"
                 cameraStatus = "Camera: loaded photo preview from glasses"
                 append(tag: "LIVE", text: "glasses photo downloaded \(photo.name)")
                 return
@@ -1390,54 +1366,33 @@ final class BluetoothViewModel: NSObject, ObservableObject, MentraBluetoothSDKDe
                 if attempt == 0 || attempt % 10 == 9 {
                     galleryServerReachable = transportUnavailable ? false : galleryServerReachable
                     galleryServerStatus = transportUnavailable
-                        ? "Gallery server: \(error.localizedDescription)"
-                        : "Gallery server: connected; waiting for \(requestId)"
+                        ? "Glasses server: \(error.localizedDescription)"
+                        : "Glasses server: connected; waiting for \(requestId)"
                     cameraStatus = transportUnavailable
                         ? "Camera: reconnect to the glasses hotspot to load the saved photo"
                         : "Camera: photo saved on glasses; waiting for preview"
                     append(tag: "LIVE", text: "waiting for glasses photo \(requestId): \(error.localizedDescription)")
                 } else if transportUnavailable, galleryServerReachable != false {
                     galleryServerReachable = false
-                    galleryServerStatus = "Gallery server: \(error.localizedDescription)"
+                    galleryServerStatus = "Glasses server: \(error.localizedDescription)"
                     cameraStatus = "Camera: reconnect to the glasses hotspot to load the saved photo"
                 }
             }
             try? await Task.sleep(nanoseconds: 1_000_000_000)
         }
         throw ExampleActionError(
-            message: "Photo was saved on the glasses, but the preview could not be downloaded from \(baseUrl)."
+            message: "Photo was saved on the glasses, but its preview could not be fetched from them."
         )
     }
 
-    private func findGalleryPhoto(baseUrl: String, requestId: String) async throws -> GalleryPhoto? {
-        guard var components = URLComponents(string: "\(baseUrl)/api/gallery") else { return nil }
-        components.queryItems = [
-            URLQueryItem(name: "limit", value: "100"),
-            URLQueryItem(name: "poll", value: String(Int(Date().timeIntervalSince1970 * 1000))),
-        ]
-        guard let url = components.url else { return nil }
-        var request = URLRequest(url: url)
-        request.cachePolicy = .reloadIgnoringLocalCacheData
-        request.timeoutInterval = 5
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse, (200 ... 299).contains(http.statusCode) else {
-            let statusCode = (response as? HTTPURLResponse)?.statusCode ?? -1
-            throw ExampleActionError(message: "Gallery server returned HTTP \(statusCode).")
-        }
-        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let payload = root["data"] as? [String: Any],
-              let photos = payload["photos"] as? [[String: Any]],
-              let photo = photos.first(where: { stringValue($0, "request_id") == requestId }),
-              let name = stringValue(photo, "name")
+    /// The primary file of the glasses capture saved for `requestId`, once the glasses list it.
+    private func findGalleryPhoto(requestId: String) async throws -> GalleryPhoto? {
+        guard let capture = try await mentraBluetoothSdk.gallery.listCaptures().first(where: { $0.requestId == requestId }),
+              let file = capture.files.first(where: { $0.role == "primary" }) ?? capture.files.first
         else {
             return nil
         }
-        return GalleryPhoto(
-            name: name,
-            mimeType: stringValue(photo, "mime_type"),
-            size: intValue(photo, "size"),
-            url: stringValue(photo, "url")
-        )
+        return GalleryPhoto(name: file.name, size: file.size)
     }
 
     func toggleVideoRecording() {
@@ -2090,32 +2045,6 @@ final class BluetoothViewModel: NSObject, ObservableObject, MentraBluetoothSDKDe
         }
     }
 
-    func openGalleryServer() {
-        runAction("Open gallery server") {
-            let baseUrl = try requireGalleryServerUrl()
-            galleryServerReachable = nil
-            galleryServerStatus = "Gallery server: checking \(baseUrl)"
-            Task { [weak self] in
-                guard let self else { return }
-                let result = await self.checkGalleryServerReachability(baseUrl)
-                self.galleryServerReachable = result.reachable
-                self.galleryServerStatus = result.status
-                self.append(tag: result.eventTag, text: result.eventText)
-                if result.reachable, let url = URL(string: baseUrl) {
-                    await UIApplication.shared.open(url)
-                }
-            }
-        }
-    }
-
-    func copyGalleryServerUrl() {
-        runAction("Copy gallery URL") {
-            let baseUrl = try requireGalleryServerUrl()
-            UIPasteboard.general.string = baseUrl
-            galleryServerStatus = "Gallery server: copied \(baseUrl)"
-        }
-    }
-
     func copyGalleryHotspotPassword() {
         runAction("Copy hotspot password") {
             let password = galleryHotspotPasswordLabel(glassesValues)
@@ -2239,7 +2168,7 @@ final class BluetoothViewModel: NSObject, ObservableObject, MentraBluetoothSDKDe
                 prepareGlassesPhotoPreview()
             }
         }
-        refreshGalleryServerStatusForCurrentHotspot(defaultStatus: hotspotEnabled ? galleryServerStatus : "Gallery server: hotspot off")
+        refreshGalleryServerStatusForCurrentHotspot(defaultStatus: hotspotEnabled ? galleryServerStatus : "Glasses server: hotspot off")
         if !shouldRefreshVersions {
             maybeAutoCheckOta()
         }
@@ -2676,13 +2605,6 @@ final class BluetoothViewModel: NSObject, ObservableObject, MentraBluetoothSDKDe
         }
     }
 
-    private func requireGalleryServerUrl() throws -> String {
-        guard let baseUrl = galleryServerUrl(glassesValues, fallbackEnabled: hotspotEnabled) else {
-            throw ExampleActionError(message: "Enable the glasses hotspot first.")
-        }
-        return baseUrl
-    }
-
     private func refreshGalleryServerStatusForCurrentHotspot(defaultStatus: String) {
         if galleryServerReachable == true,
            galleryServerUrl(glassesValues, fallbackEnabled: hotspotEnabled) != nil {
@@ -2690,7 +2612,7 @@ final class BluetoothViewModel: NSObject, ObservableObject, MentraBluetoothSDKDe
         }
         galleryServerReachable = !hotspotEnabled && photoDestination == .glassesStorage ? false : nil
         if let baseUrl = galleryServerUrl(glassesValues, fallbackEnabled: hotspotEnabled) {
-            galleryServerStatus = "Gallery server: \(baseUrl)"
+            galleryServerStatus = "Glasses server: \(baseUrl)"
         } else {
             galleryServerStatus = defaultStatus
         }
@@ -2700,9 +2622,9 @@ final class BluetoothViewModel: NSObject, ObservableObject, MentraBluetoothSDKDe
         guard let statusUrl = URL(string: "\(baseUrl)/api/status?poll=\(Int(Date().timeIntervalSince1970 * 1000))") else {
             return GalleryServerCheck(
                 reachable: false,
-                status: "Gallery server: invalid URL",
+                status: "Glasses server: invalid URL",
                 eventTag: "TX",
-                eventText: "gallery server invalid URL \(baseUrl)"
+                eventText: "glasses server invalid URL \(baseUrl)"
             )
         }
 
@@ -2718,23 +2640,23 @@ final class BluetoothViewModel: NSObject, ObservableObject, MentraBluetoothSDKDe
                     .flatMap { intValue($0, "total_photos") }
                 return GalleryServerCheck(
                     reachable: true,
-                    status: totalPhotos.map { "Gallery server: reachable · \($0) items" } ?? "Gallery server: reachable",
+                    status: totalPhotos.map { "Glasses server: reachable · \($0) items" } ?? "Glasses server: reachable",
                     eventTag: "LIVE",
-                    eventText: "gallery server reachable \(baseUrl)"
+                    eventText: "glasses server reachable \(baseUrl)"
                 )
             }
             return GalleryServerCheck(
                 reachable: false,
-                status: "Gallery server: HTTP \(code)",
+                status: "Glasses server: HTTP \(code)",
                 eventTag: "TX",
-                eventText: "gallery server HTTP \(code)"
+                eventText: "glasses server HTTP \(code)"
             )
         } catch {
             return GalleryServerCheck(
                 reachable: false,
-                status: "Gallery server: not reachable. Join \(galleryHotspotSsidLabel(glassesValues)) and retry.",
+                status: "Glasses server: not reachable. Join \(galleryHotspotSsidLabel(glassesValues)) and retry.",
                 eventTag: "TX",
-                eventText: "gallery server unreachable: \(error.localizedDescription)"
+                eventText: "glasses server unreachable: \(error.localizedDescription)"
             )
         }
     }
@@ -2884,7 +2806,7 @@ final class BluetoothViewModel: NSObject, ObservableObject, MentraBluetoothSDKDe
         }
         pendingHotspotConnection = nil
         galleryServerReachable = nil
-        galleryServerStatus = "Gallery server: connect glasses first"
+        galleryServerStatus = "Glasses server: connect glasses first"
         otaStartingAppIdentity = nil
         otaStartPending = false
         latestVersionInfo = nil
@@ -3112,12 +3034,12 @@ final class BluetoothViewModel: NSObject, ObservableObject, MentraBluetoothSDKDe
             let enabled = enabledHotspotStatus(hotspot) != nil
             hotspotEnabled = enabled
             glassesValues = glassesValues?.withHotspot(hotspot)
-            refreshGalleryServerStatusForCurrentHotspot(defaultStatus: "Gallery server: hotspot off")
+            refreshGalleryServerStatusForCurrentHotspot(defaultStatus: "Glasses server: hotspot off")
             append(tag: "STORE", text: "hotspot \(summarize(values))")
         case "hotspot_error":
             hotspotEnabled = false
             galleryServerReachable = false
-            galleryServerStatus = "Gallery server: hotspot error"
+            galleryServerStatus = "Glasses server: hotspot error"
             glassesValues = glassesValues?.withHotspot(.disabled)
             append(tag: "TX", text: "hotspot error \(summarize(values))")
         case "photo_response":

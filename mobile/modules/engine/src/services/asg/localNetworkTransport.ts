@@ -1,13 +1,5 @@
-import * as RNFS from "@dr.pogodin/react-native-fs"
 import {glassesWifiLink} from "@mentra/bluetooth-sdk/glasses-wifi"
 import {Buffer} from "buffer"
-
-type DownloadOptions = Parameters<typeof RNFS.downloadFile>[0]
-type DownloadHandle = ReturnType<typeof RNFS.downloadFile>
-
-let nextJobId = 1_000_000
-const nativeJobs = new Map<number, string>()
-const cancelledNativeJobs = new Set<number>()
 
 export type LocalNetworkErrorDetails = {
   code?: string | number
@@ -58,15 +50,16 @@ export function localNetworkErrorDetails(error: unknown): LocalNetworkErrorDetai
       ...(typeof code === "number" && Number.isFinite(code)
         ? {code}
         : typeof code === "string" && /^[A-Za-z0-9_.-]{1,128}$/.test(code)
-        ? {code}
-        : {}),
+          ? {code}
+          : {}),
       ...(typeof domain === "string" && /^[A-Za-z0-9_.-]{1,128}$/.test(domain) ? {domain} : {}),
     }
   }
   const details = facts(error)
-  const message = error && typeof error === "object" && "message" in error && typeof error.message === "string"
-    ? error.message
-    : undefined
+  const message =
+    error && typeof error === "object" && "message" in error && typeof error.message === "string"
+      ? error.message
+      : undefined
   const hotspotMessage =
     typeof details.code === "string" &&
     ["ERR_HOTSPOT_JOIN", "ERR_HOTSPOT_CANCELLED", "ERR_HOTSPOT_NATIVE", "ERR_HOTSPOT_USER_DENIED"].includes(
@@ -74,7 +67,9 @@ export function localNetworkErrorDetails(error: unknown): LocalNetworkErrorDetai
     ) &&
     message !== undefined
       ? message.replace(/[\u0000-\u001f\u007f-\u009f]/g, "").slice(0, 512)
-      : details.code === "ERR_UNEXPECTED" && message !== undefined ? legacyHotspotCause(message) : undefined
+      : details.code === "ERR_UNEXPECTED" && message !== undefined
+        ? legacyHotspotCause(message)
+        : undefined
   const userInfo = (error as {userInfo?: unknown} | null | undefined)?.userInfo
   const underlying = facts(
     userInfo && typeof userInfo === "object"
@@ -138,77 +133,5 @@ export const localNetworkTransport = {
     } finally {
       signal?.removeEventListener("abort", cancel)
     }
-  },
-
-  downloadFile(options: DownloadOptions): DownloadHandle {
-    if (!glassesWifiLink.isScoped()) return RNFS.downloadFile(options)
-
-    const jobId = nextJobId++
-    const id = requestId("download")
-    let began = false
-    nativeJobs.set(jobId, id)
-    const subscription = glassesWifiLink.onDownloadProgress((event) => {
-      if (event.requestId !== id) return
-      if (!began) {
-        began = true
-        options.begin?.({
-          jobId,
-          statusCode: event.statusCode || 200,
-          contentLength: event.contentLength,
-          headers: event.headers || {},
-        })
-      }
-      options.progress?.({
-        jobId,
-        contentLength: event.contentLength,
-        bytesWritten: event.bytesWritten,
-      })
-    })
-
-    const promise = glassesWifiLink
-      .download(
-        id,
-        options.fromUrl,
-        options.toFile,
-        options.headers || {},
-        options.connectionTimeout || 30_000,
-        options.readTimeout || 30_000,
-      )
-      .then((result) => {
-        if (!began) {
-          options.begin?.({
-            jobId,
-            statusCode: result.statusCode,
-            contentLength: result.bytesWritten,
-            headers: result.headers,
-          })
-        }
-        return {
-          jobId,
-          statusCode: result.statusCode,
-          bytesWritten: result.bytesWritten,
-        }
-      })
-      .catch((error) => {
-        if (cancelledNativeJobs.has(jobId)) throw new Error("Sync cancelled")
-        throw error
-      })
-      .finally(() => {
-        nativeJobs.delete(jobId)
-        cancelledNativeJobs.delete(jobId)
-        subscription()
-      })
-
-    return {jobId, promise} as DownloadHandle
-  },
-
-  stopDownload(jobId: number): void {
-    const nativeId = nativeJobs.get(jobId)
-    if (nativeId) {
-      cancelledNativeJobs.add(jobId)
-      void glassesWifiLink.cancel(nativeId)
-      return
-    }
-    RNFS.stopDownload(jobId)
   },
 }

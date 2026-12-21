@@ -25,15 +25,12 @@ export interface GalleryLedgerFile {
   name: string
   size: number
   role: "primary" | "bracket" | "sidecar"
-  etag?: string
   sha256?: string
-  completedSegments: number[]
 }
 
 export interface GalleryTransferEntry {
   captureId: string
   state: GalleryTransferState
-  protocolVersion: number
   captureType: "photo" | "video"
   timestamp: number
   totalSize: number
@@ -111,25 +108,11 @@ class GalleryTransferLedger {
     }
   }
 
-  ensureCapture(capture: CaptureGroup, protocolVersion: number): GalleryTransferEntry {
+  ensureCapture(capture: CaptureGroup): GalleryTransferEntry {
     const data = this.load()
     const existing = data.entries[capture.capture_id]
     const now = Date.now()
-    const incomingFiles = capture.files.map((file) => {
-      const previous = existing?.files.find((candidate) => candidate.name === file.name)
-      const sameGeneration =
-        previous &&
-        previous.size === file.size &&
-        ((!file.etag && !previous.etag) || (!!file.etag && !!previous.etag && previous.etag === file.etag))
-      return {
-        name: file.name,
-        size: file.size,
-        role: file.role,
-        etag: file.etag,
-        sha256: file.sha256,
-        completedSegments: sameGeneration ? previous.completedSegments || [] : [],
-      }
-    })
+    const incomingFiles = capture.files.map((file) => ({name: file.name, size: file.size, role: file.role}))
 
     const generationChanged =
       !!existing &&
@@ -137,7 +120,7 @@ class GalleryTransferLedger {
         existing.files.length !== incomingFiles.length ||
         incomingFiles.some((file) => {
           const previous = existing.files.find((candidate) => candidate.name === file.name)
-          return !previous || file.size !== previous.size || file.role !== previous.role || file.etag !== previous.etag
+          return !previous || file.size !== previous.size || file.role !== previous.role
         }))
 
     const entry: GalleryTransferEntry = {
@@ -148,7 +131,6 @@ class GalleryTransferLedger {
         retryCount: 0,
         createdAt: now,
       }),
-      protocolVersion,
       captureType: capture.type,
       timestamp: capture.timestamp,
       totalSize: capture.total_size,
@@ -198,21 +180,6 @@ class GalleryTransferLedger {
     patch: Partial<GalleryTransferEntry> = {},
   ): GalleryTransferEntry {
     return this.update(captureId, {...patch, state})
-  }
-
-  markSegmentComplete(captureId: string, fileName: string, segmentIndex: number): void {
-    const data = this.load()
-    const entry = data.entries[captureId]
-    if (!entry) throw new Error(`Gallery transfer ledger entry missing: ${captureId}`)
-    entry.files = entry.files.map((file) =>
-      file.name === fileName
-        ? {...file, completedSegments: [...new Set([...file.completedSegments, segmentIndex])].sort((a, b) => a - b)}
-        : file,
-    )
-    entry.state = "TRANSFERRING"
-    entry.updatedAt = Date.now()
-    data.entries[captureId] = entry
-    this.save(data)
   }
 
   markFileHash(captureId: string, fileName: string, sha256: string): void {
@@ -270,7 +237,6 @@ class GalleryTransferLedger {
           thumbnailPath: undefined,
           assetReceipt: undefined,
           lastError: "Committed local media is missing; source restore is pending",
-          files: entry.files.map((file) => ({...file, completedSegments: []})),
         })
       }
       return
@@ -281,7 +247,6 @@ class GalleryTransferLedger {
       thumbnailPath: undefined,
       assetReceipt: undefined,
       lastError: "Local media was removed before source acknowledgement",
-      files: entry.files.map((file) => ({...file, completedSegments: []})),
     })
   }
 

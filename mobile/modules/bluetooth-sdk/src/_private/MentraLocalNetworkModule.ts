@@ -33,20 +33,6 @@ export type LocalNetworkResponse = {
   bodyBase64: string
 }
 
-export type LocalNetworkDownloadResult = {
-  statusCode: number
-  bytesWritten: number
-  headers: Record<string, string>
-}
-
-export type LocalNetworkDownloadProgress = {
-  requestId: string
-  bytesWritten: number
-  contentLength: number
-  statusCode?: number
-  headers?: Record<string, string>
-}
-
 /** The glasses Wi-Fi link as the SDK's native service reports it. */
 export type NativeGlassesWifiBinding = {
   ssid: string
@@ -67,7 +53,6 @@ export type NativeGlassesWifiHoldEvent =
   | {holdId: string; type: "ended"; reason: string}
 
 type LocalNetworkEvents = {
-  downloadProgress: (event: LocalNetworkDownloadProgress) => void
   uploadProgress: (event: {requestId: string; bytesSent: number; contentLength: number}) => void
   /** A text message on a socket from `openSocket`. */
   socketMessage: (event: {socketId: string; text: string}) => void
@@ -84,7 +69,12 @@ type LocalNetworkEvents = {
   /** A line of narration for a hold that shows its steps. */
   glassesWifiReport: (event: {holdId: string; line: string}) => void
   /** A Wi-Fi Direct join failed while the link was held. */
-  glassesWifiJoinFailure: (event: {stage: "enable" | "join"; code?: string; message: string; consumers: string[]}) => void
+  glassesWifiJoinFailure: (event: {
+    stage: "enable" | "join"
+    code?: string
+    message: string
+    consumers: string[]
+  }) => void
 }
 
 /**
@@ -123,14 +113,6 @@ declare class MentraLocalNetworkNativeModule extends NativeModule<LocalNetworkEv
     body: string | null,
     timeoutMs: number,
   ): Promise<LocalNetworkResponse>
-  download(
-    requestId: string,
-    url: string,
-    destination: string,
-    headers: Record<string, string>,
-    connectionTimeoutMs: number,
-    readTimeoutMs: number,
-  ): Promise<LocalNetworkDownloadResult>
   /** POSTs the file at `source` as the body; progress comes as `uploadProgress`. */
   upload(
     requestId: string,

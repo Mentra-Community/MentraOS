@@ -96,7 +96,6 @@ import java.net.URI
 import java.net.SocketTimeoutException
 import java.net.URL
 import java.net.URLDecoder
-import java.net.URLEncoder
 import java.net.UnknownHostException
 import java.nio.charset.StandardCharsets
 import java.text.SimpleDateFormat
@@ -187,9 +186,7 @@ private data class GalleryServerCheck(
 
 private data class GalleryPhoto(
     val name: String,
-    val mimeType: String?,
-    val size: Int?,
-    val url: String?,
+    val size: Long,
 )
 
 private data class PendingHotspotConnection(
@@ -245,7 +242,7 @@ data class MentraExampleState(
     val touchGesturePending: TouchGesture? = null,
     val galleryModeEnabled: Boolean = false,
     val galleryServerReachable: Boolean? = null,
-    val galleryServerStatus: String = "Gallery server: enable hotspot to check",
+    val galleryServerStatus: String = "Glasses server: enable hotspot to check",
     val glassesStatus: GlassesRuntimeState? = null,
     val glassesMediaVolume: Int? = null,
     val glassesVolumeStatus: String = "Glasses volume: not checked",
@@ -654,7 +651,7 @@ class MentraExampleController(context: Context) : MentraBluetoothSdkCallback(), 
         pendingHotspotConnection = null
         state = state.copy(
             galleryServerReachable = null,
-            galleryServerStatus = "Gallery server: hotspot off",
+            galleryServerStatus = "Glasses server: hotspot off",
         )
         runAction("Disable glasses photo hotspot") {
             glassesHotspotConnector.disconnect()
@@ -676,7 +673,7 @@ class MentraExampleController(context: Context) : MentraBluetoothSdkCallback(), 
         state = state.copy(
             cameraStatus = "Camera: preparing glasses hotspot",
             galleryServerReachable = null,
-            galleryServerStatus = "Gallery server: starting glasses hotspot",
+            galleryServerStatus = "Glasses server: starting glasses hotspot",
         )
         val existing = enabledHotspotStatus(state.glassesStatus)
         val hotspot = existing ?: withContext(Dispatchers.IO) {
@@ -708,7 +705,7 @@ class MentraExampleController(context: Context) : MentraBluetoothSdkCallback(), 
         state = state.copy(
             cameraStatus = "Camera: connecting to ${pending.ssid}",
             galleryServerReachable = null,
-            galleryServerStatus = "Gallery server: connecting to ${pending.ssid}",
+            galleryServerStatus = "Glasses server: connecting to ${pending.ssid}",
         )
         try {
             withContext(Dispatchers.IO) {
@@ -726,7 +723,7 @@ class MentraExampleController(context: Context) : MentraBluetoothSdkCallback(), 
             state = state.copy(
                 cameraStatus = "Camera: connect to the glasses hotspot to enable capture",
                 galleryServerReachable = false,
-                galleryServerStatus = "Gallery server: ${error.message ?: "connection failed"}",
+                galleryServerStatus = "Glasses server: ${error.message ?: "connection failed"}",
             )
             throw error
         }
@@ -744,9 +741,9 @@ class MentraExampleController(context: Context) : MentraBluetoothSdkCallback(), 
         state = state.copy(
             cameraStatus = "Camera: ready to save and preview from glasses",
             galleryServerReachable = true,
-            galleryServerStatus = "Gallery server: ready at $baseUrl",
+            galleryServerStatus = "Glasses server: ready at $baseUrl",
         )
-        addEvent("LIVE", "gallery server ready $baseUrl")
+        addEvent("LIVE", "glasses server ready $baseUrl")
     }
 
     private fun handleGlassesHotspotConnectionLost(connectionGeneration: Int) {
@@ -757,7 +754,7 @@ class MentraExampleController(context: Context) : MentraBluetoothSdkCallback(), 
         state = state.copy(
             cameraStatus = "Camera: reconnect to the glasses hotspot to enable capture",
             galleryServerReachable = false,
-            galleryServerStatus = "Gallery server: hotspot connection lost",
+            galleryServerStatus = "Glasses server: hotspot connection lost",
         )
         addEvent("LIVE", "glasses hotspot connection lost")
     }
@@ -1161,16 +1158,10 @@ class MentraExampleController(context: Context) : MentraBluetoothSdkCallback(), 
         requestId: String,
         generation: Int,
     ) {
-        val baseUrl = galleryServerUrl(state.glassesStatus, state.hotspotEnabled)
-            ?: pendingHotspotConnection?.baseUrl
-            ?: throw IllegalStateException("The glasses hotspot is not ready for preview downloads.")
-        if (state.galleryServerReachable != true) {
-            throw IllegalStateException("The glasses hotspot is not ready for preview downloads.")
-        }
         val galleryGeneration = galleryConnectionGeneration
 
         val localFile = File(appContext.cacheDir, "mentra-gallery-$requestId.jpg")
-        state = state.copy(galleryServerStatus = "Gallery server: finding $requestId")
+        state = state.copy(galleryServerStatus = "Glasses server: finding $requestId")
         var consecutiveFailures = 0
 
         repeat(GLASSES_PHOTO_POLL_ATTEMPTS) { attempt ->
@@ -1182,25 +1173,20 @@ class MentraExampleController(context: Context) : MentraBluetoothSdkCallback(), 
                 return
             }
             try {
-                val photo = withContext(Dispatchers.IO) {
-                    findGalleryPhoto(baseUrl, requestId)
-                }
+                val photo = findGalleryPhoto(requestId)
                 if (galleryConnectionGeneration != galleryGeneration) return
                 consecutiveFailures = 0
                 state = state.copy(
                     galleryServerReachable = true,
-                    galleryServerStatus = "Gallery server: connected; finding $requestId",
+                    galleryServerStatus = "Glasses server: connected; finding $requestId",
                 )
                 if (photo == null) {
                     delay(1_000)
                     return@repeat
                 }
-                val encodedFileName = URLEncoder.encode(photo.name, StandardCharsets.UTF_8.name())
-                val remoteUrl = photo.url?.let {
-                    if (it.startsWith("http://") || it.startsWith("https://")) it else "$baseUrl$it"
-                } ?: "$baseUrl/api/photo?file=$encodedFileName"
-                val contentType = withContext(Dispatchers.IO) {
-                    downloadGalleryFile(remoteUrl, localFile)
+                // The SDK's gallery fetches it over the glasses transport, by its route for files.
+                withContext(Dispatchers.IO) {
+                    mentraBluetoothSdk.gallery.fetchFile(photo.name, photo.size, localFile)
                 }
                 if (galleryConnectionGeneration != galleryGeneration) return
                 val dimensions = imageDimensions(localFile)
@@ -1209,13 +1195,13 @@ class MentraExampleController(context: Context) : MentraBluetoothSdkCallback(), 
                 state = state.copy(
                     cameraStatus = "Camera: loaded photo preview from glasses",
                     galleryServerReachable = true,
-                    galleryServerStatus = "Gallery server: downloaded ${photo.name}",
+                    galleryServerStatus = "Glasses server: downloaded ${photo.name}",
                     photoPreviewDetails = state.photoPreviewDetails.copyForUpload(
-                        byteCount = photo.size ?: localFile.length().toInt(),
-                        contentType = photo.mimeType ?: contentType,
+                        byteCount = localFile.length().toInt(),
+                        contentType = "image/jpeg",
                         fileName = photo.name,
                         height = dimensions?.second,
-                        previewUrl = remoteUrl,
+                        previewUrl = previewUri,
                         requestId = requestId,
                         source = "Glasses gallery",
                         width = dimensions?.first,
@@ -1237,9 +1223,9 @@ class MentraExampleController(context: Context) : MentraBluetoothSdkCallback(), 
                         },
                         galleryServerReachable = if (transportUnavailable) false else state.galleryServerReachable,
                         galleryServerStatus = if (transportUnavailable) {
-                            "Gallery server: ${error.message ?: "not reachable"}"
+                            "Glasses server: ${error.message ?: "not reachable"}"
                         } else {
-                            "Gallery server: connected; waiting for $requestId"
+                            "Glasses server: connected; waiting for $requestId"
                         },
                     )
                     addEvent("LIVE", "waiting for glasses photo $requestId: ${error.message}")
@@ -1247,64 +1233,22 @@ class MentraExampleController(context: Context) : MentraBluetoothSdkCallback(), 
                     state = state.copy(
                         cameraStatus = "Camera: reconnect to the glasses hotspot to load the saved photo",
                         galleryServerReachable = false,
-                        galleryServerStatus = "Gallery server: ${error.message ?: "not reachable"}",
+                        galleryServerStatus = "Glasses server: ${error.message ?: "not reachable"}",
                     )
                 }
             }
             delay(1_000)
         }
         throw IOException(
-            "Photo was saved on the glasses, but the preview could not be downloaded from $baseUrl."
+            "Photo was saved on the glasses, but its preview could not be fetched from them."
         )
     }
 
-    private fun downloadGalleryFile(remoteUrl: String, destination: File): String {
-        val connection = URL(remoteUrl).openConnection() as HttpURLConnection
-        connection.connectTimeout = 2_000
-        connection.readTimeout = 30_000
-        connection.useCaches = false
-        connection.setRequestProperty("Cache-Control", "no-cache")
-        try {
-            val code = connection.responseCode
-            if (code !in 200..299) {
-                throw IOException("Gallery server returned HTTP $code.")
-            }
-            destination.outputStream().buffered().use { output ->
-                connection.inputStream.buffered().use { input -> input.copyTo(output) }
-            }
-            return connection.contentType?.substringBefore(';') ?: "image/jpeg"
-        } finally {
-            connection.disconnect()
-        }
-    }
-
-    private fun findGalleryPhoto(baseUrl: String, requestId: String): GalleryPhoto? {
-        val connection = URL("$baseUrl/api/gallery?limit=100&poll=${System.currentTimeMillis()}")
-            .openConnection() as HttpURLConnection
-        connection.connectTimeout = 2_000
-        connection.readTimeout = 5_000
-        connection.useCaches = false
-        return try {
-            if (connection.responseCode !in 200..299) {
-                throw IOException("Gallery server returned HTTP ${connection.responseCode}.")
-            }
-            val body = connection.inputStream.bufferedReader().use { it.readText() }
-            val photos = JSONObject(body).optJSONObject("data")?.optJSONArray("photos") ?: return null
-            for (index in 0 until photos.length()) {
-                val photo = photos.optJSONObject(index) ?: continue
-                if (photo.optString("request_id") != requestId) continue
-                val name = photo.optString("name").takeIf { it.isNotBlank() } ?: continue
-                return GalleryPhoto(
-                    name = name,
-                    mimeType = photo.optString("mime_type").takeIf { it.isNotBlank() },
-                    size = photo.optInt("size", -1).takeIf { it >= 0 },
-                    url = photo.optString("url").takeIf { it.isNotBlank() },
-                )
-            }
-            null
-        } finally {
-            connection.disconnect()
-        }
+    /** The primary file of the glasses capture saved for [requestId], once the glasses list it. */
+    private suspend fun findGalleryPhoto(requestId: String): GalleryPhoto? {
+        val capture = mentraBluetoothSdk.gallery.listCaptures().firstOrNull { it.requestId == requestId } ?: return null
+        val file = capture.files.firstOrNull { it.role == "primary" } ?: capture.files.firstOrNull() ?: return null
+        return GalleryPhoto(name = file.name, size = file.size)
     }
 
     fun toggleVideoRecording() {
@@ -2061,34 +2005,6 @@ class MentraExampleController(context: Context) : MentraBluetoothSdkCallback(), 
         addEvent("LIVE", "Wi-Fi ADB ${if (enabled) "enabled" else "disabled"}")
     }
 
-    fun openGalleryServer() = runAction("Open gallery server") {
-        val baseUrl = requireGalleryServerUrl()
-        state = state.copy(
-            galleryServerReachable = null,
-            galleryServerStatus = "Gallery server: checking $baseUrl",
-        )
-        scope.launch {
-            val result = checkGalleryServerReachability(baseUrl)
-            state = state.copy(
-                galleryServerReachable = result.reachable,
-                galleryServerStatus = result.status,
-            )
-            addEvent(result.eventTag, result.eventText)
-            if (result.reachable) {
-                appContext.startActivity(
-                    Intent(Intent.ACTION_VIEW, Uri.parse(baseUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                )
-            }
-        }
-    }
-
-    fun copyGalleryServerUrl() = runAction("Copy gallery URL") {
-        val baseUrl = requireGalleryServerUrl()
-        val clipboard = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        clipboard.setPrimaryClip(ClipData.newPlainText("Mentra Live gallery server", baseUrl))
-        state = state.copy(galleryServerStatus = "Gallery server: copied $baseUrl")
-    }
-
     fun copyGalleryHotspotPassword() = runAction("Copy hotspot password") {
         val password = galleryHotspotPasswordLabel(state.glassesStatus)
         val clipboard = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -2305,9 +2221,9 @@ class MentraExampleController(context: Context) : MentraBluetoothSdkCallback(), 
             galleryServerStatus = if (enabled && state.galleryServerReachable == true) {
                 state.galleryServerStatus
             } else if (enabled) {
-                "Gallery server: ${galleryServerUrl(nextGlassesStatus, enabled)}"
+                "Glasses server: ${galleryServerUrl(nextGlassesStatus, enabled)}"
             } else {
-                "Gallery server: hotspot off"
+                "Glasses server: hotspot off"
             },
             glassesStatus = nextGlassesStatus,
         )
@@ -2319,7 +2235,7 @@ class MentraExampleController(context: Context) : MentraBluetoothSdkCallback(), 
         state = state.copy(
             hotspotEnabled = false,
             galleryServerReachable = false,
-            galleryServerStatus = "Gallery server: hotspot error",
+            galleryServerStatus = "Glasses server: hotspot error",
             glassesStatus = glasses?.copy(hotspot = HotspotStatus.Disabled),
         )
         addEvent("TX", "hotspot error ${event.message ?: summarize(event.values)}")
@@ -3121,11 +3037,6 @@ class MentraExampleController(context: Context) : MentraBluetoothSdkCallback(), 
         throw IllegalStateException(message)
     }
 
-    private fun requireGalleryServerUrl(): String {
-        return galleryServerUrl(state.glassesStatus, state.hotspotEnabled)
-            ?: throw IllegalStateException("Enable the glasses hotspot first.")
-    }
-
     private suspend fun checkGalleryServerReachability(baseUrl: String): GalleryServerCheck =
         withContext(Dispatchers.IO) {
             try {
@@ -3144,28 +3055,28 @@ class MentraExampleController(context: Context) : MentraBluetoothSdkCallback(), 
                     GalleryServerCheck(
                         reachable = true,
                         status = if (totalPhotos != null) {
-                            "Gallery server: reachable · $totalPhotos items"
+                            "Glasses server: reachable · $totalPhotos items"
                         } else {
-                            "Gallery server: reachable"
+                            "Glasses server: reachable"
                         },
                         eventTag = "LIVE",
-                        eventText = "gallery server reachable $baseUrl",
+                        eventText = "glasses server reachable $baseUrl",
                     )
                 } else {
                     GalleryServerCheck(
                         reachable = false,
-                        status = "Gallery server: HTTP $code",
+                        status = "Glasses server: HTTP $code",
                         eventTag = "TX",
-                        eventText = "gallery server HTTP $code",
+                        eventText = "glasses server HTTP $code",
                     )
                 }
             } catch (error: Exception) {
                 val message = error.message ?: error.javaClass.simpleName
                 GalleryServerCheck(
                     reachable = false,
-                    status = "Gallery server: not reachable. Join ${galleryHotspotSsidLabel(state.glassesStatus)} and retry.",
+                    status = "Glasses server: not reachable. Join ${galleryHotspotSsidLabel(state.glassesStatus)} and retry.",
                     eventTag = "TX",
-                    eventText = "gallery server unreachable: $message",
+                    eventText = "glasses server unreachable: $message",
                 )
             }
         }
@@ -3203,7 +3114,7 @@ class MentraExampleController(context: Context) : MentraBluetoothSdkCallback(), 
             glassesMediaVolume = null,
             glassesVolumeStatus = "Glasses volume: not connected",
             galleryServerReachable = null,
-            galleryServerStatus = "Gallery server: connect glasses first",
+            galleryServerStatus = "Glasses server: connect glasses first",
             streamRequested = false,
             streamPreviewReady = false,
             streamStartedAt = null,

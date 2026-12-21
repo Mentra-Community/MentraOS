@@ -21,7 +21,7 @@ public final class MentraLocalNetworkModule: Module {
         Name("MentraLocalNetwork")
         Events(
             "glassesWifiLinkChanged", "glassesWifiHoldEvent", "glassesWifiBeforeJoin", "glassesWifiPermissionRequired",
-            "glassesWifiReport", "glassesWifiJoinFailure", "downloadProgress", "uploadProgress", "socketMessage", "socketClosed"
+            "glassesWifiReport", "glassesWifiJoinFailure", "uploadProgress", "socketMessage", "socketClosed"
         )
 
         // Where the glasses Wi-Fi service saves files it fetches, such as deferred photos.
@@ -73,32 +73,6 @@ public final class MentraLocalNetworkModule: Module {
 
         AsyncFunction("awaitPhoneInternet") { (timeoutMs: Int, promise: Promise) in
             Task { @MainActor in promise.resolve(await self.glassesWifi()?.awaitPhoneInternet(timeoutMs: Int64(timeoutMs)) ?? false) }
-        }
-
-        AsyncFunction("download") { (requestId: String, url: String, destination: String, headers: [String: String],
-                                     connectionTimeoutMs: Int, readTimeoutMs: Int, promise: Promise) in
-            Task { @MainActor in
-                guard let network = self.glassesWifi()?.network else { promise.reject("ERR_LOCAL_DOWNLOAD", "Bluetooth SDK is closed"); return }
-                network.download(
-                    requestId: requestId, url: url, destination: destination, headers: headers,
-                    connectTimeoutMs: connectionTimeoutMs, readTimeoutMs: readTimeoutMs,
-                    onBegin: { [weak self] start in
-                        self?.sendEvent("downloadProgress", [
-                            "requestId": start.requestId, "bytesWritten": 0, "contentLength": start.contentLength,
-                            "statusCode": start.statusCode, "headers": start.headers,
-                        ])
-                    },
-                    onProgress: { [weak self] written, length in
-                        self?.sendEvent("downloadProgress", ["requestId": requestId, "bytesWritten": written, "contentLength": length])
-                    }
-                ) { result in
-                    switch result {
-                    case let .success(download):
-                        promise.resolve(["statusCode": download.statusCode, "bytesWritten": download.bytesWritten, "headers": download.headers])
-                    case let .failure(error): promise.reject(error.code, error.message)
-                    }
-                }
-            }
         }
 
         AsyncFunction("upload") { (requestId: String, url: String, source: String, headers: [String: String],

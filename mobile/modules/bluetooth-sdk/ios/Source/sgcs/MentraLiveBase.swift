@@ -1321,11 +1321,8 @@ class MentraLiveBase: NSObject, SGCManager {
         transport.incomingFiles.onStart = { [weak self] name in
             DispatchQueue.main.async { self?.reportPhotoTransferring(name) }
         }
-        transport.incomingFiles.onFile = { [weak self] name, file, _ in
-            guard let data = try? Data(contentsOf: file) else { return false }
-            try? FileManager.default.removeItem(at: file)
+        transport.deviceFiles = { [weak self] name, data in
             DispatchQueue.main.async { self?.handleGlassesFile(name, data) }
-            return true
         }
 
         UserDefaults.standard.removeObject(forKey: Self.retiredSecurePairingNamesKey)

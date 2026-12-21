@@ -36,7 +36,6 @@ import {useGlassesStore} from "../stores/glasses"
 import {useAppStatusStore} from "../stores/apps"
 import {startPairingProjection, stopPairingProjection} from "./PairingProjection"
 import GlobalEventEmitter from "../utils/GlobalEventEmitter"
-import {asgCameraApi} from "./asg/asgCameraApi"
 
 let subs: Array<{remove: () => void}> = []
 
@@ -104,10 +103,6 @@ export function startDeviceEventRouter(): void {
       const password = enabled ? event.password : ""
       const localIp = enabled ? event.localIp : ""
       useGlassesStore.getState().setHotspotInfo(enabled, ssid, password, localIp)
-      // Always retarget the ASG camera client: on disable (or an event with no
-      // IP) fall back to the localhost default so later calls fail fast instead
-      // of hitting the previous network's stale glasses IP.
-      asgCameraApi.setServer(localIp || "localhost", 8089)
       GlobalEventEmitter.emit("hotspot_status_change", {enabled, ssid, password, local_ip: localIp})
     }),
   )

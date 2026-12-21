@@ -4210,11 +4210,7 @@ abstract class MentraLiveBase : SGCManager() {
         // Files to the ASG client go over Wi-Fi; the BES firmware over the BES update channel.
         GlassesTransport.shared.setFileLinks(Nodes.ASG, listOf(TransportWifiLink.shared))
         GlassesTransport.shared.incomingFiles.onStart = { name -> handler.post { reportPhotoTransferring(name) } }
-        GlassesTransport.shared.incomingFiles.onFile = { name, file, _ ->
-            val data = file.readBytes()
-            file.delete()
-            handler.post { handleGlassesFile(name, data) }
-        }
+        GlassesTransport.shared.deviceFiles = { name, data -> handler.post { handleGlassesFile(name, data) } }
         GlassesTransport.shared.setFileLinks(
                 Nodes.BES,
                 listOf(BesUpdateFileLink(this) { context ?: Bridge.getContext() }),

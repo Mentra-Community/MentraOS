@@ -350,6 +350,7 @@ class BluetoothSdkModule : Module() {
             "transport_event",
             "transport_session",
             "transport_file_progress",
+            "transport_file",
             "glasses_status",
             "bluetooth_status",
             "log",
@@ -456,7 +457,21 @@ class BluetoothSdkModule : Module() {
                                 sendEvent("transport_event", mapOf("from" to event.from, "type" to event.type, "body" to event.body.toString()))
                             },
                             transport.messages.addSessionListener { node -> sendEvent("transport_session", mapOf("node" to node)) },
+                            { transport.appFiles = null },
                     )
+            // Gallery media from the glasses: progress, then the whole file, which JavaScript moves.
+            transport.appFiles = { file ->
+                sendEvent(
+                    "transport_file",
+                    mapOf(
+                        "name" to file.name,
+                        "received" to file.received.toDouble(),
+                        "size" to file.size.toDouble(),
+                        "path" to file.path,
+                        "sha256" to file.sha256,
+                    ),
+                )
+            }
             val activity = appContext.currentActivity
             val activityIsResumed =
                     (activity as? LifecycleOwner)

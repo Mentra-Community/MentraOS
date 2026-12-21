@@ -305,6 +305,10 @@ public final class MentraBluetoothSDK {
 
     public weak var delegate: MentraBluetoothSDKDelegate?
 
+    /// The glasses' gallery: list the captures on the glasses, fetch their files over the glasses
+    /// transport, and acknowledge them so the glasses move them to their trash. See `GlassesGallery`.
+    public private(set) lazy var gallery = GlassesGallery(transport: GlassesTransport.shared)
+
     /// The glasses Wi-Fi link: hold it, and reach the glasses over it.
     public private(set) lazy var glassesWifi: GlassesWifi = {
         startedGlassesWifi = true
@@ -793,6 +797,9 @@ public final class MentraBluetoothSDK {
     /// Enable or disable persistent, unauthenticated HTTP gallery access on the glasses' Wi-Fi.
     /// Defaults off and survives glasses restarts. Only enable on a trusted network.
     /// The ack reports the saved `enabled` state and current `listening`/`url` separately.
+    ///
+    /// Undocumented on purpose: kept only for the factory clients that already pull their photos
+    /// over the site Wi-Fi. Use `gallery` instead.
     public func setGalleryServerEnabled(_ enabled: Bool) async throws -> SettingsAckEvent {
         try await performSettingsCommand(
             setting: "gallery_server",

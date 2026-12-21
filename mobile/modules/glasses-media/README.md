@@ -112,7 +112,7 @@ both uses. Gallery and relay clients also wait for outgoing Local Network access
 by connecting to the glasses HTTP endpoint. OTA selects `incoming-server`: it
 serves already downloaded artifacts to connections initiated by the glasses, and
 its own listener must become ready before the app sends the OTA manifest URL.
-It does not depend on the Gallery HTTP server being available. Apple TN3179 lists
+It does not depend on the glasses HTTP server being available. Apple TN3179 lists
 accepting incoming TCP as an operation that does not require Local Network
 permission. This does not change outgoing Gallery/relay consent or the shared
 network ownership and teardown rules.

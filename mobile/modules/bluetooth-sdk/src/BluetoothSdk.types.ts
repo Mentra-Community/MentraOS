@@ -1441,6 +1441,14 @@ export type BluetoothSdkModuleEvents = {
   /** A glasses node restarted. */
   transport_session: (event: {node: string}) => void
   transport_file_progress: (event: {endpoint: string; name: string; sent: number; total: number}) => void
+  /** Gallery media from the glasses: progress, then the whole file at `path`. */
+  transport_file: (event: {
+    name: string
+    received: number
+    size: number
+    path?: string | null
+    sha256?: string | null
+  }) => void
   glasses_status: (changed: Partial<GlassesStatus>) => void
   bluetooth_status: (changed: Partial<BluetoothStatus>) => void
   log: (event: LogEvent) => void
@@ -1782,6 +1790,9 @@ export interface BluetoothSdkPublicModule {
    * Persistently enable/disable unauthenticated HTTP gallery access on the glasses' Wi-Fi.
    * Default off; survives reconnects/restarts until disabled. Only use on trusted networks.
    * Returns saved enabled state plus current listening/url. No Wi-Fi means listening=false.
+   *
+   * Undocumented on purpose: kept only for the factory clients that already pull their photos
+   * over the site Wi-Fi.
    */
   setGalleryServerEnabled(enabled: boolean): Promise<SettingsAckSuccessEvent>
   /** Mentra Live only. Keep gesture events; reset stock actions on BLE disconnect. Requires compatible BES firmware. */
