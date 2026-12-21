@@ -11,7 +11,7 @@
  * We inject a fake Soniox client/session so we can drive `result` / `endpoint`
  * events deterministically without a network or API key.
  */
-import { describe, test, expect, setSystemTime } from "bun:test";
+import { afterEach, beforeEach, describe, expect, jest, setSystemTime, test } from "bun:test";
 
 // Shrink the self-heal backoff so reconnect tests run in milliseconds. Read
 // per-provider inside createSonioxProvider, so setting it here (before any
@@ -139,14 +139,45 @@ function multiSessionClient(): { client: any; sessions: FakeSession[] } {
   return { client, sessions };
 }
 
-/** Resolve after `ms` of real time (kept small so tests stay fast). */
-function wait(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+// Every test runs on a fake clock: the provider's backoff, cooldown, gap and
+// idle timers, its Date.now() checks, and the tests' own pumps all move only
+// when `wait` moves them (or a test sets the time), so a slow or loaded CI
+// machine runs the same sequence as a fast one. (They used real milliseconds,
+// and a stalled event loop let an idle close fire, or a pump stop, before the
+// check that needed it.)
+beforeEach(() => {
+  jest.useFakeTimers();
+});
+afterEach(() => {
+  jest.clearAllTimers();
+  jest.useRealTimers();
+});
+
+/**
+ * Run every promise continuation already queued. setImmediate is not faked,
+ * and it runs only once the microtask queue is empty, so the provider's
+ * awaited connects and replays have all finished when this resolves.
+ */
+function settle(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve));
 }
 
 /**
- * Yield to the provider's timers until `cond` holds. Bounded by turns of the
- * event loop, not by elapsed time, so a slow machine only makes it slower.
+ * Let `ms` of fake time pass, one millisecond at a time, settling after each
+ * so a timer's async work (a reconnect's connect()) finishes before the next
+ * timer is due, as it would on an idle machine.
+ */
+async function wait(ms: number): Promise<void> {
+  await settle();
+  for (let i = 0; i < ms; i++) {
+    jest.advanceTimersByTime(1);
+    await settle();
+  }
+}
+
+/**
+ * Let fake time pass until `cond` holds, one millisecond per turn. Bounded by
+ * turns, not by elapsed time, so a slow machine only makes it slower.
  */
 async function until(cond: () => boolean, turns = 1000): Promise<void> {
   for (let i = 0; i < turns && !cond(); i++) await wait(1);
@@ -1010,15 +1041,18 @@ describe("SonioxProvider self-heal reconnect", () => {
       }
       expect(gaveUp()).toBe(true);
       expect(sessions.length).toBe(5);
+      // The backoff between those sessions moved the fake clock on from
+      // `start`; the cooldown counts from the give-up, at the fifth drop.
+      const gaveUpAt = Date.now();
 
       // Until the last millisecond of the cooldown, a frame opens nothing.
-      setSystemTime(new Date(start + cooldownMs - 1));
+      setSystemTime(new Date(gaveUpAt + cooldownMs - 1));
       provider.writeAudio(new Int16Array([1]));
       await wait(20);
       expect(sessions.length).toBe(5);
 
       // Once it has passed, the next frame opens a session and reaches it.
-      setSystemTime(new Date(start + cooldownMs));
+      setSystemTime(new Date(gaveUpAt + cooldownMs));
       provider.writeAudio(new Int16Array([1]));
       await until(() => sessions.length > 5 && sessions[5]!.sendAudioCount > 0);
       expect(sessions.length).toBe(6);
