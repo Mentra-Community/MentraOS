@@ -2,10 +2,6 @@
   "project": 15081,
   "clusters": [
     {
-      "id": 5690,
-      "target": "aws-us-east-2-default"
-    },
-    {
       "id": 5692,
       "target": "aws-us-west-2-default"
     },
@@ -134,44 +130,9 @@
       "name": "mentra-paperwork-miniapp-prod",
       "cluster": 5783,
       "groups": ["mentra-paperwork-prod-doppler"]
-    },
-    {
-      "name": "cloud-v2",
-      "cluster": 5690,
-      "groups": ["cloud-v2-legacy-east-doppler"]
     }
   ],
   "groups": [
-    {
-      "name": "cloud-v2-legacy-east-doppler",
-      "cluster": 5690,
-      "project": "cloud-v2",
-      "config": "legacy_east",
-      "keys": [
-        "AUDIO_PROVIDER",
-        "AUDIO_UDP_ADVERTISED_HOST",
-        "AUDIO_UDP_ADVERTISED_PORT",
-        "AUDIO_UDP_PORT",
-        "AUDIO_WORKERS",
-        "BETTERSTACK_PASSWORD",
-        "BETTERSTACK_SOURCE_TOKEN",
-        "BETTERSTACK_USERNAME",
-        "DOPPLER_CONFIG",
-        "DOPPLER_ENVIRONMENT",
-        "DOPPLER_PROJECT",
-        "LOG_LEVEL",
-        "LOG_STDOUT_JSON",
-        "MENTRA_JWT_PRIVATE_KEY",
-        "MENTRA_JWT_PUBLIC_KEY",
-        "MONGO_URL",
-        "NODE_ENV",
-        "REDIS_URL",
-        "REFRESH_TOKEN_PEPPER",
-        "REGION",
-        "SENTRY_DSN",
-        "SONIOX_API_KEY"
-      ]
-    },
     {
       "name": "cloud-v2-dev-doppler",
       "cluster": 5692,
@@ -1540,17 +1501,8 @@
   "exceptions": [
     {
       "resource": "peg-merge-prod-doppler",
-      "clusters": [5690, 5692, 5783],
+      "clusters": [5692, 5783],
       "reason": "Unused legacy AWS-backed resources refer to a nonexistent provider secret, absent from the current Porter cloud-group inventory. No deployment/statefulset/daemonset/job/cronjob/pod consumers found. Kubernetes role cannot delete them; Porter administrator cleanup required."
-    }
-  ],
-  "retiredApps": [
-    {
-      "name": "cloud-v2",
-      "cluster": 5690,
-      "services": ["audio", "core"],
-      "replicas": 0,
-      "reason": "Pre-existing failed startup; retired at the owner request on 2026-10-07. Existing image and settings preserved in cloud-v2/legacy_east. Repair Mongo/Redis configuration before any restart."
     }
   ]
 }
