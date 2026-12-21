@@ -2,7 +2,9 @@ package com.mentra.bluetoothsdk.transport
 
 import com.mentra.glasses.messages.Envelope
 import com.mentra.glasses.messages.FileRecords
+import com.mentra.glasses.messages.IncomingFiles
 import com.mentra.glasses.messages.MessageClock
+import com.mentra.glasses.messages.MessageLink
 import com.mentra.glasses.messages.MessageNode
 import com.mentra.glasses.messages.MessageType
 import com.mentra.glasses.messages.Nodes
@@ -89,6 +91,35 @@ class TransportWifiLinkTest {
         assertTrue(data.contentEquals(files.single().second))
         val result = socket.sent.map { JSONObject(it) }.single { it.optString("type") == MessageType.FILE_RESULT }
         assertEquals("{\"id\":\"f1\"}", result.getJSONObject("body").toString())
+    }
+
+    @Test
+    fun aFilesResultGoesBackOnItsLinkAheadOfTheMessagesOnBluetoothOrOverBluetoothOnceItClosed() {
+        val overBluetooth = mutableListOf<String>()
+        val bluetooth =
+            object : MessageLink {
+                override val name = GlassesTransport.BLUETOOTH
+
+                override fun isUp() = true
+
+                override fun send(frame: String) = overBluetooth.add(Envelope.parse(frame).type!!)
+            }
+        transport.setLinks(Nodes.ASG, listOf(bluetooth, link))
+        transport.incomingFiles.onFile = { _, _, _ -> true }
+        link.linkChanged("192.168.43.1")
+        val socket = FakeSocket()
+        openings[0].opened(socket)
+        val sha256 = MessageDigest.getInstance("SHA-256").digest(ByteArray(3)).joinToString("") { "%02x".format(it) }
+        openings[0].onBytes(FileRecords.header("f1", "I1.jpg", 3, sha256))
+        openings[0].onBytes(FileRecords.data(ByteArray(3), 3))
+        assertEquals(listOf(MessageType.FILE_RESULT), socket.sent.map { Envelope.parse(it).type })
+        assertEquals(emptyList<String>(), overBluetooth)
+
+        openings[0].onBytes(FileRecords.header("f2", "I2.jpg", 3, sha256))
+        link.linkChanged(null)
+        clock.advance(IncomingFiles.STALL_MS)
+        // The result the socket never acknowledged, and the lost file's.
+        assertEquals(listOf(MessageType.FILE_RESULT, MessageType.FILE_RESULT), overBluetooth)
     }
 
     @Test

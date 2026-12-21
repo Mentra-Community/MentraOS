@@ -109,6 +109,41 @@ final class TransportWifiLinkTests: XCTestCase {
         XCTAssertNil(result?.body?["code"])
     }
 
+    private final class BluetoothLink: MessageLink {
+        let name = GlassesTransport.bluetooth
+        var sent: [String?] = []
+
+        func isUp() -> Bool {
+            true
+        }
+
+        func send(_ frame: String) -> Bool {
+            sent.append(Envelope.decode(frame)?.type)
+            return true
+        }
+    }
+
+    func testAFilesResultGoesBackOnItsLinkAheadOfTheMessagesOnBluetoothOrOverBluetoothOnceItClosed() {
+        let bluetooth = BluetoothLink()
+        transport.setLinks(Nodes.asg, [bluetooth, link])
+        transport.incomingFiles.onFile = { _, _, _ in true }
+        link.linkChanged("192.168.43.1")
+        let socket = FakeSocket()
+        sockets.openings[0].opened(socket)
+        let data = Data([1, 2, 3])
+        let sha256 = IncomingFiles.sha256Hex(data)
+        sockets.openings[0].onData(FileRecords.header(id: "f1", name: "I1.jpg", size: 3, sha256: sha256))
+        sockets.openings[0].onData(FileRecords.record(FileRecords.data, data))
+        XCTAssertEqual(socket.sent.map { Envelope.decode($0)?.type }, [MessageType.fileResult.rawValue])
+        XCTAssertEqual(bluetooth.sent, [])
+
+        sockets.openings[0].onData(FileRecords.header(id: "f2", name: "I2.jpg", size: 3, sha256: sha256))
+        link.linkChanged(nil)
+        clock.advance(IncomingFiles.stallMs)
+        // The result the socket never acknowledged, and the lost file's.
+        XCTAssertEqual(bluetooth.sent, [MessageType.fileResult.rawValue, MessageType.fileResult.rawValue])
+    }
+
     func testTheSocketOpensToTheGlassesWhileTheLinkIsUpAndClosesWithIt() {
         XCTAssertTrue(sockets.openings.isEmpty)
         link.linkChanged("192.168.43.1")

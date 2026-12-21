@@ -3,8 +3,8 @@ import Foundation
 
 /// Files the glasses send to the phone: one receiver, whichever link carries them. Each link hands
 /// over its bytes as they come, `FileRecords`: a file's header, then its data. Once `size` bytes
-/// arrived and the sha256 matches, `onFile` takes the file. `answer` hears how each file ended, for
-/// its sender: nil, or `file_size`, `file_sha256`, `file_timeout` (no bytes for `stallMs`, or the
+/// arrived and the sha256 matches, `onFile` takes the file. `answer` hears how each file ended, and
+/// the link that carried it, for its sender: nil, or `file_size`, `file_sha256`, `file_timeout` (no bytes for `stallMs`, or the
 /// link carrying them closed), `busy` (a file is already coming on another link) or `failed`
 /// (nothing took it, or no room). One file at a time. The Swift twin of the shared Kotlin core's
 /// `IncomingFiles.kt`.
@@ -44,7 +44,7 @@ final class IncomingFiles: @unchecked Sendable {
 
     private let clock: MessageClock
     private let directory: URL
-    private let answer: (_ id: String, _ code: String?) -> Void
+    private let answer: (_ link: String, _ id: String, _ code: String?) -> Void
     private let lock = NSLock()
     private var readers: [String: FileRecords.Reader] = [:]
     private var current: Incoming?
@@ -73,7 +73,7 @@ final class IncomingFiles: @unchecked Sendable {
 
     init(clock: MessageClock,
          directory: URL = FileManager.default.temporaryDirectory.appendingPathComponent("glasses-files"),
-         answer: @escaping (_ id: String, _ code: String?) -> Void)
+         answer: @escaping (_ link: String, _ id: String, _ code: String?) -> Void)
     {
         self.clock = clock
         self.directory = directory
@@ -131,7 +131,7 @@ final class IncomingFiles: @unchecked Sendable {
         }
         if let refused {
             Bridge.log("LIVE: file \(name) refused: \(refused)")
-            answer(id, refused)
+            answer(link, id, refused)
             return
         }
         onStart(name)
@@ -174,7 +174,7 @@ final class IncomingFiles: @unchecked Sendable {
         } else if sha256 != incoming.sha256 {
             fail(incoming, Self.fileSha256)
         } else if onFile(incoming.name, incoming.file, sha256) {
-            answer(incoming.id, nil)
+            answer(link, incoming.id, nil)
         } else {
             fail(incoming, Self.failed)
         }
@@ -183,7 +183,7 @@ final class IncomingFiles: @unchecked Sendable {
     private func fail(_ incoming: Incoming, _ code: String) {
         Bridge.log("LIVE: file \(incoming.name): \(code) after \(incoming.received) of \(incoming.size) bytes")
         try? FileManager.default.removeItem(at: incoming.file)
-        answer(incoming.id, code)
+        answer(incoming.link, incoming.id, code)
     }
 
     /// The file coming on `link`, which stops being the current one; nil when there is none.

@@ -33,7 +33,7 @@ class FilesTest {
     private val answers = mutableListOf<String?>()
     private val files = mutableListOf<Pair<String, ByteArray>>()
     private val incoming by lazy {
-        IncomingFiles(clock, File(tmp.root, "in"), { _, code -> answers += code }).apply {
+        IncomingFiles(clock, File(tmp.root, "in"), { _, _, code -> answers += code }).apply {
             onFile = { name, file, _ -> files.add(name to file.readBytes()) }
         }
     }
@@ -125,5 +125,16 @@ class FilesTest {
         outgoing.send(link, "b", file, 1000) { ends += it }
         clock.advance(1000)
         assertEquals(listOf(null, Codes.TIMEOUT), ends)
+    }
+
+    @Test
+    fun aLinkThatClosesFailsTheFileItCarriedAtOnceAndNoOther() {
+        val ends = mutableListOf<String>()
+        val file = tmp.newFile().apply { writeBytes(byteArrayOf(1)) }
+        val wifi = Records()
+        outgoing.send(wifi, "a", file, 1000) { ends += "a $it" }
+        outgoing.send(Records(), "b", file, 1000) { ends += "b $it" }
+        outgoing.linkClosed(wifi)
+        assertEquals(listOf("a ${Codes.UNREACHABLE}"), ends)
     }
 }

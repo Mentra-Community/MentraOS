@@ -135,10 +135,11 @@ final class GlassesTransport: @unchecked Sendable {
         messages = ses.map { MessageNode(self: Nodes.phone, clock: clock, ses: $0) } ?? MessageNode(self: Nodes.phone, clock: clock)
         messages.onUnhandled = { type, from, id in Bridge.log(MessageNode.unhandledLine(type, from, id)) }
         let node = messages
-        incomingFiles = IncomingFiles(clock: clock) { id, code in
+        incomingFiles = IncomingFiles(clock: clock) { link, id, code in
             var body: [String: Any] = ["id": id]
             if let code { body["code"] = code }
-            node.send(Nodes.asg, MessageType.fileResult.rawValue, body) { _ in }
+            // On the link that carried the file: the glasses wait for it before the next one.
+            node.send(Nodes.asg, MessageType.fileResult.rawValue, body, options: MessageNode.Options(link: link)) { _ in }
         }
         incomingFiles.onProgress = { [weak self] name, received, size in
             guard name.hasPrefix(Self.galleryFiles) else { return }

@@ -47,10 +47,11 @@ internal class GlassesTransport(
         IncomingFiles(
             clock,
             File(System.getProperty("java.io.tmpdir"), "glasses-files"),
-            answer = { id, code ->
+            // On the link that carried the file: the glasses wait for it before the next one.
+            answer = { link, id, code ->
                 val body = JSONObject().put("id", id)
                 if (code != null) body.put("code", code)
-                messages.send(Nodes.ASG, MessageType.FILE_RESULT, body) {}
+                messages.send(Nodes.ASG, MessageType.FILE_RESULT, body, MessageNode.Options(link = link)) {}
             },
             log = { Log.w(TAG, it) },
         )

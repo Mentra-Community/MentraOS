@@ -59,6 +59,8 @@ final class MessageNode: @unchecked Sendable {
         var pri: Int?
         var key: String?
         var ttl: Int64?
+        /// The transport's own to set: this link takes the message ahead of the route while it is up.
+        var link: String?
     }
 
     /// How a send ended: acknowledged over `link`, or failed with `code`.
@@ -387,6 +389,7 @@ final class MessageNode: @unchecked Sendable {
         let typed = message.kind == Envelope.Kind.event || message.kind == Envelope.Kind.request
         let pri = options?.pri ?? (typed ? Priorities.of(selfNode, message.type) : message.pri)
         var replaced: [Entry] = []
+        var direct: MessageLink?
         let entry: Entry? = lock.withLock {
             nextSeq += 1
             var numbered = message
@@ -399,14 +402,18 @@ final class MessageNode: @unchecked Sendable {
             if let key = numbered.key {
                 replaced = removeQueued { !$0.forwarded && $0.message.to == numbered.to && $0.message.key == key }
             }
-            enqueue(entry)
+            if let name = options?.link {
+                direct = (routes[numbered.to] ?? []).first { $0.name == name && hasRoom($0) }
+            }
+            enqueue(entry, on: direct)
             return entry
         }
-        guard entry != nil else {
+        guard let entry else {
             done?(Result(link: nil, code: Codes.tooLarge, reason: "\(message.type ?? message.kind) is over \(Envelope.maxBytes) bytes"))
             return
         }
         replaced.forEach { $0.done?(Result(link: nil, code: Codes.superseded, reason: "replaced by a newer \($0.message.key ?? "")")) }
+        if let direct, !direct.send(entry.message.encode()) { refused(entry, direct) }
         pump()
     }
 
@@ -426,9 +433,14 @@ final class MessageNode: @unchecked Sendable {
         if queued { pump() }
     }
 
-    /// Under the lock.
-    private func enqueue(_ entry: Entry) {
-        insert(entry, atHead: false)
+    /// Under the lock: `entry` waits for its route, or is on `link` at once.
+    private func enqueue(_ entry: Entry, on link: MessageLink? = nil) {
+        if let link {
+            entry.link = link
+            load[ObjectIdentifier(link)] = (load[ObjectIdentifier(link)] ?? 0) + 1
+        } else {
+            insert(entry, atHead: false)
+        }
         if !entry.forwarded { pending[entry.message.seq!] = entry }
         entry.cancelGiveUp = clock.schedule(giveUpMs) { [weak self, weak entry] in
             if let entry { self?.giveUp(entry) }
@@ -534,13 +546,7 @@ final class MessageNode: @unchecked Sendable {
             if stop { return }
             guard let (entry, link) = next else { continue }
             if !link.send(entry.message.encode()) {
-                lock.withLock {
-                    load[ObjectIdentifier(link)] = max(0, (load[ObjectIdentifier(link)] ?? 1) - 1)
-                    if entry.forwarded || pending[entry.message.seq!] === entry {
-                        entry.link = nil
-                        insert(entry, atHead: true)
-                    }
-                }
+                self.refused(entry, link)
                 refused.insert(link.name)
             } else if entry.forwarded {
                 entry.cancelGiveUp?()
@@ -548,11 +554,27 @@ final class MessageNode: @unchecked Sendable {
         }
     }
 
+    /// `link` didn't take `entry`: it goes back to the head of its queue.
+    private func refused(_ entry: Entry, _ link: MessageLink) {
+        lock.withLock {
+            load[ObjectIdentifier(link)] = max(0, (load[ObjectIdentifier(link)] ?? 1) - 1)
+            if entry.forwarded || pending[entry.message.seq!] === entry {
+                entry.link = nil
+                insert(entry, atHead: true)
+            }
+        }
+    }
+
+    /// Under the lock: whether `link` is up with room in its window.
+    private func hasRoom(_ link: MessageLink) -> Bool {
+        link.isUp() && (load[ObjectIdentifier(link)] ?? 0) < link.window
+    }
+
     /// Under the lock: the next frame and the link to take it, or nil. Collects `expired`.
     private func nextFrame(_ refused: Set<String>, _ expired: inout [Entry]) -> (Entry, MessageLink)? {
         for to in queueOrder {
             guard let link = (routes[to] ?? []).first(where: { $0.isUp() }) else { continue }
-            if refused.contains(link.name) || (load[ObjectIdentifier(link)] ?? 0) >= link.window { continue }
+            if refused.contains(link.name) || !hasRoom(link) { continue }
             for level in 0 ..< 3 {
                 while !queues[to]![level].isEmpty {
                     let entry = queues[to]![level].removeFirst()

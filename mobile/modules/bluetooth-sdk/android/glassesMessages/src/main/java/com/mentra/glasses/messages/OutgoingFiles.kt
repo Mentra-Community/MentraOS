@@ -30,7 +30,7 @@ class OutgoingFiles(private val clock: MessageClock) {
         fun end(whole: Boolean): Boolean = true
     }
 
-    private class Sending(val done: (String?) -> Unit) {
+    private class Sending(val link: Link, val done: (String?) -> Unit) {
         @Volatile var cancelTimeout: (() -> Unit)? = null
     }
 
@@ -51,7 +51,7 @@ class OutgoingFiles(private val clock: MessageClock) {
         done: (String?) -> Unit,
     ) {
         val id = UUID.randomUUID().toString()
-        val entry = Sending(done)
+        val entry = Sending(link, done)
         sending[id] = entry
         entry.cancelTimeout = clock.schedule(timeoutMs) { end(id, Codes.TIMEOUT) }
         if (!link.begin(id, name)) return end(id, Codes.UNREACHABLE)
@@ -86,6 +86,14 @@ class OutgoingFiles(private val clock: MessageClock) {
     /** The receiver's `file_result`. */
     fun result(body: JSONObject) {
         end(body.optString("id"), if (body.isNull("code")) null else body.optString("code"))
+    }
+
+    /**
+     * [link] closed: what it still carried may be lost whole, written or not, so each file on it
+     * without its answer fails now rather than at its timeout.
+     */
+    fun linkClosed(link: Link) {
+        sending.filterValues { it.link === link }.keys.forEach { end(it, Codes.UNREACHABLE) }
     }
 
     private fun end(id: String, code: String?) {

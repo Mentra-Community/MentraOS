@@ -30,7 +30,7 @@ final class IncomingFilesTests: XCTestCase {
     private var files: [(String, Data)] = []
     private var answers: [String?] = []
     private lazy var receiver: IncomingFiles = {
-        let receiver = IncomingFiles(clock: clock) { [unowned self] _, code in answers.append(code) }
+        let receiver = IncomingFiles(clock: clock) { [unowned self] _, _, code in answers.append(code) }
         receiver.onFile = { [unowned self] name, file, _ in
             files.append((name, (try? Data(contentsOf: file)) ?? Data()))
             return true

@@ -9,8 +9,8 @@ import org.json.JSONObject
 /**
  * Files another node sends to this one: one receiver, whichever link carries them. Each link hands
  * over its bytes as they come, [FileRecords]: a file's header, then its data. Once `size` bytes
- * arrived and the sha256 matches, [onFile] takes the file. [answer] hears how each file ended, for
- * its sender: null, or `file_size`, `file_sha256`, `file_timeout` (no bytes for [STALL_MS], or the
+ * arrived and the sha256 matches, [onFile] takes the file. [answer] hears how each file ended, and
+ * the link that carried it, for its sender: null, or `file_size`, `file_sha256`, `file_timeout` (no bytes for [STALL_MS], or the
  * link carrying them closed), `busy` (a file is already coming on another link) or `failed`
  * (nothing took it, or no room). One file at a time.
  *
@@ -19,7 +19,7 @@ import org.json.JSONObject
 class IncomingFiles(
     private val clock: MessageClock,
     private val directory: File,
-    private val answer: (id: String, code: String?) -> Unit,
+    private val answer: (link: String, id: String, code: String?) -> Unit,
     private val log: (String) -> Unit = {},
 ) {
     /** A whole, checked file: its name, where it lies and its sha256. True when taken: it is then the listener's. */
@@ -109,7 +109,7 @@ class IncomingFiles(
             }
         if (refused != null) {
             log("file $name refused: $refused")
-            answer(id, refused)
+            answer(link, id, refused)
             return
         }
         onStart(name)
@@ -160,7 +160,7 @@ class IncomingFiles(
                         log("file ${incoming.name}: its receiver failed: $e")
                         false
                     }
-                if (taken) answer(incoming.id, null) else fail(incoming, Codes.FAILED)
+                if (taken) answer(link, incoming.id, null) else fail(incoming, Codes.FAILED)
             }
         }
     }
@@ -168,7 +168,7 @@ class IncomingFiles(
     private fun fail(incoming: Incoming, code: String) {
         log("file ${incoming.name}: $code after ${incoming.received} of ${incoming.size} bytes")
         incoming.file.delete()
-        answer(incoming.id, code)
+        answer(incoming.link, incoming.id, code)
     }
 
     /** Under [lock]: [incoming], the current file, stops being it. */

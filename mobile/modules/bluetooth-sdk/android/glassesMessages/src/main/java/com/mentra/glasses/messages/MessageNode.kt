@@ -74,8 +74,13 @@ class MessageNode(
      */
     private val reliable: Set<String> = emptySet(),
 ) {
-    /** What a message's sender may set; the rest comes from the type. */
-    data class Options(val pri: Int? = null, val key: String? = null, val ttl: Long? = null)
+    /**
+     * What a message's sender may set; the rest comes from the type. [link] is the transport's own
+     * to set: this one takes the message ahead of the route while it is up.
+     */
+    data class Options
+        @JvmOverloads
+        constructor(val pri: Int? = null, val key: String? = null, val ttl: Long? = null, val link: String? = null)
 
     /** How a send ended: acknowledged over [link], or failed with [code]. */
     data class Result(val link: String?, val code: String?, val reason: String?) {
@@ -397,6 +402,7 @@ class MessageNode(
     private fun post(message: Envelope, options: Options?, done: ((Result) -> Unit)?): Entry? {
         val pri = options?.pri ?: if (message.kind == Envelope.Kind.EVENT || message.kind == Envelope.Kind.REQUEST) Priorities.of(self, message.type) else message.pri
         val replaced = ArrayList<Entry>()
+        var direct: MessageLink? = null
         val entry =
             synchronized(lock) {
                 val numbered = message.copy(seq = ++nextSeq, pri = pri, key = options?.key, ttl = options?.ttl)
@@ -405,7 +411,8 @@ class MessageNode(
                 } else {
                     val entry = Entry(numbered, options?.ttl?.let { clock.now() + it }, done, forwarded = false)
                     numbered.key?.let { key -> replaced += removeQueued { !it.forwarded && it.message.to == numbered.to && it.message.key == key } }
-                    enqueue(entry)
+                    direct = options?.link?.let { name -> routes[numbered.to].orEmpty().find { it.name == name && hasRoom(it) } }
+                    enqueue(entry, direct)
                     entry
                 }
             }
@@ -414,6 +421,7 @@ class MessageNode(
             return null
         }
         replaced.forEach { it.done?.invoke(Result(null, Codes.SUPERSEDED, "replaced by a newer ${it.message.key}")) }
+        direct?.let { if (!it.send(entry.message.encode())) refused(entry, it) }
         pump()
         return entry
     }
@@ -435,9 +443,14 @@ class MessageNode(
         pump()
     }
 
-    /** Under the lock. */
-    private fun enqueue(entry: Entry) {
-        queueOf(entry.message.to)[entry.message.pri].addLast(entry)
+    /** Under the lock: [entry] waits for its route, or is on [link] at once. */
+    private fun enqueue(entry: Entry, link: MessageLink? = null) {
+        if (link == null) {
+            queueOf(entry.message.to)[entry.message.pri].addLast(entry)
+        } else {
+            entry.link = link
+            load[link] = (load[link] ?: 0) + 1
+        }
         if (!entry.forwarded) pending[entry.message.seq!!] = entry
         if (entry.message.to !in reliable) entry.cancelGiveUp = clock.schedule(giveUpMs) { giveUp(entry) }
     }
@@ -530,13 +543,7 @@ class MessageNode(
             if (next == null) continue
             val (entry, link) = next
             if (!link.send(entry.message.encode())) {
-                synchronized(lock) {
-                    load[link] = maxOf(0, (load[link] ?: 1) - 1)
-                    if (entry.forwarded || pending[entry.message.seq] === entry) {
-                        entry.link = null
-                        queueOf(entry.message.to)[entry.message.pri].addFirst(entry)
-                    }
-                }
+                refused(entry, link)
                 refused += link.name
             } else if (entry.forwarded) {
                 entry.cancelGiveUp?.invoke()
@@ -544,11 +551,25 @@ class MessageNode(
         }
     }
 
+    /** [link] didn't take [entry]: it goes back to the head of its queue. */
+    private fun refused(entry: Entry, link: MessageLink) {
+        synchronized(lock) {
+            load[link] = maxOf(0, (load[link] ?: 1) - 1)
+            if (entry.forwarded || pending[entry.message.seq] === entry) {
+                entry.link = null
+                queueOf(entry.message.to)[entry.message.pri].addFirst(entry)
+            }
+        }
+    }
+
+    /** Under the lock: whether [link] is up with room in its window. */
+    private fun hasRoom(link: MessageLink) = link.isUp() && (load[link] ?: 0) < link.window
+
     /** Under the lock: the next frame and the link to take it, or null. Collects [expired]. */
     private fun nextFrame(refused: Set<String>, expired: MutableList<Entry>): Pair<Entry, MessageLink>? {
         destinations@ for ((to, levels) in queues) {
             val link = routes[to].orEmpty().firstOrNull { it.isUp() } ?: continue
-            if (link.name in refused || (load[link] ?: 0) >= link.window) continue
+            if (link.name in refused || !hasRoom(link)) continue
             for (queue in levels) {
                 while (true) {
                     val entry = queue.removeFirstOrNull() ?: break
