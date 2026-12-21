@@ -21,7 +21,7 @@ aws sts get-caller-identity                  # verify
 | Region | Used for | Cluster ID |
 | --- | --- | --- |
 | `us-west-2` | dev (currently), prod (planned, primary for west-coast users) | aws-us-west-2 (Porter ID 5692) |
-| `us-east-2` | future east-coast prod | aws-us-west-2 (Porter ID 5690) — currently empty |
+| `us-east-2` | nothing | none: `aws-us-east-2` (Porter ID 5690) was deleted on 2026-12-18; see the Porter exit spec (`design_docs/operations/cloud/porter-exit/spec.md` in Mentra's monorepo) |
 
 The user's office is in SF → us-west-2 is closest. v1's primary cluster
 was Azure central-us; cloud-v2 reorients around AWS us-west-2.

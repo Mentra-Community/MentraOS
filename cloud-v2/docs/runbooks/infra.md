@@ -41,8 +41,10 @@ Why the split:
 | Cluster | Role | Datastores |
 | --- | --- | --- |
 | `aws-us-west-2` (Porter ID 5692) | **Currently hosting dev** + future prod for west coast | ElastiCache: `cloud-elasticache-us-west-2`. Atlas: TBD. |
-| `aws-us-east-2` (Porter ID 5690) | Reserved for future east-coast prod | None yet |
 | Various Azure clusters (v1) | v1 prod — **do not touch** | — |
+
+The `aws-us-east-2` cluster (Porter ID 5690) was deleted on 2026-12-18, with
+the apps it held; see the Porter exit spec (`design_docs/operations/cloud/porter-exit/spec.md` in Mentra's monorepo).
 
 We've discussed splitting into a separate `aws-us-west-2-dev` cluster so
 prod clusters look identical and dev gets its own playground (preview
@@ -148,8 +150,6 @@ Cluster: aws-us-west-2 (5692)
 
 ## What you can ignore
 
-- The `cloud-v2-mongo` and `cloud-v2-redis` Porter apps on `aws-us-east-2`
-  (5690) — mistaken first-deploy artifacts. Delete via Porter dashboard.
 - The `mentraos-cloud` (v1) Doppler project — DO NOT MODIFY. v1 prod is
   still serving real users.
 - The Azure clusters in Porter's list — v1 territory.
