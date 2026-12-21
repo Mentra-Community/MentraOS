@@ -31,3 +31,26 @@ request Microsoft answers only with the person present: a revoked or expired
 sign-in, a password change, Conditional Access asking again). Anything else,
 such as no network, carries MSAL's own code on Android and `ENTRA_ERROR` on
 iOS, with MSAL's description in the message on both.
+
+## Intune app protection (Android)
+
+With `MENTRA_INTUNE_SDK=1` at prebuild, the module's config plugin (`app.plugin.js`) builds in Microsoft's
+Intune App SDK, pinned with its hashes in `intune-sdk.json` and downloaded from Microsoft's GitHub release into
+`mobile/.intune-sdk/`. It adds the SDK's Gradle build plugin, which rewrites the app's and its libraries' classes
+onto the SDK's, and builds `android/src/intune` instead of the stub in `android/src/nointune`.
+
+The app is single-identity: a work account that signs in with Microsoft is registered for management, and if its
+company targets it with an app protection policy (and Company Portal is installed), the whole app is managed.
+A personal Mentra account never reaches MSAL, so it is never registered and the SDK does nothing. The SDK gets its
+tokens from `EntraClient`, the module's one MSAL client, for the account last signed in; the app registration must
+list Microsoft Mobile Application Management (`DeviceManagementManagedApps.ReadWrite`) for them, and without it the
+account stays unmanaged. On sign-out the account
+is unregistered, and if it was managed a wipe follows; a selective wipe from the company does the same. The wipe
+is the module's own (`WIPE_USER_DATA`, `AppDataWipe`): the SDK's default deletes only files tagged with the managed
+account, so the module deletes all of the app's data but the SDK's own state, then ends the app's process. The
+wipe leaves a marker, and the next start deletes whatever the ending process wrote back before any store opens, so
+the app opens fresh at sign-in and the glasses pair again. An account no policy manages is never wiped: the SDK
+sends the wipe only for an enrolled account. SDK builds
+declare MSAL's `protapp` capability, so Conditional Access that requires app protection asks for remediation.
+Sign-out always reaches MSAL's: a failed account lookup or Intune unregistration is only logged (`SignOutFlow`). When Conditional Access requires app protection, the module has the SDK enroll the
+app and then retries the token silently; it answers `ENTRA_APP_PROTECTION_REQUIRED` when that fails.

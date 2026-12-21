@@ -120,3 +120,6 @@ Camera_comparison/
 # SwiftPM build output for the in-repo Swift packages (CoreKit, PolicyKit, PreviewKit).
 # `swift test` writes it next to the sources, and it is several thousand files.
 modules/*/ios/*Kit/.build/
+
+# Microsoft Intune App SDK, downloaded at prebuild with MENTRA_INTUNE_SDK=1 (modules/entra-auth/plugin/withIntune.js)
+.intune-sdk/

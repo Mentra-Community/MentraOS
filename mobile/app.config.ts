@@ -331,6 +331,8 @@ module.exports = ({config}: ConfigContext): Partial<ExpoConfig> => {
       // Crust owns the Android dependencies and iOS Mapbox SPM/build-order setup.
       "@mentra/crust",
       "@mentra/acs-meeting",
+      // Microsoft's Intune App SDK on Android, when the build sets MENTRA_INTUNE_SDK=1.
+      "@mentra/entra-auth",
       // The engine claims the miniapp links (the open link and the package link) as Universal Links and App Links
       // on the directory website's hosts; the rest of that website stays in the browser. The dev app claims them
       // under /dev; the website's apple-app-site-association file lists each app's paths.

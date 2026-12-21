@@ -2,41 +2,34 @@ package com.mentra.entraauth
 
 import android.content.Context
 import android.content.RestrictionsManager
-import android.content.pm.PackageManager
-import android.os.Build
-import android.util.Base64
-import android.net.Uri
+import android.util.Log
 import com.microsoft.identity.client.AcquireTokenParameters
 import com.microsoft.identity.client.AcquireTokenSilentParameters
 import com.microsoft.identity.client.AuthenticationCallback
 import com.microsoft.identity.client.IAccount
 import com.microsoft.identity.client.IAuthenticationResult
-import com.microsoft.identity.client.IPublicClientApplication
 import com.microsoft.identity.client.ISingleAccountPublicClientApplication
-import com.microsoft.identity.client.PublicClientApplication
 import com.microsoft.identity.client.SilentAuthenticationCallback
 import com.microsoft.identity.client.exception.MsalException
 import com.microsoft.identity.client.exception.MsalUiRequiredException
 import expo.modules.kotlin.Promise
+import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
-import org.json.JSONArray
-import org.json.JSONObject
-import java.io.File
-import java.security.MessageDigest
 import java.util.AbstractMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 class MentraEntraAuthModule : Module() {
-  private var application: ISingleAccountPublicClientApplication? = null
-  private var applicationKey: String? = null
-
   override fun definition() = ModuleDefinition {
     Name("MentraEntraAuth")
 
     AsyncFunction("getAccount") { configuration: Map<String, String>, promise: Promise ->
       withApplication(configuration, promise) { app ->
-        withCurrentAccount(app, promise) { account -> promise.resolve(account?.let(::accountMap)) }
+        withCurrentAccount(app, promise) { account ->
+          // Registering again is a no-op for Intune; it covers an account signed in before the SDK was built in.
+          account?.let { signedIn(configuration, it) }
+          promise.resolve(account?.let(::accountMap))
+        }
       }
     }
 
@@ -51,7 +44,7 @@ class MentraEntraAuthModule : Module() {
         val builder = AcquireTokenParameters.Builder()
           .startAuthorizationFromActivity(activity)
           .withScopes(scopes)
-          .withCallback(interactiveCallback(promise))
+          .withCallback(interactiveCallback(app, configuration, scopes, promise))
         // The work email typed fills Microsoft's page in; its domain sends a federated company straight on to its own
         // sign-in. They only route the request: the account is whoever signs in.
         hints?.get("loginHint")?.takeIf { it.isNotBlank() }?.let { builder.withLoginHint(it) }
@@ -93,17 +86,68 @@ class MentraEntraAuthModule : Module() {
 
     AsyncFunction("signOut") { configuration: Map<String, String>, promise: Promise ->
       withApplication(configuration, promise) { app ->
-        app.signOut(object : ISingleAccountPublicClientApplication.SignOutCallback {
-          override fun onSignOut() {
-            promise.resolve(null)
-          }
+        val context = appContext.reactContext?.applicationContext
+        SignOutFlow.run<IAccount>(
+          currentAccount = { found, failed -> currentAccount(app, found, failed) },
+          // Intune unenrolls the account and, if it was managed, wipes the app's data.
+          unregister = Intune::unregister,
+          signOut = { signedOut, failed ->
+            app.signOut(object : ISingleAccountPublicClientApplication.SignOutCallback {
+              override fun onSignOut() = signedOut()
 
-          override fun onError(exception: MsalException) {
-            reject(promise, exception)
-          }
-        })
+              override fun onError(exception: MsalException) = failed(exception)
+            })
+          },
+          forget = { context?.let(EntraClient::forget) },
+          warn = { message, exception -> Log.w(TAG, "$message: ${exception.javaClass.simpleName}") },
+          resolve = { promise.resolve(null) },
+          reject = { exception ->
+            if (exception is MsalException) reject(promise, exception)
+            else promise.reject("ENTRA_SIGN_OUT_FAILED", exception.message ?: "Microsoft sign-out failed", exception)
+          },
+        )
       }
     }
+
+    // Intune app protection for the signed-in Microsoft account: whether the SDK is in this build, whether the
+    // company manages the app for the account, and its enrollment as Microsoft names it.
+    AsyncFunction("getAppProtection") { configuration: Map<String, String>, promise: Promise ->
+      if (!Intune.available) {
+        promise.resolve(mapOf("sdk" to false, "managed" to false, "enrollment" to null, "companyPortal" to false))
+        return@AsyncFunction
+      }
+      withApplication(configuration, promise) { app ->
+        withCurrentAccount(app, promise) { account ->
+          promise.resolve(
+            mapOf(
+              "sdk" to true,
+              "managed" to (account?.let(Intune::isManaged) ?: false),
+              "enrollment" to account?.let(Intune::enrollmentStatus),
+              "companyPortal" to Intune.isCompanyPortalInstalled(),
+            ),
+          )
+        }
+      }
+    }
+
+    // "Save copies of org data": false when the company's policy keeps work data out of the photo library.
+    AsyncFunction("isSaveToPhotoLibraryAllowed") { -> Intune.isSaveToPhotoLibraryAllowed() }
+
+    // Microsoft's message for a save or share the policy blocked.
+    AsyncFunction("showSharingBlockedDialog") {
+      appContext.currentActivity?.let(Intune::showSharingBlockedDialog)
+    }.runOnQueue(Queues.MAIN)
+  }
+
+  /** A Microsoft account is signed in: keep its configuration for Intune's token requests, and register it. */
+  private fun signedIn(configuration: Map<String, String>, account: IAccount) {
+    remember(configuration)
+    Intune.register(account)
+  }
+
+  private fun remember(configuration: Map<String, String>) {
+    val context = appContext.reactContext?.applicationContext ?: return
+    EntraClient.remember(context, configuration.getValue("clientId"), configuration.getValue("authorityUrl"))
   }
 
   /**
@@ -115,11 +159,17 @@ class MentraEntraAuthModule : Module() {
     app: ISingleAccountPublicClientApplication,
     promise: Promise,
     block: (IAccount?) -> Unit,
+  ) = currentAccount(app, block) { exception -> reject(promise, exception) }
+
+  private fun currentAccount(
+    app: ISingleAccountPublicClientApplication,
+    found: (IAccount?) -> Unit,
+    failed: (MsalException) -> Unit,
   ) {
     val completed = AtomicBoolean(false)
     app.getCurrentAccountAsync(object : ISingleAccountPublicClientApplication.CurrentAccountCallback {
       private fun deliver(account: IAccount?) {
-        if (completed.compareAndSet(false, true)) block(account)
+        if (completed.compareAndSet(false, true)) found(account)
       }
 
       override fun onAccountLoaded(activeAccount: IAccount?) = deliver(activeAccount)
@@ -127,7 +177,7 @@ class MentraEntraAuthModule : Module() {
       override fun onAccountChanged(priorAccount: IAccount?, currentAccount: IAccount?) = deliver(currentAccount)
 
       override fun onError(exception: MsalException) {
-        if (completed.compareAndSet(false, true)) reject(promise, exception)
+        if (completed.compareAndSet(false, true)) failed(exception)
       }
     })
   }
@@ -148,83 +198,35 @@ class MentraEntraAuthModule : Module() {
       promise.reject("ENTRA_INVALID_CONFIG", "clientId and authorityUrl are required", null)
       return
     }
-    val key = "$clientId|$authorityUrl|${context.packageName}"
-    val cached = application
-    if (cached != null && applicationKey == key) {
-      block(cached)
-      return
-    }
-
-    val configFile = writeConfiguration(context, clientId, authorityUrl)
-    PublicClientApplication.createSingleAccountPublicClientApplication(
-      context,
-      configFile,
-      object : IPublicClientApplication.ISingleAccountApplicationCreatedListener {
-        override fun onCreated(created: ISingleAccountPublicClientApplication) {
-          application = created
-          applicationKey = key
-          block(created)
-        }
-
-        override fun onError(exception: MsalException) {
-          reject(promise, exception)
-        }
-      },
-    )
+    EntraClient.get(context, clientId, authorityUrl, block) { exception -> reject(promise, exception) }
   }
 
-  private fun writeConfiguration(context: Context, clientId: String, authorityUrl: String): File {
-    val tenantId = Uri.parse(authorityUrl).pathSegments.firstOrNull()
-      ?: throw IllegalArgumentException("authorityUrl must include a tenant")
-    val redirectUri = "msauth://${context.packageName}/${Uri.encode(signatureHash(context))}"
-    // `organizations` is Mentra's multitenant app (company sign-in): any work account. Otherwise one directory.
-    val audience = if (tenantId.equals("organizations", ignoreCase = true)) {
-      JSONObject().put("type", "AzureADMultipleOrgs")
-    } else {
-      JSONObject()
-        .put("type", "AzureADMyOrg")
-        .put("tenant_id", tenantId)
-    }
-    val authority = JSONObject()
-      .put("type", "AAD")
-      .put("audience", audience)
-      .put("default", true)
-    val json = JSONObject()
-      .put("client_id", clientId)
-      .put("redirect_uri", redirectUri)
-      .put("account_mode", "SINGLE")
-      .put("authorization_user_agent", "DEFAULT")
-      .put("broker_redirect_uri_registered", true)
-      .put("authorities", JSONArray().put(authority))
-    val file = File(context.cacheDir, "mentra-entra-${clientId}.json")
-    file.writeText(json.toString())
-    return file
-  }
-
-  private fun signatureHash(context: Context): String {
-    val packageInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-      context.packageManager.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
-    } else {
-      @Suppress("DEPRECATION")
-      context.packageManager.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES)
-    }
-    val signature = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-      packageInfo.signingInfo?.apkContentsSigners?.firstOrNull()
-    } else {
-      @Suppress("DEPRECATION")
-      packageInfo.signatures?.firstOrNull()
-    } ?: throw IllegalStateException("Unable to read the application signing certificate")
-    val digest = MessageDigest.getInstance("SHA").digest(signature.toByteArray())
-    return Base64.encodeToString(digest, Base64.NO_WRAP)
-  }
-
-  private fun interactiveCallback(promise: Promise) = object : AuthenticationCallback {
+  private fun interactiveCallback(
+    app: ISingleAccountPublicClientApplication,
+    configuration: Map<String, String>,
+    scopes: List<String>,
+    promise: Promise,
+  ) = object : AuthenticationCallback {
     override fun onSuccess(authenticationResult: IAuthenticationResult) {
+      signedIn(configuration, authenticationResult.account)
       promise.resolve(tokenMap(authenticationResult))
     }
 
     override fun onError(exception: MsalException) {
-      reject(promise, exception)
+      // Conditional Access wants the app managed first: once Intune has enrolled it, the token comes silently.
+      // On a first sign-in nothing is remembered yet, and the SDK's token request needs this configuration. If
+      // remediation fails it stays, harmlessly: the SDK's request also needs this account signed in.
+      val remediating = Intune.remediate(exception, starting = { remember(configuration) }) { compliant ->
+        if (!compliant) {
+          promise.reject(APP_PROTECTION_REQUIRED, exception.message ?: "App protection is required", exception)
+          return@remediate
+        }
+        withCurrentAccount(app, promise) { account ->
+          account?.let { signedIn(configuration, it) }
+          acquireSilent(app, configuration, account, scopes, false, promise, retryAfterRemediation = false)
+        }
+      }
+      if (!remediating) reject(promise, exception)
     }
 
     override fun onCancel() {
@@ -239,6 +241,7 @@ class MentraEntraAuthModule : Module() {
     scopes: List<String>,
     forceRefresh: Boolean,
     promise: Promise,
+    retryAfterRemediation: Boolean = true,
   ) {
     if (account == null) {
       promise.reject("ENTRA_NO_ACCOUNT", "No Microsoft account is signed in", null)
@@ -247,7 +250,7 @@ class MentraEntraAuthModule : Module() {
     val parameters = AcquireTokenSilentParameters.Builder()
       .forAccount(account)
       .withScopes(scopes)
-      .fromAuthority(silentAuthority(configuration.getValue("authorityUrl"), account))
+      .fromAuthority(EntraClient.silentAuthority(configuration.getValue("authorityUrl"), account))
       .forceRefresh(forceRefresh)
       .withCallback(object : SilentAuthenticationCallback {
         override fun onSuccess(authenticationResult: IAuthenticationResult) {
@@ -255,21 +258,18 @@ class MentraEntraAuthModule : Module() {
         }
 
         override fun onError(exception: MsalException) {
-          reject(promise, exception)
+          val remediating = retryAfterRemediation && Intune.remediate(exception) { compliant ->
+            if (compliant) {
+              acquireSilent(app, configuration, account, scopes, forceRefresh, promise, retryAfterRemediation = false)
+            } else {
+              promise.reject(APP_PROTECTION_REQUIRED, exception.message ?: "App protection is required", exception)
+            }
+          }
+          if (!remediating) reject(promise, exception)
         }
       })
       .build()
     app.acquireTokenSilentAsync(parameters)
-  }
-
-  /**
-   * A silent request asks the account's own directory. At `organizations` that is the directory it signed in to,
-   * which is also where the company's Conditional Access and a disabled account are checked.
-   */
-  private fun silentAuthority(authorityUrl: String, account: IAccount): String {
-    val tenant = Uri.parse(authorityUrl).pathSegments.firstOrNull()
-    if (!tenant.equals("organizations", ignoreCase = true)) return authorityUrl
-    return account.authority?.takeIf { it.isNotBlank() } ?: authorityUrl
   }
 
   private fun tokenMap(result: IAuthenticationResult): Map<String, Any?> =
@@ -304,6 +304,9 @@ class MentraEntraAuthModule : Module() {
   }
 
   private companion object {
+    /** Conditional Access requires app protection and the app couldn't be made compliant (yet). */
+    const val APP_PROTECTION_REQUIRED = "ENTRA_APP_PROTECTION_REQUIRED"
+    const val TAG = "MentraEntraAuth"
     val CONSENT_REQUIRED = Regex("""\bAADSTS(65001|65004|90094|90095)\b|consent_required""")
   }
 }

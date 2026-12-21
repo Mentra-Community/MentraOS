@@ -38,12 +38,33 @@ export interface ManagedSignInConfiguration {
   hidePersonalSignIn?: boolean
 }
 
+/**
+ * Intune app protection for the signed-in Microsoft account. Android only so far: on iOS the module has none of its
+ * methods, so callers treat a missing `getAppProtection` as no SDK.
+ */
+export interface AppProtection {
+  /** Whether this build has Microsoft's Intune App SDK. */
+  sdk: boolean
+  /** Whether the company manages the app for this account with an app protection policy. */
+  managed: boolean
+  /** The account's enrollment as Microsoft names it (`ENROLLMENT_SUCCEEDED`, `NOT_LICENSED`...), or null. */
+  enrollment: string | null
+  /** Whether Company Portal, through which Intune applies policy on Android, is on the phone. */
+  companyPortal: boolean
+}
+
 declare class MentraEntraAuthModule extends NativeModule {
   getManagedSignInConfiguration(): Promise<ManagedSignInConfiguration>
   getAccount(configuration: EntraConfiguration): Promise<EntraAccount | null>
   signIn(configuration: EntraConfiguration, scopes: string[], hints?: EntraSignInHints): Promise<EntraTokenResult>
   acquireToken(configuration: EntraConfiguration, scopes: string[], forceRefresh?: boolean): Promise<EntraTokenResult>
   signOut(configuration: EntraConfiguration): Promise<void>
+  /** Android only for now. */
+  getAppProtection?(configuration: EntraConfiguration): Promise<AppProtection>
+  /** False when the company's policy keeps work data out of the photo library. Android only for now. */
+  isSaveToPhotoLibraryAllowed?(): Promise<boolean>
+  /** Microsoft's message for a save or share the policy blocked. Android only for now. */
+  showSharingBlockedDialog?(): Promise<void>
 }
 
 export default requireOptionalNativeModule<MentraEntraAuthModule>("MentraEntraAuth")
