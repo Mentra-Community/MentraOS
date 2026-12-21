@@ -383,10 +383,11 @@ export function startDevSidecar(options: DevServerOptions): DevSidecar {
     log(`${COLOR.dim}[__mentra_dev]${COLOR.reset} hot reload off — console bridge only`)
   }
 
-  log(`${COLOR.dim}[__mentra_dev]${COLOR.reset} sidecar listening on :${options.port}`)
+  log(`${COLOR.dim}[__mentra_dev]${COLOR.reset} sidecar listening on :${server.port}`)
 
   return {
-    port: options.port,
+    // The port the sidecar listens on: `options.port`, or the free one the OS chose for port 0.
+    port: server.port as number,
     upgrade,
     websocket,
     stop() {
