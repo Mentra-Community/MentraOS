@@ -640,6 +640,13 @@ type MeetingAttempt = {
   ownsResources: boolean
   /** The meeting's glasses stream, once the join gets to it. */
   stream: GlassesStream | null
+  /** Set once this attempt asked ACS for its call, so a state ACS reports after that is this call's. */
+  placed: boolean
+  /**
+   * How Teams ended this attempt's call, as ACS reported it. Kept here because the service resets
+   * its own state to idle as soon as a call ends, before a failed join gets to read it.
+   */
+  ended?: MeetingState
   /** The checklist as the miniapp last saw it; preflight rows live here until the stream takes over. */
   progress: MeetingVideoProgress
   /**
@@ -5008,6 +5015,7 @@ class LocalMiniappRuntime {
     })
     acsMeetingService.setStateHandler((owner, state) => {
       const attempt = this.meetingAttempt
+      if (attempt?.packageName === owner && attempt.placed && state.state === "disconnected") attempt.ended = state
       // While a replacement waits for cleanup, native events still describe its predecessor.
       if (attempt?.packageName === owner && !attempt.ownsResources) return
       this.sendToMiniapp(owner, {
@@ -5427,6 +5435,11 @@ class LocalMiniappRuntime {
     try {
       return await body
     } catch (error) {
+      // A call to a person that Teams ended before it was answered, such as one a Teams policy
+      // blocks within a second or two, ends before the glasses' first frame. The call was placed
+      // and ended: the miniapp gets that state, with its `unanswered`, rather than a failed join.
+      const ended = attempt.cancelled ? undefined : attempt.ended
+      const unanswered = ended?.unanswered && args.target.kind === "teams-user"
       softapTraceFailure("softap_attempt_failed", {
         attempt: attempt.id,
         step: error instanceof MeetingJoinError ? error.step : "unknown",
@@ -5437,6 +5450,7 @@ class LocalMiniappRuntime {
       // Unwind whatever the attempt reached — including the preflight-owned agent, which the
       // transport never sees — before the failure surfaces.
       await this.retireMeetingAttempt({attempt}).catch(() => undefined)
+      if (unanswered && ended) return ended
       throw error
     }
   }
@@ -5455,6 +5469,7 @@ class LocalMiniappRuntime {
       cancelled: false,
       ownsResources: false,
       stream: null,
+      placed: false,
       progress: pendingMeetingVideoProgress(`preflight-${id}`),
       body: null,
       teardown: null,
@@ -5674,6 +5689,7 @@ class LocalMiniappRuntime {
           void meetingLinks.release(packageName).catch(() => undefined)
           await agentPrepared
           this.checkpointMeetingAttempt(attempt, "prepareAgent")
+          attempt.placed = true
           await acsMeetingService.join(packageName, {
             target: args.target,
             token: args.token,

@@ -496,6 +496,9 @@ class AcsMeetingSession(
         stats.budgetBps = this.profile.maxBitrateBps
         this.audioSource = if (parsed == AudioSourceKind.PHONE) "phone" else "glasses"
         meetingUrl = teamsUrl
+        // The teardown above clears it too. Without it, a call to a person that ends before it is
+        // answered (declined, blocked by a Teams policy) reads as a lost connection.
+        personCall = calleeTeamsUserId != null
         lastError = null
         emit("connecting")
         val bridge = PcmBridge(context.cacheDir, dumpWav)

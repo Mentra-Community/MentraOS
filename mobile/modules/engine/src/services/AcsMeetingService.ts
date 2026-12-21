@@ -47,7 +47,9 @@ export type MeetingUnansweredReason = "declined" | "no-answer" | "busy" | "unava
  * - no answer: 487/10004 (cancelled when it rang out, after about two minutes) and 408/4506;
  * - declined: 603 and 487/10024 (declined on every endpoint);
  * - unavailable: 480/10037, 10076, 10077 and 10078, 404, and 408/10057;
- * - busy (486) and blocked (403) are SIP's meanings, not documented for Teams VoIP: the live test confirms them.
+ * - blocked: 403. A Teams calling policy that disallows private calls ends the caller's call with 403/10323 about
+ *   two seconds after it starts, before it rings (checked live, Dec 21); any 403 reads as blocked;
+ * - busy (486) is SIP's meaning, not documented for Teams VoIP: a busy Teams user gets call waiting, then voicemail.
  *
  * 487/0 is the caller cancelling, and 0 a normal end: neither is a reason. Neither is a code this doesn't know.
  */

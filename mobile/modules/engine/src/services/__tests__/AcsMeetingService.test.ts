@@ -207,6 +207,8 @@ describe("AcsMeetingService", () => {
       [408, 10057, "unavailable"],
       [486, 0, "busy"],
       [403, 0, "blocked"],
+      // What a Teams calling policy that disallows private calls ends the call with (Dec 21).
+      [403, 10323, "blocked"],
     ] as const) {
       test(`says why a call that was never answered ended (${code}/${subcode}: ${reason})`, async () => {
         const native = {...fakeNative(), supportsTeamsIdentity: () => true}
@@ -225,6 +227,27 @@ describe("AcsMeetingService", () => {
         await acsMeetingService.leave("com.mentra.call")
       })
     }
+
+    // The order LocalMiniappRuntime relies on: the state handler hears how the call ended before the
+    // first-frame wait rejects, and the service's own state is idle again soon after.
+    test("a call blocked before the first frame reaches the state handler before the service resets", async () => {
+      const native = {...fakeNative(), supportsTeamsIdentity: () => true}
+      native.join.mockImplementation(async () => ({state: "connecting", muted: false}) as never)
+      setAcsMeetingNativeForTests(native)
+      const order: string[] = []
+      acsMeetingService.setStateHandler((_pkg, state) => order.push(`state:${state.state}:${state.unanswered}`))
+      await acsMeetingService.join("com.mentra.call", {
+        target: callee, token: "t", identity: {identityMode: "teams-user"}, videoSource: {type: "softap"},
+      })
+      const waiting = acsMeetingService.waitForFirstFrame(60_000).catch(() => order.push("frame:rejected"))
+      native.emit("onState", {state: "disconnected", muted: false, endReason_code: 403, endReason_subcode: 10323})
+      await waiting
+      await flush()
+      expect(order).toEqual(["state:disconnected:blocked", "frame:rejected"])
+      expect(acsMeetingService.getState().state).toBe("idle")
+      acsMeetingService.setStateHandler(() => {})
+      await acsMeetingService.leave("com.mentra.call")
+    })
 
     test("an answered call, the caller hanging up first, or a meeting has no unanswered reason", async () => {
       const native = {...fakeNative(), supportsTeamsIdentity: () => true}

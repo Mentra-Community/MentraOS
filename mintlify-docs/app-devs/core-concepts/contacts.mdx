@@ -71,8 +71,10 @@ session.meeting.onState((state) => {
 
 When the call ends without being answered, the `disconnected` state's
 `unanswered` says why: `declined`, `no-answer`, `busy`, `unavailable`, or
-`blocked` (a Teams policy doesn't allow the call). Once answered, it's a call
-like any meeting: mute, video and `leave()` work the same.
+`blocked` (a Teams policy doesn't allow the call). A call Teams ends at once,
+as a policy does, can resolve `call()` already `disconnected`, with its
+`unanswered`. Once answered, it's a call like any meeting: mute, video and
+`leave()` work the same.
 
 A call has no guest version. When none can be placed, `call()` rejects with
 `CALL_REFUSED` and a `reason`:

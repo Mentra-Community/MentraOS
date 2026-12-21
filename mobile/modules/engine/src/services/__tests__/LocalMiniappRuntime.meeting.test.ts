@@ -51,7 +51,7 @@ function fixture() {
   let acsLeaves = 0
   let preflights = 0
   const nativeLeaves: string[] = []
-  let stateHandler: ((owner: string, state: {state: string}) => void) | undefined
+  let stateHandler: ((owner: string, state: Record<string, unknown>) => void) | undefined
   const native = {
     setPhotoPauseExpiredHandler() {},
     setStateHandler(handler: typeof stateHandler) {
@@ -137,12 +137,52 @@ function fixture() {
     nativeLeaves,
     events,
     emitNative: (state: string) => stateHandler?.("com.mentra.call", {state}),
+    emitState: (state: Record<string, unknown>) => stateHandler?.("com.mentra.call", state),
     preflights: () => preflights,
     acsLeaves: () => acsLeaves,
   }
 }
 
 describe("meeting attempt lifecycle", () => {
+  // A Teams calling policy ends the caller's call with 403/10323 about two seconds in, before the glasses' first frame.
+  test("a call to a person that Teams ends unanswered before the first frame resolves with that end", async () => {
+    const ended = {state: "disconnected", unanswered: "blocked", endReason: {code: 403, subcode: 10323}}
+    const f = fixture()
+    f.cleanup.resolve()
+    f.host.ensureMeetingStateBridge()
+    f.host.runMeetingAttempt = async (attempt: {placed: boolean}) => {
+      attempt.placed = true
+      // The service has already reset its own state to idle by the time the join fails.
+      f.emitState(ended)
+      throw new Error("Teams ended the call before glasses video reached it: disconnected (403/10323)")
+    }
+    expect(
+      await f.host.joinGlassesVideoMeeting("com.mentra.call", {target: {kind: "teams-user", objectId: "oid"}}),
+    ).toEqual(ended)
+  })
+
+  test("a failure before the call was placed, or in a meeting, still fails the join", async () => {
+    const ended = {state: "disconnected", unanswered: "blocked"}
+    for (const [placed, target] of [
+      [false, {kind: "teams-user", objectId: "oid"}],
+      [true, {kind: "meeting", meetingUrl: "https://teams.microsoft.com/l/meetup-join/x"}],
+    ] as const) {
+      const f = fixture()
+      f.cleanup.resolve()
+      f.host.ensureMeetingStateBridge()
+      f.host.runMeetingAttempt = async (attempt: {placed: boolean}) => {
+        attempt.placed = placed
+        f.emitState(ended)
+        throw new Error("hotspot failed")
+      }
+      const result = await f.host.joinGlassesVideoMeeting("com.mentra.call", {target}).then(
+        () => "unexpected success",
+        (error: Error) => error.message,
+      )
+      expect(result).toBe("hotspot failed")
+    }
+  })
+
   test("a queued replacement does not receive the previous call's idle event", async () => {
     const f = fixture()
     f.host.ensureMeetingStateBridge()
