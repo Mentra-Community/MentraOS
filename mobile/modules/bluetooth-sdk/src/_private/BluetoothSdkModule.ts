@@ -70,7 +70,6 @@ import {
   type WifiSearchResult,
   type WifiStatusChangeEvent,
 } from "../BluetoothSdk.types"
-import {fetchGlassesFileOverWifi} from "../glasses-wifi/files"
 import {warmUpCameraParamsForNative} from "./cameraRequestPayload"
 import {photoCaptureParamsForNative, photoUploadParamsForNative} from "./photoRequestPayload"
 import {streamRequestParamsForNative} from "./streamRequestPayload"
@@ -857,16 +856,6 @@ NativeBluetoothSdkModule.makePhotoThumbnail = async function (fileUri: string): 
   return photoThumbnailOf(await nativeMakePhotoThumbnail(fileUri)) ?? null
 }
 
-/** A photo's thumbnail; a photo still counts without one. */
-async function thumbnailFor(fileUri: string): Promise<PhotoThumbnail | undefined> {
-  try {
-    return (await NativeBluetoothSdkModule.makePhotoThumbnail(fileUri)) ?? undefined
-  } catch (err) {
-    console.warn(`[BluetoothSdk] No thumbnail for ${fileUri}:`, err)
-    return undefined
-  }
-}
-
 /** Each stage is a promise the caller may never await: none of them is an unhandled rejection. */
 function quiet<T>(promise: Promise<T>): Promise<T> {
   promise.catch(() => undefined)
@@ -882,17 +871,6 @@ NativeBluetoothSdkModule.takePhoto = async function (params: PhotoCaptureParams)
   }
 }
 
-/** Glasses from this `deferredPhotosVersion` on keep the full photo; the native SDKs decide the same way. */
-const DEFERRED_PHOTOS_VERSION = 2
-
-/**
- * Whether the glasses have the glasses transport, which sends their full photos as transport files
- * on its file route (Wi-Fi, then Bluetooth): Mentra Live 2.
- */
-function glassesHaveTransport(status: {deviceModel?: string} | null): boolean {
-  return status?.deviceModel === DeviceModels.MentraLive2
-}
-
 NativeBluetoothSdkModule.capturePhoto = function (params: CapturePhotoParams): PhotoCapture {
   const requestId =
     params.requestId?.trim() || `photo-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
@@ -906,8 +884,8 @@ NativeBluetoothSdkModule.capturePhoto = function (params: CapturePhotoParams): P
   )
   const stage = (name: "captured" | "preview" | "photo") =>
     quiet(started.then(() => nativePhotoCaptureStage(requestId, name)))
-  // The native capture's photo: the transport's file, or the Bluetooth photo of glasses without it.
-  const nativePhoto = () =>
+  // The native capture's photo: the transport's file, on its file route (Wi-Fi, then Bluetooth).
+  const fetchPhoto = () =>
     stage("photo").then((value): PhotoTaken => {
       const response = value as PhotoSuccessResponseEvent & {thumbnail?: unknown}
       // The native capture makes the thumbnail when the photo arrives.
@@ -920,25 +898,6 @@ NativeBluetoothSdkModule.capturePhoto = function (params: CapturePhotoParams): P
         ...(thumbnail ? {thumbnail} : {}),
       }
     })
-  const fetchPhoto = async (): Promise<PhotoTaken> => {
-    // The native capture has the glasses' version once it has started: read it after, not before.
-    await started
-    const status = await NativeBluetoothSdkModule.getGlassesStatus().catch(() => null)
-    if (glassesHaveTransport(status)) return nativePhoto()
-    if ((status?.deferredPhotosVersion ?? 0) < DEFERRED_PHOTOS_VERSION) return nativePhoto()
-    // Mentra Live 1's /api/deferred fetch, until the Live 1 transport PR deletes it.
-    await capture.captured
-    const overWifi = await fetchGlassesFileOverWifi(requestId)
-    if (!overWifi) return nativePhoto()
-    const thumbnail = await thumbnailFor(overWifi.uri)
-    return {
-      requestId,
-      fileUri: overWifi.uri,
-      mimeType: "image/jpeg",
-      size: overWifi.bytes,
-      ...(thumbnail ? {thumbnail} : {}),
-    }
-  }
   // Each stage is asked for when first awaited, once.
   let captured: Promise<void> | undefined
   let preview: Promise<PhotoPreview> | undefined

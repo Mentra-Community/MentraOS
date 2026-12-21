@@ -328,6 +328,8 @@ abstract class MentraLiveBase : SGCManager() {
         // in `hello`. Mentra Live keeps GATT, unchanged.
         internal const val L2CAP_MESSAGE_PSM = 0x00CB
         private const val FILE_PACKET_LOG_INTERVAL = 32
+        /** The K900 JSON message that carries one glasses-messages envelope on Mentra Live. */
+        internal const val K900_GLASSES_MESSAGE = "glasses_message"
 
         /** How many times a BES update operation waits out a busy GATT client (an RSSI read) before failing. */
         /** The status a GATT operation finishes with when Android would not start it. */
@@ -928,9 +930,6 @@ abstract class MentraLiveBase : SGCManager() {
     @Volatile internal var wifiAdbPeerIdentity: Pair<Long, String>? = null
     internal var isConnected = false
 
-    // File transfer management
-    private var activeFileTransfers = ConcurrentHashMap<String, FileTransferSession>()
-
     // BLE photo transfer tracking
     internal var blePhotoTransfers: MutableMap<String, BlePhotoTransfer> = ConcurrentHashMap()
     private val lastBleImgNumber = java.util.concurrent.atomic.AtomicLong(0)
@@ -985,10 +984,7 @@ abstract class MentraLiveBase : SGCManager() {
         /** The photo stays on the phone as a file instead of being uploaded. */
         var localFile: Boolean = false
         var authToken: String? = null
-        var session: FileTransferSession? = null
         var phoneStartTime: Long = System.currentTimeMillis() // When phone received the request
-        var bleTransferStartTime: Long = 0 // When BLE transfer actually started
-        var glassesCompressionDurationMs: Long = 0 // How long glasses took to compress
     }
 
     internal enum class BleIncidentLogKind {
@@ -1004,7 +1000,6 @@ abstract class MentraLiveBase : SGCManager() {
             val tokenOwner: String?
     ) {
         val reservedAtMs: Long = SystemClock.elapsedRealtime()
-        var session: FileTransferSession? = null
     }
 
     /** BES bytes kept on the phone until the MTK log for the same report has been uploaded. */
@@ -1023,6 +1018,12 @@ abstract class MentraLiveBase : SGCManager() {
     // are inherited from SGCManager parent class
 
     private var glassesReady = false
+        set(value) {
+            if (field == value) return
+            field = value
+            // Mentra Live's Bluetooth link for the glasses messages is up while they are ready.
+            GlassesTransport.shared.linkChanged()
+        }
 
     // RSSI tracking
     private var rssiReadHandler = Handler(Looper.getMainLooper())
@@ -4042,8 +4043,7 @@ abstract class MentraLiveBase : SGCManager() {
      * New BES2700 firmware registers an LE L2CAP CoC server; when the phone opens the channel,
      * the glasses send K900 file packets over it instead of GATT FILE_READ notifications.
      * Complete frames from the channel are fed into processFilePacketData — the exact same entry
-     * point used by GATT FILE_READ notifications — so downstream reassembly (FileTransferSession,
-     * transfer_complete) is unchanged. On any failure to open we stay on GATT notifications.
+     * point used by GATT FILE_READ notifications. On any failure to open we stay on GATT notifications.
      */
     internal fun openL2capFileChannel() {
         if (!enableL2capFilePath) {
@@ -4191,6 +4191,9 @@ abstract class MentraLiveBase : SGCManager() {
 
 
 
+    /** Stops this device hearing the glasses' events; set by the device that listens. */
+    internal var stopGlassesEvents: () -> Unit = {}
+
     /** A session as payloads name it (sid): eight hex digits, as the ASG client writes its own. */
     internal fun live2Sid(ses: Long): String = "%08x".format(ses)
 
@@ -4206,6 +4209,12 @@ abstract class MentraLiveBase : SGCManager() {
         GlassesTransport.shared.setReachabilityListener { publishConnected() }
         // Files to the ASG client go over Wi-Fi; the BES firmware over the BES update channel.
         GlassesTransport.shared.setFileLinks(Nodes.ASG, listOf(TransportWifiLink.shared))
+        GlassesTransport.shared.incomingFiles.onStart = { name -> handler.post { reportPhotoTransferring(name) } }
+        GlassesTransport.shared.incomingFiles.onFile = { name, file, _ ->
+            val data = file.readBytes()
+            file.delete()
+            handler.post { handleGlassesFile(name, data) }
+        }
         GlassesTransport.shared.setFileLinks(
                 Nodes.BES,
                 listOf(BesUpdateFileLink(this) { context ?: Bridge.getContext() }),
@@ -4384,10 +4393,7 @@ abstract class MentraLiveBase : SGCManager() {
             // The glasses send this every few seconds while their hotspot is up, so iPhones keep
             // running hotspot downloads in the background. Android needs nothing from it.
             "hotspot_keepalive" -> return
-            "file_announce" -> handleFileTransferAnnouncement(json)
-            "transfer_timeout" -> handleTransferTimeout(json)
-            "transfer_failed" -> handleTransferFailed(json)
-            "ble_photo_ready" -> processBlePhotoReady(json)
+            K900_GLASSES_MESSAGE -> GlassesTransport.shared.receive(json.optString("envelope"), k900MessageLink)
             "photo_status" ->
                     try {
                         Bridge.sendPhotoStatus(jsonObjectToMap(json))
@@ -5638,197 +5644,6 @@ abstract class MentraLiveBase : SGCManager() {
         }
     }
     /** Process K900 command format JSON messages (messages with "C" field) */
-    /** Process BLE photo ready notification from glasses */
-    private fun processBlePhotoReady(json: JSONObject) {
-        try {
-            val bleImgId = json.optString("bleImgId", "")
-            val requestId = json.optString("requestId", "")
-            val compressionDurationMs = json.optLong("compressionDurationMs", 0)
-            if (json.optBoolean("deferred", false) && bleImgId.isNotEmpty() && requestId.isNotEmpty()) {
-                // A deferred photo's preview or full photo: the glasses name the file, and a
-                // restart or reconnect since the request doesn't matter. Duplicate ready messages
-                // must not erase packets already received.
-                blePhotoTransfers.getOrPut(bleImgId) {
-                    BlePhotoTransfer(bleImgId, requestId, null).apply {
-                        preview = json.optBoolean("preview", false)
-                        localFile = !preview
-                    }
-                }
-            }
-
-            Bridge.log(
-                    "LIVE: 📸 BLE photo ready notification: bleImgId=" +
-                            bleImgId +
-                            ", requestId=" +
-                            requestId
-            )
-
-            // Update the transfer with glasses compression duration
-            val transfer = blePhotoTransfers[bleImgId]
-            if (transfer != null) {
-                transfer.glassesCompressionDurationMs = compressionDurationMs
-                transfer.bleTransferStartTime =
-                        System.currentTimeMillis() // BLE transfer starts now
-                Bridge.log("LIVE: ⏱️ Glasses compression took: " + compressionDurationMs + "ms")
-            } else {
-                Log.w(TAG, "Received ble_photo_ready for unknown transfer: " + bleImgId)
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "Error processing ble_photo_ready", e)
-        }
-    }
-
-    /** Handle transfer timeout notification from glasses */
-    private fun handleTransferTimeout(json: JSONObject) {
-        try {
-            val fileName = json.optString("fileName", "")
-
-            Log.e(TAG, "⏰ Transfer timeout notification received for: " + fileName)
-
-            if (!fileName.isEmpty()) {
-                // Clean up any active transfer for this file
-                val session = activeFileTransfers.remove(fileName)
-                if (session != null) {
-                    Bridge.log("LIVE: 🧹 Cleaned up timed out transfer session for: " + fileName)
-                    Bridge.log(
-                            "LIVE: 📊 Transfer stats - Received: " +
-                                    session.receivedPackets.size +
-                                    "/" +
-                                    session.totalPackets +
-                                    " packets"
-                    )
-                }
-
-                // Clean up any BLE photo transfer
-                val bleImgId = MentraLiveFileNames.baseName(fileName)
-                val photoTransfer = blePhotoTransfers.remove(bleImgId)
-                if (photoTransfer != null) {
-                    Bridge.log("LIVE: 🧹 Cleaned up timed out BLE photo transfer for: " + bleImgId)
-                    Bridge.sendPhotoError(
-                            photoTransfer.requestId,
-                            "TRANSFER_TIMEOUT",
-                            "Transfer timed out for: " + fileName
-                    )
-                }
-
-                // Reset stale session on incident log relay so a retry starts fresh.
-                // Keep the relay entry itself — glasses will retry after receiving
-                // transfer_complete:false.
-                val incidentRelay = bleIncidentLogRelays[bleImgId]
-                if (incidentRelay != null) {
-                    incidentRelay.session = null
-                    Bridge.log(
-                            "LIVE: 🧹 Reset timed out BLE incident log relay session for: " +
-                                    bleImgId
-                    )
-                }
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "⏰ Error processing transfer timeout notification", e)
-        }
-    }
-
-    /**
-     * Handle transfer failed notification from glasses Matches iOS MentraLive.swift
-     * handleTransferFailed pattern
-     */
-    private fun handleTransferFailed(json: JSONObject) {
-        try {
-            val fileName = json.optString("fileName", "")
-            val reason = json.optString("reason", "unknown")
-            val requestId = json.optString("requestId", "")
-
-            if (fileName.isEmpty()) {
-                Log.e(TAG, "❌ Transfer failed notification missing fileName: " + json.toString())
-                Bridge.sendPhotoError(
-                        requestId,
-                        "FILE_NAME_MISSING",
-                        "Transfer failed notification missing fileName"
-                )
-                return
-            }
-
-            val bleImgId = MentraLiveFileNames.baseName(fileName)
-            var photoTransfer = blePhotoTransfers[bleImgId]
-            var effectiveRequestId = requestId
-            if (effectiveRequestId.isEmpty() && photoTransfer != null) {
-                effectiveRequestId = photoTransfer.requestId
-            }
-
-            Log.e(TAG, "❌ Transfer failed for: " + fileName + " (reason: " + reason + ")")
-            Bridge.sendPhotoError(
-                    effectiveRequestId,
-                    "TRANSFER_FAILED",
-                    "Transfer failed for: " + fileName + " (reason: " + reason + ")"
-            )
-
-            // Clean up any active transfer for this file
-            val session = activeFileTransfers.remove(fileName)
-            if (session != null) {
-                Bridge.log(
-                        "LIVE: 📊 Transfer stats - Received: " +
-                                session.receivedPackets.size +
-                                "/" +
-                                session.totalPackets +
-                                " packets"
-                )
-            }
-
-            // Clean up any BLE photo transfer
-            photoTransfer = blePhotoTransfers.remove(bleImgId)
-            if (photoTransfer != null) {
-                Bridge.log(
-                        "LIVE: 🧹 Cleaned up failed BLE photo transfer for: " +
-                                bleImgId +
-                                " (requestId: " +
-                                photoTransfer.requestId +
-                                ")"
-                )
-            }
-
-            if (bleIncidentLogRelays.remove(bleImgId) != null) {
-                Bridge.log("LIVE: 🧹 Cleaned up failed BLE incident log relay for: " + bleImgId)
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "❌ Error processing transfer failed notification", e)
-        }
-    }
-
-    /** Handle file transfer announcement from glasses */
-    private fun handleFileTransferAnnouncement(json: JSONObject) {
-        try {
-            // Extract data directly from JSON (same format as version_info)
-            val fileName = json.optString("fileName", "")
-            val totalPackets = json.optInt("totalPackets", 0)
-            val fileSize = json.optInt("fileSize", 0)
-
-            Bridge.log(
-                    "LIVE: 📢 File transfer announcement: " +
-                            fileName +
-                            ", " +
-                            totalPackets +
-                            " packets, " +
-                            fileSize +
-                            " bytes"
-            )
-
-            if (fileName.isEmpty() || totalPackets <= 0) {
-                Log.w(TAG, "📢 Invalid file transfer announcement")
-                return
-            }
-
-            // Create announced file transfer session
-            val session = FileTransferSession(fileName, fileSize)
-            // Override calculated packet count with announced count for accuracy
-            session.totalPackets = totalPackets
-            activeFileTransfers[fileName] = session
-
-            Bridge.log("LIVE: 📢 Prepared to receive " + totalPackets + " packets for " + fileName)
-        } catch (e: Exception) {
-            Log.e(TAG, "📢 Error processing file transfer announcement", e)
-        }
-    }
-
     /**
      * The glasses' Android is ready, with process session [sid]: Mentra Live's glasses_ready, or a
      * new session of Mentra Live 2's ASG client.
@@ -5846,6 +5661,8 @@ abstract class MentraLiveBase : SGCManager() {
             "streamControlVersion" to streamControlVersion,
         ))
 
+        // The glasses messages reach these glasses now.
+        connectedDevice?.let { GlassesTransport.shared.peer(it.address) }
         // Set the ready flag to stop any future readiness checks
         glassesReady = true
         glassesReadyReceived = true
@@ -8727,16 +8544,13 @@ abstract class MentraLiveBase : SGCManager() {
         isA2dpProxyRegistered = false
     }
 
-    /** Gives back what this instance holds on the process-wide glasses transport; once, from [destroy]. */
-    protected open fun releaseSharedTransport() {}
-
     fun destroy() {
         if (postGattLifecycle { destroy() }) return
         // Nothing waiting for these glasses may reach the next ones.
         GlassesTransport.shared.peer(null)
+        stopGlassesEvents()
         connectionRequestEpoch++
         Bridge.log("LIVE: Destroying MentraLiveSGC")
-        releaseSharedTransport()
         unregisterWireTestReceiver()
 
         // Mark as killed to prevent reconnection attempts
@@ -10729,249 +10543,65 @@ abstract class MentraLiveBase : SGCManager() {
         fileProcessingHandler.post { processFilePacket(packetInfo) }
     }
 
-    /** Process a received file packet */
+    /** The K900 name of the file the packets below belong to: each file has its own. */
+    private var filePacketsFile = ""
+    /** The packet index the file needs next. */
+    private var filePacketsNext = 0
+
+    /**
+     * A K900 file packet, Mentra Live's Bluetooth file link: its data, in order, to the transport's
+     * receiver. A repeated or out-of-order packet
+     * is dropped; the receiver's checks fail a file that misses one. On [fileProcessingHandler].
+     */
     private fun processFilePacket(packetInfo: K900ProtocolUtils.FilePacketInfo) {
-        // Calculate total packets based on actual pack size (not hardcoded FILE_PACK_SIZE)
-        val totalPackets =
-                if (packetInfo.packSize > 0)
-                        (packetInfo.fileSize + packetInfo.packSize - 1) / packetInfo.packSize
-                else 1
-        if (packetInfo.packIndex % FILE_PACKET_LOG_INTERVAL == 0 ||
-                        packetInfo.packIndex == totalPackets - 1
-        ) {
-            Log.d(
-                    TAG,
-                    "File transfer ${packetInfo.fileName}: " +
-                            "${packetInfo.packIndex + 1}/$totalPackets packets"
-            )
+        val files = GlassesTransport.shared.incomingFiles
+        if (packetInfo.fileName != filePacketsFile) {
+            files.linkClosed(GlassesTransport.BLUETOOTH)
+            filePacketsFile = packetInfo.fileName
+            filePacketsNext = 0
         }
-
-        // Check if this is a BLE photo transfer we're tracking
-        // The filename might have an extension (.avif or .jpg), but we track by ID only
-        val bleImgId = MentraLiveFileNames.baseName(packetInfo.fileName)
-
-        val incidentRelay = bleIncidentLogRelays[bleImgId]
-        if (incidentRelay != null) {
-            Bridge.log("LIVE: 📦 BLE incident log relay packet for: " + bleImgId)
-
-            if (incidentRelay.session == null) {
-                activeFileTransfers.remove(packetInfo.fileName)
-                incidentRelay.session =
-                        FileTransferSession(packetInfo.fileName, packetInfo.fileSize, packetInfo.flags)
-                incidentRelay.session!!.recalculateTotalPackets(packetInfo.packSize)
-                Bridge.log(
-                        "LIVE: 📦 Started BLE incident log transfer: " +
-                                packetInfo.fileName +
-                                " (" +
-                                packetInfo.fileSize +
-                                " bytes, " +
-                                incidentRelay.session!!.totalPackets +
-                                " packets, packSize=" +
-                                packetInfo.packSize +
-                                ")"
-                )
-            }
-
-            val added = incidentRelay.session!!.addPacket(packetInfo.packIndex, packetInfo.data)
-
-            if (added && incidentRelay.session!!.shouldCheckCompletion(packetInfo.packIndex)) {
-                if (incidentRelay.session!!.isComplete) {
-                    val payload = incidentRelay.session!!.assembleFile()
-                    if (payload != null) {
-                        uploadBleIncidentLogPayload(incidentRelay, packetInfo.fileName, payload)
-                    } else {
-                        sendTransferCompleteConfirmation(packetInfo.fileName, false)
-                        // Keep relay entry so glasses can retry after transfer_complete:false.
-                        incidentRelay.session = null
-                    }
-                } else {
-                    val missingPackets = incidentRelay.session!!.getMissingPackets()
-                    Log.e(
-                            TAG,
-                            "❌ BLE incident log transfer incomplete. Missing " +
-                                    missingPackets.size +
-                                    " packets: " +
-                                    missingPackets
-                    )
-                    sendTransferCompleteConfirmation(packetInfo.fileName, false)
-                    // Keep relay entry so glasses can retry after transfer_complete:false.
-                    incidentRelay.session = null
-                }
-            }
-
+        if (packetInfo.packIndex != filePacketsNext) {
+            Log.w(TAG, "📦 File packet ${packetInfo.packIndex} of ${packetInfo.fileName} dropped: $filePacketsNext is next")
             return
         }
-
-        val photoTransfer = blePhotoTransfers[bleImgId]
-        if (photoTransfer != null) {
-            // This is a BLE photo transfer
-            // Get or create session for this transfer
-            if (photoTransfer.session == null) {
-                photoTransfer.session =
-                        FileTransferSession(packetInfo.fileName, packetInfo.fileSize, packetInfo.flags)
-                // Recalculate total packets based on actual pack size (handles variable MTU)
-                photoTransfer.session!!.recalculateTotalPackets(packetInfo.packSize)
-                Bridge.log(
-                        "LIVE: 📦 Started BLE photo transfer: " +
-                                packetInfo.fileName +
-                                " (" +
-                                packetInfo.fileSize +
-                                " bytes, " +
-                                photoTransfer.session!!.totalPackets +
-                                " packets, packSize=" +
-                                packetInfo.packSize +
-                                ")"
-                )
-            }
-
-            // Add packet to session
-            val added = photoTransfer.session!!.addPacket(packetInfo.packIndex, packetInfo.data)
-
-            // Check completion when final packet arrives or transfer is complete
-            if (added && photoTransfer.session!!.shouldCheckCompletion(packetInfo.packIndex)) {
-                if (photoTransfer.session!!.isComplete) {
-                    // Transfer is complete - process successfully
-                    val transferEndTime = System.currentTimeMillis()
-                    val totalDuration = transferEndTime - photoTransfer.phoneStartTime
-                    val bleTransferDuration =
-                            if (photoTransfer.bleTransferStartTime > 0)
-                                    (transferEndTime - photoTransfer.bleTransferStartTime)
-                            else 0
-
-                    Bridge.log("LIVE: ✅ BLE photo transfer complete: " + packetInfo.fileName)
-                    Bridge.log(
-                            "LIVE: ⏱️ Total duration (request to complete): " + totalDuration + "ms"
-                    )
-                    Bridge.log(
-                            "LIVE: ⏱️ Glasses compression: " +
-                                    photoTransfer.glassesCompressionDurationMs +
-                                    "ms"
-                    )
-                    if (bleTransferDuration > 0) {
-                        Bridge.log("LIVE: ⏱️ BLE transfer duration: " + bleTransferDuration + "ms")
-                        Bridge.log(
-                                "LIVE: 📊 Transfer rate: " +
-                                        (packetInfo.fileSize * 1000 / bleTransferDuration) +
-                                        " bytes/sec"
-                        )
-                    }
-
-                    // Get complete image data (AVIF or JPEG)
-                    val imageData = photoTransfer.session!!.assembleFile()
-                    if (imageData != null) {
-                        // Process and upload the photo
-                        processAndUploadBlePhoto(photoTransfer, imageData)
-                    }
-
-                    // Send completion confirmation to glasses
-                    sendTransferCompleteConfirmation(packetInfo.fileName, true)
-
-                    // Clean up - use the bleImgId without extension
-                    blePhotoTransfers.remove(bleImgId)
-                } else {
-                    // Final packet received but transfer incomplete - tell glasses to retry
-                    val missingPackets = photoTransfer.session!!.getMissingPackets()
-                    Log.e(
-                            TAG,
-                            "❌ BLE photo transfer incomplete after final packet. Missing " +
-                                    missingPackets.size +
-                                    " packets: " +
-                                    missingPackets
-                    )
-                    Log.e(TAG, "❌ Telling glasses to retry entire transfer")
-
-                    // Tell glasses transfer failed, they will retry. Keep the photo transfer
-                    // entry so the retry still maps back to the original requestId.
-                    sendTransferCompleteConfirmation(packetInfo.fileName, false)
-                    photoTransfer.session = null
-                }
-            }
-
-            return // Exit after handling BLE photo
+        filePacketsNext++
+        if (packetInfo.packIndex % FILE_PACKET_LOG_INTERVAL == 0) {
+            Log.d(TAG, "File ${packetInfo.fileName}: packet ${packetInfo.packIndex}")
         }
+        files.add(GlassesTransport.BLUETOOTH, packetInfo.data)
+    }
 
-        // Regular file transfer (not a BLE photo)
-        var session = activeFileTransfers[packetInfo.fileName]
-        if (session == null) {
-            // New file transfer
-            session = FileTransferSession(packetInfo.fileName, packetInfo.fileSize, packetInfo.flags)
-            // Recalculate total packets based on actual pack size (handles variable MTU)
-            session.recalculateTotalPackets(packetInfo.packSize)
-            activeFileTransfers[packetInfo.fileName] = session
-
-            Bridge.log(
-                    "LIVE: 📦 Started new file transfer: " +
-                            packetInfo.fileName +
-                            " (" +
-                            packetInfo.fileSize +
-                            " bytes, " +
-                            session.totalPackets +
-                            " packets, packSize=" +
-                            packetInfo.packSize +
-                            ")"
-            )
-        }
-
-        // Add packet to session
-        val added = session.addPacket(packetInfo.packIndex, packetInfo.data)
-
-        if (added) {
-            // Check completion when final packet arrives or transfer is complete
-            if (session.shouldCheckCompletion(packetInfo.packIndex)) {
-                if (session.isComplete) {
-                    // Transfer is complete - process successfully
-                    Bridge.log("LIVE: 📦 File transfer complete: " + packetInfo.fileName)
-
-                    if (IncidentLogBleRelayNaming.isRelayFileName(packetInfo.fileName)) {
-                        // No relay registered (e.g. the app restarted mid-relay): nothing reached
-                        // Cloud, so success would make the glasses mark the incident uploaded.
-                        Log.w(TAG, "Incident log relay without a registered report: " + packetInfo.fileName)
-                        sendTransferCompleteConfirmation(packetInfo.fileName, false)
-                        activeFileTransfers.remove(packetInfo.fileName)
-                        return
-                    }
-
-                    // Assemble and save the file
-                    val fileData = session.assembleFile()
-                    if (fileData != null) {
-                        saveReceivedFile(packetInfo.fileName, fileData, packetInfo.fileType)
-                    }
-
-                    // Send completion confirmation to glasses
-                    sendTransferCompleteConfirmation(packetInfo.fileName, true)
-
-                    // Remove from active transfers
-                    activeFileTransfers.remove(packetInfo.fileName)
-                } else {
-                    // Final packet received but transfer incomplete - tell glasses to retry
-                    val missingPackets = session.getMissingPackets()
-                    Log.e(
-                            TAG,
-                            "❌ File transfer incomplete after final packet. Missing " +
-                                    missingPackets.size +
-                                    " packets: " +
-                                    missingPackets
-                    )
-                    Log.e(
-                            TAG,
-                            "❌ Expected " +
-                                    session.totalPackets +
-                                    " packets, received FILE_READ notifications: " +
-                                    fileReadNotificationCount
-                    )
-                    Log.e(TAG, "❌ Telling glasses to retry entire transfer")
-
-                    // Tell glasses transfer failed, they will retry
-                    sendTransferCompleteConfirmation(packetInfo.fileName, false)
-                    activeFileTransfers.remove(packetInfo.fileName)
-                }
-            }
-        } else {
-            // Packet already received or invalid index
-            Log.w(TAG, "📦 Duplicate or invalid packet: " + packetInfo.packIndex)
-            // BES chip handles ACKs automatically
+    /**
+     * A whole, checked file from the glasses, over whichever link carried it: to its photo,
+     * incident relay or the received files.
+     */
+    private fun handleGlassesFile(fileName: String, data: ByteArray) {
+        val id = MentraLiveFileNames.baseName(fileName)
+        val relay = bleIncidentLogRelays[id]
+        val photo = photoOf(fileName)
+        blePhotoTransfers.remove(id)
+        when {
+            relay != null -> uploadBleIncidentLogPayload(relay, fileName, data)
+            photo != null -> processAndUploadBlePhoto(photo, data)
+            else -> saveReceivedFile(fileName, data, 0)
         }
     }
+
+    /**
+     * Mentra Live's Bluetooth link for the glasses messages: each envelope inside one K900 JSON
+     * message, {"type": "glasses_message", "envelope": "<envelope>"}, both ways.
+     */
+    internal val k900MessageLink =
+            object : MessageLink {
+                override val name = GlassesTransport.BLUETOOTH
+
+                override fun isUp() = ownLinkCarriesAsgMessages && glassesReady && connectionState == ConnTypes.CONNECTED
+
+                override fun send(frame: String): Boolean {
+                    sendJsonWithoutAck(JSONObject().put("type", K900_GLASSES_MESSAGE).put("envelope", frame))
+                    return true
+                }
+            }
 
     /** Send transfer completion confirmation to glasses */
     private fun sendTransferCompleteConfirmation(fileName: String, success: Boolean) {
@@ -11118,7 +10748,6 @@ abstract class MentraLiveBase : SGCManager() {
         // then resumes from disk instead of stranding an already-acknowledged incident. With no
         // durable copy, the glasses keep theirs and retry.
         if (!persistHeldBes(held)) {
-            relay.session = null
             sendTransferCompleteConfirmation(fileName, false)
             return
         }
@@ -11132,20 +10761,18 @@ abstract class MentraLiveBase : SGCManager() {
         Bridge.log("LIVE: Saved BES log until the MTK log is uploaded: " + relay.incidentId)
     }
 
-    private fun mtkTransferInProgress(incidentId: String): Boolean {
-        for (relay in bleIncidentLogRelays.values) {
-            if (relay.incidentId != incidentId || relay.kind != BleIncidentLogKind.LOGCAT) continue
-            val session = relay.session ?: return false
-            return !session.isComplete
-        }
-        return false
+    /** Whether the MTK log of [incidentId] is the file coming from the glasses now. */
+    private fun mtkFileComing(incidentId: String): Boolean {
+        val coming = GlassesTransport.shared.incomingFiles.receiving() ?: return false
+        val relay = bleIncidentLogRelays[MentraLiveFileNames.baseName(coming)] ?: return false
+        return relay.incidentId == incidentId && relay.kind == BleIncidentLogKind.LOGCAT
     }
 
     private fun flushHeldBesIfMtkMissing(incidentId: String) {
         val held = heldBesLogs[incidentId] ?: return
         if (held.uploadStarted) return
         val waited = SystemClock.elapsedRealtime() - held.savedAtMs
-        if (waited < BES_MTK_WAIT_MAX_MS && mtkTransferInProgress(incidentId)) {
+        if (waited < BES_MTK_WAIT_MAX_MS && mtkFileComing(incidentId)) {
             val again = Runnable { flushHeldBesIfMtkMissing(incidentId) }
             held.flush = again
             handler.postDelayed(again, BES_HOLD_MS)
@@ -11157,7 +10784,6 @@ abstract class MentraLiveBase : SGCManager() {
     private fun finishMtkUpload(relay: BleIncidentLogRelay, fileName: String, success: Boolean) {
         if (!success) {
             // Keep the saved BES bytes. The glasses retry the MTK file; it is uploaded first.
-            relay.session = null
             sendTransferCompleteConfirmation(fileName, false)
             return
         }

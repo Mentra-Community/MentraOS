@@ -74,6 +74,11 @@ final class IncomingFiles: @unchecked Sendable {
         try? FileManager.default.removeItem(at: directory)
     }
 
+    /// The name of the file coming now, or nil.
+    func receiving() -> String? {
+        lock.withLock { current?.name }
+    }
+
     /// Bytes `link` carried, in its order. Each link has one reading thread.
     func add(_ link: String, _ bytes: [UInt8]) {
         let reader = lock.withLock {

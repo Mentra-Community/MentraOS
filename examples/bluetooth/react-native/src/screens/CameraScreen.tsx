@@ -969,8 +969,6 @@ function photoStatusTitle(status: PhotoStatusEvent, details: PhotoPreviewDetails
       return 'Uploading photo';
     case 'uploaded':
       return 'Photo uploaded';
-    case 'ready_for_transfer':
-      return 'Ready for transfer';
     case 'transferring':
       return 'Transferring photo';
     case 'failed':

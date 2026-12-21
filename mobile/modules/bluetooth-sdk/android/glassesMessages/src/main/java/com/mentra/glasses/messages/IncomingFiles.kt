@@ -51,6 +51,9 @@ class IncomingFiles(
         directory.deleteRecursively()
     }
 
+    /** The name of the file coming now, or null. */
+    fun receiving(): String? = synchronized(lock) { current?.name }
+
     /** Bytes [link] carried, in its order. Each link has one reading thread. */
     fun add(link: String, bytes: ByteArray) {
         val reader =

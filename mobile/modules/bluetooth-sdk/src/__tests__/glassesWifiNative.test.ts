@@ -13,7 +13,6 @@ const mockNative = {
   glassesWifiLink: jest.fn((): typeof binding | null => null),
   glassesWifiHold: jest.fn(async (..._args: unknown[]): Promise<unknown> => ({ok: true, binding})),
   glassesWifiBeforeJoinDone: jest.fn(async (_id: string, _error: string | null) => {}),
-  glassesWifiHoldIfUp: jest.fn(async (..._args: unknown[]): Promise<unknown> => null),
   glassesWifiRelease: jest.fn(async (_id: string) => {}),
   cacheDirectory: jest.fn(() => "/data/cache/"),
   download: jest.fn(async (..._args: unknown[]) => ({statusCode: 200, bytesWritten: 3, headers: {}})),
@@ -123,13 +122,6 @@ describe("holding the glasses Wi-Fi link", () => {
     expect(mockNative.glassesWifiRelease).toHaveBeenCalledWith(holdIdOf())
   })
 
-  it("holds the link only when it is up", async () => {
-    await expect(service.holdGlassesWifiIfUp("file p1")).resolves.toBeNull()
-    mockNative.glassesWifiHoldIfUp.mockResolvedValueOnce({ok: true, binding})
-    const hold = await service.holdGlassesWifiIfUp("file p1")
-    expect(hold?.binding.gateway).toBe("192.168.43.1")
-  })
-
   it("reports the link and its changes, whoever holds it", () => {
     expect(service.glassesWifiUp()).toBe(false)
     mockNative.glassesWifiLink.mockReturnValue(binding)
@@ -162,24 +154,5 @@ describe("requests over the link", () => {
     expect(link.isScoped()).toBe(false)
   })
 
-  it("downloads a glasses file into the cache folder", async () => {
-    await expect(
-      link.downloadToCache("http://192.168.43.1:8089/api/deferred?id=p1", "glasses-file-p1", {
-        connectionMs: 1,
-        readMs: 2,
-      }),
-    ).resolves.toEqual({
-      statusCode: 200,
-      uri: "file:///data/cache/glasses-file-p1",
-      bytes: 3,
-    })
-    expect(mockNative.download).toHaveBeenCalledWith(
-      expect.stringMatching(/^file_/),
-      "http://192.168.43.1:8089/api/deferred?id=p1",
-      "/data/cache/glasses-file-p1",
-      {},
-      1,
-      2,
-    )
-  })
+
 })

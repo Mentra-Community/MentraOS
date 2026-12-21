@@ -190,22 +190,6 @@ open class MentraLive2 : MentraLiveBase() {
     /** Mentra Live 2's files to the glasses over Bluetooth. */
     private val bluetoothFileLink = BluetoothFileLink(GlassesTransport.shared.outgoingFiles, bluetoothFileChannel)
 
-    /**
-     * A whole, checked file from Mentra Live 2, over whichever link carried it: to its photo,
-     * incident relay or the received files.
-     */
-    private fun handleGlassesFile(fileName: String, data: ByteArray) {
-        val id = fileName.substringBeforeLast('.')
-        val relay = bleIncidentLogRelays[id]
-        val photo = photoOf(fileName)
-        blePhotoTransfers.remove(id)
-        when {
-            relay != null -> uploadBleIncidentLogPayload(relay, fileName, data)
-            photo != null -> processAndUploadBlePhoto(photo, data)
-            else -> saveReceivedFile(fileName, data, 0)
-        }
-    }
-
     /** The message channel, while the BES offers it. */
     @Volatile private var messageChannel: MentraLiveL2capChannel? = null
 
@@ -459,9 +443,6 @@ open class MentraLive2 : MentraLiveBase() {
     override val ownLinkCarriesAsgMessages: Boolean
         get() = false
 
-    /** This instance's hold on the shared node's events, given back when it's destroyed. */
-    private val removeEventListener: () -> Unit
-
     init {
         type = DeviceTypes.LIVE_2
         // Mentra Live 2's ASG client speaks the glasses messages; its Bluetooth link is the
@@ -470,15 +451,9 @@ open class MentraLive2 : MentraLiveBase() {
         GlassesTransport.shared.setLinks(Nodes.BES, listOf(transportBluetoothLink))
         // Files to the ASG client: the transport orders the links by its file route.
         GlassesTransport.shared.setFileLinks(Nodes.ASG, listOf(TransportWifiLink.shared, bluetoothFileLink))
-        GlassesTransport.shared.incomingFiles.onStart = { name -> handler.post { reportPhotoTransferring(name) } }
-        GlassesTransport.shared.incomingFiles.onFile = { name, file, _ ->
-            val data = file.readBytes()
-            file.delete()
-            handler.post { handleGlassesFile(name, data) }
-        }
         // The glasses' events, each to the reader of its type; a type Mentra Live 2 doesn't
         // have is dropped.
-        removeEventListener = GlassesTransport.shared.messages.addEventListener { event ->
+        stopGlassesEvents = GlassesTransport.shared.messages.addEventListener { event ->
             if (event.type !in MessageType.ALL) {
                 Log.w(TAG, MessageNode.unhandledLine(event.type, event.from, 0))
                 return@addEventListener
@@ -486,9 +461,6 @@ open class MentraLive2 : MentraLiveBase() {
             gattLifecycleHandler.post { processLiveTwoEvent(event) }
         }
     }
-
-    /** The node is shared and outlives this instance: a destroyed one must not hear the next glasses' events. */
-    override fun releaseSharedTransport() = removeEventListener()
 
     /** Mentra Live 2's glasses messages correlate and acknowledge on their own: no mId there. */
     override fun handleMessageAck(json: JSONObject, type: String): Boolean = false

@@ -298,28 +298,6 @@ export async function holdGlassesWifi(options: GlassesWifiHoldOptions): Promise<
   return granted(id, hold, toBinding(result.binding))
 }
 
-/**
- * Hold the link only if it is up now (someone else brought it up): for a use that is just as well
- * served over Bluetooth, like a file fetch, and must not bring the link up itself. Null when it
- * is down, coming up or going down.
- */
-export async function holdGlassesWifiIfUp(consumer: string): Promise<GlassesWifiHold | null> {
-  if (!MentraLocalNetwork) return null
-  subscribe()
-  const id = holdId()
-  const hold: Live = {listeners: new Set(), options: {consumer}}
-  live.set(id, hold)
-  const result = await MentraLocalNetwork.glassesWifiHoldIfUp(id, consumer).catch((error) => {
-    live.delete(id)
-    throw error
-  })
-  if (!result) {
-    live.delete(id)
-    return null
-  }
-  return granted(id, hold, toBinding(result.binding))
-}
-
 /** Whether the glasses Wi-Fi link is up now, for whoever holds it. */
 export function glassesWifiUp(): boolean {
   return glassesWifiBinding() !== null

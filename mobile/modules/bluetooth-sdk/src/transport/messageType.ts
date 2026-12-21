@@ -7,7 +7,6 @@ export type MessageType =
   | "battery"
   | "bes_crash_detected"
   | "bes_crash_reported"
-  | "ble_photo_ready"
   | "bluetooth_address"
   | "button"
   | "button_max_recording_time"
@@ -164,7 +163,6 @@ export const MESSAGE_TYPES: readonly MessageType[] = [
   "battery",
   "bes_crash_detected",
   "bes_crash_reported",
-  "ble_photo_ready",
   "bluetooth_address",
   "button",
   "button_max_recording_time",

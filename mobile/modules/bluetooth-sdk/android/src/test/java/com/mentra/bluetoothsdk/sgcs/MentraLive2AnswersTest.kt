@@ -8,6 +8,7 @@ import com.mentra.bluetoothsdk.VersionInfoResponseAccumulator
 import com.mentra.bluetoothsdk.utils.ConnTypes
 import com.mentra.glasses.messages.MessageNode
 import com.mentra.glasses.messages.MessageType
+import java.lang.reflect.Modifier
 import java.time.Duration
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -143,6 +144,7 @@ class MentraLive2AnswersTest {
     private fun call(live: MentraLiveBase, name: String, vararg args: Any) {
         generateSequence<Class<*>>(live.javaClass) { it.superclass }
             .flatMap { it.declaredMethods.asSequence() }
+            .filterNot { Modifier.isStatic(it.modifiers) } // a lambda's body has its function's name too
             .first { (it.name == name || it.name.startsWith("$name$")) && it.parameterCount == args.size }
             .apply { isAccessible = true }
             .invoke(live, *args)

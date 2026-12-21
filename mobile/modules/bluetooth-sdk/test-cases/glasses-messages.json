@@ -45,7 +45,7 @@
   "maxBytes": 2032,
   "types": [
     "ancs", "auth_token", "battery", "bes_crash_detected",
-    "bes_crash_reported", "ble_photo_ready", "bluetooth_address", "button",
+    "bes_crash_reported", "bluetooth_address", "button",
     "button_max_recording_time", "button_mode_setting", "button_photo_setting",
     "button_video_recording_setting", "camera_fov_override", "camera_fov_override_release",
     "camera_fov_setting", "camera_light_hold", "camera_light_release", "camera_status",
@@ -324,6 +324,17 @@
         {"expect": {"delivered": [{"kind": "evt", "type": "battery", "from": "asg"}], "results": []}},
         {"receive": {"to": "phone", "from": "asg", "ses": 501, "seq": 1, "kind": "evt", "type": "battery", "pri": 1, "body": {}}, "on": "bluetooth"},
         {"expect": {"results": [{"as": "r1", "err": "peer_restarted"}], "delivered": [{"kind": "session", "from": "asg"}, {"kind": "evt", "type": "battery", "from": "asg"}]}}
+      ]
+    },
+    {
+      "name": "a peer's new session answers the request it acked",
+      "node": {"self": "phone", "links": {"bluetooth": {"up": true, "window": 4}, "wifi": {"up": false, "window": 4}}, "routes": {"asg": ["bluetooth", "wifi"], "bes": ["bluetooth"]}},
+      "steps": [
+        {"receive": {"to": "phone", "from": "asg", "ses": 500, "seq": 1, "kind": "evt", "type": "battery", "pri": 1, "body": {}}, "on": "bluetooth"},
+        {"request": {"to": "asg", "type": "take_photo", "body": {}}, "as": "r1"},
+        {"receive": {"to": "phone", "from": "asg", "ses": 501, "kind": "ack", "rses": 100, "ack": 1, "pri": 0}, "on": "bluetooth"},
+        {"receive": {"to": "phone", "from": "asg", "ses": 501, "seq": 1, "kind": "ok", "id": 1, "rses": 100, "pri": 0, "body": {}}, "on": "bluetooth"},
+        {"expect": {"results": [{"as": "r1", "ok": {}}], "delivered": [{"kind": "evt", "type": "battery", "from": "asg"}, {"kind": "session", "from": "asg"}]}}
       ]
     },
     {

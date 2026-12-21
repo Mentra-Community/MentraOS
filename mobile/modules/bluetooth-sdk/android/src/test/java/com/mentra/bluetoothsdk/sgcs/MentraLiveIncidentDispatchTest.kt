@@ -1,5 +1,8 @@
 package com.mentra.bluetoothsdk.sgcs
 
+import org.json.JSONObject
+import com.mentra.glasses.messages.FileRecords
+import com.mentra.bluetoothsdk.transport.GlassesTransport
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothGattCallback
 import android.bluetooth.BluetoothGattCharacteristic
@@ -293,10 +296,9 @@ class MentraLiveIncidentDispatchTest {
             val bes = """{"source":"BES"}"""
             receiveRelayFile(live, besName, bes)
             awaitMain { wire(live).contains("\"success\":true") }
-            // Part of the MTK file arrived, then the link dropped: nothing will ever finish it.
-            val mtkRelay = (get(live, "bleIncidentLogRelays") as Map<*, *>)[mtkName]!!
-            mtkRelay.javaClass.getDeclaredField("session").apply { isAccessible = true }
-                .set(mtkRelay, FileTransferSession(mtkName, 100_000))
+            // Part of the MTK file arrived, then nothing more: nothing will ever finish it.
+            val files = GlassesTransport.shared.incomingFiles
+            files.add("test", FileRecords.header("f1", mtkName, 100_000, "00"))
 
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(31_000))
             assertNull(cloud.requests.poll(300, TimeUnit.MILLISECONDS))
@@ -304,6 +306,7 @@ class MentraLiveIncidentDispatchTest {
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(121_000))
             assertEquals("/api/client/reports/$incident/artifacts $bes", nextUpload(cloud))
             awaitMain { !besHeldFile(incident).exists() }
+            files.linkClosed("test")
         }
     }
 

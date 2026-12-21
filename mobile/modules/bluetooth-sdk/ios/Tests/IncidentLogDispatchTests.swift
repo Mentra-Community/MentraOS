@@ -284,11 +284,10 @@ final class IncidentLogDispatchTests: XCTestCase {
             live.besMtkWaitMaxSeconds = 0.3
             let bes = "{\"source\":\"BES\"}"
             try live.sendIncidentId(incident, apiBaseUrl: cloudBase)
-            // Part of the MTK file arrived, then the link dropped: nothing will ever finish it.
-            let mtk = try XCTUnwrap(live.bleIncidentLogRelays["Lrep_01m4hbvt88d"])
-            mtk.session = MentraLiveFileTransferSession(
-                fileName: "Lrep_01m4hbvt88d", fileSize: 100_000, announcedPackets: 1000
-            )
+            // Part of the MTK file arrived, then nothing more: nothing will ever finish it.
+            let files = GlassesTransport.shared.incomingFiles
+            files.add("test", [UInt8](FileRecords.header(id: "f1", name: "Lrep_01m4hbvt88d", size: 100_000, sha256: "00")))
+            defer { files.linkClosed("test") }
             try await receive(live, "Brep_01m4hbvt88d", bes)
 
             try await Task.sleep(nanoseconds: 150_000_000)

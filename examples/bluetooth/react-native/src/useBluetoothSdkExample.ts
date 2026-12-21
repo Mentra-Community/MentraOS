@@ -1764,8 +1764,7 @@ export function useBluetoothSdkExample(options: BluetoothSdkExampleOptions = {})
     }
     const payloadWithExtras = payload as PhotoStatusEvent & PhotoStatusExtras;
     const fallbackMessage = photoBleFallbackMessage(payload.status);
-    const bleTransferStatus =
-      payload.status === 'ready_for_transfer' || payload.status === 'transferring';
+    const bleTransferStatus = payload.status === 'transferring';
     const statusPhoneTimestamp = Date.now();
     setPhotoPreviewDetails((current) => {
       const bleFallbackUsed =
@@ -3956,8 +3955,6 @@ function photoStatusLabel(event: PhotoStatusEvent, galleryModeButtonPhoto = fals
         return 'uploading photo';
       case 'uploaded':
         return 'photo uploaded';
-      case 'ready_for_transfer':
-        return 'photo ready for transfer';
       case 'transferring':
         return 'transferring photo';
       case 'failed':
@@ -3978,8 +3975,6 @@ function photoBleFallbackMessage(status: string) {
 
 function photoBleFallbackProgressMessage(status: string, currentMessage?: string) {
   switch (status) {
-    case 'ready_for_transfer':
-      return PHOTO_BLE_FALLBACK_TRANSFER_MESSAGE;
     case 'transferring':
       return PHOTO_BLE_FALLBACK_TRANSFER_MESSAGE;
     default:

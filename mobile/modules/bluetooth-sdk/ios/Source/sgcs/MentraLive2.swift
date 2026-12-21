@@ -16,17 +16,8 @@ class MentraLive2: MentraLiveBase {
         transport.setLinks(Nodes.bes, [transportBluetoothLink])
         // Files to the ASG client: the transport orders the links by its file route.
         transport.setFileLinks(Nodes.asg, [TransportWifiLink.shared, bluetoothFileLink])
-        transport.incomingFiles.onStart = { [weak self] name in
-            DispatchQueue.main.async { self?.reportPhotoTransferring(name) }
-        }
-        transport.incomingFiles.onFile = { [weak self] name, file, _ in
-            guard let data = try? Data(contentsOf: file) else { return false }
-            try? FileManager.default.removeItem(at: file)
-            DispatchQueue.main.async { self?.handleGlassesFile(name, data) }
-            return true
-        }
         // The glasses' events, each read by its type (`handleLive2Event`).
-        transport.messages.addEventListener { [weak self] event in
+        stopGlassesEvents = transport.messages.addEventListener { [weak self] event in
             DispatchQueue.main.async { self?.handleLive2Event(event) }
         }
         // A new ASG client session is a restart: Mentra Live 2 runs its readiness again.
@@ -100,20 +91,6 @@ class MentraLive2: MentraLiveBase {
 
     /// Mentra Live 2's files to the glasses over Bluetooth.
     private lazy var bluetoothFileLink = BluetoothFileLink(node: GlassesTransport.shared.messages, channel: bluetoothFileChannel)
-
-    /// A whole, checked file from Mentra Live 2, over whichever link carried it: to its photo,
-    /// incident relay or the received files.
-    private func handleGlassesFile(_ fileName: String, _ data: Data) {
-        let id = MentraLiveFileRouting.idWithoutPathExtension(fileName)
-        if let relay = bleIncidentLogRelays[id] {
-            uploadBleIncidentLogRelay(relay: relay, fileName: fileName, data: data)
-        } else if let photo = photo(of: fileName) {
-            blePhotoTransfers[id] = nil
-            processAndUploadBlePhoto(photo, imageData: data)
-        } else {
-            saveReceivedFile(fileName: fileName, fileData: data, fileType: 0)
-        }
-    }
 
     /// The message channel closed, or didn't open, with GATT up: open it again later, on this link
     /// only. The BES closes the channel just before the link drops when it restarts, and the

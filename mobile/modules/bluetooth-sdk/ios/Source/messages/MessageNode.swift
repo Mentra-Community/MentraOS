@@ -49,7 +49,7 @@ enum Codes {
 /// route up, and one not acknowledged `giveUpMs` after it was queued fails `unreachable`. Requests
 /// get zero or more progress answers, then one final; a request's timeout starts once it is
 /// acknowledged, and each progress restarts it. Messages to another node pass on unchanged. A node
-/// that comes back with a new session restarted: the requests waiting on it are rejected.
+/// that comes back with a new session restarted: the requests waiting on its old one are rejected.
 final class MessageNode: @unchecked Sendable {
     static let requestTimeoutMs: Int64 = 10000
     static let giveUpMs: Int64 = 30000
@@ -169,6 +169,8 @@ final class MessageNode: @unchecked Sendable {
         let onProgress: ([String: Any]) -> Void
         let done: (Answer) -> Void
         var cancelTimeout: (() -> Void)?
+        /// The session of `to` that acknowledged it; a later one still answers it.
+        var heardBy: Int64?
 
         init(to: String, type: String, timeoutMs: Int64, onProgress: @escaping ([String: Any]) -> Void, done: @escaping (Answer) -> Void) {
             self.to = to
@@ -332,7 +334,7 @@ final class MessageNode: @unchecked Sendable {
     func receive(_ message: Envelope, on link: MessageLink) {
         if message.to != selfNode { return forward(message) }
         if message.kind == Envelope.Kind.ack {
-            if message.rses == ses, let seq = message.ack { acked(seq, link) }
+            if message.rses == ses, let seq = message.ack { acked(seq, link, by: message.ses) }
             return
         }
         guard Envelope.Kind.known.contains(message.kind), let seq = message.seq else { return }
@@ -354,7 +356,7 @@ final class MessageNode: @unchecked Sendable {
             return (first, restarted)
         }
         guard let seen else { return }
-        if seen.restarted { peerRestarted(message.from) }
+        if seen.restarted { peerRestarted(message.from, now: message.ses) }
         if seen.first { deliver(message, link) }
     }
 
@@ -485,10 +487,13 @@ final class MessageNode: @unchecked Sendable {
         if report { entry.done?(Result(link: nil, code: Codes.unreachable, reason: "not acknowledged in \(giveUpMs / 1000) s")) }
     }
 
-    private func acked(_ seq: Int64, _ link: MessageLink) {
+    private func acked(_ seq: Int64, _ link: MessageLink, by: Int64) {
         let entry: Entry? = lock.withLock {
             guard let entry = pending.removeValue(forKey: seq) else { return nil }
             if entry.link == nil { removeFromQueue(entry) }
+            if !entry.forwarded, entry.message.kind == Envelope.Kind.request, let id = entry.message.id {
+                requests[id]?.heardBy = by
+            }
             return entry
         }
         guard let entry else { return }
@@ -617,10 +622,12 @@ final class MessageNode: @unchecked Sendable {
         return true
     }
 
-    /// `node` came back with a new session: what waited on it is lost there.
-    private func peerRestarted(_ node: String) {
+    /// `node` came back with session `now`: what waited on an older one is lost there. A request
+    /// `now` already acknowledged stays, since acks don't tell a node's session here: the new
+    /// session's first message can be its answer.
+    private func peerRestarted(_ node: String, now: Int64) {
         // What waited fails before the listeners hear of the restart, so what they ask the new session survives.
-        let lost = lock.withLock { requests.filter { $0.value.to == node }.map(\.key) }
+        let lost = lock.withLock { requests.filter { $0.value.to == node && $0.value.heardBy != now }.map(\.key) }
         lost.forEach { finish($0, Answer(body: nil, code: Codes.peerRestarted, message: "\(node) restarted")) }
         let listeners = lock.withLock { Array(sessionListeners.values) }
         listeners.forEach { $0(node) }

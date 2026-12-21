@@ -112,7 +112,6 @@ declare class MentraLocalNetworkNativeModule extends NativeModule<LocalNetworkEv
     wifiDirectOnly?: boolean,
   ): Promise<NativeGlassesWifiHoldResult>
   glassesWifiBeforeJoinDone(holdId: string, error: string | null): Promise<void>
-  glassesWifiHoldIfUp(holdId: string, consumer: string): Promise<{ok: true; binding: NativeGlassesWifiBinding} | null>
   /** Gives a hold back, also one still waiting for the link. */
   glassesWifiRelease(holdId: string): Promise<void>
   /** Android only: a request over the joined network. */

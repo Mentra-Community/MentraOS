@@ -173,27 +173,6 @@ class MentraLocalNetworkModule : Module() {
             holds[holdId]?.beforeJoin?.complete(error)
         }
 
-        /** Holds the link only if it is up now; null when it is down. */
-        AsyncFunction("glassesWifiHoldIfUp") { holdId: String, consumer: String, promise: Promise ->
-            val wifi = glassesWifi()
-            scope.launch {
-                try {
-                    val hold = wifi.holdIfUp(consumer)
-                    if (hold == null) {
-                        promise.resolve(null)
-                        return@launch
-                    }
-                    val entry = Entry()
-                    entry.hold = hold
-                    entry.removeListener = hold.addListener { event -> sendEvent("glassesWifiHoldEvent", eventMap(holdId, event)) }
-                    holds[holdId] = entry
-                    promise.resolve(mapOf("ok" to true, "binding" to hold.binding.toMap()))
-                } catch (error: Exception) {
-                    promise.reject("ERR_GLASSES_WIFI", error.message ?: error.toString(), error)
-                }
-            }
-        }
-
         /** Releases a hold, or gives back one still waiting for the link; resolves once released. Idempotent. */
         AsyncFunction("glassesWifiRelease") { holdId: String, promise: Promise ->
             val entry = holds.remove(holdId)

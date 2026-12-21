@@ -55,16 +55,6 @@ public final class MentraLocalNetworkModule: Module {
             }
         }
 
-        AsyncFunction("glassesWifiHoldIfUp") { (holdId: String, consumer: String, promise: Promise) in
-            Task { @MainActor in
-                guard let wifi = self.glassesWifi(), let hold = try? await wifi.holdIfUp(consumer: consumer) else {
-                    promise.resolve(nil); return
-                }
-                self.keep(holdId, hold)
-                promise.resolve(["ok": true, "binding": hold.binding.toMap()])
-            }
-        }
-
         // Gives back a hold, up or still coming up: one coming up settles as cancelled.
         AsyncFunction("glassesWifiRelease") { (holdId: String, promise: Promise) in
             Task { @MainActor in

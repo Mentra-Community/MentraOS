@@ -551,9 +551,17 @@ class MentraLive: MentraLiveBase {
 
     override init() {
         super.init()
-        // Mentra Live's ASG client takes the glasses transport's messages over Wi-Fi only.
-        GlassesTransport.shared.setLinks(Nodes.asg, [TransportWifiLink.shared])
+        // The ASG client's glasses messages: inside K900 messages over Bluetooth, or on Wi-Fi.
+        // The BES speaks only K900.
+        GlassesTransport.shared.setLinks(Nodes.asg, [k900MessageLink, TransportWifiLink.shared])
         GlassesTransport.shared.setLinks(Nodes.bes, [])
+        // The ASG client's events (photo_status, camera_status), read as its K900 ones.
+        stopGlassesEvents = GlassesTransport.shared.messages.addEventListener { [weak self] event in
+            guard event.from == Nodes.asg else { return }
+            var json = event.body
+            json["type"] = event.type
+            DispatchQueue.main.async { self?.processJsonObject(json) }
+        }
     }
 
     /// Mentra Live's cs_swit type for each switch.

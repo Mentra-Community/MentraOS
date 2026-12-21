@@ -53,7 +53,7 @@ object Codes {
  * route up, and one not acknowledged [giveUpMs] after it was queued fails [Codes.UNREACHABLE].
  * Requests get zero or more progress answers, then one final; a request's timeout starts once it
  * is acknowledged, and each progress restarts it. Messages to another node pass on unchanged. A
- * node that comes back with a new session restarted: the requests waiting on it are rejected.
+ * node that comes back with a new session restarted: the requests waiting on its old one are rejected.
  */
 class MessageNode(
     val self: String,
@@ -144,6 +144,8 @@ class MessageNode(
         val done: (Answer) -> Unit,
     ) {
         var cancelTimeout: (() -> Unit)? = null
+        /** The session of [to] that acknowledged it; a later one still answers it. */
+        var heardBy: Long? = null
         /** Its message, sent again if a reliable node restarts before answering. */
         var sent: Entry? = null
         var delivered = false
@@ -326,7 +328,7 @@ class MessageNode(
     fun receive(message: Envelope, link: MessageLink) {
         if (message.to != self) return forward(message)
         if (message.kind == Envelope.Kind.ACK) {
-            if (message.rses == ses) acked(message.ack!!, link)
+            if (message.rses == ses) acked(message.ack!!, link, message.ses)
             return
         }
         if (message.kind !in Envelope.Kind.KNOWN) return
@@ -344,7 +346,7 @@ class MessageNode(
                 }
                 repeats.getOrPut(message.from) { RepeatFilter() }.firstTime(message.ses, message.seq!!) to restarted
             }
-        if (seen.second) peerRestarted(message.from)
+        if (seen.second) peerRestarted(message.from, message.ses)
         if (seen.first) deliver(message, link)
     }
 
@@ -458,11 +460,14 @@ class MessageNode(
         entry.done?.invoke(Result(null, Codes.UNREACHABLE, "not acknowledged in ${giveUpMs / 1000} s"))
     }
 
-    private fun acked(seq: Long, link: MessageLink) {
+    private fun acked(seq: Long, link: MessageLink, by: Long) {
         val entry =
             synchronized(lock) {
                 val entry = pending.remove(seq) ?: return
                 if (entry.link == null) queues[entry.message.to]?.get(entry.message.pri)?.remove(entry)
+                if (!entry.forwarded && entry.message.kind == Envelope.Kind.REQUEST) {
+                    entry.message.id?.let { requests[it]?.heardBy = by }
+                }
                 entry
             }
         entry.cancelGiveUp?.invoke()
@@ -612,13 +617,15 @@ class MessageNode(
     }
 
     /**
-     * [node] came back with a new session: what waited on it is lost there. A reliable node gets
+     * [node] came back with session [now]: what waited on it is lost there. A reliable node gets
      * the requests it took and hadn't answered again, ahead of its queue and in their order, as
      * if it had just booted and they were sent then; it has never seen them, so they aren't
-     * repeats. For another node they fail [Codes.PEER_RESTARTED]. Both happen before the
-     * listeners hear of the restart, so what they ask the new session comes after.
+     * repeats. For another node they fail [Codes.PEER_RESTARTED], but for those [now] already
+     * acknowledged: acks don't tell a node's session here, so the new session's first message can be
+     * their answer. All this happens before the listeners hear of the restart, so what they ask the
+     * new session comes after.
      */
-    private fun peerRestarted(node: String) {
+    private fun peerRestarted(node: String, now: Long) {
         if (node in reliable) {
             synchronized(lock) {
                 // It has seen none of this. Its dedup takes a sequence only near the highest it has
@@ -649,7 +656,10 @@ class MessageNode(
             clock.schedule(0) { pump() }
             return
         }
-        val lost = synchronized(lock) { requests.filterValues { it.to == node }.keys.toList() }
+        val lost =
+            synchronized(lock) {
+                requests.filterValues { it.to == node && it.heardBy != now }.keys.toList()
+            }
         lost.forEach { finish(it, Answer(null, Codes.PEER_RESTARTED, "$node restarted")) }
         sessionListeners.forEach { it(node) }
     }

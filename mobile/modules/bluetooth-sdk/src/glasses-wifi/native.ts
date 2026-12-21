@@ -159,24 +159,6 @@ export async function openSocket(
   }
 }
 
-/** Download a file from the glasses over the link into this app's cache folder, as a `file://` URI. */
-export async function downloadToCache(
-  url: string,
-  fileName: string,
-  timeouts: {connectionMs: number; readMs: number},
-): Promise<{statusCode: number; uri: string; bytes: number}> {
-  const path = `${native().cacheDirectory().replace(/\/$/, "")}/${fileName}`
-  const {statusCode, bytesWritten} = await download(
-    requestId("file"),
-    url,
-    path,
-    {},
-    timeouts.connectionMs,
-    timeouts.readMs,
-  )
-  return {statusCode, uri: `file://${path}`, bytes: bytesWritten}
-}
-
 /** A wait that keeps running while the app is in the background, unlike a JS timer on Android. */
 export function delay(ms: number): Promise<void> {
   const nativeDelay = MentraLocalNetwork?.delay

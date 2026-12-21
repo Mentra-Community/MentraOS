@@ -7,7 +7,6 @@ public enum MessageType: String, CaseIterable {
     case battery = "battery"
     case besCrashDetected = "bes_crash_detected"
     case besCrashReported = "bes_crash_reported"
-    case blePhotoReady = "ble_photo_ready"
     case bluetoothAddress = "bluetooth_address"
     case button = "button"
     case buttonMaxRecordingTime = "button_max_recording_time"

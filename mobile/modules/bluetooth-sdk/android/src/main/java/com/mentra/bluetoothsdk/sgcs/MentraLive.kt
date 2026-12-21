@@ -140,9 +140,17 @@ open class MentraLive : MentraLiveBase() {
         get() = true
 
     init {
-        // Only Mentra Live 2's ASG client speaks the glasses messages over Bluetooth.
-        GlassesTransport.shared.setLinks(Nodes.ASG, listOf(TransportWifiLink.shared))
+        // The ASG client's glasses messages: inside K900 messages over Bluetooth, or on Wi-Fi.
+        // The BES speaks only K900.
+        GlassesTransport.shared.setLinks(Nodes.ASG, listOf(k900MessageLink, TransportWifiLink.shared))
         GlassesTransport.shared.setLinks(Nodes.BES, listOf())
+        // The ASG client's events (photo_status, camera_status), read as its K900 ones.
+        stopGlassesEvents =
+                GlassesTransport.shared.messages.addEventListener { event ->
+                    if (event.from != Nodes.ASG) return@addEventListener
+                    val json = JSONObject(event.body.toString()).put("type", event.type)
+                    handler.post { processJsonMessage(json) }
+                }
     }
 
     override fun handleMessageAck(json: JSONObject, type: String): Boolean {
