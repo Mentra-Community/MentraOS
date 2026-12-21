@@ -1232,7 +1232,9 @@ class MentraLiveBase: NSObject, SGCManager {
     /// mistaken for a fresh pairing just because a not-ready heartbeat slipped in first.
     var readinessCompletedThisBleSession = false
     let readinessExchange = MentraLiveReadinessExchange()
-    var globalMessageId = 0
+    /// Starts from the time, so that an app started again never reuses an ID: the glasses take a
+    /// message whose ID they already had for a repeat, and don't do it.
+    var globalMessageId = Int(Date().timeIntervalSince1970 * 1000)
     private var lastReceivedMessageId = 0
     private var bleWriteTraceSequence = 0
 
