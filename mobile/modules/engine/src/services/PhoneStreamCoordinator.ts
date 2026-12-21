@@ -39,6 +39,7 @@ import {isGlassesConnected} from "./GlassesReadiness"
 import {phoneCameraFovCoordinator} from "./PhoneCameraFovCoordinator"
 import {useGlassesStore} from "../stores/glasses"
 import type {CameraCapabilities} from "../types"
+import {DeviceTypes} from "../types/enums"
 import {pairedGlassesCapabilities} from "./pairedGlasses"
 
 import {BgTimer} from "../utils/timers"
@@ -272,7 +273,7 @@ export class PhoneStreamCoordinator {
   private readonly linkSource: GlassesLinkSource
   private readonly pendingCameraChanges: () => Promise<void>
   /** The connected glasses' camera, for the limits every stream request meets in [startGlasses]. */
-  private readonly glassesCamera: () => CameraCapabilities | null | undefined
+  private readonly glassesCamera?: () => CameraCapabilities | null | undefined
   private unsubscribeLink: (() => void) | null = null
   /** Read-only observers of a relay preview source ending; see [onRelayPreviewReleased]. */
   private readonly relayPreviewReleasedListeners = new Set<(instanceId: string) => void>()
@@ -320,7 +321,7 @@ export class PhoneStreamCoordinator {
     this.timings = {...DEFAULT_TIMINGS, ...timings}
     this.linkSource = deps.linkSource ?? storeLinkSource
     this.pendingCameraChanges = deps.pendingCameraChanges ?? (() => phoneCameraFovCoordinator.whenSettled())
-    this.glassesCamera = deps.glassesCamera ?? (() => pairedGlassesCapabilities().camera)
+    this.glassesCamera = deps.glassesCamera
   }
 
   /**
@@ -328,7 +329,25 @@ export class PhoneStreamCoordinator {
    * relay's attempts and a meeting's video. The one place a request meets the glasses' limits.
    */
   private startGlasses(request: StreamStartRequest): Promise<StreamStatusEvent | undefined> {
-    return BluetoothSdk.startStream(limitGlassesStream(request, this.glassesCamera()))
+    const paired = pairedGlassesCapabilities()
+    const limited = limitGlassesStream(request, this.glassesCamera ? this.glassesCamera() : paired.camera)
+    const video = limited.video
+    // Both relay and meeting streams terminate on the phone. Start Live 2 HD at the
+    // measured 2 Mbps or its lower requested ceiling, leaving congestion control free to adapt.
+    if (paired.modelName !== DeviceTypes.LIVE_2 || !video?.height || video.height < 720) {
+      return BluetoothSdk.startStream(limited)
+    }
+    const startup = Math.max(2_000_000, video.minBitrateBps ?? 0)
+    return BluetoothSdk.startStream({
+      ...limited,
+      video: {
+        ...video,
+        degradationPreference: video.degradationPreference ?? "MAINTAIN_RESOLUTION",
+        ...(video.initialBitrateBps == null && video.bitrate != null && video.bitrate > 0
+          ? {initialBitrateBps: Math.min(video.bitrate, startup)}
+          : {}),
+      },
+    })
   }
 
   /**

@@ -43,7 +43,11 @@ class AcsFrameSender(
   private val avSync: AvSyncProbe? = null,
 ) {
   private val running = AtomicBoolean(false)
-  private val stream = AtomicReference<RawOutgoingVideoStream?>(null)
+  // Queued sends keep their original clock across a detach and immediate rejoin.
+  private class Output(val raw: RawOutgoingVideoStream, captureCadence: Boolean) {
+    val clock = CaptureAnchoredTicks(captureCadence)
+  }
+  private val stream = AtomicReference<Output?>(null)
   private val format = AtomicReference<VideoStreamFormat?>(null)
   private val sender = Executors.newSingleThreadExecutor { runnable ->
     Thread(runnable, "acs-i420-send").apply { isDaemon = true }
@@ -59,7 +63,6 @@ class AcsFrameSender(
   @Volatile private var lastCadenceLogNs = 0L
   private val pool = ConcurrentHashMap<Int, ConcurrentLinkedQueue<ByteBuffer>>()
   private val sendSeq = AtomicInteger(0)
-  private val lastTicks = AtomicReference(0L)
   private val held = AtomicInteger(0)
   private val cleanup = Executors.newSingleThreadScheduledExecutor { runnable ->
     Thread(runnable, "acs-zc-release").apply { isDaemon = true }
@@ -73,6 +76,7 @@ class AcsFrameSender(
 
   fun attach(
     outgoing: VirtualOutgoingVideoStream,
+    captureCadence: Boolean = false,
     onFormat: ((TargetSize) -> Unit)? = null,
     /** The whole negotiated format, for callers that log it. [onFormat] only carries the size. */
     onNegotiatedFormat: ((VideoStreamFormat) -> Unit)? = null,
@@ -82,12 +86,12 @@ class AcsFrameSender(
     resetCadence()
     this.onFormat = onFormat
     this.onNegotiatedFormat = onNegotiatedFormat
-    stream.set(outgoing)
+    stream.set(Output(outgoing, captureCadence))
     attachedStream = outgoing
     val onState = VideoStreamStateChangedListener {
       // Ignore late events from a previous call's stream so a stale STOPPED
       // cannot freeze outgoing video for the current meeting.
-      if (stream.get() !== outgoing) return@VideoStreamStateChangedListener
+      if (stream.get()?.raw !== outgoing) return@VideoStreamStateChangedListener
       val state = outgoing.state
       Log.i(TAG, "raw video state=$state")
       running.set(state == VideoStreamState.STARTED)
@@ -98,7 +102,7 @@ class AcsFrameSender(
       }
     }
     val onFormatChanged = VideoStreamFormatChangedListener { args ->
-      if (stream.get() !== outgoing) return@VideoStreamFormatChangedListener
+      if (stream.get()?.raw !== outgoing) return@VideoStreamFormatChangedListener
       format.set(args.format)
       logFormat(args.format)
       pushTarget(args.format)
@@ -131,7 +135,8 @@ class AcsFrameSender(
 
   /** True when the frame was submitted to ACS; false when a readiness, size, pacing or busy gate dropped it. */
   fun sendPlanes(planes: I420Planes): Boolean {
-    val out = stream.get()
+    val output = stream.get()
+    val out = output?.raw
     if (out == null || !running.get()) {
       stats.onDropNotStarted()
       return false
@@ -201,12 +206,7 @@ class AcsFrameSender(
           } catch (_: Exception) {
             0L
           }
-          val ticks = AcsTimestamp.resolve(
-            streamTicks = streamTicks,
-            captureNs = if (planes.timestampNs > 0) planes.timestampNs else System.nanoTime(),
-            lastTicks = lastTicks.get(),
-          )
-          lastTicks.set(ticks)
+          val ticks = output.clock.next(streamTicks, frameNs)
           acsWall.onFrame(System.nanoTime())
           acsTicks.onTicks(ticks)
           maybeLogCadence()
@@ -406,7 +406,6 @@ class AcsFrameSender(
     stream.set(null)
     format.set(null)
     sendSeq.set(0)
-    lastTicks.set(0L)
     pacer.reset()
     logCadence("final")
     resetCadence()

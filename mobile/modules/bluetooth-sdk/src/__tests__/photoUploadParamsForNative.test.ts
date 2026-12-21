@@ -11,6 +11,30 @@ const baseParams = {
 }
 
 describe("photoUploadParamsForNative", () => {
+  it("keeps a registered meeting still on the stream photo path across the native bridge", () => {
+    const request = {
+      requestId: "st1a29a59e371168715e",
+      size: "max",
+      mode: "photo",
+      transferMethod: "ble",
+      streamPhoto: true,
+      webhookUrl: null,
+      authToken: null,
+      compress: "none",
+      save: false,
+      sound: false,
+    }
+    const {authToken: _token, ...expected} = request
+    expect(photoUploadParamsForNative(request)).toEqual({...expected, webhookUrl: ""})
+    expect(photoCaptureParamsForNative(request)).not.toHaveProperty("streamPhoto")
+  })
+
+  it("omits absent stream photo flags and preserves an explicit false", () => {
+    expect(photoUploadParamsForNative(baseParams)).not.toHaveProperty("streamPhoto")
+    expect(photoUploadParamsForNative({...baseParams, streamPhoto: undefined})).not.toHaveProperty("streamPhoto")
+    expect(photoUploadParamsForNative({...baseParams, streamPhoto: false}).streamPhoto).toBe(false)
+  })
+
   it("sends a capture's settings without an upload target", () => {
     const {webhookUrl: _webhook, authToken: _token, ...capture} = baseParams
     const request = photoUploadParamsForNative(baseParams)

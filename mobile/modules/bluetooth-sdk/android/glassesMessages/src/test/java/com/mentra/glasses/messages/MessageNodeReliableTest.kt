@@ -1,5 +1,7 @@
 package com.mentra.glasses.messages
 
+import java.util.concurrent.Executor
+import java.util.concurrent.RejectedExecutionException
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -28,7 +30,7 @@ class MessageNodeReliableTest {
         }
     }
 
-    private class Link : MessageLink {
+    private class Link(override val pumpExecutor: Executor? = null) : MessageLink {
         var up = true
         val sent = mutableListOf<JSONObject>()
 
@@ -138,6 +140,64 @@ class MessageNodeReliableTest {
         node.linkSent(link, 1)
 
         assertEquals(listOf(frame.getLong("seq")), link.sent.map { it.getLong("seq") })
+    }
+
+    @Test
+    fun oneDispatchPreservesPriorityAndUsesTheRouteAtDrainTime() {
+        val work = ArrayDeque<Runnable>()
+        val socket = Link(Executor { work += it })
+        node.setRoutes("phone", listOf(socket))
+        for (n in 1..100) {
+            node.send("phone", "stream_status", JSONObject().put("n", n)) {}
+        }
+        node.send("phone", "button", JSONObject().put("n", 0)) {}
+        assertEquals(1, work.size)
+        assertTrue(socket.sent.isEmpty())
+
+        node.setRoutes("phone", listOf(link))
+        work.removeFirst().run()
+        assertTrue(socket.sent.isEmpty())
+        assertEquals((0..100).toList(), link.sent.map { it.getJSONObject("body").getInt("n") })
+        assertTrue(work.isEmpty())
+    }
+
+    @Test
+    fun rejectionAndRefusalLeaveTheFrameForRetryWithoutSpinning() {
+        var reject = true
+        val work = ArrayDeque<Runnable>()
+        val socket = object : MessageLink {
+            override val name = "wifi"
+            override val pumpExecutor = Executor {
+                if (reject) throw RejectedExecutionException()
+                work += it
+            }
+            override fun isUp() = true
+            override fun send(frame: String) = false
+        }
+        node.setRoutes("phone", listOf(socket))
+        node.send("phone", "stream_status", JSONObject()) {}
+        assertTrue(work.isEmpty())
+        reject = false
+        node.linkChanged()
+        work.removeFirst().run()
+        assertTrue(work.isEmpty())
+
+        node.setRoutes("phone", listOf(link))
+        assertEquals("stream_status", link.sent.single().getString("type"))
+    }
+
+    @Test
+    fun pendingDispatchDoesNotHoldUpTimeoutOrSendAnExpiredFrame() {
+        val work = ArrayDeque<Runnable>()
+        val socket = Link(Executor { work += it })
+        node.setRoutes("phone", listOf(socket))
+        val results = mutableListOf<String?>()
+        node.send("phone", "stream_status", JSONObject()) { results += it.code }
+        clock.advance(MessageNode.GIVE_UP_MS + 1)
+        assertEquals(listOf(Codes.UNREACHABLE), results)
+        work.removeFirst().run()
+        assertTrue(socket.sent.isEmpty())
+        assertTrue(work.isEmpty())
     }
 
     @Test

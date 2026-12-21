@@ -74,9 +74,8 @@ class PassthroughH264Decoder(private val bridge: PassthroughBridge) : VideoDecod
 }
 
 /**
- * Decodes H.264 with [PassthroughH264Decoder] and everything else, which a glasses stream does not
- * contain, with the platform factory it wraps. The supported list is the wrapped factory's, so what
- * the receiver offers the glasses in the SDP is unchanged.
+ * Advertise only H.264 profiles supported by the platform. The passthrough publisher
+ * forwards the encoded frames from [PassthroughH264Decoder] and requires H.264 input.
  */
 class PassthroughDecoderFactory(
   private val wrapped: VideoDecoderFactory,
@@ -85,5 +84,6 @@ class PassthroughDecoderFactory(
   override fun createDecoder(info: VideoCodecInfo): VideoDecoder? =
     if (info.name.equals("H264", ignoreCase = true)) PassthroughH264Decoder(bridge) else wrapped.createDecoder(info)
 
-  override fun getSupportedCodecs(): Array<VideoCodecInfo> = wrapped.supportedCodecs
+  override fun getSupportedCodecs(): Array<VideoCodecInfo> =
+    wrapped.supportedCodecs.filter { it.name.equals("H264", ignoreCase = true) }.toTypedArray()
 }

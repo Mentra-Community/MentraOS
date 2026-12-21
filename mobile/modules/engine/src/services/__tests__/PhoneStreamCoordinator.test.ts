@@ -1661,6 +1661,41 @@ describe("the glasses' bitrate limit", () => {
 })
 
 describe("which glasses the limit is for", () => {
+  test("Live 2 HD relay and meeting starts respect the cap and caller, without adding a floor", async () => {
+    const sent = () => (startStream.mock.calls.at(-1)![0] as {video: Record<string, unknown>}).video
+    defaultWearable = "Mentra Live 2"
+    const coord = new PhoneStreamCoordinator()
+    const streamUrl = "https://whip.test"
+    const hd = {width: 1280, height: 720, fps: 30}
+    await coord.startUnmanaged("com.a", {streamUrl, video: {...hd, bitrate: 5_000_000}})
+    expect(sent()).toEqual({...hd, bitrate: 2_500_000, initialBitrateBps: 2_000_000, degradationPreference: "MAINTAIN_RESOLUTION"})
+    await coord.stop("com.a")
+    await coord.publishToPhone("com.a", {streamUrl, video: {...hd, bitrate: 800_000}})
+    expect(sent()).toEqual({...hd, bitrate: 800_000, initialBitrateBps: 800_000, degradationPreference: "MAINTAIN_RESOLUTION"})
+    await coord.stop("com.a")
+    const custom = {...hd, bitrate: 1_000_000, minBitrateBps: 300_000, initialBitrateBps: 700_000, degradationPreference: "BALANCED" as const}
+    await coord.startUnmanaged("com.a", {streamUrl, video: custom})
+    expect(sent()).toEqual(custom)
+    await coord.stop("com.a")
+    const highMinimum = {...hd, bitrate: 3_000_000, minBitrateBps: 2_300_000}
+    await coord.startUnmanaged("com.a", {streamUrl, video: highMinimum})
+    expect(sent()).toEqual({
+      ...highMinimum,
+      bitrate: 2_500_000,
+      initialBitrateBps: 2_300_000,
+      degradationPreference: "MAINTAIN_RESOLUTION",
+    })
+    await coord.stop("com.a")
+    const sd = {height: 540, width: 960, bitrate: 1_000_000}
+    await coord.publishToPhone("com.a", {streamUrl, video: sd})
+    expect(sent()).toEqual(sd)
+    await coord.stop("com.a")
+    defaultWearable = "Mentra Live"
+    await coord.startUnmanaged("com.a", {streamUrl, video: hd})
+    expect(sent()).toEqual(hd)
+    await coord.stop("com.a")
+  })
+
   test("the paired glasses miniapps are told about, not the model the link reports", async () => {
     const sent = () => (startStream.mock.calls.at(-1)![0] as {video?: Record<string, unknown>}).video
     const request = {streamUrl: "https://whip.test", video: {bitrate: 5_000_000}}

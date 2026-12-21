@@ -1,11 +1,22 @@
 package com.mentra.glasses.messages
 
 import java.util.IdentityHashMap
+import java.util.concurrent.Executor
+import java.util.concurrent.RejectedExecutionException
 import org.json.JSONObject
 
 /** A link's way to carry whole messages to the next node. The host implements it. */
 interface MessageLink {
     val name: String
+
+    /**
+     * A stable executor for draining queued messages when [send] can block. Return the same
+     * instance on each call so the pump recognizes its worker. Acks run on the link's reader
+     * and explicit [MessageNode.Options.link] sends stay on their caller.
+     */
+    val pumpExecutor: Executor?
+        get() = null
+
     /**
      * How many frames it holds at once, until [MessageNode.linkSent] frees them; a link that
      * buffers on its own (a socket) takes any number.
@@ -520,13 +531,20 @@ class MessageNode(
             }
             pumping = true
         }
-        val refused = HashSet<String>() // links that refused a frame this round
+        drain(null, HashSet())
+    }
+
+    private sealed interface Next
+    private data class Frame(val entry: Entry, val link: MessageLink) : Next
+    private class Dispatch(val link: MessageLink, val executor: Executor) : Next
+
+    private fun drain(worker: Executor?, refused: MutableSet<String>) {
         while (true) {
             val expired = ArrayList<Entry>()
             var stop = false
             val next =
                 synchronized(lock) {
-                    val next = nextFrame(refused, expired)
+                    val next = nextFrame(refused, expired, worker)
                     if (next == null && expired.isEmpty()) {
                         if (pumpAgain) {
                             pumpAgain = false
@@ -541,7 +559,18 @@ class MessageNode(
             expired.forEach { it.done?.invoke(Result(null, Codes.EXPIRED, "its ttl passed while queued")) }
             if (stop) return
             if (next == null) continue
-            val (entry, link) = next
+            if (next is Dispatch) {
+                // Keep the pump claimed, not the frame. While the writer is busy, new messages
+                // stay in the existing queues and the route and deadlines are checked again.
+                try {
+                    next.executor.execute { drain(next.executor, refused) }
+                    return
+                } catch (_: RejectedExecutionException) {
+                    refused += next.link.name
+                    continue
+                }
+            }
+            val (entry, link) = next as Frame
             if (!link.send(entry.message.encode())) {
                 refused(entry, link)
                 refused += link.name
@@ -566,7 +595,7 @@ class MessageNode(
     private fun hasRoom(link: MessageLink) = link.isUp() && (load[link] ?: 0) < link.window
 
     /** Under the lock: the next frame and the link to take it, or null. Collects [expired]. */
-    private fun nextFrame(refused: Set<String>, expired: MutableList<Entry>): Pair<Entry, MessageLink>? {
+    private fun nextFrame(refused: Set<String>, expired: MutableList<Entry>, worker: Executor?): Next? {
         destinations@ for ((to, levels) in queues) {
             val link = routes[to].orEmpty().firstOrNull { it.isUp() } ?: continue
             if (link.name in refused || !hasRoom(link)) continue
@@ -586,9 +615,14 @@ class MessageNode(
                             continue@destinations
                         }
                     }
+                    val executor = link.pumpExecutor
+                    if (executor != null && executor !== worker) {
+                        queue.addFirst(entry)
+                        return Dispatch(link, executor)
+                    }
                     if (!entry.forwarded) entry.link = link
                     load[link] = (load[link] ?: 0) + 1
-                    return entry to link
+                    return Frame(entry, link)
                 }
             }
         }

@@ -207,7 +207,7 @@ class AcsMeetingSession(
   }
   private val media = GlassesMediaController(resolvedFactory)
   private var mediaStatsListener: MediaStatisticsReportReceivedListener? = null
-  private var mediaStatsFeature: MediaStatisticsCallFeature? = null
+  @Volatile private var mediaStatsFeature: MediaStatisticsCallFeature? = null
   private var capabilitiesFeature: CapabilitiesCallFeature? = null
   private var capabilitiesListener: CapabilitiesChangedListener? = null
   /**
@@ -529,12 +529,14 @@ class AcsMeetingSession(
           callAgent = obtainCallAgent(callClient!!, credential, agentOptions, generation, identityMode)
         }
 
+        val synthetic = MediaDiagnostics.videoArm == VideoSourceArm.SYNTHETIC
         val videoOptions = RawOutgoingVideoStreamOptions()
         videoOptions.formats = listOf(AcsFrameSender.outgoingFormat(profile))
         val videoStream = VirtualOutgoingVideoStream(videoOptions)
         videoOut = videoStream
         frameSender.attach(
           videoStream,
+          captureCadence = !synthetic && videoSource.kind == SourceKind.SOFTAP,
           onFormat = { size -> media.setTargetSize(size) },
           // Fires at stream start and again on every renegotiation. ACS trades resolution inside
           // the budget it was given, so "what we asked for" and "what is being sent" diverge
@@ -573,7 +575,6 @@ class AcsMeetingSession(
           applyAudioPolicy("virtual-stream-state")
         }
 
-        val synthetic = MediaDiagnostics.videoArm == VideoSourceArm.SYNTHETIC
         if (synthetic) muted.set(true)
         val desired = desiredKind()
         val plan = if (synthetic) {
@@ -1379,13 +1380,20 @@ class AcsMeetingSession(
     detachMediaStats()
     mediaStatsReports.set(0)
     lastWireSizeKey = null
+    stats.wirePacketCount = null
     try {
       val feature = joined.feature(Features.MEDIA_STATISTICS)
       val listener = MediaStatisticsReportReceivedListener { event ->
+        if (mediaStatsFeature !== feature) return@MediaStatisticsReportReceivedListener
         val outgoing = event.report?.outgoingStatistics
         val videos = outgoing?.videoStatistics
         val n = mediaStatsReports.incrementAndGet()
-        val video = videos?.firstOrNull()
+        // Compare consecutive ACS reports, not the faster diagnostic sampling timer.
+        // ACS can repeat the previous rate while no packets are leaving the phone.
+        val reported = videos?.firstOrNull()
+        val packets = reported?.packetCount
+        val video = reported?.takeUnless { packets == 0 || packets != null && packets == stats.wirePacketCount }
+        stats.wirePacketCount = packets
         if (n <= 8 || video == null) {
           Log.i(
             TAG,
@@ -1398,7 +1406,6 @@ class AcsMeetingSession(
         stats.wireWidth = video?.frameWidth
         stats.wireHeight = video?.frameHeight
         stats.wireBitrateBps = video?.bitrateInBps?.toLong()
-        stats.wirePacketCount = video?.packetCount
         stats.wireRttMs = video?.roundTripTimeInMs
         val codec = video?.codecName.orEmpty()
         if (codec.isNotBlank() && codec != stats.codecName) {
@@ -1426,7 +1433,7 @@ class AcsMeetingSession(
             height = video?.frameHeight,
             fps = video?.frameRate?.toDouble(),
             codec = codec,
-            packetCount = video?.packetCount,
+            packetCount = packets,
           ),
         )
       }

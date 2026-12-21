@@ -42,6 +42,9 @@ function nonBlankString(value?: string | null): string | undefined {
 export function photoUploadParamsForNative(params: PhotoUploadParams): Record<string, string | number | boolean> {
   const payload = photoCaptureParamsForNative(params)
   payload.transferMethod = photoTransferMethodForNative(params.transferMethod)
+  if (params.streamPhoto != null) {
+    payload.streamPhoto = params.streamPhoto
+  }
   payload.webhookUrl = params.webhookUrl ?? ""
   if (params.authToken != null && params.authToken.length > 0) {
     payload.authToken = params.authToken

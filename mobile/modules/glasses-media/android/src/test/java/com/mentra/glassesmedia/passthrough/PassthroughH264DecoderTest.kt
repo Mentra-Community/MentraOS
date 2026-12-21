@@ -4,9 +4,24 @@ import org.assertj.core.api.Assertions.assertThat
 import org.junit.Test
 import org.webrtc.VideoCodecStatus
 import org.webrtc.VideoDecoder
+import org.webrtc.VideoCodecInfo
+import org.webrtc.VideoDecoderFactory
 
 class PassthroughH264DecoderTest {
   private val bridge = PassthroughBridge()
+  @Test
+  fun onlyH264ProfilesCanBeNegotiatedForPassthrough() {
+    val hevc = VideoCodecInfo("H265", emptyMap(), emptyList())
+    val h264 = VideoCodecInfo("H264", mapOf("packetization-mode" to "1"), emptyList())
+    val wrapped = object : VideoDecoderFactory {
+      override fun createDecoder(info: VideoCodecInfo): VideoDecoder? = null
+      override fun getSupportedCodecs() = arrayOf(hevc, h264)
+    }
+    val factory = PassthroughDecoderFactory(wrapped, bridge)
+    assertThat(factory.supportedCodecs.toList()).containsExactly(h264)
+    assertThat(factory.createDecoder(h264)).isInstanceOf(PassthroughH264Decoder::class.java)
+  }
+
   private val decoder = PassthroughH264Decoder(bridge)
   private val out = CapturedDecoded()
   private val settings = VideoDecoder.Settings(1, 960, 540)
