@@ -5,6 +5,7 @@ import type {AuthConfig} from "../../config"
 import {AuthExpiredError, AuthUnavailableError} from "../../errors"
 import {noopLogger} from "../../logger"
 import type {HttpTransport} from "../../transports"
+import {createHttpClient} from "../../http"
 
 /**
  * The refresh contract: the stored refresh token is cleared only when Core definitively rejects the refresh token,
@@ -48,7 +49,7 @@ const SUBJECT_CONFIG: AuthConfig = {
   runtime: {source: "core"},
 }
 
-function harness(opts: {respond: Responder; config?: AuthConfig; refreshToken?: string | null}) {
+function harness(opts: {respond: Responder; config?: AuthConfig; refreshToken?: string | null; withHttp?: boolean}) {
   const values = new Map<string, string>()
   const seed = opts.refreshToken === undefined ? "refresh-1" : opts.refreshToken
   if (seed !== null) values.set(KEY, seed)
@@ -71,6 +72,7 @@ function harness(opts: {respond: Responder; config?: AuthConfig; refreshToken?: 
     return opts.respond(call)
   }
   const auth = new Auth({
+    ...(opts.withHttp ? {http: createHttpClient({baseUrl: "https://core.example.test", logger: noopLogger, fetch: transport})} : {}),
     store: new TokenStore({storage}),
     config: opts.config ?? SUBJECT_CONFIG,
     logger: noopLogger,
@@ -646,5 +648,39 @@ describe("the first-use exchange", () => {
 
     await expect(t.auth.getCoreToken()).rejects.toThrow("secure storage is unavailable")
     expect(t.calls).toHaveLength(0)
+  })
+})
+
+describe("Core refuses a runtime token for the session", () => {
+  const runtimeIssued = () => Response.json({access_token: "runtime-1", token_type: "Bearer", expires_in: 120})
+
+  test("the Core token is renewed once; Core refusing that too fires onExpired", async () => {
+    // A company person whose directory was disconnected: Core refuses the session, its renewal and a fresh exchange.
+    const refused = () => oauthError(401, "unauthorized_client", "organization_not_connected")
+    const t = harness({
+      withHttp: true,
+      config: {core: {getSubjectToken: async () => ({token: "fresh-microsoft-token", type: "oidc" as const})}, runtime: {source: "core"}},
+      respond: ({endpoint, n}) => (endpoint === "refresh" && n === 1 ? issued("refresh-2") : refused()),
+    })
+
+    await expect(t.auth.getRuntimeToken()).rejects.toBeInstanceOf(AuthExpiredError)
+    expect(t.calls.map((call) => call.endpoint)).toEqual(["refresh", "runtime-token", "refresh", "exchange"])
+    expect(t.expired).toBe(1)
+  })
+
+  test("a renewed Core token that Core takes gets the runtime token", async () => {
+    const t = harness({
+      withHttp: true,
+      respond: ({endpoint, n}) =>
+        endpoint === "runtime-token"
+          ? n === 1
+            ? oauthError(401, "invalid_grant", "access_token revoked")
+            : runtimeIssued()
+          : issued(`refresh-${n + 1}`),
+    })
+
+    await expect(t.auth.getRuntimeToken()).resolves.toBe("runtime-1")
+    expect(t.calls.map((call) => call.endpoint)).toEqual(["refresh", "runtime-token", "refresh", "runtime-token"])
+    expect(t.expired).toBe(0)
   })
 })

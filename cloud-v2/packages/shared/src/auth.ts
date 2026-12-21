@@ -43,6 +43,21 @@ function protectedHeader(token: string, label: string): jose.ProtectedHeaderPara
   }
 }
 
+/** Core's tenant for the people of a Microsoft directory `tid` is `entra:<tid>`: a company person. */
+export const COMPANY_TENANT_PREFIX = "entra:"
+
+/** Whether a Core tenant ID is a company person's (`entra:<tid>`). */
+export function isCompanyTenant(tenantId: string): boolean {
+  return tenantId.startsWith(COMPANY_TENANT_PREFIX)
+}
+
+/**
+ * How late a company person's runtime token is still accepted, in seconds. Their tokens are short
+ * (Core mints them for two minutes, `issueRuntimeToken`) so that a disconnected directory's connections end
+ * soon: the general five minutes of tolerance would outlast that.
+ */
+export const COMPANY_RUNTIME_TOKEN_TOLERANCE_SEC = 30
+
 export interface FederatedIdentity {
   providerId: string
   providerKind: string
@@ -235,6 +250,9 @@ export async function verifyRuntimeToken(token: string): Promise<VerifiedAccessT
 
   if (!userId || !tenantId || !exp) {
     throw new AccessTokenError("runtime_token missing required identity claims")
+  }
+  if (isCompanyTenant(tenantId) && exp + COMPANY_RUNTIME_TOKEN_TOLERANCE_SEC < Math.floor(Date.now() / 1000)) {
+    throw new AccessTokenError("runtime_token expired: a company person's token gets 30 seconds of tolerance")
   }
 
   const federatedIdentity = parseFederatedIdentity(payload.federated_identity)

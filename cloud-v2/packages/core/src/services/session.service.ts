@@ -24,6 +24,7 @@ import * as jose from "jose"
 import {ulid} from "ulid"
 import {
   createLogger,
+  isCompanyTenant,
   signRuntimeToken,
   verifyAccessTokenSignature,
   AccessTokenError,
@@ -46,7 +47,8 @@ import {
 import {findOrCreateUser, isDeletedAccount, isDeletedAccountId} from "./user.service"
 import {isConfiguredOidcTenant, recordSeenJti, verifyTenantJwt} from "./oem.service"
 import {microsoftAppConfigured} from "./microsoft/app"
-import {connectedDirectory, DeletedAccount, DirectoryNotConnected, signInFromDirectory} from "./microsoft/connection.service"
+import {DeletedAccount, DirectoryNotConnected, signInFromDirectory} from "./microsoft/connection.service"
+import {isDirectoryConnected, tenantDirectoryConnected} from "./microsoft/directory-access"
 import {
   companySessionEndsAt,
   directoryOfTenant,
@@ -90,6 +92,9 @@ const ACCESS_TOKEN_TTL_SEC = 60 * 60 // 1 hour
 // so the app gets a fresh one from MSAL (forceRefresh) instead of a session of a few seconds.
 const MIN_COMPANY_SESSION_SEC = 5 * 60
 const RUNTIME_TOKEN_TTL_SEC = 15 * 60 // 15 minutes
+// A company person's runtime token is short, so the Runtime closes their connection soon after their directory is
+// disconnected: the phone renews it over the open connection while Core still mints one (`connection.renew`).
+const COMPANY_RUNTIME_TOKEN_TTL_SEC = 2 * 60
 const REFRESH_TOKEN_TTL_SEC = 30 * 24 * 60 * 60 // 30 days
 
 const CORE_AUDIENCE = "cloud-core"
@@ -359,7 +364,7 @@ async function assertTenantStillAuthorized(tenantId: string): Promise<void> {
   if (isConfiguredOidcTenant(tenantId)) return
   const directory = directoryOfTenant(tenantId)
   if (directory) {
-    if (microsoftAppConfigured() && (await connectedDirectory(directory))) return
+    if (microsoftAppConfigured() && (await isDirectoryConnected(directory))) return
     throw new UnauthorizedClient("organization_not_connected")
   }
   const oem = await OemModel.findOne({tenantId}).lean()
@@ -491,6 +496,10 @@ export async function verifyAccessToken(token: string): Promise<VerifiedAccessTo
   const revoked = await RevokedJtiModel.findOne({jti: verified.jti}).lean()
   if (revoked) throw new InvalidGrant("access_token revoked")
 
+  // A company person's session ends as soon as their directory is disconnected, not when the token runs out. The
+  // answer is the exchange's, so the phone handles both the same way.
+  if (!(await tenantDirectoryConnected(verified.tenantId))) throw new UnauthorizedClient("organization_not_connected")
+
   return verified
 }
 
@@ -601,7 +610,8 @@ export async function issueRuntimeToken(args: {
   sessionId?: string
   federatedIdentity?: FederatedIdentity
 }): Promise<{token: string; expiresAt: number}> {
-  const expiresAt = Math.floor(Date.now() / 1000) + RUNTIME_TOKEN_TTL_SEC
+  const ttl = isCompanyTenant(args.tenantId) ? COMPANY_RUNTIME_TOKEN_TTL_SEC : RUNTIME_TOKEN_TTL_SEC
+  const expiresAt = Math.floor(Date.now() / 1000) + ttl
   const token = await signRuntimeToken({
     privateKey: requireEnv("MENTRA_JWT_PRIVATE_KEY"),
     issuer: process.env.CLOUD_CORE_RUNTIME_TOKEN_ISSUER ?? coreIssuer(),
@@ -610,7 +620,7 @@ export async function issueRuntimeToken(args: {
     sessionId: args.sessionId,
     federatedIdentity: args.federatedIdentity,
     jti: ulid(),
-    expiresInSeconds: RUNTIME_TOKEN_TTL_SEC,
+    expiresInSeconds: ttl,
     kid: RUNTIME_TOKEN_KID,
   })
   return {token, expiresAt}

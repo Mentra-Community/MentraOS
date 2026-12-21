@@ -816,9 +816,16 @@ export class Auth implements AuthModule {
       return fresh.token
     }
 
-    const coreToken = await this.getCoreToken()
     const http = this.requireCoreHttp()
-    const res = await http.post<RuntimeTokenResponse>(RUNTIME_TOKEN_PATH, {}, {bearer: coreToken})
+    let res: RuntimeTokenResponse
+    try {
+      res = await http.post<RuntimeTokenResponse>(RUNTIME_TOKEN_PATH, {}, {bearer: await this.getCoreToken()})
+    } catch (error) {
+      // Core refused the session itself, as it does a company person's once their directory is disconnected: renew
+      // the Core token once, as every Core call does on a 401. If Core refuses the renewal too, `onExpired` fires.
+      if (!(error instanceof HttpError && error.status === 401)) throw error
+      res = await http.post<RuntimeTokenResponse>(RUNTIME_TOKEN_PATH, {}, {bearer: await this.getCoreToken({forceRefresh: true})})
+    }
     if (res.token_type !== "Bearer" || !res.access_token) {
       throw new AuthExpiredError("core returned an invalid runtime token response")
     }

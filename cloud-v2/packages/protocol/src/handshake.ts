@@ -1,5 +1,5 @@
 /**
- * @fileoverview Handshake payloads: connection.init and connection.ack.
+ * @fileoverview Handshake payloads: connection.init, connection.ack and connection.renew.
  *
  * Mirrors docs/issues/002-cloud-runtime/protocol.md ("Auth and handshake").
  * Service-scoped config rides in scoped blocks; audio is the only one today.
@@ -77,3 +77,13 @@ export const connectionAckPayloadSchema = z.object({
 });
 export type ConnectionAck = z.infer<typeof connectionAckPayloadSchema>;
 export type SpeechGateConfig = NonNullable<ConnectionAck["speechGate"]>;
+
+// --- connection.renew (client to cloud) -------------------------------------
+
+// A fresh runtime token for the open connection, sent whenever the client's
+// token changes. The Runtime takes it for the same person only; a company
+// person's connection closes (AUTH_EXPIRED) when its token runs out without one.
+export const connectionRenewPayloadSchema = z.object({
+  token: z.string().min(1),
+});
+export type ConnectionRenew = z.infer<typeof connectionRenewPayloadSchema>;

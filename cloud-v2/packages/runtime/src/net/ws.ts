@@ -18,6 +18,8 @@
  *      answer with `connection.ack` carrying the sessionTag + UDP coordinates.
  *   5. Client starts sending UDP packets with the sessionTag in the header;
  *      udp-ingress.service looks up the tag (local first, Redis on miss).
+ *   6. Client sends `connection.renew` with each fresh runtime token. A company
+ *      person's socket closes when its token runs out (`armTokenExpiry`).
  *
  * The Redis registration is refreshed on a timer (well inside its TTL). If
  * a pod crashes without releasing, registrations TTL out and the next reconnect
@@ -30,7 +32,9 @@ import type { ServerWebSocket, WebSocketHandler } from "bun";
 import { ulid } from "ulid";
 import {
   AccessTokenError,
+  COMPANY_RUNTIME_TOKEN_TOLERANCE_SEC,
   createLogger,
+  isCompanyTenant,
   verifyRuntimeToken,
 } from "@mentra/cloud-shared";
 import {
@@ -157,6 +161,13 @@ export interface WsData {
    * subscriptions immediately.
    */
   supersededAt?: number;
+  /**
+   * When the connection's runtime token runs out (Unix seconds): the one it
+   * opened with, or the last `connection.renew`. A company person's connection
+   * closes then (`armTokenExpiry`), so it ends soon after their directory is
+   * disconnected and Core stops minting their tokens.
+   */
+  tokenExpiresAt: number;
 }
 
 export interface SessionEntry {
@@ -440,6 +451,7 @@ export async function tryWsUpgrade(
     // at ack.
     encryptionKeyB64,
     lastInboundAt: Date.now(),
+    tokenExpiresAt: verified.exp,
   };
 
   const upgraded = server.upgrade(req, { data });
@@ -461,6 +473,62 @@ export async function tryWsUpgrade(
  * stop them.
  */
 const refreshIntervals = new Map<number, ReturnType<typeof setInterval>>();
+
+/** Per-session timers that close a company person's connection when its runtime token runs out. */
+const tokenExpiryTimers = new Map<number, ReturnType<typeof setTimeout>>();
+
+/**
+ * Close a company person's connection when its runtime token runs out, with
+ * the tolerance their tokens get (`COMPANY_RUNTIME_TOKEN_TOLERANCE_SEC`). The
+ * client renews it over the connection while Core still mints one; after their
+ * directory is disconnected Core doesn't, so the connection ends within a
+ * token's two minutes. Other people's connections keep running past their
+ * token's end, as they always have: only a company person's is bound to it.
+ */
+function armTokenExpiry(ws: ServerWebSocket<WsData>): void {
+  clearTokenExpiry(ws.data.sessionTag);
+  if (!isCompanyTenant(ws.data.tenantId)) return;
+  const closesAt = (ws.data.tokenExpiresAt + COMPANY_RUNTIME_TOKEN_TOLERANCE_SEC) * 1000;
+  const timer = setTimeout(() => {
+    tokenExpiryTimers.delete(ws.data.sessionTag);
+    logger.info(
+      { sessionTag: ws.data.sessionTag, mentraUserId: ws.data.mentraUserId },
+      "company session's runtime token ran out without a renewal: closing",
+    );
+    sendProtocolError(ws, "AUTH_EXPIRED", "runtime token expired: renew it with connection.renew");
+  }, Math.max(0, closesAt - Date.now()));
+  tokenExpiryTimers.set(ws.data.sessionTag, timer);
+}
+
+function clearTokenExpiry(sessionTag: number): void {
+  const timer = tokenExpiryTimers.get(sessionTag);
+  if (timer) clearTimeout(timer);
+  tokenExpiryTimers.delete(sessionTag);
+}
+
+/**
+ * A fresh runtime token for an open connection. It must verify and be the same
+ * person's (user and tenant; the Core session may be a newer one); anything
+ * else closes the connection, as a bad token at upgrade refuses it.
+ */
+async function handleConnectionRenew(ws: ServerWebSocket<WsData>, token: string): Promise<void> {
+  let verified: Awaited<ReturnType<typeof verifyRuntimeToken>>;
+  try {
+    verified = await verifyRuntimeToken(token);
+  } catch (err) {
+    if (err instanceof AccessTokenError) {
+      sendProtocolError(ws, isExpiredTokenError(err) ? "AUTH_EXPIRED" : "AUTH_FAILED", err.message);
+      return;
+    }
+    throw err;
+  }
+  if (verified.mentraUserId !== ws.data.mentraUserId || verified.tenantId !== ws.data.tenantId) {
+    sendProtocolError(ws, "AUTH_FAILED", "connection.renew: the token is another person's");
+    return;
+  }
+  ws.data.tokenExpiresAt = verified.exp;
+  armTokenExpiry(ws);
+}
 
 /**
  * Pod identity, computed ONCE per process. `os.hostname()` is NOT stable on
@@ -533,6 +601,7 @@ export const wsHandlers: WebSocketHandler<WsData> = {
       });
     }, SESSION_TAG_REFRESH_INTERVAL_MS);
     refreshIntervals.set(ws.data.sessionTag, interval);
+    armTokenExpiry(ws);
 
     // No ack yet. In the v2 protocol the client sends `connection.init`
     // (carrying codec + initial subscriptions) and we answer with
@@ -618,6 +687,12 @@ export const wsHandlers: WebSocketHandler<WsData> = {
         case "connection.init":
           void handleConnectionInit(ws, m.payload);
           return;
+        case "connection.renew":
+          void handleConnectionRenew(ws, m.payload.token).catch((err) => {
+            logger.warn({ err, sessionTag: ws.data.sessionTag }, "connection.renew failed");
+            sendProtocolError(ws, "INTERNAL", "connection.renew failed");
+          });
+          return;
         case "control.ping":
           // App-level liveness. **The client owns the heartbeat.** We answer
           // pings but never initiate our own, never enforce a short
@@ -658,6 +733,7 @@ export const wsHandlers: WebSocketHandler<WsData> = {
 
   close(ws) {
     sessionByTag.delete(ws.data.sessionTag);
+    clearTokenExpiry(ws.data.sessionTag);
 
     const interval = refreshIntervals.get(ws.data.sessionTag);
     if (interval) {
@@ -981,6 +1057,7 @@ function supersedeOlderSessionsForUser(current: WsData): void {
  */
 const CLIENT_TO_CLOUD_TYPES = new Set<string>([
   "connection.init",
+  "connection.renew",
   "control.ping",
   "control.pong",
 ]);

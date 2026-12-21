@@ -41,6 +41,7 @@
  * goes to it.
  */
 
+import {COMPANY_TENANT_PREFIX} from "@mentra/cloud-shared"
 import * as jose from "jose"
 
 import {canonicalEmail} from "../signin/email-trust"
@@ -58,7 +59,6 @@ export const CONSUMER_DIRECTORY_IDS: ReadonlySet<string> = new Set([
 
 /** The source ID of Mentra's Microsoft app, in `signin_identities` and Core's callback path. */
 export const MICROSOFT_SOURCE_ID = "microsoft"
-const TENANT_PREFIX = "entra:"
 
 /**
  * How long a company person's sign-in is good for, on the phone and on websites alike. The phone's Core session is
@@ -86,13 +86,13 @@ export function companySessionEndsAt(person: Pick<MicrosoftPerson, "issuedAt" | 
 
 /** Core's key for people of directory `tid`: `entra:<tid>`. */
 export function microsoftTenantId(tid: string): string {
-  return `${TENANT_PREFIX}${tid}`
+  return `${COMPANY_TENANT_PREFIX}${tid}`
 }
 
 /** The directory of a Core tenant ID `entra:<tid>`, or null for any other tenant. */
 export function directoryOfTenant(tenantId: string): string | null {
-  if (!tenantId.startsWith(TENANT_PREFIX)) return null
-  const tid = tenantId.slice(TENANT_PREFIX.length)
+  if (!tenantId.startsWith(COMPANY_TENANT_PREFIX)) return null
+  const tid = tenantId.slice(COMPANY_TENANT_PREFIX.length)
   return isDirectoryId(tid) ? tid : null
 }
 

@@ -677,6 +677,93 @@ function newClient(tenantUserId: string): TestClient {
   });
 }
 
+describe("a connection's runtime token", () => {
+  const COMPANY = "entra:4a1c2b3d-0000-4000-8000-00000000a001";
+
+  /** A runtime token as Core mints it, expiring `expiresIn` seconds from now (negative: already expired). */
+  async function runtimeToken(sub: string, tenantId: string, expiresIn: number): Promise<string> {
+    const { signRuntimeToken } = await import("../packages/shared/src/auth");
+    return signRuntimeToken({
+      privateKey: process.env.MENTRA_JWT_PRIVATE_KEY!,
+      issuer: "cloud-core",
+      subject: sub,
+      tenantId,
+      sessionId: `sess_${sub}`,
+      expiresInSeconds: expiresIn,
+    });
+  }
+
+  /** Open the Runtime's connection with `token`, after its handshake; the frames and the close it gets. */
+  async function openWith(token: string) {
+    const ws = new WebSocket(`${audioHandle.wsUrl}?token=${encodeURIComponent(token)}`);
+    const frames: Array<{ type: string; payload: any }> = [];
+    const closed = new Promise<{ code: number; reason: string }>((resolve) => {
+      ws.onclose = (ev) => resolve({ code: ev.code, reason: ev.reason });
+    });
+    await new Promise<void>((resolve, reject) => {
+      ws.onopen = () => resolve();
+      ws.onerror = () => reject(new Error("upgrade refused"));
+    });
+    ws.onmessage = (ev: MessageEvent) => {
+      if (typeof ev.data === "string") frames.push(JSON.parse(ev.data));
+    };
+    ws.send(JSON.stringify({ v: 2, type: "connection.init", timestamp: Date.now(), payload: { protocolVersion: "2.0.0", audio: { codec: "pcm", sampleRate: 16000 } } }));
+    await waitFor(() => frames.some((f) => f.type === "connection.ack"));
+    const renew = (with_: string) =>
+      ws.send(JSON.stringify({ v: 2, type: "connection.renew", timestamp: Date.now(), payload: { token: with_ } }));
+    return { ws, frames, closed, renew };
+  }
+
+  async function waitFor(check: () => boolean, ms = 3000): Promise<void> {
+    const until = Date.now() + ms;
+    while (!check()) {
+      if (Date.now() > until) throw new Error("timed out");
+      await new Promise((r) => setTimeout(r, 20));
+    }
+  }
+
+  test("a company person's connection closes when its token runs out", async () => {
+    // Expired 28 seconds ago: within the 30 seconds a company person's token is accepted, so the upgrade takes it.
+    const conn = await openWith(await runtimeToken("mu_company_expiring", COMPANY, -28));
+    const closed = await conn.closed;
+    expect(closed.reason).toBe("AUTH_EXPIRED");
+    expect(conn.frames.find((f) => f.type === "error")?.payload).toMatchObject({ code: "AUTH_EXPIRED", fatal: true });
+  }, 10_000);
+
+  test("a renewal keeps it open, until the renewed token runs out too", async () => {
+    const conn = await openWith(await runtimeToken("mu_company_renewing", COMPANY, -28));
+    // The first token's end (expiry plus 30 seconds) is 1 to 2 seconds away; the renewed token's is 9 to 10.
+    // Tokens carry whole seconds, so the margins allow for that rounding.
+    conn.renew(await runtimeToken("mu_company_renewing", COMPANY, -20));
+    await new Promise((r) => setTimeout(r, 4000));
+    // The first token's end has passed; the renewed one's is still about 5 seconds away.
+    expect(conn.ws.readyState).toBe(WebSocket.OPEN);
+    conn.renew(await runtimeToken("mu_company_renewing", COMPANY, 120));
+    await new Promise((r) => setTimeout(r, 1500));
+    expect(conn.ws.readyState).toBe(WebSocket.OPEN);
+    expect(conn.frames.some((f) => f.type === "error")).toBe(false);
+    conn.ws.close();
+  }, 15_000);
+
+  test("a renewal with another person's token, or a bad one, closes the connection", async () => {
+    const other = await openWith(await runtimeToken("mu_company_a", COMPANY, 120));
+    other.renew(await runtimeToken("mu_company_b", COMPANY, 120));
+    expect((await other.closed).reason).toBe("AUTH_FAILED");
+
+    const bad = await openWith(await runtimeToken("mu_company_c", COMPANY, 120));
+    bad.renew("not-a-token");
+    expect((await bad.closed).reason).toBe("AUTH_FAILED");
+  }, 10_000);
+
+  test("anyone else's connection isn't bound to its token's end", async () => {
+    // Expired 28 seconds ago, as above, but a Mentra account's: it stays open.
+    const conn = await openWith(await runtimeToken("mu_mentra_expired", "mentra", -28));
+    await new Promise((r) => setTimeout(r, 3000));
+    expect(conn.ws.readyState).toBe(WebSocket.OPEN);
+    conn.ws.close();
+  }, 10_000);
+});
+
 describe("ownership primitives", () => {
   test("claim succeeds on empty, blocks for other pod, idempotent for same pod", async () => {
     const u = "mu_test_primitive_1";

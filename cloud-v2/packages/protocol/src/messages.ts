@@ -11,7 +11,7 @@
  */
 import { z } from "zod";
 import { envelope } from "./envelope";
-import { connectionInitPayloadSchema, connectionAckPayloadSchema } from "./handshake";
+import { connectionInitPayloadSchema, connectionAckPayloadSchema, connectionRenewPayloadSchema } from "./handshake";
 import { controlPingPayloadSchema, controlPongPayloadSchema } from "./control";
 import { protocolErrorPayloadSchema } from "./errors";
 import { transcriptionDataSchema, translationDataSchema, udpLivenessAckPayloadSchema } from "./audio";
@@ -21,6 +21,7 @@ import { photoReadyPayloadSchema, photoErrorPayloadSchema } from "./camera";
 
 export const connectionInitMessage = envelope("connection.init", connectionInitPayloadSchema);
 export const connectionAckMessage = envelope("connection.ack", connectionAckPayloadSchema);
+export const connectionRenewMessage = envelope("connection.renew", connectionRenewPayloadSchema);
 export const controlPingMessage = envelope("control.ping", controlPingPayloadSchema);
 export const controlPongMessage = envelope("control.pong", controlPongPayloadSchema);
 export const errorMessage = envelope("error", protocolErrorPayloadSchema);
@@ -39,6 +40,7 @@ export const photoErrorMessage = envelope("photo.error", photoErrorPayloadSchema
 /** Messages the client sends to the cloud. */
 export const clientToCloudMessage = z.discriminatedUnion("type", [
   connectionInitMessage,
+  connectionRenewMessage,
   controlPingMessage,
   controlPongMessage,
 ]);
@@ -62,6 +64,7 @@ export type CloudToClientMessage = z.infer<typeof cloudToClientMessage>;
 export const anyMessage = z.discriminatedUnion("type", [
   connectionInitMessage,
   connectionAckMessage,
+  connectionRenewMessage,
   controlPingMessage,
   controlPongMessage,
   errorMessage,

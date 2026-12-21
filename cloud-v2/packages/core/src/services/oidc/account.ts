@@ -9,11 +9,13 @@
  * A company person (`entra:<tid>`) is accepted for an hour after they signed
  * in with Microsoft (`COMPANY_SESSION_MAX_AGE_MS`), as on the phone: after
  * that, the sign-in server's session asks for a new sign-in, which goes back
- * to Microsoft, and their tokens and Portal sessions stop with it.
+ * to Microsoft, and their tokens and Portal sessions stop with it. They stop
+ * sooner, as soon as their directory is disconnected (`directory-access.ts`).
  */
 
 import {SigninIdentityModel} from "../../models/signin-identity.model"
 import {UserModel} from "../../models/user.model"
+import {tenantDirectoryConnected} from "../microsoft/directory-access"
 import {COMPANY_SESSION_MAX_AGE_MS, directoryOfTenant} from "../microsoft/tokens"
 import {isSourceEnabled} from "../signin/config"
 import {isDeletedAccount} from "../user.service"
@@ -48,5 +50,7 @@ export async function loadAccount(mentraUserId: string, authTime: number | undef
   const identity = await SigninIdentityModel.findOne({mentraUserId}).lean()
   if (!identity || !isSourceEnabled(identity.tenantId, identity.sourceId)) return undefined
   if (companySignInOver(identity.tenantId, authTime)) return undefined
+  // A company person's sign-in ends with their directory's connection, not an hour later.
+  if (!(await tenantDirectoryConnected(identity.tenantId))) return undefined
   return identity
 }

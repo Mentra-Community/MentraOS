@@ -1191,7 +1191,13 @@ describe("disconnecting a directory", () => {
   const settings = (cookie: string, workspaceId: string, init: {method?: string; body?: unknown; path?: string} = {}) =>
     portalApi(cookie, `/company-sign-in/${workspaceId}${init.path ?? ""}`, init)
 
-  test("an Owner disconnects: its people can't sign in, their sessions don't renew, and reconnecting brings them back", async () => {
+  /** The phone's call to its own workspaces with `accessToken`. */
+  const mine = (accessToken: string) =>
+    app.request(`${PORTAL_ORIGIN}/api/client/workspaces/mine`, {headers: {authorization: `Bearer ${accessToken}`}})
+  const runtimeToken = (accessToken: string) =>
+    app.request(`${PORTAL_ORIGIN}/api/client/auth/runtime-token`, {method: "POST", headers: {authorization: `Bearer ${accessToken}`}})
+
+  test("an Owner disconnects: its people can't sign in, their sessions end at once, and reconnecting brings them back", async () => {
     const ada = acmeAdmin()
     const {done} = await connect(ada)
     const workspaceId = done!.searchParams.get("connected")!
@@ -1203,6 +1209,11 @@ describe("disconnecting a directory", () => {
     // A Mentra account in the workspace isn't the directory's: it isn't counted, and keeps its access.
     const mentra = await findOrCreateUser({tenantId: "mentra", tenantUserId: "supa-carol"})
     await placeInWorkspace({workspaceId, mentraUserId: mentra.mentraUserId, email: "carol@example.com", role: "member"})
+    // Bob's phone is in use: Core knows the directory is connected, and his runtime token is a company person's two minutes.
+    expect((await mine(phone.body.access_token!)).status).toBe(200)
+    const runtime = await runtimeToken(phone.body.access_token!)
+    expect(runtime.status).toBe(200)
+    expect(((await runtime.json()) as {expires_in: number}).expires_in).toBe(120)
 
     // Settings says who would lose access: the workspace's members who sign in with the directory.
     const before = (await (await settings(owner, workspaceId)).json()) as {directories: Array<Record<string, unknown>>}
@@ -1216,33 +1227,53 @@ describe("disconnecting a directory", () => {
     expect(await CompanyConnectionModel.findOne({tid: ACME}).lean()).toMatchObject({workspaceId, status: "disconnected"})
     const event = await WorkspaceAuditEventModel.findOne({workspaceId, action: "company_sign_in.disconnected"}).lean()
     expect(event).toMatchObject({target: {workspaceId, directoryId: ACME}, before: {status: "connected"}, after: {status: "disconnected", domain: "acme.test"}})
-    // Again: nothing is connected.
-    expect((await settings(owner, workspaceId, {method: "DELETE", path: `/directories/${ACME}`})).status).toBe(404)
 
-    // Nobody from the directory signs in, on the phone (a new sign-in, or the renewal of a running session, which is
-    // a new exchange) or on the web.
+    // Nobody from the directory signs in, on the phone or on the web.
     const refused = await exchange(await ms.sessionToken(bob))
     expect(refused.status).toBe(401)
-    // The session Bob had before stays usable until it expires (at most an hour, by design): Core doesn't track live
-    // access tokens. It's never renewed.
-    const running = await app.request(`${PORTAL_ORIGIN}/api/client/workspaces/mine`, {headers: {authorization: `Bearer ${phone.body.access_token}`}})
-    expect(running.status).toBe(200)
     expect(refused.body).toEqual({error: "unauthorized_client", error_description: "organization_not_connected"})
     await expect(signInAdminToPortal(bob)).rejects.toThrow()
     expect((await discover("bob@acme.test")).body.result).toBe("not_connected")
+    // The sessions they had end now, not when they run out: Bob's phone is refused as the exchange refuses him, and
+    // gets no runtime token to keep its connection, and the Owner's Portal session, from the directory too, is over.
+    const running = await mine(phone.body.access_token!)
+    expect(running.status).toBe(401)
+    expect(await running.json()).toEqual({error: "unauthorized_client", error_description: "organization_not_connected"})
+    expect((await runtimeToken(phone.body.access_token!)).status).toBe(401)
+    expect((await app.request(`${PORTAL_ORIGIN}/api/portal/me`, {headers: {cookie: owner}})).status).toBe(401)
+    expect(await BrowserSessionModel.findOne({tenantId: `entra:${ACME}`, revokedAt: null}).lean()).toBeNull()
     // Their memberships stay, for when the directory connects again; the Mentra account keeps its access.
     expect(await WorkspaceMembershipModel.countDocuments({workspaceId, mentraUserId: bobUser!.mentraUserId, status: "active"})).toBe(1)
     const carol = {kind: "user" as const, mentraUserId: mentra.mentraUserId, email: "carol@example.com", emailVerified: true, isOrganizationAdmin: false}
     expect((await authorize(carol as any, {workspaceId})).allowed).toBe(true)
 
-    // Reconnecting is the connect page's, as any connect: the same people come back to the same workspace.
+    // Reconnecting is the connect page's, as any connect: the same people come back to the same workspace, at once.
     const again = await connect(ada, {choice: {workspaceId}})
     expect(again.error).toBeNull()
     expect(await CompanyConnectionModel.findOne({tid: ACME}).lean()).toMatchObject({workspaceId, status: "connected", disconnectedAt: null})
-    expect((await exchange(await ms.sessionToken(bob))).status).toBe(200)
+    const back = await exchange(await ms.sessionToken(bob))
+    expect(back.status).toBe(200)
+    expect((await mine(back.body.access_token!)).status).toBe(200)
     expect(await WorkspaceMembershipModel.countDocuments({workspaceId, mentraUserId: bobUser!.mentraUserId})).toBe(1)
     const actions = (await WorkspaceAuditEventModel.find({workspaceId, action: /^company_sign_in\./}).sort({_id: 1}).lean()).map(e => e.action)
     expect(actions).toEqual(["company_sign_in.connected", "company_sign_in.disconnected", "company_sign_in.connected"])
+  })
+
+  test("a sign-in under way at the disconnect leaves no session that works", async () => {
+    const ada = acmeAdmin()
+    const {done} = await connect(ada)
+    const workspaceId = done!.searchParams.get("connected")!
+    const owner = await signInAdminToPortal(ada)
+    const bob: MsPerson = {tid: ACME, oid: randomUUID(), name: "Bob", email: "bob@acme.test"}
+    const microsoftToken = await ms.sessionToken(bob)
+    // Core doesn't serialize the two: the exchange may finish either side of the disconnect.
+    const [signIn, disconnected] = await Promise.all([
+      exchange(microsoftToken),
+      settings(owner, workspaceId, {method: "DELETE", path: `/directories/${ACME}`}),
+    ])
+    expect(disconnected.status).toBe(200)
+    if (signIn.status === 200) expect((await mine(signIn.body.access_token!)).status).toBe(401)
+    else expect(signIn.body).toEqual({error: "unauthorized_client", error_description: "organization_not_connected"})
   })
 
   test("only an Owner disconnects, and only a directory connected to that workspace", async () => {
@@ -1285,7 +1316,12 @@ describe("disconnecting a directory", () => {
     expect((await authorize(dave as any, {workspaceId})).allowed).toBe(false)
     const adaUser = await UserModel.findOne({tenantUserId: ada.oid}).lean()
     expect((await authorize({kind: "user", mentraUserId: adaUser!.mentraUserId, email: "ada@acme.test", emailVerified: true, isOrganizationAdmin: false} as any, {workspaceId})).allowed).toBe(true)
-    expect((await settings(owner, workspaceId, {method: "PUT", body: {requireMicrosoftSignIn: false}})).status).toBe(200)
+    // The Owner from the directory has lost their Portal session with it; an Owner with a Mentra account turns it off.
+    expect((await settings(owner, workspaceId, {method: "PUT", body: {requireMicrosoftSignIn: false}})).status).toBe(401)
+    await WorkspaceMembershipModel.updateOne({workspaceId, mentraUserId: mentra.mentraUserId, status: "active"}, {$set: {role: "owner"}})
+    const daveSignIn = await portalSignIn(app, supabase, {portal: "portal", person: {sub: "supa-dave", email: "dave@example.com", emailConfirmed: true}})
+    const daveOwner = `${PORTAL_COOKIE}=${daveSignIn.sessionCookie!}`
+    expect((await settings(daveOwner, workspaceId, {method: "PUT", body: {requireMicrosoftSignIn: false}})).status).toBe(200)
     expect((await authorize(dave as any, {workspaceId})).allowed).toBe(true)
   })
 })

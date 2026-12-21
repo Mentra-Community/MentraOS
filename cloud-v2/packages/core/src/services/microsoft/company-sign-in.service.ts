@@ -37,6 +37,7 @@ import {UserModel} from "../../models/user.model"
 import {WorkspaceMembershipModel} from "../../models/workspace-membership.model"
 import {WorkspaceModel} from "../../models/workspace.model"
 import {withTransaction} from "../../connections/mongo.connection"
+import {revokePortalSessionsForSource} from "../signin/browser-session.service"
 import {IdentityProviderUnavailableError} from "../signin/idp-tokens"
 import {recordWorkspaceEvent} from "../workspaces/audit.service"
 import {fail} from "../workspaces/workspace-error"
@@ -44,6 +45,7 @@ import {auditActor, bumpRevision, type Actor} from "../workspaces/workspace.serv
 import {microsoftAppConfigured} from "./app"
 import {directoryApproval} from "./connect.service"
 import {connectionsOfWorkspace} from "./connection.service"
+import {forgetDirectoryState} from "./directory-access"
 import {microsoftTenantId} from "./tokens"
 
 const logger = createLogger("core").child({service: "company-sign-in"})
@@ -135,7 +137,11 @@ export async function disconnectDirectory(actor: Actor, workspaceId: string, dir
       after: {status: "disconnected", ...(connection.domain ? {domain: connection.domain} : {})},
     })
   })
-  logger.info({workspaceId, tid: directoryId}, "company directory disconnected")
+  // The directory's people are refused from now on, sessions already running included: Core forgets that it was
+  // connected, and their Portal sessions end.
+  forgetDirectoryState(directoryId)
+  const portalSessions = await revokePortalSessionsForSource(microsoftTenantId(directoryId), "directory_disconnected")
+  logger.info({workspaceId, tid: directoryId, portalSessions}, "company directory disconnected")
   return companySignInStatus(workspaceId, actor)
 }
 

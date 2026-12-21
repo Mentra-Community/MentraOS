@@ -62,6 +62,7 @@ import {
   validateName,
   type Actor,
 } from "../workspaces/workspace.service"
+import {forgetDirectoryState} from "./directory-access"
 import {adminConsentUrl, CONNECT_ROLE, microsoftApp, MicrosoftRefused, ownAppToken, redeemCode, webSignInUrl} from "./app"
 import {emailDomain, isPersonalDomain} from "./discovery"
 import {
@@ -482,6 +483,8 @@ async function completeConnect(attempt: CompanyConnectAttemptRow, {granted}: {gr
     signInName: attempt.username ?? null,
     authTime: now,
   })
+  // Its people may sign in at once, on this Core server and not only once the state it kept runs out.
+  forgetDirectoryState(tid)
   await CompanyConnectAttemptModel.deleteOne({attemptHash: attempt.attemptHash})
   logger.info({tid, workspaceId: done.workspaceId, created: done.created}, "company directory connected")
   return done

@@ -229,6 +229,10 @@ export class Connection {
   // Liveness timers. The interval drives the periodic ping; the pong-wait timer
   // is armed when a ping goes out and disarmed when its pong arrives.
   private pingTimer: unknown | null = null;
+  // The runtime token the open connection was given last (at connect, or by a
+  // `connection.renew`). A company person's connection is closed when it runs
+  // out, so each ping checks whether getToken() has a newer one to send.
+  private sentToken: string | null = null;
   private pongTimer: unknown | null = null;
 
   // While `open()` is awaiting `connection.ack`, these settle that promise. They
@@ -428,6 +432,7 @@ export class Connection {
     const url = this.appendTokenParam(this.deps.url, token);
     const socket = this.deps.ws(url);
     this.socket = socket;
+    this.sentToken = token;
 
     // The promise the handshake settles. Wired before the socket can fire any
     // callback so an immediate open/message cannot race ahead of the listener.
@@ -754,10 +759,11 @@ export class Connection {
     this.pingTimer = this.timers.setInterval(() => this.sendPing(), PING_INTERVAL_MS);
   }
 
-  /** Send one liveness ping and arm the pong-wait timer. */
+  /** Send one liveness ping and arm the pong-wait timer; renew the token when it changed. */
   private sendPing(): void {
     if (!this.socket) return;
     this.socket.send(JSON.stringify(envelope("control.ping", {})));
+    void this.renewToken();
 
     // If a pong-wait timer is already armed, leave it: a single outstanding
     // timeout is enough to catch a dead socket, and re-arming would push the
@@ -779,6 +785,30 @@ export class Connection {
       }
       this.handleClose(socket, { code: 4000, reason: "liveness timeout" });
     }, PONG_TIMEOUT_MS);
+  }
+
+  /**
+   * Send the open connection a newer runtime token when getToken() has one (it
+   * refreshes a token near its end). If it can't get one, as after a company
+   * person's directory is disconnected, nothing is sent: the Runtime closes a
+   * company person's connection when its token runs out, and the reconnect
+   * asks for a token again, which is how the host learns.
+   */
+  private async renewToken(): Promise<void> {
+    const socket = this.socket;
+    if (!socket || this.currentState !== "open") return;
+    let token: string;
+    try {
+      token = await this.deps.getToken();
+    } catch (err) {
+      this.deps.logger.debug("ws token renewal: no token", {
+        error: err instanceof Error ? err.message : String(err),
+      });
+      return;
+    }
+    if (socket !== this.socket || this.currentState !== "open" || token === this.sentToken) return;
+    this.sentToken = token;
+    socket.send(JSON.stringify(envelope("connection.renew", { token })));
   }
 
   /** Answer a cloud ping with a pong. */

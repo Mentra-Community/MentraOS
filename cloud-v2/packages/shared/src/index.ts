@@ -13,6 +13,9 @@ export {
   AccessTokenError,
   resetMentraKeyCache,
   resetRuntimeAuthCache,
+  COMPANY_TENANT_PREFIX,
+  COMPANY_RUNTIME_TOKEN_TOLERANCE_SEC,
+  isCompanyTenant,
   type VerifiedAccessToken,
   type FederatedIdentity,
 } from "./auth"

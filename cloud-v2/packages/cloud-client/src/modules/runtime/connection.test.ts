@@ -608,3 +608,74 @@ describe("Connection reconnect robustness", () => {
     expect(createdCount()).toBe(1);
   });
 });
+
+describe("Connection token renewal", () => {
+  /** Timers the test fires by hand: the ping interval is the second interval set (after the watchdog). */
+  function manualTimers() {
+    const intervals: Array<{ callback: () => void; intervalMs: number }> = [];
+    const timers: CloudClientTimers = {
+      setTimeout: () => ({}),
+      clearTimeout: () => {},
+      setInterval(callback, intervalMs) {
+        intervals.push({ callback, intervalMs });
+        return {};
+      },
+      clearInterval: () => {},
+    };
+    const ping = () => intervals.find(({ intervalMs }) => intervalMs === 15_000)!.callback();
+    return { timers, ping };
+  }
+
+  const sentOfType = (socket: FakeSocket, type: string) =>
+    socket.sent.map((raw) => JSON.parse(raw)).filter((msg) => msg.type === type);
+
+  test("a ping sends the open connection a newer token, once", async () => {
+    const socket = new FakeSocket();
+    const { timers, ping } = manualTimers();
+    let token = "token-1";
+    const { conn } = makeConnection({ sockets: [socket], timers, getToken: async () => token });
+    const opening = conn.open();
+    await Promise.resolve();
+    socket.driveSuccessfulHandshake(SAMPLE_ACK);
+    await opening;
+
+    // The token the connection opened with: nothing to renew.
+    ping();
+    await wait(0);
+    expect(sentOfType(socket, "connection.renew")).toEqual([]);
+
+    // The host's auth refreshed it near its end: the connection gets it, and only once.
+    token = "token-2";
+    ping();
+    await wait(0);
+    ping();
+    await wait(0);
+    expect(sentOfType(socket, "connection.renew").map((msg) => msg.payload)).toEqual([{ token: "token-2" }]);
+    conn.close();
+  });
+
+  test("no token to renew with (Core refuses one) sends nothing and keeps the connection", async () => {
+    const socket = new FakeSocket();
+    const { timers, ping } = manualTimers();
+    let refuse = false;
+    const { conn } = makeConnection({
+      sockets: [socket],
+      timers,
+      getToken: async () => {
+        if (refuse) throw new Error("organization_not_connected");
+        return "token-1";
+      },
+    });
+    const opening = conn.open();
+    await Promise.resolve();
+    socket.driveSuccessfulHandshake(SAMPLE_ACK);
+    await opening;
+
+    refuse = true;
+    ping();
+    await wait(0);
+    expect(sentOfType(socket, "connection.renew")).toEqual([]);
+    expect(socket.closed).toBe(false);
+    conn.close();
+  });
+});

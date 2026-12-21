@@ -91,6 +91,16 @@ Sequence:
 3. Server replies with `connection.ack` on success, or `error` (fatal) then
    closes.
 
+The token can be renewed without reopening: the client sends
+`connection.renew` with a fresh token whenever its token changes (the Cloud
+Client checks at each ping). The Runtime takes it only for the same person
+(user and tenant) and answers a bad or foreign one with `AUTH_FAILED` (fatal).
+A company person's connection (tenant `entra:<tid>`) is bound to its token:
+the Runtime closes it with `AUTH_EXPIRED` when the token runs out, 30 seconds
+of tolerance included, without a renewal. Core mints them for two minutes and
+stops when their directory is disconnected, so their connections end with it.
+Other people's connections are not bound to their token's end.
+
 ### `connection.init` (client to cloud)
 
 ```ts
@@ -209,6 +219,7 @@ audio service's `SUBSCRIPTION_INVALID`); those are documented in the service doc
 | ------------------- | --------------- | --------------- |
 | `connection.init`   | client to cloud | ConnectionInit  |
 | `connection.ack`    | cloud to client | ConnectionAck   |
+| `connection.renew`  | client to cloud | {token}         |
 | `control.ping`      | either          | {}              |
 | `control.pong`      | either          | {}              |
 | `error`             | cloud to client | ProtocolError   |

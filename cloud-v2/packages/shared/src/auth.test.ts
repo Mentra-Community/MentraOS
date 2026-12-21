@@ -370,6 +370,41 @@ async function signClaims(privateKey: string, claims: jose.JWTPayload): Promise<
   return new jose.SignJWT(claims).setProtectedHeader({alg: "EdDSA"}).setIssuedAt().setExpirationTime("60s").sign(key)
 }
 
+describe("a company person's runtime token", () => {
+  // Signed `secondsAgo` seconds after it expired, as Core signs runtime tokens.
+  async function expiredRuntimeToken(tenantId: string, secondsAgo: number): Promise<string> {
+    const keypair = createEd25519Keypair()
+    process.env.TEST_RUNTIME_PUBLIC_KEY = keypair.publicKey
+    process.env.CLOUD_RUNTIME_AUTH_ISSUERS = JSON.stringify([
+      {issuer: "test-runtime", publicKeyEnv: "TEST_RUNTIME_PUBLIC_KEY", userIdClaim: "sub", tenantIdClaim: "tenant_id"},
+    ])
+    const key = crypto.createPrivateKey({key: Buffer.from(keypair.privateKey, "base64"), format: "der", type: "pkcs8"})
+    const now = Math.floor(Date.now() / 1000)
+    return new jose.SignJWT({tenant_id: tenantId, session_id: "sess_01TEST"})
+      .setProtectedHeader({alg: "EdDSA"})
+      .setIssuer("test-runtime")
+      .setAudience("cloud-runtime")
+      .setSubject("mu_01TEST")
+      .setJti("runtime-jti")
+      .setIssuedAt(now - 180)
+      .setExpirationTime(now - secondsAgo)
+      .sign(key)
+  }
+
+  test("is refused 30 seconds after it expires, where others get five minutes", async () => {
+    await expect(verifyRuntimeToken(await expiredRuntimeToken("entra:11111111-1111-4111-8111-111111111111", 60))).rejects.toThrow(
+      "expired",
+    )
+    await expect(verifyRuntimeToken(await expiredRuntimeToken("mentra", 60))).resolves.toMatchObject({tenantId: "mentra"})
+  })
+
+  test("is still accepted within its 30 seconds", async () => {
+    await expect(
+      verifyRuntimeToken(await expiredRuntimeToken("entra:11111111-1111-4111-8111-111111111111", 10)),
+    ).resolves.toMatchObject({mentraUserId: "mu_01TEST"})
+  })
+})
+
 function createEd25519Keypair(): {privateKey: string; publicKey: string} {
   const {privateKey, publicKey} = crypto.generateKeyPairSync("ed25519")
   return {
