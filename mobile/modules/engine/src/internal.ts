@@ -214,7 +214,7 @@ export {cloudSecureStore} from "./utils/cloudClient/cloudSecureStore"
 // Core credentials in the platform secure store, moved out of MMKV once.
 export {createPlatformCredentialVault, mmkvLegacyCredentials} from "./utils/credentials/platform"
 export type {CredentialLocation, CredentialVault} from "./utils/credentials/credentialVault"
-export {cloudClientService, type CoreSignInOutcome} from "./services/CloudClientService"
+export {cloudClientService, type CoreSignInOutcome, type SignInEnded} from "./services/CloudClientService"
 export {createCloudUdpSocket} from "./utils/cloudClient/RnUdpAdapter"
 // Fleet: the workspace screens ask the assignment reconciler to read desired state now.
 export {

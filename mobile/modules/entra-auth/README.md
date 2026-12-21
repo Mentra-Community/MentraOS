@@ -23,3 +23,11 @@ company's device management (Intune, for example) sets for company sign-in:
 `workEmail`, `organizationAddress` and `hidePersonalSignIn`. Android declares
 them in `res/xml/mentra_app_restrictions.xml` (app restrictions); iOS reads
 `com.apple.configuration.managed`.
+
+Errors carry a code: `ENTRA_CANCELLED` (the person closed Microsoft's page),
+`ENTRA_NO_ACCOUNT` (no account signed in), `ENTRA_CONSENT_REQUIRED` (the
+directory hasn't approved the scopes), `ENTRA_INTERACTION_REQUIRED` (a silent
+request Microsoft answers only with the person present: a revoked or expired
+sign-in, a password change, Conditional Access asking again). Anything else,
+such as no network, carries MSAL's own code on Android and `ENTRA_ERROR` on
+iOS, with MSAL's description in the message on both.

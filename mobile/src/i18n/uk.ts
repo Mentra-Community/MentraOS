@@ -1380,6 +1380,19 @@ const uk: LocaleTranslations = {
     refusedDescription:
       "Не вдається ввійти в Mentra з {{email}}. Попросіть вашу ІТ-команду перевірити ваш обліковий запис або ввійдіть з іншим.",
     tryAnotherAccount: "Увійти з іншим обліковим записом",
+    sessionEndedNotConnectedTitle: "Вхід через вашу організацію відключено",
+    sessionEndedNotConnectedDescription:
+      "Виконано вихід з облікового запису {{email}}, оскільки вхід через Microsoft вашої організації більше не підключено до Mentra. Зверніться до свого ІТ-відділу.",
+    sessionEndedNotAllowedTitle: "У вас більше немає доступу до Mentra",
+    sessionEndedNotAllowedDescription:
+      "Виконано вихід з облікового запису {{email}}, оскільки ваш ІТ-відділ більше не надає цьому обліковому запису доступ до Mentra. Зверніться до свого ІТ-відділу.",
+    sessionEndedSignInAgainTitle: "Увійдіть знову",
+    sessionEndedSignInAgainDescription:
+      "Щоб і далі користуватися Mentra з обліковим записом {{email}}, потрібно знову ввійти через Microsoft.",
+    sessionEndedRefusedTitle: "Виконано вихід",
+    sessionEndedRefusedDescription:
+      "Mentra не вдалося зберегти ваш сеанс для {{email}}. Увійдіть знову або зверніться до свого ІТ-відділу, якщо це повториться.",
+    signInAgain: "Увійти знову",
   },
   warning: {
     nonProdBackend: "Ви використовуєте непродакшн-бекенд.",

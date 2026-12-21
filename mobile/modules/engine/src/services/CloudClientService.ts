@@ -36,7 +36,7 @@ import type {
 
 import BluetoothSdk from "@mentra/bluetooth-sdk/internal"
 import CrustModule, {nativeHttpRequest} from "@mentra/crust"
-import {getAuth, getConfigValues, isFeatureEnabled} from "../runtime/bootstrap"
+import {getAuth, getConfigValues, isFeatureEnabled, SignInEndedError} from "../runtime/bootstrap"
 import {useSettingsStore, SETTINGS} from "../stores/settings"
 import {type CloudClientStatusSnapshot, type MiniappAuthToken} from "../runtime/config"
 import {createCloudUdpSocket} from "../utils/cloudClient/RnUdpAdapter"
@@ -64,6 +64,17 @@ export interface CoreSession {
    * for the signed-in account; null when neither is known.
    */
   mentraUserId: string | null
+}
+
+/**
+ * The signed-in person can't stay signed in: Core refused their sign-in (a renewal, or the first exchange of a session
+ * the phone already had), or the host's own sign-in ended (`SignInEndedError`). `code` is Core's OAuth error
+ * (`unauthorized_client` for a company directory that isn't connected any more, `invalid_grant` for a subject token it
+ * won't take) or the host's code; null when neither said. A network failure, a timeout or Core being down is never
+ * this: those are retried.
+ */
+export interface SignInEnded {
+  code: string | null
 }
 
 /** A sign-in, a sign-out, or a rebuilt client. */
@@ -127,6 +138,7 @@ let transportsReady = false
 /** Endpoints to build with — seeded from config, overridable via reconnect(). */
 let endpointsOverride: {core?: string; runtime: string} | null = null
 let runtimeStatusUnsubscribe: (() => void) | null = null
+let expiredUnsubscribe: (() => void) | null = null
 let transcriptUnsubscribe: (() => void) | null = null
 let translationUnsubscribe: (() => void) | null = null
 let authStateUnsubscribe: (() => void) | null = null
@@ -155,6 +167,13 @@ const translationListeners = new Set<(d: TranslationData) => void>()
 const statusListeners = new Set<(snapshot: CloudClientStatusSnapshot) => void>()
 const connectionListeners = new Set<(connected: boolean) => void>()
 const coreSessionListeners = new Set<(change: CoreSessionChange) => void>()
+const signInEndedListeners = new Set<(ended: SignInEnded) => void>()
+/**
+ * The current session's end, once heard, until a sign-in or sign-out replaces it or Engine stops: replayed to a
+ * listener that subscribes later. On Android, background recovery starts Engine with no Activity, before the app's UI
+ * listens, and Auth tells an end only once (until a sign-in works again).
+ */
+let signInEnded: SignInEnded | null = null
 
 /** The Core account of the token `c` holds now, or null if it holds none. Reads no network. */
 function tokenAccount(c: CloudClient): string | null {
@@ -182,6 +201,8 @@ function currentCoreSession(): CoreSession | null {
 }
 
 function emitCoreSessionChanged(reason: CoreSessionChange["reason"]): void {
+  // A sign-in or sign-out replaces the session whose end was heard.
+  if (reason !== "reconnect") signInEnded = null
   const session = currentCoreSession()
   const account = session?.mentraUserId ?? null
   const change: CoreSessionChange = {
@@ -194,6 +215,18 @@ function emitCoreSessionChanged(reason: CoreSessionChange["reason"]): void {
       l(change)
     } catch (err) {
       console.warn(`${LOG_TAG}: core session listener threw: ${(err as Error)?.message ?? err}`)
+    }
+  }
+}
+
+function emitSignInEnded(ended: SignInEnded): void {
+  console.warn(`${LOG_TAG}: the sign-in has ended (${ended.code ?? "no code"}); the host must sign in again`)
+  signInEnded = ended
+  for (const l of signInEndedListeners) {
+    try {
+      l(ended)
+    } catch (err) {
+      console.warn(`${LOG_TAG}: sign-in-ended listener threw: ${(err as Error)?.message ?? err}`)
     }
   }
 }
@@ -275,7 +308,14 @@ function frameSizeBytes(): Lc3FrameSizeBytes {
 async function getSubjectToken(): Promise<{token: string; type: SubjectTokenType}> {
   const a = getAuth()
   if (!a?.getSubjectToken) throw new Error("cloudClient: Core subject-token auth is not configured")
-  const r = await a.getSubjectToken()
+  let r: {token: string; type: string}
+  try {
+    r = await a.getSubjectToken()
+  } catch (error) {
+    // The host's sign-in has ended: the Cloud Client treats it as a refusal and fires `onExpired` with its code.
+    if (error instanceof SignInEndedError) throw new AuthExpiredError(error.message, {code: error.code})
+    throw error
+  }
   // IslandAuth's SubjectTokenType is intentionally open (`string & {}`) so OEMs
   // can use other token kinds; cloud-client's is a closed union. The host's
   // actual value ("supabase") is valid — narrow at this boundary.
@@ -556,6 +596,8 @@ function ensureTransports(): void {
 function clearRuntimeEventSubscriptions(): void {
   runtimeStatusUnsubscribe?.()
   runtimeStatusUnsubscribe = null
+  expiredUnsubscribe?.()
+  expiredUnsubscribe = null
   transcriptUnsubscribe?.()
   transcriptUnsubscribe = null
   translationUnsubscribe?.()
@@ -637,6 +679,11 @@ function construct(): void {
   runtimeStatusUnsubscribe = c.runtime.onStatusChanged((status) => {
     if (c !== client) return
     setRuntimeStatus(status)
+  })
+  // Core refused this client's sign-in, or the host's sign-in ended: tell the host, which signs the person out.
+  expiredUnsubscribe = c.auth.onExpired((expiry) => {
+    if (c !== client) return
+    emitSignInEnded({code: expiry.code ?? null})
   })
   transcriptUnsubscribe = c.runtime.onTranscript((data) => {
     if (c !== client) return
@@ -871,6 +918,7 @@ export const cloudClientService = {
     clientCoreUrl = null
     clientLifecycle += 1
     replacingCoreSessionOf = null
+    signInEnded = null
     // stop() is part of the logout lifecycle and runs before the host emits
     // SIGNED_OUT. Remove the persisted namespace owner here so a later account
     // can never inherit it. A force-stop/process kill does not call stop(), so
@@ -1026,6 +1074,26 @@ export const cloudClientService = {
       // Only Core's own refusal carries its code; a cleared session or a missing Core endpoint is no verdict.
       if (error instanceof AuthExpiredError && error.code) return {kind: "refused", code: error.code}
       return {kind: "unavailable"}
+    }
+  },
+
+  /**
+   * Subscribe to the signed-in person's sign-in ending (`SignInEnded`): Core refused it, or the host's own sign-in
+   * ended. Heard once until a sign-in works again; never for a transient failure. A listener that subscribes after
+   * the current session ended hears that end at once. A host that is signing someone in hears it for a first exchange
+   * Core refuses too, and also gets that refusal from `signInToCore`. Returns an unsubscribe fn.
+   */
+  onSignInEnded(listener: (ended: SignInEnded) => void): () => void {
+    signInEndedListeners.add(listener)
+    if (signInEnded) {
+      try {
+        listener(signInEnded)
+      } catch (err) {
+        console.warn(`${LOG_TAG}: sign-in-ended listener threw: ${(err as Error)?.message ?? err}`)
+      }
+    }
+    return () => {
+      signInEndedListeners.delete(listener)
     }
   },
 

@@ -67,6 +67,9 @@ export default function InitScreen() {
 
   // State
   const initStartedRef = useRef(false)
+  // Whether this boot screen is still the route. Something else may replace it while boot awaits (an ended company
+  // session lands on /auth/session-ended, Log Out on /auth/start): boot then has nowhere left to navigate from.
+  const mountedRef = useRef(true)
   const manifestRefreshRef = useRef<Promise<void> | null>(null)
   const [state, setState] = useState<ScreenState>("loading")
   const [localVersion, setLocalVersion] = useState<string | null>(null)
@@ -108,19 +111,26 @@ export default function InitScreen() {
   // is the native splash's continuation, and a fade dissolved it into a blank
   // frame before the next screen drew.
   const leaveBootTo = (path: string) => {
+    if (!mountedRef.current) return
     replaceAll(path)
     setAnimationDelayed()
   }
 
   useEffect(() => {
     console.log("INDEX: MOUNTED")
-    return () => console.log("INDEX: UNMOUNTED")
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      console.log("INDEX: UNMOUNTED")
+    }
   }, [])
 
   const navigateToDestination = useCallback(async () => {
     console.log("INDEX: navigateToDestination()")
+    if (!mountedRef.current) return
     if (!user?.id) {
       await new Promise((resolve) => setTimeout(resolve, NAVIGATION_DELAY))
+      if (!mountedRef.current) return
       replace(activeDeployment.kind === "workspace" ? "/auth/workspace-signin" : "/auth/start", {
         transition: "none",
       })
@@ -134,6 +144,7 @@ export default function InitScreen() {
 
     if (!onboardingDone && !wearable) {
       await new Promise((resolve) => setTimeout(resolve, NAVIGATION_DELAY))
+      if (!mountedRef.current) return
       replace("/onboarding/welcome", {transition: "none"})
       return
     }
@@ -141,6 +152,7 @@ export default function InitScreen() {
     // A phone with no glasses at all (unpaired before Unpair went to Phone Mode, or never paired) is in Phone Mode.
     if (engine.pairing.identity().kind === "none") {
       await enterPhoneModeIfAllowed().catch((error) => console.warn("INDEX: could not enter Phone Mode:", error))
+      if (!mountedRef.current) return
     }
 
     const pendingRoute = getPendingRoute()
@@ -153,6 +165,7 @@ export default function InitScreen() {
     }
 
     await new Promise((resolve) => setTimeout(resolve, NAVIGATION_DELAY))
+    if (!mountedRef.current) return
     setAnimationDelayed()
     clearHistoryAndGoHome({transition: "none"})
   }, [user, getPendingRoute, processUrl, clearHistoryAndGoHome, replace, replaceAll, setPendingRoute, setAnimation])

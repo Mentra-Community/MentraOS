@@ -7,9 +7,11 @@ import {noopLogger} from "../../logger"
 import type {HttpTransport} from "../../transports"
 
 /**
- * The refresh contract: the stored refresh token is cleared, and `onExpired` fires, only when Core definitively
- * rejects the refresh token. Any other failure (network, timeout, 408, 429, 5xx, a body that is not Core's, an
- * unrecognized 4xx) leaves the token in place and is retried by the next call.
+ * The refresh contract: the stored refresh token is cleared only when Core definitively rejects the refresh token,
+ * and `onExpired` fires, with Core's code, only when the sign-in can't get a Core session at all: Core refuses the
+ * refresh token with no fresh subject to exchange, refuses the subject token, or the host's own sign-in has ended.
+ * Any other failure (network, timeout, 408, 429, 5xx, a body that is not Core's, an unrecognized 4xx) leaves the
+ * token in place and is retried by the next call.
  */
 
 const KEY = DEFAULT_REFRESH_TOKEN_KEY
@@ -75,9 +77,10 @@ function harness(opts: {respond: Responder; config?: AuthConfig; refreshToken?: 
     baseUrl: "https://core.example.test",
     fetch: transport,
   })
-  const state = {auth, storage, calls, expired: 0}
-  auth.onExpired(() => {
+  const state = {auth, storage, calls, expired: 0, codes: [] as Array<string | undefined>}
+  auth.onExpired((expiry) => {
     state.expired += 1
+    state.codes.push(expiry.code)
   })
   return state
 }
@@ -440,10 +443,38 @@ describe("a fresh exchange after a definitive refresh rejection", () => {
       const error = await t.auth.getCoreToken().catch((e) => e)
       expect(error).toBeInstanceOf(AuthExpiredError)
       expect(error).not.toBeInstanceOf(AuthUnavailableError)
+      // The host is told why: a company directory that isn't connected any more is `unauthorized_client`.
+      expect((error as AuthExpiredError).code).toBe(name.split(" ")[1])
       expect(t.expired).toBe(1)
+      expect(t.codes).toEqual([name.split(" ")[1]])
       expect(await t.storage.get(KEY)).toBeNull()
     })
   }
+
+  test("a host whose own sign-in has ended (getSubjectToken throws an AuthExpiredError) notifies once, with its code", async () => {
+    let calls = 0
+    const config: AuthConfig = {
+      core: {
+        getSubjectToken: async () => {
+          calls += 1
+          throw new AuthExpiredError("Microsoft needs the person to sign in again", {code: "ENTRA_INTERACTION_REQUIRED"})
+        },
+      },
+      runtime: {source: "core"},
+    }
+    const t = harness({config, respond: ({endpoint}) => (endpoint === "refresh" ? oauthError(400, "invalid_grant") : issued("x"))})
+
+    const error = await t.auth.getCoreToken().catch((e) => e)
+    expect(error).toBeInstanceOf(AuthExpiredError)
+    expect((error as AuthExpiredError).code).toBe("ENTRA_INTERACTION_REQUIRED")
+    expect(t.calls.map((call) => call.endpoint)).toEqual(["refresh"])
+    expect(t.codes).toEqual(["ENTRA_INTERACTION_REQUIRED"])
+
+    // The latch holds until a sign-in works again: a second try is refused the same way without a second notification.
+    await expect(t.auth.getCoreToken()).rejects.toBeInstanceOf(AuthExpiredError)
+    expect(calls).toBe(2)
+    expect(t.expired).toBe(1)
+  })
 
   test("a failing getSubjectToken does not notify, and the next call asks it again", async () => {
     const {state, config} = subjectProvider(1)
@@ -580,7 +611,7 @@ describe("the first-use exchange", () => {
   }
 
   for (const [name, refusal] of EXCHANGE_REFUSALS) {
-    test(`Core's ${name} refusal is an AuthExpiredError carrying Core's code, without a notification`, async () => {
+    test(`Core's ${name} refusal is an AuthExpiredError carrying Core's code, and notifies once with it`, async () => {
       const t = harness({refreshToken: null, respond: () => refusal()})
 
       const error = await t.auth.getCoreToken().catch((e) => e)
@@ -590,7 +621,9 @@ describe("the first-use exchange", () => {
       expect((error as AuthExpiredError).code).toBe(name.split(" ")[1])
       const {error_description} = (await refusal().json()) as {error_description: string}
       expect((error as Error).message).not.toContain(error_description)
-      expect(t.expired).toBe(0)
+      // The first exchange of a session the phone already had (its refresh token lost to an earlier failure, or a
+      // relaunch) is refused the same way a renewal is: the host must sign in again either way.
+      expect(t.codes).toEqual([name.split(" ")[1]])
       expect(await t.storage.get(KEY)).toBeNull()
     })
   }

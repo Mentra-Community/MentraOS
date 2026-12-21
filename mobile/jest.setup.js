@@ -1002,6 +1002,7 @@ const mockIslandEntries = () => {
       isConnected: jest.fn(() => false),
       onConnectionChange: jest.fn(() => () => {}),
       resolveMentraUserId: jest.fn(() => Promise.resolve("test-user")),
+      onSignInEnded: jest.fn(() => () => {}),
     },
     // Bluetooth SDK passthrough — the same mock singleton @mentra/bluetooth-sdk
     // is mocked with, so emitBluetoothSdkEvent/resetBluetoothSdkMock still drive

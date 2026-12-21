@@ -151,7 +151,12 @@ public final class MentraEntraAuthModule: Module {
         if let error = error as NSError? {
             // MSAL's localized description is generic; Microsoft's own reason is in its user info.
             let description = error.userInfo[MSALErrorDescriptionKey] as? String ?? error.localizedDescription
-            promise.reject(Self.needsConsent(error) ? "ENTRA_CONSENT_REQUIRED" : "ENTRA_ERROR", description)
+            // A request Microsoft answers only with the person present (a revoked or expired sign-in, Conditional
+            // Access asking again) is ENTRA_INTERACTION_REQUIRED; offline and the like stay ENTRA_ERROR.
+            let code = Self.needsConsent(error) ? "ENTRA_CONSENT_REQUIRED"
+                : (error.domain == MSALErrorDomain && error.code == MSALError.interactionRequired.rawValue)
+                    ? "ENTRA_INTERACTION_REQUIRED" : "ENTRA_ERROR"
+            promise.reject(code, description)
             return
         }
         guard let result else {

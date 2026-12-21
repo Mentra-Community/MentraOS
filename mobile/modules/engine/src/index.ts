@@ -54,7 +54,7 @@ export {
   type MiniappLinkErrorCode,
 } from "./services/installMiniappFromLink"
 export type {MiniappLink, MiniappLinkOptions} from "./miniapp-links"
-export {DirectoryNotApprovedError} from "./runtime/bootstrap"
+export {DirectoryNotApprovedError, SignInEndedError} from "./runtime/bootstrap"
 export type {DisplayMirrorEvent} from "./facades/displayMirror"
 export type {
   AgeRestrictionNotice,

@@ -1374,6 +1374,18 @@ const en = {
     refusedDescription:
       "Mentra can't sign you in with {{email}}. Ask your IT team to check your account, or sign in with another one.",
     tryAnotherAccount: "Sign in with another account",
+    sessionEndedNotConnectedTitle: "Your organization's sign-in is no longer connected",
+    sessionEndedNotConnectedDescription:
+      "You were signed out of {{email}} because your organization's Microsoft sign-in is no longer connected to Mentra. Contact your IT team.",
+    sessionEndedNotAllowedTitle: "You no longer have access to Mentra",
+    sessionEndedNotAllowedDescription:
+      "You were signed out of {{email}} because your IT team no longer gives this account access to Mentra. Contact your IT team.",
+    sessionEndedSignInAgainTitle: "Sign in again",
+    sessionEndedSignInAgainDescription: "Microsoft needs you to sign in again to keep using Mentra with {{email}}.",
+    sessionEndedRefusedTitle: "You were signed out",
+    sessionEndedRefusedDescription:
+      "Mentra couldn't keep you signed in with {{email}}. Sign in again, or contact your IT team if it happens again.",
+    signInAgain: "Sign in again",
   },
   warning: {
     nonProdBackend: "You are using a non-production backend.",

@@ -94,6 +94,18 @@ class FakeAuth {
     if (this.clearMode instanceof Error) throw this.clearMode
   })
 
+  private readonly expiredHandlers = new Set<(expiry: {code?: string}) => void>()
+
+  onExpired(handler: (expiry: {code?: string}) => void): () => void {
+    this.expiredHandlers.add(handler)
+    return () => this.expiredHandlers.delete(handler)
+  }
+
+  /** Core refused this client's sign-in, as the real client reports it. */
+  expire(expiry: {code?: string}): void {
+    for (const handler of this.expiredHandlers) handler(expiry)
+  }
+
   /** Lets the token requests waiting in "hang" mode finish, in the mode now set. */
   release(): void {
     for (const resolve of this.pending.splice(0)) resolve()
@@ -188,7 +200,12 @@ class FakeCloudClient {
     setSubscriptions: async () => {},
   }
 
-  constructor(readonly config: {endpoints: {core?: string; runtime: string}}) {
+  constructor(
+    readonly config: {
+      endpoints: {core?: string; runtime: string}
+      auth?: {core?: {getSubjectToken?: () => Promise<{token: string; type: string}>}}
+    },
+  ) {
     FakeCloudClient.built.push(this)
     if (config.endpoints.core) {
       const fleet = new Fleet(desiredStateHttp, this.auth)
@@ -226,15 +243,27 @@ let authCallback: ((event: string, session: {token?: string | null} | null) => v
 const endpoints = {current: {core: CORE_X, runtime: RUNTIME} as {core?: string; runtime: string}}
 /** An app that never signs in, like Mentra QC, configures an empty auth. */
 let signedOut = false
+/** The host's `SignInEndedError`, as `runtime/bootstrap` exports it. */
+class SignInEndedError extends Error {
+  constructor(readonly code: string) {
+    super("The sign-in has ended: the person has to sign in again")
+  }
+}
+/** How the host's `getSubjectToken` answers. */
+let hostSubject: () => Promise<{token: string; type: string}> = async () => ({token: "subject", type: "mentra"})
 mock.module("../../runtime/bootstrap", () => ({
-  getAuth: () => (signedOut ? {} : {
-    getSubjectToken: async () => ({token: "subject", type: "mentra"}),
-    getRuntimeToken: async () => "runtime-token",
-    onStateChange: (callback: typeof authCallback) => {
-      authCallback = callback
-      return {unsubscribe: () => (authCallback = null)}
-    },
-  }),
+  SignInEndedError,
+  getAuth: () =>
+    signedOut
+      ? {}
+      : {
+          getSubjectToken: () => hostSubject(),
+          getRuntimeToken: async () => "runtime-token",
+          onStateChange: (callback: typeof authCallback) => {
+            authCallback = callback
+            return {unsubscribe: () => (authCallback = null)}
+          },
+        },
   getConfigValues: () => ({runtimeRealtimeSession: false, resolveCloudEndpoints: () => ({...endpoints.current})}),
   isFeatureEnabled: () => true,
 }))
@@ -300,6 +329,7 @@ beforeEach(() => {
   nextAccount = A
   nextTokenMode = "ok"
   endpoints.current = {core: CORE_X, runtime: RUNTIME}
+  hostSubject = async () => ({token: "subject", type: "mentra"})
   kept.clear()
 })
 
@@ -443,6 +473,74 @@ describe("the Core session", () => {
     cloudClientService.init()
     await settle()
     expect(await cloudClientService.signInToCore()).toEqual({kind: "unavailable"})
+  })
+
+  test("the host hears that the sign-in ended, with Core's code, from the current client only", async () => {
+    const heard: Array<{code: string | null}> = []
+    const unsubscribe = cloudClientService.onSignInEnded((ended) => heard.push(ended))
+    try {
+      cloudClientService.init()
+      const first = latest()
+      first.auth.expire({code: "unauthorized_client"})
+      expect(heard).toEqual([{code: "unauthorized_client"}])
+
+      // A client the engine replaced speaks for a session that is gone.
+      cloudClientService.reconnect()
+      expect(latest()).not.toBe(first)
+      first.auth.expire({code: "invalid_grant"})
+      latest().auth.expire({})
+      expect(heard).toEqual([{code: "unauthorized_client"}, {code: null}])
+    } finally {
+      unsubscribe()
+    }
+  })
+
+  test("an end heard before the app listens (Android's headless start) is told when it does, until the session is replaced", async () => {
+    // Background recovery starts Engine with no Activity: Core refuses the session before anything listens.
+    cloudClientService.init()
+    latest().auth.expire({code: "unauthorized_client"})
+
+    const late: Array<{code: string | null}> = []
+    const unsubscribe = cloudClientService.onSignInEnded((ended) => late.push(ended))
+    try {
+      expect(late).toEqual([{code: "unauthorized_client"}])
+
+      // A sign-out replaces the session that ended: a listener after it hears nothing.
+      await settle()
+      authCallback?.("SIGNED_OUT", null)
+      const after: Array<{code: string | null}> = []
+      cloudClientService.onSignInEnded((ended) => after.push(ended))()
+      expect(after).toEqual([])
+    } finally {
+      unsubscribe()
+    }
+
+    // So does Engine stopping.
+    latest().auth.expire({code: "invalid_grant"})
+    cloudClientService.stop()
+    const stopped: Array<{code: string | null}> = []
+    cloudClientService.onSignInEnded((ended) => stopped.push(ended))()
+    expect(stopped).toEqual([])
+  })
+
+  test("the host's SignInEndedError reaches the Cloud Client as a refusal with its code; other failures don't", async () => {
+    cloudClientService.init()
+    const getSubjectToken = latest().config.auth?.core?.getSubjectToken
+    if (!getSubjectToken) throw new Error("the client was built without the host's subject token")
+
+    hostSubject = async () => {
+      throw new SignInEndedError("ENTRA_INTERACTION_REQUIRED")
+    }
+    const ended = await getSubjectToken().catch((e) => e)
+    expect(ended).toBeInstanceOf(AuthExpiredError)
+    expect((ended as AuthExpiredError).code).toBe("ENTRA_INTERACTION_REQUIRED")
+
+    // Offline, or MSAL failing for any other reason: retried, never a reason to sign the person out.
+    const offline = new Error("device_network_not_available")
+    hostSubject = async () => {
+      throw offline
+    }
+    expect(await getSubjectToken().catch((e) => e)).toBe(offline)
   })
 
   test("signInToCore is unavailable without a Core", async () => {
@@ -800,7 +898,10 @@ describe("registering a miniapp URL", () => {
 
 describe("asking a Core's registry for status", () => {
   const request = {entries: [{url: "https://tools.acme.com/app/", version: "1.2.0"}]}
-  const statuses = {statuses: [{url: "https://tools.acme.com/app/", status: "archived" as const}], validForSeconds: 3600}
+  const statuses = {
+    statuses: [{url: "https://tools.acme.com/app/", status: "archived" as const}],
+    validForSeconds: 3600,
+  }
 
   beforeEach(() => {
     registryRequests.length = 0

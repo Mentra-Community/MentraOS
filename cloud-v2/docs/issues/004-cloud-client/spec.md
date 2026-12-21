@@ -53,7 +53,7 @@ interface AuthModule {
   getCoreToken(): Promise<string>                   // cloud-core audience, Core-backed mode only
   getMiniappToken(packageName: string, opts?: { minTtlMs?: number; fresh?: boolean }): Promise<{ token: string; expiresAt: number }>  // cached per package unless fresh
   readonly identity: { mentraUserId: string; tenantId: string }
-  onExpired(handler: () => void): () => void        // Core rejected the refresh token; host must re-auth
+  onExpired(handler: (expiry: { code?: string }) => void): () => void  // Core refused the sign-in (code: Core's), or the host's sign-in ended; host must re-auth
 }
 ```
 

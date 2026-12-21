@@ -32,6 +32,22 @@ export class DirectoryNotApprovedError extends Error {
   }
 }
 
+/**
+ * `getSubjectToken` throws this when the host's own sign-in has ended: it can't give a subject token until the person
+ * signs in to it again (Microsoft needs them to sign in again, or its account is gone from the phone). Engine treats
+ * it as Core refusing the sign-in: `cloudClientService.onSignInEnded` hears it, with `code`. Any other error thrown
+ * there is retried.
+ */
+export class SignInEndedError extends Error {
+  constructor(
+    readonly code: string,
+    message = "The sign-in has ended: the person has to sign in again",
+  ) {
+    super(message)
+    this.name = "SignInEndedError"
+  }
+}
+
 export interface IslandAuth {
   /**
    * The signed-in person's name, as their account has it, for `session.profile` (miniapps that declare PROFILE): a
@@ -50,7 +66,10 @@ export interface IslandAuth {
    * sign-in; throws {@link DirectoryNotApprovedError} when the company hasn't approved those scopes.
    */
   getDirectoryAccess?: () => Promise<DirectoryAccess | null>
-  /** Returns the host's current (auto-refreshed) subject token for the backend. */
+  /**
+   * Returns the host's current (auto-refreshed) subject token for the backend. Throws {@link SignInEndedError} when
+   * the host's sign-in has ended and the person has to sign in again.
+   */
   getSubjectToken?: () => Promise<{token: string; type: SubjectTokenType}>
   /** Supplies a token issued directly for Runtime in a Core-free deployment. */
   getRuntimeToken?: (opts?: {forceRefresh?: boolean}) => Promise<string>

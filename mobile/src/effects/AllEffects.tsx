@@ -21,6 +21,7 @@ import {MiniappLinkOpen} from "@/effects/MiniappLinkOpen"
 import {PhoneCameraOverlay} from "@/effects/PhoneCameraOverlay"
 import {PhoneWifiOverlay} from "@/effects/PhoneWifiOverlay"
 import {FleetSheets} from "@/effects/FleetSheets"
+import {CompanySessionEnded} from "@/effects/CompanySessionEnded"
 import {RunningUpdatePrompt} from "@/effects/RunningUpdatePrompt"
 import {useDeployment} from "@/services/deployment"
 // import TranscriptionsListener from "@/effects/TranscriptionsListener"
@@ -64,6 +65,7 @@ export const AllEffects = () => {
           <PhoneWifiOverlay />
           <RunningUpdatePrompt />
           <FleetSheets />
+          <CompanySessionEnded />
           <MemoryWarningMonitor />
         </>
       )}

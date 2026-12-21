@@ -17,20 +17,22 @@
  *    a time per package and are shared as `getMiniappToken` describes.
  *  - If Core definitively rejects the refresh token (see
  *    `DEAD_REFRESH_TOKEN_ERRORS`) and the host can fetch a fresh subject token
- *    on demand, we clear the dead refresh token and exchange once. If no fresh
- *    subject is available (or exchange also fails), `onExpired` fires once and
- *    the host re-authenticates. We do not retry forever against a dead refresh
- *    token.
+ *    on demand, we clear the dead refresh token and exchange once. Without a
+ *    way to get a fresh subject, `onExpired` fires once and the host
+ *    re-authenticates. We do not retry forever against a dead refresh token.
  *  - Any other refresh failure (network error, timeout, 408, 429, 5xx, an answer
  *    that is not Core's) says nothing about the token. It is kept, `onExpired`
  *    does not fire, no exchange is attempted, and `AuthUnavailableError` is
  *    thrown so the caller retries later with the same refresh token.
  *  - Exchange failures are classified the same way: only Core's own refusal of
  *    the subject token (`EXCHANGE_REFUSAL_ERRORS`) is an `AuthExpiredError`, whose
- *    `code` is Core's OAuth error (a host can tell its refusals apart), and
- *    `onExpired` fires only when that refusal answers the fresh exchange that
- *    follows a rejected refresh token. Anything else, including the host's
- *    `getSubjectToken` throwing, is an `AuthUnavailableError` and notifies no one.
+ *    `code` is Core's OAuth error (a host can tell its refusals apart), and it
+ *    fires `onExpired` with that code, on the first exchange as on a renewal:
+ *    the host's sign-in can't get a Core session, so it must sign in again.
+ *    The host's `getSubjectToken` throwing an `AuthExpiredError` says the same
+ *    of its own sign-in (the person has to sign in to it again before it can
+ *    give a subject token), and fires `onExpired` with its `code`. Anything else
+ *    it throws is an `AuthUnavailableError` and notifies no one.
  *  - A rejection or exchange answer that arrives after `clearSession()` is about
  *    a session that is gone: it notifies no one and restores nothing.
  *
@@ -81,8 +83,19 @@ export interface AuthModule {
   // credentials are always cleared; rejects with `SessionRevocationError` when
   // Core did not confirm revocation of the server-side session.
   clearSession(): Promise<void>
-  // Core rejected the refresh token; the host must send the user back through login
-  onExpired(handler: () => void): () => void
+  // Core refused the credentials (or the host's sign-in can't give a subject token any more); the host must send
+  // the user back through login. `expiry.code` says why, when Core or the host said.
+  onExpired(handler: (expiry: AuthExpiry) => void): () => void
+}
+
+/** Why the credentials ended, for `onExpired`. */
+export interface AuthExpiry {
+  /**
+   * Core's OAuth `error` code when Core refused the request (`unauthorized_client` for a company directory that
+   * isn't connected, `invalid_grant` for a subject or refresh token it won't take), or the `code` of the
+   * `AuthExpiredError` the host's `getSubjectToken` threw. Undefined when neither said.
+   */
+  code?: string
 }
 
 /** RFC 8693 token-exchange grant type for the `/exchange` call. */
@@ -291,7 +304,7 @@ export class Auth implements AuthModule {
   private runtimeToken: RuntimeTokenEntry | null = null
 
   /** Registered `onExpired` handlers. */
-  private readonly expiredHandlers = new Set<() => void>()
+  private readonly expiredHandlers = new Set<(expiry: AuthExpiry) => void>()
 
   /**
    * Latches once `onExpired` has fired, so a dead refresh token notifies the
@@ -567,7 +580,7 @@ export class Auth implements AuthModule {
    * surface. Handlers fire at most once per dead-credential event (see
    * `fireExpired`).
    */
-  onExpired(handler: () => void): () => void {
+  onExpired(handler: (expiry: AuthExpiry) => void): () => void {
     this.expiredHandlers.add(handler)
     return () => {
       this.expiredHandlers.delete(handler)
@@ -611,7 +624,7 @@ export class Auth implements AuthModule {
         // was the caller's answer, and a cleared session must not reacquire
         // credentials from the upstream provider.
         if (err instanceof RefreshTokenRejectedError && this.canExchangeFreshSubject()) {
-          return this.exchangeAfterRejection(generation, err)
+          return this.exchangeAfterRejection(generation)
         }
         throw err
       }
@@ -623,10 +636,11 @@ export class Auth implements AuthModule {
    * One fresh subject exchange after Core rejected the refresh token (the host
    * can supply a subject token on demand). The dead refresh token is already
    * cleared, so a failure here leaves the next `getCoreToken` on the first-use
-   * exchange; `onExpired` fires only if Core itself refuses the fresh subject
-   * token, which is when the host really must re-authenticate.
+   * exchange; `exchange` fires `onExpired` if Core itself refuses the fresh
+   * subject token, or the host says its sign-in has ended, which is when the
+   * host really must re-authenticate.
    */
-  private async exchangeAfterRejection(generation: number, rejection: RefreshTokenRejectedError): Promise<string> {
+  private async exchangeAfterRejection(generation: number): Promise<string> {
     this.assertSessionActive(generation)
     this.logger.info("refresh token rejected; exchanging fresh subject token")
     try {
@@ -635,11 +649,8 @@ export class Auth implements AuthModule {
       if (isAbortError(err)) throw err
       // A logout that raced the exchange wins over whatever the exchange came to.
       this.assertSessionActive(generation)
-      if (isCoreRefusal(err, EXCHANGE_REFUSAL_ERRORS)) {
-        this.fireExpired()
-        throw rejection
-      }
-      // Already classified: a retryable failure, or a local problem that is not about the credentials.
+      // Already classified: Core's refusal or the host's ended sign-in (both notified), a retryable failure, or a
+      // local problem that is not about the credentials.
       if (err instanceof AuthUnavailableError || err instanceof AuthExpiredError) throw err
       // The host's getSubjectToken threw (or the like): nothing was refused.
       this.logger.warn("fresh subject token could not be exchanged; keeping the session retryable", {
@@ -675,14 +686,28 @@ export class Auth implements AuthModule {
       return this.refresh(config.refreshToken, {generation})
     }
 
-    const subject = await this.resolveSubjectToken(config)
+    let subject: {token: string; type: SubjectTokenType}
+    try {
+      subject = await this.resolveSubjectToken(config)
+    } catch (err) {
+      // The host's sign-in has ended: it can't give a subject token until the person signs in to it again.
+      if (err instanceof AuthExpiredError && "getSubjectToken" in config) this.notifyExpired(err, generation)
+      throw err
+    }
     const body = new URLSearchParams({
       grant_type: TOKEN_EXCHANGE_GRANT,
       subject_token: subject.token,
       subject_token_type: SUBJECT_TOKEN_TYPE_URN[subject.type],
     })
 
-    const tokens = await this.requestTokens(EXCHANGE_PATH, body, "exchange", EXCHANGE_REFUSAL_ERRORS)
+    let tokens: TokenResponse
+    try {
+      tokens = await this.requestTokens(EXCHANGE_PATH, body, "exchange", EXCHANGE_REFUSAL_ERRORS)
+    } catch (err) {
+      // Core refused the subject token: this sign-in can't get a Core session, so the host must sign in again.
+      if (isCoreRefusal(err, EXCHANGE_REFUSAL_ERRORS)) this.notifyExpired(err, generation)
+      throw err
+    }
     await this.saveTokenPair(
       {
         accessToken: tokens.access_token,
@@ -733,7 +758,7 @@ export class Auth implements AuthModule {
       // presenting a known-bad token.
       await this.store.clear()
       if (!opts?.deferExpired) {
-        this.fireExpired()
+        this.fireExpired(err.code ? {code: err.code} : {})
       }
       throw new RefreshTokenRejectedError("token refresh failed; re-auth required")
     }
@@ -925,12 +950,21 @@ export class Auth implements AuthModule {
    * against the same dead refresh token; it resets on the next successful
    * exchange/refresh so a later failure can notify again.
    */
-  private fireExpired(): void {
+  /**
+   * `fireExpired` for a session that is still this one; a refusal that answers a session already cleared (or
+   * replaced) is about nothing anymore, and throws `assertSessionActive`'s error instead.
+   */
+  private notifyExpired(err: AuthExpiredError, generation: number): void {
+    this.assertSessionActive(generation)
+    this.fireExpired(err.code ? {code: err.code} : {})
+  }
+
+  private fireExpired(expiry: AuthExpiry): void {
     if (this.expiredFired) return
     this.expiredFired = true
     for (const handler of this.expiredHandlers) {
       try {
-        handler()
+        handler(expiry)
       } catch (err) {
         // A host handler throwing must not stop the others from running.
         this.logger.error("onExpired handler threw", {

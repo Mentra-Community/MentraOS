@@ -169,7 +169,7 @@ export class Auth implements AuthModule {
   getCoreToken(): Promise<string>                                     // cloud-core audience
   getMiniappToken(packageName: string, opts?: { minTtlMs?: number; fresh?: boolean }): Promise<{ token: string; expiresAt: number }>
   get identity(): { mentraUserId: string; tenantId: string }
-  onExpired(handler: () => void): () => void
+  onExpired(handler: (expiry: { code?: string }) => void): () => void
 }
 ```
 
@@ -411,12 +411,17 @@ without configuring Core at all.
    next call refreshes again with the same refresh token.
 6. Exchanges are classified the same way. Only Core's own refusal of the subject
    token (HTTP 400 or 401 with `invalid_grant`, `unauthorized_client` or
-   `invalid_request`) is an `AuthExpiredError`, and `onExpired` fires only when
-   such a refusal answers the fresh exchange that follows a rejected refresh
-   token. A network error, timeout, 408, 429, 5xx, a body that is not Core's
-   JSON, or the host's `getSubjectToken` throwing is an `AuthUnavailableError`
-   that clears and notifies nothing. An answer that arrives after
-   `clearSession()` notifies no one and restores nothing.
+   `invalid_request`) is an `AuthExpiredError`, and it fires `onExpired` with
+   Core's code, on a first exchange as on a renewal: the sign-in can't get a
+   Core session, so the host must sign in again (a company directory that isn't
+   connected is `unauthorized_client`). The host's `getSubjectToken` throwing an
+   `AuthExpiredError` says its own sign-in has ended (Microsoft needs the person
+   to sign in again), and fires `onExpired` with that error's code. A network
+   error, timeout, 408, 429, 5xx, a body that is not Core's JSON, or the host's
+   `getSubjectToken` throwing anything else is an `AuthUnavailableError`: it
+   keeps the credentials and notifies no one, and the next call tries again. An answer that arrives after `clearSession()`
+   notifies no one and restores nothing. `onExpired` fires once until a sign-in
+   works again.
 
 **`getMiniappToken(packageName)`:** calls `POST /api/client/auth/miniapp-token` with
 the Core token as the Bearer, and caches the result per packageName with its
@@ -559,8 +564,9 @@ cooperate:
   revoke mid-session), `cloud.runtime` asks `cloud.auth` for a fresh runtime token,
   then reopens with the new token.
 - If Core definitively rejects the refresh token, `cloud.auth` falls back to one
-  fresh `getSubjectToken()` exchange when available. If that is unavailable or
-  also fails, `cloud.auth.onExpired` fires once and the host decides what to do
+  fresh `getSubjectToken()` exchange when available. If that is unavailable, or
+  Core refuses the fresh subject token, or the host says its sign-in has ended,
+  `cloud.auth.onExpired` fires once, with Core's or the host's code, and the host decides what to do
   (usually: send the user back through login). A refresh that fails for any other
   reason (network, timeout, 5xx) keeps the refresh token and throws
   `AuthUnavailableError` for the caller to retry.

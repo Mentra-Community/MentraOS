@@ -12,6 +12,10 @@ import {
   companyRefusalFromCore,
   companyRefusalFromMicrosoft,
   companyRefusalRoute,
+  companySessionEnd,
+  companySignInUnderway,
+  companySessionEndedCode,
+  microsoftSignInEndedCode,
   signInWithCompanyAccount,
 } from "./companySignInRefusal"
 import {managedSignInStart, readManagedSignInConfiguration} from "./managedSignIn"
@@ -477,5 +481,90 @@ describe("a company sign-in Core or Microsoft turns down", () => {
       path: "/auth/company-refused",
       params: {email: "person@company.example", refusal: "not_allowed"},
     })
+  })
+})
+
+describe("a company session that ends after sign-in", () => {
+  const msal = (code: string, message = "Microsoft authentication failed") => Object.assign(new Error(message), {code})
+
+  test.each([
+    [
+      "Microsoft needs the person present",
+      msal("ENTRA_INTERACTION_REQUIRED"),
+      "ENTRA_INTERACTION_REQUIRED",
+      "sign_in_again",
+    ],
+    ["the account is gone from the phone", msal("ENTRA_NO_ACCOUNT"), "ENTRA_NO_ACCOUNT", "sign_in_again"],
+    ["the directory withdrew its approval", msal("ENTRA_CONSENT_REQUIRED"), "ENTRA_CONSENT_REQUIRED", "not_connected"],
+    [
+      "the directory withdrew its approval, said only in the message",
+      msal("ENTRA_ERROR", "AADSTS65001: The user or administrator has not consented to use the application."),
+      "ENTRA_CONSENT_REQUIRED",
+      "not_connected",
+    ],
+    [
+      "the directory deleted Mentra's app",
+      msal("unauthorized_client", "AADSTS700016: Application with identifier 'x' was not found in the directory 'y'."),
+      "ENTRA_APP_GONE",
+      "not_connected",
+    ],
+    [
+      "the directory disabled Mentra's app",
+      msal("invalid_grant", "AADSTS7000112: Application 'x' is disabled."),
+      "ENTRA_APP_GONE",
+      "not_connected",
+    ],
+    [
+      "the person was unassigned",
+      msal("invalid_grant", "AADSTS50105: The signed in user is not assigned to a role for the application."),
+      "AADSTS50105",
+      "not_allowed",
+    ],
+  ])("%s ends the sign-in", (_why, error, code, end) => {
+    expect(microsoftSignInEndedCode(error)).toBe(code)
+    expect(companySessionEnd(code)).toBe(end)
+  })
+
+  test.each([
+    ["no network", msal("device_network_not_available", "Device network connection is not available.")],
+    ["a timeout", msal("ENTRA_ERROR", "The request timed out.")],
+    ["the broker being busy", msal("broker_bind_service_failed")],
+    ["something that isn't an error", "oops"],
+  ])("%s is retried, never a reason to sign out", (_why, error) => {
+    expect(microsoftSignInEndedCode(error)).toBeNull()
+  })
+
+  test("only hosted company sign-in ends: a workspace's Microsoft failure is passed on and retried", () => {
+    const ended = msal("ENTRA_INTERACTION_REQUIRED")
+    expect(companySessionEndedCode({kind: "consumer"}, ended)).toBe("ENTRA_INTERACTION_REQUIRED")
+    expect(companySessionEndedCode({kind: "workspace"}, ended)).toBeNull()
+    expect(companySessionEndedCode({kind: "consumer"}, msal("ENTRA_ERROR", "The request timed out."))).toBeNull()
+  })
+
+  test("Core's refusals of a renewal say why", () => {
+    expect(companySessionEnd("unauthorized_client")).toBe("not_connected")
+    expect(companySessionEnd("invalid_grant")).toBe("refused")
+    expect(companySessionEnd(null)).toBe("refused")
+  })
+
+  test("a sign-in under way is known until it settles, whatever it came to", async () => {
+    expect(companySignInUnderway()).toBe(false)
+    let release!: () => void
+    const held = new Promise<void>((resolve) => (release = resolve))
+    const pending = signInWithCompanyAccount({
+      signInToMicrosoft: async () => ({email: "person@company.example"}),
+      enter: async () => {},
+      signInToCore: async () => {
+        await held
+        return {kind: "refused", code: "unauthorized_client"}
+      },
+      undo: async () => {},
+      forgetMicrosoftAccount: async () => {},
+    }).catch(() => undefined)
+    await Promise.resolve()
+    expect(companySignInUnderway()).toBe(true)
+    release()
+    await pending
+    expect(companySignInUnderway()).toBe(false)
   })
 })

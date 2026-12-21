@@ -33,7 +33,7 @@ import {deploymentCloudConfigValues} from "@/services/cloudClient"
 import {requestPhoneCodeScan, requestPhonePhoto} from "@/services/phoneCameraRequest"
 import {isPhoneWifiEnabled, requestPhoneWifiEnable} from "@/services/phoneWifi"
 import {captureMiniappScreen} from "@/utils/captureMiniappScreen"
-import {engine, BgTimer, DirectoryNotApprovedError, SETTINGS, getAppBuildInfo} from "@mentra/engine"
+import {engine, BgTimer, DirectoryNotApprovedError, SETTINGS, SignInEndedError, getAppBuildInfo} from "@mentra/engine"
 import {
   appRegistry,
   audioPlaybackService,
@@ -59,6 +59,7 @@ import {Buffer} from "@craftzdog/react-native-buffer"
 import {
   deploymentStore,
   isMicrosoftConsentRequired,
+  companySessionEndedCode,
   microsoftSignInProvider,
   microsoftSource,
   microsoftUserId,
@@ -488,10 +489,20 @@ class MantleManager {
                 objectId: session.identity.subject,
               }
             },
-            getSubjectToken: async () => ({
-              token: await microsoftAuth.getAccessToken({scopes: microsoft?.sessionScopes ?? []}),
-              type: "oidc",
-            }),
+            getSubjectToken: async () => {
+              try {
+                return {
+                  token: await microsoftAuth.getAccessToken({scopes: microsoft?.sessionScopes ?? []}),
+                  type: "oidc",
+                }
+              } catch (error) {
+                // Microsoft won't renew this company sign-in without the person: Engine tells the app, which signs
+                // them out and says why. Anything else (offline, a timeout, a workspace's sign-in) is retried.
+                const ended = companySessionEndedCode(deployment, error)
+                if (ended) throw new SignInEndedError(ended)
+                throw error
+              }
+            },
             getUserId: async () => {
               const current = await microsoftAuth.getSession()
               if (!current) throw new Error("engine.configure: no Microsoft identity available")

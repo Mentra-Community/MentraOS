@@ -19,6 +19,8 @@
 export type { AcsMeetingCredential, CreatedTeamsMeeting } from "./modules/runtime/meetings";
 export { CloudClient } from "./client";
 export { DEFAULT_REFRESH_TOKEN_KEY } from "./modules/auth/token-store";
+// What `cloud.auth.onExpired` hands its handlers: why the credentials ended.
+export type { AuthExpiry } from "./modules/auth/auth";
 
 // Construction contract.
 export type {

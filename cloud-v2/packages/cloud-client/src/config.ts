@@ -66,7 +66,9 @@ export type SubjectTokenType = "oidc" | "oem-jwt" | "mentra-core" | "supabase"
 export type CoreAuthConfig =
   // exchanged once on first use
   | {subjectToken: string; subjectTokenType: SubjectTokenType}
-  // fetched on demand, for subject tokens that expire before exchange
+  // fetched on demand, for subject tokens that expire before exchange. Throwing an `AuthExpiredError` says the host's
+  // own sign-in has ended, so `onExpired` fires, with the error's `code` if it has one (optional); any other throw is
+  // a retryable failure.
   | {getSubjectToken: () => Promise<{token: string; type: SubjectTokenType}>}
   // already exchanged, skip straight to refresh
   | {accessToken: string; refreshToken: string}

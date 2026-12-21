@@ -1424,6 +1424,19 @@ const es: LocaleTranslations = {
     refusedDescription:
       "Mentra no puede iniciar sesión con {{email}}. Pide a tu equipo de TI que revise tu cuenta o inicia sesión con otra.",
     tryAnotherAccount: "Iniciar sesión con otra cuenta",
+    sessionEndedNotConnectedTitle: "El inicio de sesión de tu organización ya no está conectado",
+    sessionEndedNotConnectedDescription:
+      "Se cerró tu sesión de {{email}} porque el inicio de sesión con Microsoft de tu organización ya no está conectado a Mentra. Contacta a tu equipo de TI.",
+    sessionEndedNotAllowedTitle: "Ya no tienes acceso a Mentra",
+    sessionEndedNotAllowedDescription:
+      "Se cerró tu sesión de {{email}} porque tu equipo de TI ya no permite que esta cuenta acceda a Mentra. Contacta a tu equipo de TI.",
+    sessionEndedSignInAgainTitle: "Vuelve a iniciar sesión",
+    sessionEndedSignInAgainDescription:
+      "Microsoft necesita que vuelvas a iniciar sesión para seguir usando Mentra con {{email}}.",
+    sessionEndedRefusedTitle: "Se cerró tu sesión",
+    sessionEndedRefusedDescription:
+      "Mentra no pudo mantener tu sesión iniciada con {{email}}. Vuelve a iniciar sesión o contacta a tu equipo de TI si vuelve a ocurrir.",
+    signInAgain: "Volver a iniciar sesión",
   },
   warning: {
     nonProdBackend: "Estás usando un backend que no es de producción.",

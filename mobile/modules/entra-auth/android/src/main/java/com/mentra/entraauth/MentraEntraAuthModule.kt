@@ -16,6 +16,7 @@ import com.microsoft.identity.client.ISingleAccountPublicClientApplication
 import com.microsoft.identity.client.PublicClientApplication
 import com.microsoft.identity.client.SilentAuthenticationCallback
 import com.microsoft.identity.client.exception.MsalException
+import com.microsoft.identity.client.exception.MsalUiRequiredException
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
@@ -291,9 +292,14 @@ class MentraEntraAuthModule : Module() {
 
   private fun reject(promise: Promise, exception: MsalException) {
     // A directory that hasn't approved the scopes: AADSTS65001 or 65004 (no consent), 90094 or 90095 (an admin has
-    // to approve). MSAL reports these as invalid_grant with Microsoft's reason in the message.
-    val code = if (CONSENT_REQUIRED.containsMatchIn(exception.message ?: "")) "ENTRA_CONSENT_REQUIRED"
-      else exception.errorCode ?: "ENTRA_ERROR"
+    // to approve). MSAL reports these as invalid_grant with Microsoft's reason in the message. Any other silent
+    // request Microsoft answers only with the person present (a revoked or expired sign-in, a password change,
+    // Conditional Access asking again) is ENTRA_INTERACTION_REQUIRED; offline and the like keep MSAL's own code.
+    val code = when {
+      CONSENT_REQUIRED.containsMatchIn(exception.message ?: "") -> "ENTRA_CONSENT_REQUIRED"
+      exception is MsalUiRequiredException -> "ENTRA_INTERACTION_REQUIRED"
+      else -> exception.errorCode ?: "ENTRA_ERROR"
+    }
     promise.reject(code, exception.message ?: "Microsoft authentication failed", exception)
   }
 

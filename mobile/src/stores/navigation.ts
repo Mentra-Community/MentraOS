@@ -107,8 +107,11 @@ export const useNavigationStore = create<NavigationState>((set, get) => ({
 
   replaceAll: (path, params) => {
     console.info("NAV: replaceAll()", path)
-    get().clearHistory()
+    // As few router actions as it needs: a screen that blocks its own removal (focusEffectLockScreen) holds each
+    // one back and replays it through its own route. clearHistory()'s dismissTo("/home") replaced a lone screen
+    // with Home, so the replayed replace below found no route to replace and the app stayed on Home.
     set({history: [path], historyParams: [params]})
+    if (router.canDismiss()) router.dismissAll()
     router.replace({pathname: path as any, params: params as any})
   },
 
