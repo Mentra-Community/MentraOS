@@ -9,7 +9,6 @@ import {Text} from "@/components/ignite"
 import {
   applyMicTuningPatch,
   GAIN_DB,
-  MIC_TUNING_DEFAULTS as DEFAULTS,
   micTuningOverrides,
   resolveMicTuning,
 } from "@/components/glasses/settings/micTuningMath"
@@ -48,13 +47,14 @@ export function MicrophoneTuningSettings({rms, applied}: Props) {
     }
   }, [])
 
-  const current = useMemo<Required<MicTuning>>(() => resolveMicTuning(desired), [desired])
+  const defaults = useMemo(() => resolveMicTuning(applied?.defaults), [applied?.defaults])
+  const current = useMemo(() => resolveMicTuning(desired, defaults), [desired, defaults])
 
   // One edit can move several fields (gain rescales the thresholds, open drags
   // sp_open, either open keeps its close at ratio). Persist the whole consistent
   // set so the glasses never have to rewrite a neighbour on their own.
   const update = (patch: Partial<MicTuning>) => {
-    void setDesired(micTuningOverrides(applyMicTuningPatch(current, patch)))
+    void setDesired(micTuningOverrides(applyMicTuningPatch(current, patch), defaults))
   }
 
   // Both close thresholds are edited as a percentage of their open: the
@@ -134,7 +134,7 @@ export function MicrophoneTuningSettings({rms, applied}: Props) {
           description={translate("microphoneSettings:tuningGainSubtitle")}
           value={String(current.gain)}
           options={GAIN_DB.map((db, index) => ({
-            label: index === DEFAULTS.gain ? `+${db} dB (default)` : `${db >= 0 ? "+" : ""}${db} dB`,
+            label: index === defaults.gain ? `+${db} dB (default)` : `${db >= 0 ? "+" : ""}${db} dB`,
             value: String(index),
           })).slice(1)}
           onValueChange={(value) => update({gain: Number(value)})}
@@ -148,7 +148,7 @@ export function MicrophoneTuningSettings({rms, applied}: Props) {
           label={translate("microphoneSettings:tuningOpen")}
           subtitle={appliedHint(applied?.open, current.open, translate("microphoneSettings:tuningOpenSubtitle"))}
           value={current.open}
-          min={300}
+          min={1}
           max={6000}
           onValueChange={() => {}}
           onValueSet={(value) => update({open: value})}
@@ -201,7 +201,7 @@ export function MicrophoneTuningSettings({rms, applied}: Props) {
             translate("microphoneSettings:tuningSpeakerOpenSubtitle"),
           )}
           value={current.sp_open}
-          min={500}
+          min={1}
           max={8000}
           onValueChange={() => {}}
           onValueSet={(value) => update({sp_open: value})}

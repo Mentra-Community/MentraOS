@@ -581,6 +581,8 @@ export type MicTuning = {
  */
 export type MicTuningStateEvent = MicTuning & {
   type: "mic_tuning_state"
+  /** Reset values reported by firmware, even while a profile is active. */
+  defaults?: MicTuning
   /** Tuning revision; increments on every accepted set or reset. */
   generation: number
   /** True when any override is in force. */

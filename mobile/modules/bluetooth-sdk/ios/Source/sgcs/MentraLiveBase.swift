@@ -6957,11 +6957,18 @@ extension MentraLiveBase {
     /// Post-clamp tuning the glasses report as in force. Forwarded verbatim so
     /// the screen can show the applied value next to the requested one.
     private func handleMicTuningState(_ body: [String: Any], live2: Bool) {
-        var state: [String: Any] = [:]
-        for field in Self.micTuningFields {
-            if let number = body[live2 ? field.live2 : field.name] as? NSNumber {
-                state[field.name] = number.intValue
+        func fields(_ payload: [String: Any]) -> [String: Any] {
+            var values: [String: Any] = [:]
+            for field in Self.micTuningFields {
+                if let number = payload[live2 ? field.live2 : field.name] as? NSNumber {
+                    values[field.name] = number.intValue
+                }
             }
+            return values
+        }
+        var state = fields(body)
+        if let defaults = body["defaults"] as? [String: Any] {
+            state["defaults"] = fields(defaults)
         }
         let generation = (body[live2 ? "generation" : "gen"] as? NSNumber)?.intValue ?? 0
         state["generation"] = generation

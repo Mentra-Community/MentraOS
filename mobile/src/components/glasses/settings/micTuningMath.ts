@@ -1,7 +1,7 @@
 import type {MicTuning} from "@mentra/bluetooth-sdk-internal"
 
 /**
- * Firmware defaults, mirrored from center_mic_vad_get_default_config and
+ * Fallback for firmware without a defaults report, mirrored from center_mic_vad_get_default_config and
  * CODEC_SADC_VOL. A slider has to show something before the glasses answer,
  * and "what the firmware would do" is the honest placeholder.
  *
@@ -107,17 +107,17 @@ export function applyMicTuningPatch(current: Required<MicTuning>, patch: Partial
  * firmware defaults. An empty result means "nothing overridden", which the
  * caller stores as null so the glasses receive a reset.
  */
-export function micTuningOverrides(full: Required<MicTuning>): MicTuning | null {
+export function micTuningOverrides(full: Required<MicTuning>, defaults = MIC_TUNING_DEFAULTS): MicTuning | null {
   const out: MicTuning = {}
   for (const key of Object.keys(MIC_TUNING_DEFAULTS) as (keyof Required<MicTuning>)[]) {
-    if (full[key] !== MIC_TUNING_DEFAULTS[key]) out[key] = full[key]
+    if (full[key] !== defaults[key]) out[key] = full[key]
   }
   return Object.keys(out).length === 0 ? null : out
 }
 
 /** Defaults merged with whatever the user has overridden. */
-export function resolveMicTuning(desired: MicTuning | null | undefined): Required<MicTuning> {
-  const merged: Required<MicTuning> = {...MIC_TUNING_DEFAULTS}
+export function resolveMicTuning(desired: MicTuning | null | undefined, defaults = MIC_TUNING_DEFAULTS): Required<MicTuning> {
+  const merged: Required<MicTuning> = {...defaults}
   for (const [key, value] of Object.entries(desired ?? {})) {
     if (typeof value === "number" && Number.isFinite(value) && key in merged) {
       merged[key as keyof Required<MicTuning>] = value

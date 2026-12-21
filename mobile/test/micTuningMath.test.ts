@@ -89,6 +89,15 @@ describe("applyMicTuningPatch", () => {
 })
 
 describe("micTuningOverrides", () => {
+  it("uses the connected board's reset values for edits and persistence", () => {
+    const board = resolveMicTuning({gain: 10, open: 269, close: 188, sp_open: 618, sp_close: 339})
+    expect(resolveMicTuning(null, board)).toEqual(board)
+    expect(micTuningOverrides(board, board)).toBeNull()
+    const edited = applyMicTuningPatch(board, {open: 300})
+    expect(micTuningOverrides(edited, board)).toEqual({open: 300, close: 210})
+    expect(resolveMicTuning(micTuningOverrides(edited, board), board)).toEqual(edited)
+  })
+
   it("returns null when nothing differs from firmware defaults", () => {
     expect(micTuningOverrides({...MIC_TUNING_DEFAULTS})).toBeNull()
   })

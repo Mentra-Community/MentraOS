@@ -5994,10 +5994,10 @@ abstract class MentraLiveBase : SGCManager() {
                 }
             }
             MessageType.SET_MIC_TUNING, MessageType.MIC_TUNING -> sendMicTuningState(
-                    MENTRA_LIVE_2_MIC_TUNING_FIELDS.filter { json.has(it.second) }
-                            .associate { it.first to json.optInt(it.second, 0) },
+                    live2MicTuningFields(json),
                     json.optInt("generation", 0),
-                    json.optInt("overridden", 0) != 0
+                    json.optInt("overridden", 0) != 0,
+                    json.optJSONObject("defaults")?.let(::live2MicTuningFields),
             )
             "sr_mictun", "sr_micst" -> {
                 try {
@@ -6343,8 +6343,18 @@ abstract class MentraLiveBase : SGCManager() {
         if (generation >= micTuningGeneration) Bridge.sendMicRms(rms, gateOpen, speakerElevated, generation)
     }
 
-    private fun sendMicTuningState(fields: Map<String, Int>, generation: Int, overridden: Boolean) {
+    private fun live2MicTuningFields(json: JSONObject) =
+            MENTRA_LIVE_2_MIC_TUNING_FIELDS.filter { json.has(it.second) }
+                    .associate { it.first to json.optInt(it.second, 0) }
+
+    private fun sendMicTuningState(
+        fields: Map<String, Int>,
+        generation: Int,
+        overridden: Boolean,
+        defaults: Map<String, Int>? = null,
+    ) {
         val state = HashMap<String, Any>(fields)
+        if (defaults != null) state["defaults"] = defaults
         state["generation"] = generation
         state["overridden"] = overridden
         micTuningGeneration = generation
