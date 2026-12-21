@@ -53,7 +53,7 @@ export class PhotoWifiPrompt {
     const answer = await (this.asking ??= this.ask(requestWifiEnable, isWifiEnabled).finally(() => {
       this.asking = null
     }))
-    // "unavailable": the sheet could not be shown (the app in the background). Not a decline: ask again next time.
+    // "unavailable": the sheet could not be shown (another one is up). Not a decline: ask again next time.
     if (answer === "declined") this.declined.add(packageName)
     this.listeners.forEach((listener) => listener(packageName, answer))
     return answer === "enabled"

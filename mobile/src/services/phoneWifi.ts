@@ -159,15 +159,29 @@ function visitWifiSettings(watchWifi = false): Promise<PhoneWifiEnableResult> {
 
 let promptInFlight = false
 
+/** Resolves once the app is in front. */
+function appInFront(): Promise<void> {
+  if (AppState.currentState === "active") return Promise.resolve()
+  return new Promise((resolve) => {
+    const subscription = AppState.addEventListener("change", (state) => {
+      if (state !== "active") return
+      subscription.remove()
+      resolve()
+    })
+  })
+}
+
 /**
  * Host overlay only: never clear miniapp foreground or send UI_CLOSE to a live call. `purpose:
  * "glasses-photos"` is the engine asking before a camera's photos fall back to Bluetooth: its own
- * title and reason, a Turn on Wi-Fi button and Not now.
+ * title and reason, a Turn on Wi-Fi button and Not now. Behind another app or the quick settings, where
+ * Wi-Fi was often just turned off, it asks once the app is back in front, if Wi-Fi is still off.
  */
 export async function requestPhoneWifiEnable(
   reason?: string,
   options: {purpose?: "glasses-photos"} = {},
 ): Promise<PhoneWifiEnableResult> {
+  if (options.purpose === "glasses-photos") await appInFront()
   if (promptInFlight || AppState.currentState !== "active") {
     throw Object.assign(new Error("Phone Wi-Fi setup requires an available foreground host"), {code: "REQUEST_ABORTED"})
   }

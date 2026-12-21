@@ -329,3 +329,16 @@ test("the panel closes and Mentra comes back the moment Wi-Fi reads on", async (
   await expect(pending).resolves.toEqual({enabled: true, cancelled: false})
   expect(Crust.closeWifiPanel).toHaveBeenCalledTimes(1)
 })
+
+test("glasses photos: Wi-Fi turned off while another app is in front is asked about once Mentra is back", async () => {
+  Object.defineProperty(AppState, "currentState", {configurable: true, value: "background"})
+  const pending = requestPhoneWifiEnable(undefined, {purpose: "glasses-photos"})
+  await jest.advanceTimersByTimeAsync(5000)
+  expect(getPhoneWifiPrompt()).toBeNull()
+  Object.defineProperty(AppState, "currentState", {configurable: true, value: "active"})
+  events.get("change")!("active")
+  await jest.advanceTimersByTimeAsync(0)
+  expect(getPhoneWifiPrompt()?.title).toBe("phoneWifi:photosTitle")
+  completePhoneWifiPrompt(false)
+  await expect(pending).resolves.toEqual({enabled: false, cancelled: true})
+})
