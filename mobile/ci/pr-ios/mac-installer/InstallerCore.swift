@@ -321,22 +321,32 @@ func validateProfile(_ profile: [String: Any], manifest: BuildManifest, deviceID
     }
 }
 
-func verifySignedApp(_ app: URL, manifest: [String: Any]) throws -> String {
+/// Checks that an app is this installer's app, any build of it: its bundle ID, signed by our team and unmodified since.
+/// Returns its Info.plist. `verifySignedApp` in mobile/scripts/install-ios-mac.mjs does this for the script, which also
+/// installs local builds, so it takes any Apple team.
+@discardableResult
+func verifyOwnApp(_ app: URL) throws -> [String: Any] {
     try InstallerFiles.requirePlainTree(app)
-    let info = try PropertyListSerialization.propertyList(from: InstallerFiles.read(app.appendingPathComponent("Info.plist")), format: nil) as? [String: Any]
+    guard let info = try PropertyListSerialization.propertyList(from: InstallerFiles.read(app.appendingPathComponent("Info.plist")), format: nil) as? [String: Any],
+          info["CFBundleIdentifier"] as? String == BuildManifest.bundleID
+    else { throw InstallerError.invalid("\(app.path) is not \(BuildManifest.bundleID).") }
+    try tool("/usr/bin/codesign", ["--verify", "--deep", "--strict", "-R",
+                                   "=identifier \"\(BuildManifest.bundleID)\" and anchor apple generic and certificate leaf[subject.OU] = \"\(BuildManifest.teamID)\"", app.path])
+    return info
+}
+
+func verifySignedApp(_ app: URL, manifest: [String: Any]) throws -> String {
+    let info = try verifyOwnApp(app)
     guard manifest["bundleId"] as? String == BuildManifest.bundleID,
-          info?["CFBundleIdentifier"] as? String == BuildManifest.bundleID,
-          let executable = info?["CFBundleExecutable"] as? String, !executable.isEmpty,
+          let executable = info["CFBundleExecutable"] as? String, !executable.isEmpty,
           executable != ".", executable != "..", !executable.contains("/"),
-          info?["CFBundleVersion"] as? String == manifest["build"] as? String,
-          info?["CFBundleShortVersionString"] as? String == manifest["version"] as? String,
-          (info?["CFBundleSupportedPlatforms"] as? [String])?.contains("iPhoneOS") == true
+          info["CFBundleVersion"] as? String == manifest["build"] as? String,
+          info["CFBundleShortVersionString"] as? String == manifest["version"] as? String,
+          (info["CFBundleSupportedPlatforms"] as? [String])?.contains("iPhoneOS") == true
     else { throw InstallerError.invalid("The app identity or version differs from build.json.") }
     guard try InstallerFiles.hash(app.appendingPathComponent(executable)) == manifest["executableSha256"] as? String,
           try InstallerFiles.hash(app.appendingPathComponent("main.jsbundle")) == manifest["javascriptSha256"] as? String
     else { throw InstallerError.invalid("The app executable or JavaScript does not match this build. Download the Mac ZIP again.") }
-    try tool("/usr/bin/codesign", ["--verify", "--deep", "--strict", "-R",
-                                   "=identifier \"\(BuildManifest.bundleID)\" and anchor apple generic and certificate leaf[subject.OU] = \"\(BuildManifest.teamID)\"", app.path])
     return try String(decoding: tool("/usr/bin/codesign", ["-dr", "-", app.path]), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
 }
 
@@ -565,17 +575,17 @@ private func installOwned(_ verified: VerifiedBuild, homeDirectory: URL, lease: 
             guard try InstallerFiles.manager.destinationOfSymbolicLink(atPath: link.path) == "Wrapper/\(PRApp.product)" else {
                 throw InstallerError.invalid("The installed app wrapper has changed. Refusing to replace it.")
             }
-            let previousData = try InstallerFiles.read(installedManifest)
-            _ = try verifySignedApp(destination.appendingPathComponent("Wrapper/\(PRApp.product)"), manifest: InstallerFiles.dictionary(previousData))
-            try previousData.write(to: lock.appendingPathComponent("previous-installed-build.json"), options: .withoutOverwriting)
+            // The app itself says whether it's ours to replace: its record may be wrong or missing, and gets written anew.
+            try verifyOwnApp(destination.appendingPathComponent("Wrapper/\(PRApp.product)"))
+            if InstallerFiles.exists(installedManifest) {
+                try InstallerFiles.read(installedManifest).write(to: lock.appendingPathComponent("previous-installed-build.json"), options: .withoutOverwriting)
+            }
             let backup = staging.appendingPathComponent("previous-installation.zip")
             try tool("/usr/bin/ditto", ["-c", "-k", "--keepParent", destination.path, backup.path])
             try tool("/usr/bin/unzip", ["-tq", backup.path])
             let saved = root.appendingPathComponent("previous-installation.zip")
             if InstallerFiles.exists(saved) { try InstallerFiles.requirePath(saved, directory: false) }
             try InstallerFiles.move(backup, saved)
-        } else if InstallerFiles.exists(installedManifest) {
-            throw InstallerError.invalid("The installation manifest exists without its app. Restore the prior installation before continuing.")
         }
         let wrapper = staging.appendingPathComponent(PRApp.product)
         let inner = wrapper.appendingPathComponent("Wrapper/\(PRApp.product)")

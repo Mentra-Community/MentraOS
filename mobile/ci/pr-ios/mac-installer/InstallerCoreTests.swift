@@ -622,6 +622,19 @@ private struct InstallerCoreTests {
             try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: binary)
             try rejects("unexpected link") { try InstallerFiles.requirePlainTree(fixture.root) }
         }
+        try test("only our own signed app may be replaced") {
+            let fixture = try Fixture()
+            defer { fixture.clean() }
+            let app = fixture.root.appendingPathComponent("Mentra.app")
+            func identify(_ bundleID: String) throws {
+                try PropertyListSerialization.data(fromPropertyList: ["CFBundleIdentifier": bundleID], format: .xml, options: 0)
+                    .write(to: app.appendingPathComponent("Info.plist"))
+            }
+            try identify("another.app")
+            try rejects("is not \(BuildManifest.bundleID)") { try verifyOwnApp(app) }
+            try identify(BuildManifest.bundleID) // our name, but not our signature
+            try rejects("codesign") { try verifyOwnApp(app) }
+        }
         try test("promote the app and matching evidence together") {
             let fixture = try Fixture()
             defer { fixture.clean() }

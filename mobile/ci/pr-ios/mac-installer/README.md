@@ -107,6 +107,8 @@ one previous-installation ZIP, and promotes the app and its `installed-build.jso
 together. A launch/permission failure leaves the verified new build installed so
 the user can finish macOS setup and retry **Open Mentra**. A replacement failure
 rolls back; a failed rollback retains the lock and both generations for recovery.
+An installed app is replaced if its bundle ID and signature are ours, whatever
+`installed-build.json` says; any other app is refused.
 Never remove a retained `.install-lock` until its contents and the installed
 manifest have been reconciled. The installer never force-quits an app.
 
