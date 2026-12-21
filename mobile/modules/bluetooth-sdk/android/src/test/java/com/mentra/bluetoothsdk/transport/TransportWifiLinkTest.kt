@@ -51,7 +51,7 @@ class TransportWifiLinkTest {
 
         override fun send(text: String): Boolean = !closed && sent.add(text)
 
-        override fun close() {
+        override fun cancel() {
             closed = true
         }
     }
@@ -146,14 +146,14 @@ class TransportWifiLinkTest {
 
     @Test
     fun aFilesResultGoesBackOnItsLinkAheadOfTheMessagesOnBluetoothOrOverBluetoothOnceItClosed() {
-        val overBluetooth = mutableListOf<String>()
+        val overBluetooth = mutableListOf<Envelope>()
         val bluetooth =
             object : MessageLink {
                 override val name = GlassesTransport.BLUETOOTH
 
                 override fun isUp() = true
 
-                override fun send(frame: String) = overBluetooth.add(Envelope.parse(frame).type!!)
+                override fun send(frame: String) = overBluetooth.add(Envelope.parse(frame))
             }
         transport.setLinks(Nodes.ASG, listOf(bluetooth, link))
         transport.incomingFiles.onFile = { _, _, _ -> true }
@@ -164,20 +164,21 @@ class TransportWifiLinkTest {
         openings[0].onBytes(FileRecords.header("f1", "I1.jpg", 3, sha256))
         openings[0].onBytes(FileRecords.data(ByteArray(3), 3))
         assertEquals(listOf(MessageType.FILE_RESULT), socket.sent.map { Envelope.parse(it).type })
-        assertEquals(emptyList<String>(), overBluetooth)
+        assertTrue(overBluetooth.isEmpty())
 
         openings[0].onBytes(FileRecords.header("f2", "I2.jpg", 3, sha256))
         link.linkChanged(null)
         clock.advance(IncomingFiles.STALL_MS)
-        // The result the socket never acknowledged, and the lost file's.
-        assertEquals(listOf(MessageType.FILE_RESULT, MessageType.FILE_RESULT), overBluetooth)
+        // The glasses hear which socket is dead, then the result it never acknowledged, and the lost file's.
+        assertEquals(listOf(MessageType.WIFI_LINK_LOST, MessageType.FILE_RESULT, MessageType.FILE_RESULT), overBluetooth.map { it.type })
+        assertEquals(openings[0].url.substringAfter("?socket="), overBluetooth[0].body!!.getString("socket"))
     }
 
     @Test
     fun theSocketOpensToTheGlassesWhileTheLinkIsUpAndClosesWithIt() {
         assertTrue(openings.isEmpty())
         link.linkChanged("192.168.43.1")
-        assertEquals(listOf("ws://192.168.43.1:8089/transport"), openings.map { it.url })
+        assertEquals(listOf("ws://192.168.43.1:8089/transport"), openings.map { it.url.substringBefore("?socket=") })
         assertFalse(link.isUp())
 
         val socket = FakeSocket()
@@ -233,6 +234,6 @@ class TransportWifiLinkTest {
         openings[0].opened(stale)
         assertTrue(stale.closed)
         assertFalse(link.isUp())
-        assertEquals("ws://10.0.0.2:8089/transport", openings[1].url)
+        assertEquals("ws://10.0.0.2:8089/transport", openings[1].url.substringBefore("?socket="))
     }
 }

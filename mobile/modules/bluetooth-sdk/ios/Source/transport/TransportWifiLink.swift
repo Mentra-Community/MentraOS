@@ -4,7 +4,8 @@ import Foundation
 protocol TransportWifiSocket: AnyObject {
     /// False when the socket can't take it: it is closing or gone.
     func send(_ text: String) -> Bool
-    func close()
+    /// Ends it here, telling the glasses nothing.
+    func cancel()
 }
 
 /// Opens sockets over the glasses Wi-Fi link.
@@ -28,6 +29,8 @@ protocol TransportWifiFiles: AnyObject {
 /// Wi-Fi link is up and the glasses serve the transport over it. It rides the link without holding
 /// it: whoever brought the link up decides when it goes down, and the socket goes with it. A socket
 /// that closes while the link stays up is opened again, backing off from `retryMs` to `retryMaxMs`.
+/// Each socket has a name, in its URL: when one ends, the phone names it to the glasses in a
+/// `wifi_link_lost` message.
 ///
 /// It carries files too, while the socket is up: to the glasses, one POST of the whole file, or of
 /// the range sent, to the camera server (`/transport/file`), holding the glasses Wi-Fi link for its
@@ -54,7 +57,7 @@ final class TransportWifiLink: MessageLink, TransportFileLink, @unchecked Sendab
     private var sockets: TransportWifiSockets?
     private var files: TransportWifiFiles?
     private var gateway: String?
-    private var socket: TransportWifiSocket?
+    private var socket: (id: String, socket: TransportWifiSocket)?
     private var opening = false
     private var nextRetryMs = TransportWifiLink.retryMs
     private var cancelRetry: (() -> Void)?
@@ -71,7 +74,7 @@ final class TransportWifiLink: MessageLink, TransportFileLink, @unchecked Sendab
     }
 
     func send(_ frame: String) -> Bool {
-        locked { socket }?.send(frame) ?? false
+        locked { socket }?.socket.send(frame) ?? false
     }
 
     func carries(_: TransportOutgoingFile) -> Bool {
@@ -103,7 +106,7 @@ final class TransportWifiLink: MessageLink, TransportFileLink, @unchecked Sendab
 
     /// The glasses Wi-Fi link went up at `gateway`, or down (nil).
     func linkChanged(_ gateway: String?) {
-        let dropped: TransportWifiSocket? = locked {
+        let dropped: (id: String, socket: TransportWifiSocket)? = locked {
             guard gateway != self.gateway else { return nil }
             self.gateway = gateway
             generation += 1
@@ -115,21 +118,29 @@ final class TransportWifiLink: MessageLink, TransportFileLink, @unchecked Sendab
             return socket
         }
         if let dropped {
-            dropped.close()
+            dropped.socket.cancel()
+            tellGlasses(dropped.id)
             transport.incomingFiles.linkClosed(name)
             transport.linkChanged()
         }
         refresh()
     }
 
+    /// The glasses hear that socket `id` ended as a message, over Bluetooth once Wi-Fi is gone: a close
+    /// sent on the socket after the phone left their network never arrives, and they'd wait on it.
+    private func tellGlasses(_ id: String) {
+        transport.send(Nodes.asg, MessageType.wifiLinkLost.rawValue, ["socket": id]) { _ in }
+    }
+
     /// Opens the socket if it can.
     private func refresh() {
+        let id = UUID().uuidString
         let start: (String, Int, TransportWifiSockets)? = locked {
             guard let from = sockets, let at = gateway, socket == nil, !opening, cancelRetry == nil else {
                 return nil
             }
             opening = true
-            return ("ws://\(at):\(Self.port)\(Self.path)", generation, from)
+            return ("ws://\(at):\(Self.port)\(Self.path)?socket=\(id)", generation, from)
         }
         guard let (url, mine, from) = start else { return }
         from.open(
@@ -143,11 +154,11 @@ final class TransportWifiLink: MessageLink, TransportFileLink, @unchecked Sendab
                 self.transport.incomingFiles.add(self.name, [UInt8](data))
             },
             onClosed: { [weak self] reason in self?.closed(mine, reason) },
-            opened: { [weak self] socket in self?.opened(mine, socket) }
+            opened: { [weak self] socket in self?.opened(mine, socket.map { (id, $0) }) }
         )
     }
 
-    private func opened(_ mine: Int, _ opened: TransportWifiSocket?) {
+    private func opened(_ mine: Int, _ opened: (id: String, socket: TransportWifiSocket)?) {
         let kept: Bool = locked {
             guard generation == mine else { return false }
             opening = false
@@ -162,20 +173,22 @@ final class TransportWifiLink: MessageLink, TransportFileLink, @unchecked Sendab
         if kept {
             NSLog("TransportWifiLink: the transport's Wi-Fi socket is open")
             transport.linkChanged()
-        } else {
-            opened?.close()
+        } else if let opened {
+            opened.socket.cancel()
+            tellGlasses(opened.id)
         }
     }
 
     private func closed(_ mine: Int, _ reason: String) {
-        let wasUp: Bool = locked {
-            guard generation == mine, socket != nil else { return false }
+        let ended: String? = locked {
+            guard generation == mine, let id = socket?.id else { return nil }
             socket = nil
             retryLater()
-            return true
+            return id
         }
-        guard wasUp else { return }
+        guard let ended else { return }
         NSLog("TransportWifiLink: the transport's Wi-Fi socket closed: \(reason)")
+        tellGlasses(ended)
         transport.incomingFiles.linkClosed(name)
         transport.linkChanged()
     }
@@ -225,8 +238,8 @@ final class GlassesWifiSockets: TransportWifiSockets {
             network.socketSend(id, text)
         }
 
-        func close() {
-            network.closeSocket(id)
+        func cancel() {
+            network.cancelSocket(id)
         }
     }
 

@@ -40,7 +40,7 @@ final class TransportWifiLinkTests: XCTestCase {
             return true
         }
 
-        func close() {
+        func cancel() {
             closed = true
         }
     }
@@ -145,14 +145,14 @@ final class TransportWifiLinkTests: XCTestCase {
 
     private final class BluetoothLink: MessageLink {
         let name = GlassesTransport.bluetooth
-        var sent: [String?] = []
+        var sent: [Envelope] = []
 
         func isUp() -> Bool {
             true
         }
 
         func send(_ frame: String) -> Bool {
-            sent.append(Envelope.decode(frame)?.type)
+            sent += [Envelope.decode(frame)].compactMap { $0 }
             return true
         }
     }
@@ -169,19 +169,20 @@ final class TransportWifiLinkTests: XCTestCase {
         sockets.openings[0].onData(FileRecords.header(id: "f1", name: "I1.jpg", size: 3, sha256: sha256))
         sockets.openings[0].onData(FileRecords.record(FileRecords.data, data))
         XCTAssertEqual(socket.sent.map { Envelope.decode($0)?.type }, [MessageType.fileResult.rawValue])
-        XCTAssertEqual(bluetooth.sent, [])
+        XCTAssertTrue(bluetooth.sent.isEmpty)
 
         sockets.openings[0].onData(FileRecords.header(id: "f2", name: "I2.jpg", size: 3, sha256: sha256))
         link.linkChanged(nil)
         clock.advance(IncomingFiles.stallMs)
-        // The result the socket never acknowledged, and the lost file's.
-        XCTAssertEqual(bluetooth.sent, [MessageType.fileResult.rawValue, MessageType.fileResult.rawValue])
+        // The glasses hear which socket is dead, then the result it never acknowledged, and the lost file's.
+        XCTAssertEqual(bluetooth.sent.map(\.type), [MessageType.wifiLinkLost.rawValue, MessageType.fileResult.rawValue, MessageType.fileResult.rawValue])
+        XCTAssertEqual("ws://192.168.43.1:8089/transport?socket=\(bluetooth.sent[0].body?["socket"] as? String ?? "")", sockets.openings[0].url)
     }
 
     func testTheSocketOpensToTheGlassesWhileTheLinkIsUpAndClosesWithIt() {
         XCTAssertTrue(sockets.openings.isEmpty)
         link.linkChanged("192.168.43.1")
-        XCTAssertEqual(sockets.openings.map(\.url), ["ws://192.168.43.1:8089/transport"])
+        XCTAssertEqual(sockets.openings.map { $0.url.components(separatedBy: "?socket=")[0] }, ["ws://192.168.43.1:8089/transport"])
         XCTAssertFalse(link.isUp())
         let socket = FakeSocket()
         sockets.openings[0].opened(socket)
@@ -234,6 +235,6 @@ final class TransportWifiLinkTests: XCTestCase {
         sockets.openings[0].opened(stale)
         XCTAssertTrue(stale.closed)
         XCTAssertFalse(link.isUp())
-        XCTAssertEqual(sockets.openings[1].url, "ws://10.0.0.2:8089/transport")
+        XCTAssertEqual(sockets.openings[1].url.components(separatedBy: "?socket=")[0], "ws://10.0.0.2:8089/transport")
     }
 }

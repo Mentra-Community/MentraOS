@@ -162,6 +162,7 @@ public enum MessageType: String, CaseIterable {
     case wifiLanStart = "wifi_lan_start"
     case wifiLanStatus = "wifi_lan_status"
     case wifiLanStop = "wifi_lan_stop"
+    case wifiLinkLost = "wifi_link_lost"
     case wifiScanResult = "wifi_scan_result"
     case worn = "worn"
 }

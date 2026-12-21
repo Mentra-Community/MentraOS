@@ -162,6 +162,7 @@ export type MessageType =
   | "wifi_lan_start"
   | "wifi_lan_status"
   | "wifi_lan_stop"
+  | "wifi_link_lost"
   | "wifi_scan_result"
   | "worn";
 
@@ -326,6 +327,7 @@ export const MESSAGE_TYPES: readonly MessageType[] = [
   "wifi_lan_start",
   "wifi_lan_status",
   "wifi_lan_stop",
+  "wifi_link_lost",
   "wifi_scan_result",
   "worn",
 ];

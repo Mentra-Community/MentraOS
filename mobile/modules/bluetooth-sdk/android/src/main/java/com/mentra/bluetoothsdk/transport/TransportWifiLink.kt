@@ -2,6 +2,9 @@ package com.mentra.bluetoothsdk.transport
 
 import com.mentra.glasses.messages.MessageClock
 import com.mentra.glasses.messages.MessageLink
+import com.mentra.glasses.messages.MessageNode
+import com.mentra.glasses.messages.MessageType
+import com.mentra.glasses.messages.Nodes
 import android.util.Log
 import com.mentra.bluetoothsdk.DeviceStore
 import com.mentra.bluetoothsdk.glasseswifi.GlassesWifiNetwork
@@ -12,13 +15,15 @@ import okhttp3.WebSocket
 import kotlinx.coroutines.launch
 import okhttp3.WebSocketListener
 import okio.ByteString
+import org.json.JSONObject
 
 /**
  * The transport's Wi-Fi link: one WebSocket to the glasses' camera server
  * (`ws://<gateway>:8089/transport`) while the glasses Wi-Fi link is up and the glasses serve the
  * transport over it. It rides the link without holding it: whoever brought the link up decides
  * when it goes down, and the socket goes with it. A socket that closes while the link stays up is
- * opened again, backing off from [RETRY_MS] to [RETRY_MAX_MS].
+ * opened again, backing off from [RETRY_MS] to [RETRY_MAX_MS]. Each socket has a name, in its URL:
+ * when one ends, the phone names it to the glasses in a `wifi_link_lost` message.
  *
  * It carries files too, while the socket is up: to the glasses, one POST of the whole file, or of
  * the range sent, to the camera server (`/transport/file`), holding the glasses Wi-Fi link for its
@@ -37,7 +42,8 @@ internal class TransportWifiLink(
         /** False when the socket can't take it: it is closing or gone. */
         fun send(text: String): Boolean
 
-        fun close()
+        /** Ends it here, telling the glasses nothing. */
+        fun cancel()
     }
 
     /** Opens sockets over the glasses Wi-Fi link. */
@@ -87,11 +93,13 @@ internal class TransportWifiLink(
 
     override val name = GlassesTransport.WIFI
 
+    private class Named(val id: String, val socket: Socket)
+
     private val lock = Any()
     private var sockets: Sockets? = null
     @Volatile private var files: Files? = null
     private var gateway: String? = null
-    private var socket: Socket? = null
+    private var socket: Named? = null
     private var opening = false
     private var retryMs = RETRY_MS
     private var cancelRetry: (() -> Unit)? = null
@@ -100,7 +108,7 @@ internal class TransportWifiLink(
 
     override fun isUp(): Boolean = synchronized(lock) { socket != null }
 
-    override fun send(frame: String): Boolean = synchronized(lock) { socket }?.send(frame) ?: false
+    override fun send(frame: String): Boolean = synchronized(lock) { socket }?.socket?.send(frame) ?: false
 
     override fun carries(file: GlassesTransport.OutgoingFile) = true
 
@@ -146,35 +154,45 @@ internal class TransportWifiLink(
                 opening = false
                 socket.also { socket = null }
             }
-        dropped?.close()
         if (dropped != null) {
+            dropped.socket.cancel()
+            tellGlasses(dropped.id)
             transport.incomingFiles.linkClosed(name)
             transport.linkChanged()
         }
         refresh()
     }
 
+    /**
+     * The glasses hear that socket [id] ended as a message, over Bluetooth once Wi-Fi is gone: a close
+     * sent on the socket after the phone left their network never arrives, and they'd wait on it.
+     */
+    private fun tellGlasses(id: String) {
+        transport.send(Nodes.ASG, MessageType.WIFI_LINK_LOST, JSONObject().put("socket", id)) {}
+    }
+
     /** Opens the socket if it can. */
     private fun refresh() {
+        val id = UUID.randomUUID().toString()
         val (url, mine, from) =
             synchronized(lock) {
                 val from = sockets
                 val at = gateway
                 if (from == null || at == null || socket != null || opening || cancelRetry != null) return
                 opening = true
-                Triple("ws://$at:$PORT$PATH", generation, from)
+                Triple("ws://$at:$PORT$PATH?socket=$id", generation, from)
             }
         from.open(
             url,
             { text -> if (current(mine)) transport.receive(text, this) },
             { bytes -> if (current(mine)) transport.incomingFiles.add(name, bytes) },
             { reason -> closed(mine, reason) },
-        ) { opened -> opened(mine, opened) }
+        ) { opened -> opened(mine, opened?.let { Named(id, it) }) }
     }
 
     private fun current(mine: Int) = synchronized(lock) { generation == mine }
 
-    private fun opened(mine: Int, opened: Socket?) {
+    private fun opened(mine: Int, opened: Named?) {
         val kept =
             synchronized(lock) {
                 if (generation != mine) return@synchronized false
@@ -190,22 +208,25 @@ internal class TransportWifiLink(
         if (kept) {
             Log.i(TAG, "The transport's Wi-Fi socket is open")
             transport.linkChanged()
-        } else {
-            opened?.close()
+        } else if (opened != null) {
+            opened.socket.cancel()
+            tellGlasses(opened.id)
         }
     }
 
     private fun closed(mine: Int, reason: String) {
-        val wasUp =
+        val ended =
             synchronized(lock) {
-                if (generation != mine || socket == null) return
+                if (generation != mine) return
+                val ended = socket ?: return
                 socket = null
                 retryLater()
-                true
+                ended
             }
         Log.w(TAG, "The transport's Wi-Fi socket closed: $reason")
+        tellGlasses(ended.id)
         transport.incomingFiles.linkClosed(name)
-        if (wasUp) transport.linkChanged()
+        transport.linkChanged()
     }
 
     /** Under [lock]: try again later, for as long as the link stays up. */
@@ -266,9 +287,7 @@ internal class GlassesWifiSockets(private val network: GlassesWifiNetwork) : Tra
                         object : TransportWifiLink.Socket {
                             override fun send(text: String) = webSocket.send(text)
 
-                            override fun close() {
-                                webSocket.close(1000, null)
-                            }
+                            override fun cancel() = webSocket.cancel()
                         },
                     )
                 }

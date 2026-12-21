@@ -78,7 +78,7 @@
     "unworn_power_off_timeout", "upload_incident_logs", "user_email",
     "version", "video_recording_status", "voice_activity", "volume", "wear_busy", "wear_switches_result", "wear_tuning",
     "wifi", "wifi_direct_start", "wifi_direct_status", "wifi_direct_stop", "wifi_forget_result",
-    "wifi_lan_start", "wifi_lan_status", "wifi_lan_stop",
+    "wifi_lan_start", "wifi_lan_status", "wifi_lan_stop", "wifi_link_lost",
     "wifi_scan_result", "worn"
   ],
   "priorities": {

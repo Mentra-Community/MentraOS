@@ -109,6 +109,11 @@ public final class GlassesWifiNetwork {
         transport.closeSocket(socketId)
     }
 
+    /// Ends a socket here, without a close to the other side.
+    func cancelSocket(_ socketId: String) {
+        transport.cancelSocket(socketId)
+    }
+
     /// Stops a download or upload.
     public func cancel(_ requestId: String) {
         downloads.cancel(requestId)
@@ -451,6 +456,10 @@ private final class GlassesWifiConnections: GlassesSessionDelegate, @unchecked S
 
     func closeSocket(_ socketId: String) {
         lock.locked { sockets.removeValue(forKey: socketId) }?.cancel(with: .normalClosure, reason: nil)
+    }
+
+    func cancelSocket(_ socketId: String) {
+        lock.locked { sockets.removeValue(forKey: socketId) }?.cancel()
     }
 
     func invalidate() {
