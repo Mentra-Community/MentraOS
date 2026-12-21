@@ -16,8 +16,9 @@ import * as native from "./native"
  * hold the link here and use the binding it gives them. The native service brings it up for the
  * first holder (Wi-Fi Direct when eligible, then authenticated LAN for outgoing traffic,
  * then the glasses' hotspot), shares it, keeps it briefly after the last release, and restores it after
- * a loss: holders hear `lost`, then `restored` with the new binding, or `ended` when the glasses
- * do not come back within [RESTORE_DEADLINE_MS]. Bluetooth dropping alone is no loss.
+ * a loss, for as long as it is held: holders hear `lost`, then `restored` with the new binding. A
+ * holder with a shorter deadline releases its hold when it gives up. Bluetooth
+ * dropping alone is no loss.
  */
 
 export type GlassesWifiBinding = {
@@ -33,9 +34,8 @@ export type GlassesWifiBinding = {
 }
 
 export type GlassesWifiEvent =
-  | {type: "lost"; reason: string; /** When the link ends unless the glasses are back. */ deadlineAt: number}
+  | {type: "lost"; reason: string}
   | {type: "restored"; binding: GlassesWifiBinding}
-  | {type: "ended"; reason: string}
 
 export type GlassesWifiHoldOptions = {
   /** Who holds it, for logs. */
@@ -68,7 +68,7 @@ export interface GlassesWifiHold {
   /** The link as it is now; after `lost`, the last one until `restored`. */
   readonly binding: GlassesWifiBinding
   onChange(listener: (event: GlassesWifiEvent) => void): () => void
-  /** The binding once the link is up: now, or when it is restored. Rejects when it ends or on abort. */
+  /** The binding once the link is up: now, or when it is restored. Rejects on release or abort. */
   ready(signal?: AbortSignal): Promise<GlassesWifiBinding>
   /** Idempotent. The link goes down [RELEASE_LINGER_MS] after nobody holds it, unless someone holds it again. */
   release(): Promise<void>
@@ -92,8 +92,6 @@ export class GlassesWifiError extends Error {
 /** A Wi-Fi Direct join that failed while someone held the link, whichever feature it was for. */
 export type WifiDirectJoinFailure = {error: GlassesWifiError; consumers: string[]}
 
-/** How long holders wait for glasses that restarted or left before the link ends (the native service's). */
-export const RESTORE_DEADLINE_MS = 3 * 60_000
 /** How long a bring-up that took the phone's internet waits for the OS to bring it back (the native service's). */
 export const PHONE_INTERNET_SETTLE_MS = 30_000
 
@@ -121,6 +119,16 @@ type Live = {
   beforeJoinError?: unknown
 }
 
+function tell(hold: Live, event: GlassesWifiEvent): void {
+  for (const listener of [...hold.listeners]) {
+    try {
+      listener(event)
+    } catch (error) {
+      console.warn("[GlassesWifi] A hold listener failed", error)
+    }
+  }
+}
+
 const live = new Map<string, Live>()
 let subscribed = false
 
@@ -132,19 +140,8 @@ function subscribe(): void {
   module.addListener("glassesWifiHoldEvent", (event) => {
     const hold = live.get(event.holdId)
     if (!hold) return
-    const change: GlassesWifiEvent =
-      event.type === "lost"
-        ? {type: "lost", reason: event.reason, deadlineAt: event.deadlineAt}
-        : event.type === "restored"
-          ? {type: "restored", binding: toBinding(event.binding)}
-          : {type: "ended", reason: event.reason}
-    for (const listener of [...hold.listeners]) {
-      try {
-        listener(change)
-      } catch (error) {
-        console.warn("[GlassesWifi] A hold listener failed", error)
-      }
-    }
+    if (event.type === "restored") return tell(hold, {type: "restored", binding: toBinding(event.binding)})
+    tell(hold, {type: "lost", reason: event.reason})
   })
   module.addListener("glassesWifiBeforeJoin", ({holdId: id, ssid}) => {
     const hold = live.get(id)
@@ -193,14 +190,14 @@ function failure(result: Extract<NativeGlassesWifiHoldResult, {ok: false}>, hold
 /** A hold the native service granted, as the hold callers use. */
 function granted(id: string, hold: Live, first: GlassesWifiBinding): GlassesWifiHold {
   let current = first
-  let ended: string | null = null
+  const lifetime = new AbortController()
   let up = true
   hold.listeners.add((event) => {
     if (event.type === "lost") up = false
     else if (event.type === "restored") {
       up = true
       current = event.binding
-    } else ended = event.reason
+    }
   })
   let released: Promise<void> | null = null
   return {
@@ -212,18 +209,18 @@ function granted(id: string, hold: Live, first: GlassesWifiBinding): GlassesWifi
       return () => hold.listeners.delete(listener)
     },
     ready(signal) {
+      if (lifetime.signal.aborted || signal?.aborted) return Promise.reject(cancelled())
       if (up) return Promise.resolve(current)
-      if (ended) return Promise.reject(new Error(ended))
       return new Promise((resolve, reject) => {
         const done = () => {
           hold.listeners.delete(listener)
           signal?.removeEventListener("abort", onAbort)
+          lifetime.signal.removeEventListener("abort", onAbort)
         }
         const listener = (event: GlassesWifiEvent) => {
           if (event.type === "lost") return
           done()
-          if (event.type === "restored") resolve(event.binding)
-          else reject(new Error(event.reason))
+          resolve(event.binding)
         }
         const onAbort = () => {
           done()
@@ -231,9 +228,11 @@ function granted(id: string, hold: Live, first: GlassesWifiBinding): GlassesWifi
         }
         hold.listeners.add(listener)
         signal?.addEventListener("abort", onAbort, {once: true})
+        lifetime.signal.addEventListener("abort", onAbort, {once: true})
       })
     },
     release() {
+      lifetime.abort()
       released ??= (async () => {
         try {
           await bridge().glassesWifiRelease(id)

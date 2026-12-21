@@ -43,12 +43,11 @@ data class GlassesWifiBinding(
 
 /** What a holder hears about the link it holds. */
 sealed class GlassesWifiEvent {
-    /** The link went down; it ends at [deadlineAt] (ms, the service's clock) unless the glasses are back. */
-    data class Lost(val reason: String, val deadlineAt: Long) : GlassesWifiEvent()
+    /** The link went down; the service brings it back for as long as it is held. */
+    data class Lost(val reason: String) : GlassesWifiEvent()
 
     data class Restored(val binding: GlassesWifiBinding) : GlassesWifiEvent()
 
-    data class Ended(val reason: String) : GlassesWifiEvent()
 }
 
 /** Bringing the link up failed: the glasses did not enable it ([Stage.ENABLE]), or the phone did not join it. */
@@ -109,10 +108,10 @@ interface GlassesWifiHold {
     /** The link as it is now; after a loss, the last one until it is restored. */
     val binding: GlassesWifiBinding
 
-    /** Hear the link go down, come back or end. Returns a remover. */
+    /** Hear the link go down or come back. Returns a remover. */
     fun addListener(listener: (GlassesWifiEvent) -> Unit): () -> Unit
 
-    /** The binding once the link is up: now, or when it is restored. Throws when it ends. */
+    /** The binding once the link is up: now, or when it is restored. */
     suspend fun ready(): GlassesWifiBinding
 
     /** Idempotent. The link goes down [GlassesWifiService.RELEASE_LINGER_MS] after nobody holds it. */

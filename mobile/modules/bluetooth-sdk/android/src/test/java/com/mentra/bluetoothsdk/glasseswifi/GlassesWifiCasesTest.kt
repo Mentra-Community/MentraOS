@@ -176,7 +176,6 @@ class GlassesWifiCasesTest {
         when (event) {
             is GlassesWifiEvent.Lost -> "lost ${event.reason}"
             is GlassesWifiEvent.Restored -> "restored ${event.binding.ssid} ${event.binding.phoneIpv4 ?: "-"}"
-            is GlassesWifiEvent.Ended -> "ended ${event.reason}"
         }
 
     private fun run(case: JSONObject) =

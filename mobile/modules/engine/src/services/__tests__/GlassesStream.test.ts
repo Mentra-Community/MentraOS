@@ -11,11 +11,10 @@ const tick = async () => {
 const FIRST: GlassesWifiBinding = {ssid: "glasses", password: "pw", gateway: "192.168.49.1", phoneIpv4: "192.168.49.20"}
 const SECOND: GlassesWifiBinding = {...FIRST, phoneIpv4: "192.168.49.21"}
 
-/** A hold on the glasses Wi-Fi service whose link the test drops, brings back or ends. */
+/** A hold on the glasses Wi-Fi service whose link the test drops and brings back. */
 function fakeLink() {
   const listeners = new Set<(event: GlassesWifiEvent) => void>()
   let current: GlassesWifiBinding | null = FIRST
-  let ended = false
   const waiting: Array<{resolve: (binding: GlassesWifiBinding) => void; reject: (error: Error) => void}> = []
   const release = mock(async () => {})
   const hold: GlassesWifiHold = {
@@ -26,12 +25,13 @@ function fakeLink() {
       listeners.add(listener)
       return () => listeners.delete(listener)
     },
-    ready: () =>
-      ended
-        ? Promise.reject(new Error("glasses gone"))
-        : current
-          ? Promise.resolve(current)
-          : new Promise((resolve, reject) => waiting.push({resolve, reject})),
+    ready: (signal) =>
+      current
+        ? Promise.resolve(current)
+        : new Promise((resolve, reject) => {
+            waiting.push({resolve, reject})
+            signal?.addEventListener("abort", () => reject(new Error("cancelled")), {once: true})
+          }),
     release,
   }
   const emit = (event: GlassesWifiEvent) => listeners.forEach((listener) => listener(event))
@@ -40,17 +40,12 @@ function fakeLink() {
     release,
     lose: () => {
       current = null
-      emit({type: "lost", reason: "glasses left", deadlineAt: 123})
+      emit({type: "lost", reason: "glasses left"})
     },
     restore: (binding = SECOND) => {
       current = binding
       emit({type: "restored", binding})
       waiting.splice(0).forEach((wait) => wait.resolve(binding))
-    },
-    end: () => {
-      ended = true
-      emit({type: "ended", reason: "glasses gone"})
-      waiting.splice(0).forEach((wait) => wait.reject(new Error("glasses gone")))
     },
   }
 }
@@ -62,6 +57,7 @@ function harness(overrides: Partial<GlassesStreamOptions> = {}) {
   const holdWifi = mock(async () => link.hold)
   const failed = mock((_error: Error) => {})
   const sleeps: number[] = []
+  const deadlines: Array<{ms: number; resolve: () => void}> = []
   let now = 0
   // The glasses' Bluetooth: ready unless the test takes them away.
   let glasses: "ready" | "returned" | "away" = "ready"
@@ -98,6 +94,7 @@ function harness(overrides: Partial<GlassesStreamOptions> = {}) {
       return glasses
     },
     sleep: async (ms) => void sleeps.push(ms),
+    backgroundDelay: (ms) => new Promise((resolve) => deadlines.push({ms, resolve})),
     now: () => now,
   })
   return {
@@ -108,6 +105,7 @@ function harness(overrides: Partial<GlassesStreamOptions> = {}) {
     holdWifi,
     failed,
     sleeps,
+    deadlines,
     glassesWaits,
     setGlasses: (next: typeof glasses) => (glasses = next),
     advance: (ms: number) => (now += ms),
@@ -145,7 +143,7 @@ describe("GlassesStream", () => {
     await h.stream.start()
     h.link.lose()
     await tick()
-    expect(h.stream.state()).toMatchObject({phase: "recovering", lost: {deadlineAt: 123}})
+    expect(h.stream.state()).toMatchObject({phase: "recovering", lost: {deadlineAt: 180_000}})
     expect(h.calls.slice(3)).toEqual(["unpublish", "close"])
     h.link.restore()
     await tick()
@@ -156,16 +154,25 @@ describe("GlassesStream", () => {
     expect(h.link.release).not.toHaveBeenCalled()
   })
 
-  test("a link that ends fails the stream", async () => {
+  test("the stream releases its hold after three minutes of uninterrupted loss", async () => {
     const h = harness()
     await h.stream.start()
     h.link.lose()
     await tick()
-    h.link.end()
+    h.link.restore()
+    await tick()
+    h.link.lose()
+    await tick()
+    expect(h.deadlines.map(({ms}) => ms)).toEqual([180_000, 180_000])
+    h.deadlines[0].resolve()
+    await tick()
+    expect(h.failed).not.toHaveBeenCalled()
+    h.deadlines[1].resolve()
     await tick()
     expect(h.failed).toHaveBeenCalledTimes(1)
-    expect(h.failed.mock.calls[0][0].message).toContain("glasses gone")
-    expect(h.stream.state().phase).toBe("failed")
+    expect(h.failed.mock.calls[0][0].message).toContain("Glasses Wi-Fi link ended")
+    expect(h.link.release).toHaveBeenCalledTimes(1)
+    expect(h.stream.state().phase).toBe("stopped")
   })
 
   test("a media failure rebuilds with a growing pause, and gives up without a healthy minute", async () => {
@@ -261,14 +268,14 @@ describe("GlassesStream", () => {
     expect(h.link.release).toHaveBeenCalledTimes(1)
   })
 
-  test("a link that ends while the stream waits for it fails once, without rebuilding", async () => {
+  test("a lost link that exceeds the stream timeout fails once, without rebuilding", async () => {
     const h = harness()
     await h.stream.start()
     h.link.lose()
     await tick()
-    h.link.end()
+    h.deadlines[0].resolve()
     await tick()
-    expect(h.stream.state().phase).toBe("failed")
+    expect(h.stream.state().phase).toBe("stopped")
     expect(h.failed).toHaveBeenCalledTimes(1)
     expect((h.options.receiver.open as ReturnType<typeof mock>).mock.calls.length).toBe(1)
   })

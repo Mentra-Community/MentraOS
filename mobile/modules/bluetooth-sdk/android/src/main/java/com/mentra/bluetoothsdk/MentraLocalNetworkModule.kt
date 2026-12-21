@@ -358,9 +358,8 @@ class MentraLocalNetworkModule : Module() {
 
     private fun eventMap(holdId: String, event: GlassesWifiEvent): Map<String, Any> =
         when (event) {
-            is GlassesWifiEvent.Lost -> mapOf("holdId" to holdId, "type" to "lost", "reason" to event.reason, "deadlineAt" to event.deadlineAt)
+            is GlassesWifiEvent.Lost -> mapOf("holdId" to holdId, "type" to "lost", "reason" to event.reason)
             is GlassesWifiEvent.Restored -> mapOf("holdId" to holdId, "type" to "restored", "binding" to event.binding.toMap())
-            is GlassesWifiEvent.Ended -> mapOf("holdId" to holdId, "type" to "ended", "reason" to event.reason)
         }
 
     private fun failure(stage: String?, code: String?, message: String, cancelled: Boolean): Map<String, Any> =

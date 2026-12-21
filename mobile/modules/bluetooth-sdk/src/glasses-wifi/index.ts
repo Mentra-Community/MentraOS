@@ -14,7 +14,6 @@ export {
   GlassesWifiError,
   holdGlassesWifi,
   PHONE_INTERNET_SETTLE_MS,
-  RESTORE_DEADLINE_MS,
   onWifiDirectJoinFailure,
   type GlassesWifiBinding,
   type GlassesWifiEvent,
@@ -23,6 +22,7 @@ export {
   type WifiDirectJoinFailure,
 } from "./service"
 export {createLink, linkState, onLinkChange, type GlassesLink, type LinkState} from "./link"
+export {delay as backgroundDelay} from "./native"
 export {whenGlassesReady} from "./connection"
 export {
   isPhoneWifiOff,

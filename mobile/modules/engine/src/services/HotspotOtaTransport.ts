@@ -22,6 +22,7 @@ import {
   glassesWifiPermissionKind,
   GlassesWifiError,
   holdGlassesWifi,
+  backgroundDelay,
   type GlassesWifiHold,
 } from "@mentra/bluetooth-sdk/glasses-wifi"
 import {joinedGlassesIdentity} from "./HotspotGlassesIdentity"
@@ -52,6 +53,7 @@ const MAC_LOCATION_CAUSE =
 
 /** Joins after the first that may land on other glasses before the update stops and says so. */
 const WRONG_GLASSES_REJOINS = 2
+const OTA_LINK_WAIT_MS = 3 * 60_000
 
 export class HotspotOtaTransportError extends Error {
   constructor(
@@ -149,7 +151,7 @@ class HotspotOtaTransport {
     const wifi = this.wifi
     if (!wifi || !this.serves(checkResult) || this.serverStarted)
       throw new Error("The OTA transfer is no longer active")
-    await wifi.ready()
+    await wifi.ready(this.holding?.signal)
     if (this.wifi !== wifi || !this.serves(checkResult)) throw new Error("The OTA glasses have changed")
   }
 
@@ -217,7 +219,8 @@ class HotspotOtaTransport {
       assertCurrent()
       onProgress?.({phase: "starting_hotspot"})
       const bluetoothSerial = usableSerial(useGlassesStore.getState())
-      let localAddress: string | undefined
+      let address: string | undefined
+      let revision = 0
       for (let join = 1; ; join++) {
         // The glasses Wi-Fi service turns the hotspot on and joins it, or shares the link held.
         this.holding = new AbortController()
@@ -226,9 +229,44 @@ class HotspotOtaTransport {
           purpose: outgoing ? "outgoing-client" : "incoming-server",
           signal: this.holding.signal,
         })
+        address = this.wifi.binding.phoneIpv4
+        const wifi = this.wifi
+        let loss: Promise<void> | null = null
+        // Watch from acquisition, including the identity check and outgoing uploads.
+        wifi.onChange((event) => {
+          if (this.wifi !== wifi || this.holding?.signal.aborted) return
+          revision++
+          if (event.type === "lost") {
+            this.url = null
+            if (loss) return
+            const wait = backgroundDelay(OTA_LINK_WAIT_MS)
+            loss = wait
+            void wait.then(() => {
+              if (loss !== wait || this.wifi !== wifi || this.holding?.signal.aborted) return
+              this.settleWaiters({error: new Error("The glasses Wi-Fi link did not return in time")})
+              void this.teardown().catch((error) => console.warn("[OTA_PROGRESS] link timeout cleanup failed", error))
+            })
+            return
+          }
+          loss = null
+          address = event.binding.phoneIpv4
+          if (outgoing || !this.active) return
+          const restored = revision
+          this.serve(manifestBody, event.binding.phoneIpv4, assertCurrent).then(
+            (url) => {
+              if (this.wifi !== wifi || !this.active || restored !== revision || this.holding?.signal.aborted) return
+              this.url = url
+              if (!this.settleWaiters({url})) onEndpoint?.(url)
+            },
+            (error) => {
+              if (this.wifi !== wifi || restored !== revision || this.holding?.signal.aborted) return
+              console.warn("[OTA_PROGRESS] serving at the restored address failed", error)
+              this.settleWaiters({error: error instanceof Error ? error : new Error(String(error))})
+            },
+          )
+        })
         onProgress?.({phase: "joining_hotspot"})
         assertCurrent()
-        localAddress = this.wifi.binding.phoneIpv4
         // Near many pairs, the network joined may belong to other glasses; the update must reach these.
         if ((await joinedGlassesIdentity(this.wifi.binding.gateway, bluetoothSerial)) !== "other_glasses") break
         assertCurrent()
@@ -245,43 +283,23 @@ class HotspotOtaTransport {
         }
       }
       assertCurrent()
-      if (outgoing) {
-        this.active = true
-        this.served = checkResult
-        onProgress?.({phase: "serving"})
-        return null
+      // A loss during initial publication invalidates that URL. Publish again at the
+      // restored address, even if the link returned before the first start completed.
+      let manifestUrl: string | null = null
+      if (!outgoing) {
+        for (;;) {
+          await this.wifi.ready(this.holding.signal)
+          assertCurrent()
+          const serving = revision
+          manifestUrl = await this.serve(manifestBody, address, assertCurrent)
+          assertCurrent()
+          if (revision === serving) break
+        }
       }
-      const manifestUrl = await this.serve(manifestBody, localAddress, assertCurrent)
       this.active = true
       this.served = checkResult
       this.url = manifestUrl
       onProgress?.({phase: "serving"})
-      // The phone's address comes from the link at each step: while it is down there is no URL to
-      // give the glasses; when it comes back at another one, serve there and hand over the new URL.
-      const wifi = this.wifi
-      wifi.onChange((event) => {
-        if (this.wifi !== wifi || !this.active) return
-        if (event.type === "lost") {
-          this.url = null
-          return
-        }
-        if (event.type === "ended") {
-          this.url = null
-          this.settleWaiters({error: new Error(`The glasses Wi-Fi link ended: ${event.reason}`)})
-          return
-        }
-        this.serve(manifestBody, event.binding.phoneIpv4, assertCurrent).then(
-          (url) => {
-            if (this.wifi !== wifi || !this.active) return
-            this.url = url
-            if (!this.settleWaiters({url})) onEndpoint?.(url)
-          },
-          (error) => {
-            console.warn("[OTA_PROGRESS] serving at the restored address failed", error)
-            this.settleWaiters({error: error instanceof Error ? error : new Error(String(error))})
-          },
-        )
-      })
       return manifestUrl
     } catch (error) {
       if (error instanceof OtaArtifactError || error instanceof HotspotOtaTransportError) {

@@ -14,8 +14,8 @@ import Foundation
 /// answering on it, or they turn their AP off. Bluetooth dropping alone is no loss: the BES
 /// restarting after its update drops Bluetooth while the link and its traffic go on. When the link
 /// goes down, holders hear `.lost`; the service asks for the link again once the glasses are back
-/// and ready, and holders hear `.restored` with the new binding. Glasses that do not come back
-/// within `restoreDeadlineMs` end it: holders hear `.ended` and still release.
+/// and ready, and holders hear `.restored` with the new binding, however long it
+/// took: a held link is wanted until its release. A use with a time limit of its own gives its hold back.
 ///
 /// Its state lives on the main actor. The same logic is in Kotlin (`GlassesWifiService.kt`), and
 /// both run `test-cases/glasses-wifi.json`.
@@ -25,8 +25,6 @@ public final class GlassesWifiService {
     public static let joinKeepaliveMs: Int64 = 30000
     /// How many times a waiting join follows the glasses to a hotspot they restarted under another name.
     public static let hotspotRenameRejoins = 5
-    /// How long holders wait for glasses that restarted or left before the link ends.
-    public static let restoreDeadlineMs: Int64 = 3 * 60000
     /// How long after the last release an enabled report is taken as a late enable to undo (OS-2133).
     public static let lateEnableWindowMs: Int64 = 60000
     /// How long a bring-up that took the phone's internet waits for the OS to bring it back.
@@ -39,6 +37,9 @@ public final class GlassesWifiService {
         "Joining the glasses' hotspot would take this phone's only internet connection"
     /// How long a restore that failed waits before asking again.
     public static let restoreRetryMs: Int64 = 5000
+    /// How long after a loss a failed restore is tried that often; then every `restoreLateRetryMs`.
+    public static let restoreLateMs: Int64 = 3 * 60000
+    public static let restoreLateRetryMs: Int64 = 30000
 
     private static let sessionRefreshCodes: Set<String> = ["wifi_session_restarted", "wifi_session_changed"]
     private static let noAnswer = "timed out waiting for glasses response|glasses did not answer"
@@ -69,13 +70,10 @@ public final class GlassesWifiService {
     /// The radio of the link up or coming up.
     private var linkType: GlassesWifiKind?
     private var lostAt: Int64?
-    /// Why the link ended, while it stays down; ready() throws it.
-    private var endedReason: String?
     private var releasedAt = Int64.min / 2
     private let commands = GlassesWifiLock()
     private var watching = false
     private var restoreJob: GlassesWifiJob?
-    private var deadlineJob: GlassesWifiJob?
     private var upListeners: [(id: Int, listener: @MainActor (GlassesWifiBinding?) -> Void)] = []
     private var failureListeners: [(id: Int, listener: @MainActor (WifiDirectJoinFailure) -> Void)] = []
     private var listenerIds = 0
@@ -247,13 +245,11 @@ public final class GlassesWifiService {
 
         func ready() async throws -> GlassesWifiBinding {
             if let binding = service?.binding { return binding }
-            if let reason = service?.endedReason { throw GlassesWifiFailure(reason) }
             let arrived = GlassesWifiDeferred<GlassesWifiBinding>()
             let remove = addListener { event in
                 switch event {
                 case .lost: break
                 case let .restored(binding): arrived.complete(.success(binding))
-                case let .ended(reason): arrived.complete(.failure(GlassesWifiFailure(reason)))
                 }
             }
             defer { remove() }
@@ -321,7 +317,6 @@ public final class GlassesWifiService {
         let wasLost = lostAt != nil
         setBinding(joined)
         lostAt = nil
-        endedReason = nil
         if wasLost { notify(.restored(joined)) }
         return joined
     }
@@ -596,9 +591,9 @@ public final class GlassesWifiService {
         holders.remove(at: index)
         log("\(holder.options.consumer) released the link (\(holders.count) left)")
         if !holders.isEmpty { return .finished() }
-        // A link that is up waits a little before it goes down. One still coming up, lost or ended
+        // A link that is up waits a little before it goes down. One still coming up or lost
         // goes down now: giving it back is what stops a bring-up nobody wants any more.
-        if binding != nil, bringingUp == nil, lostAt == nil, endedReason == nil {
+        if binding != nil, bringingUp == nil, lostAt == nil {
             linger = scope.launch { [self] in
                 try await clock.sleep(ms: Self.releaseLingerMs)
                 linger = nil
@@ -637,7 +632,6 @@ public final class GlassesWifiService {
         if let attempt { _ = try? await attempt.value() }
         setBinding(nil)
         lostAt = nil
-        endedReason = nil
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
             platform.leave { [self] error in
                 if let error { log("Leaving the glasses network failed: \(glassesWifiMessage(error))") }
@@ -689,21 +683,13 @@ public final class GlassesWifiService {
         guard binding != nil, !holders.isEmpty else { return }
         log("The link went down: \(reason)")
         setBinding(nil)
-        let at = clock.now()
-        lostAt = at
+        lostAt = clock.now()
         fireLeave()
-        notify(.lost(reason: reason, deadlineAt: at + Self.restoreDeadlineMs))
+        notify(.lost(reason: reason))
         scheduleRestore()
-        // Glasses that never come back still end the link at the deadline.
-        deadlineJob?.cancel()
-        deadlineJob = scope.launch { [self] in
-            try await clock.sleep(ms: Self.restoreDeadlineMs + 1)
-            deadlineJob = nil
-            try await restore()
-        }
     }
 
-    /// Ask for the link again once the glasses are ready, until it is back or the deadline passes.
+    /// Ask for the link again once the glasses are ready, until it is back or released.
     private func scheduleRestore(_ delayMs: Int64 = 0) {
         restoreJob?.cancel()
         restoreJob = scope.launch { [self] in
@@ -715,13 +701,6 @@ public final class GlassesWifiService {
 
     private func restore() async throws {
         guard binding == nil, bringingUp == nil, !holders.isEmpty, let since = lostAt else { return }
-        if clock.now() - since > Self.restoreDeadlineMs {
-            lostAt = nil
-            let reason = "the glasses did not bring the link back"
-            endedReason = reason
-            notify(.ended(reason: reason))
-            return
-        }
         guard platform.glassesLink().ready else { return } // the connection watch calls again
         do {
             _ = try await bringUp(nil).value()
@@ -729,7 +708,7 @@ public final class GlassesWifiService {
             throw CancellationError()
         } catch {
             log("Bringing the link back failed; trying again: \(glassesWifiMessage(error))")
-            scheduleRestore(Self.restoreRetryMs)
+            scheduleRestore(clock.now() - since < Self.restoreLateMs ? Self.restoreRetryMs : Self.restoreLateRetryMs)
         }
     }
 
@@ -737,8 +716,6 @@ public final class GlassesWifiService {
         watching = false
         restoreJob?.cancel()
         restoreJob = nil
-        deadlineJob?.cancel()
-        deadlineJob = nil
     }
 
     /// Whether anyone holds the link now.

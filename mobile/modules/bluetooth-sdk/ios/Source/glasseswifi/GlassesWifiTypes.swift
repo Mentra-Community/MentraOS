@@ -50,10 +50,9 @@ public struct GlassesWifiBinding: Equatable, Sendable {
 
 /// What a holder hears about the link it holds.
 public enum GlassesWifiEvent: Sendable {
-    /// The link went down; it ends at `deadlineAt` (ms, the service's clock) unless the glasses are back.
-    case lost(reason: String, deadlineAt: Int64)
+    /// The link went down; the service brings it back for as long as it is held.
+    case lost(reason: String)
     case restored(GlassesWifiBinding)
-    case ended(reason: String)
 }
 
 /// Bringing the link up failed: the glasses did not enable it (`.enable`), or the phone did not join it.
@@ -156,11 +155,11 @@ public protocol GlassesWifiHold: AnyObject {
     /// The link as it is now; after a loss, the last one until it is restored.
     var binding: GlassesWifiBinding { get }
 
-    /// Hear the link go down, come back or end. Returns a remover.
+    /// Hear the link go down or come back. Returns a remover.
     @discardableResult
     func addListener(_ listener: @escaping @MainActor (GlassesWifiEvent) -> Void) -> () -> Void
 
-    /// The binding once the link is up: now, or when it is restored. Throws when it ends.
+    /// The binding once the link is up: now, or when it is restored.
     func ready() async throws -> GlassesWifiBinding
 
     /// Idempotent. The link goes down `GlassesWifiService.releaseLingerMs` after nobody holds it.

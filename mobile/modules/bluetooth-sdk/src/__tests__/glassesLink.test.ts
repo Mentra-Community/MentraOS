@@ -84,17 +84,6 @@ describe("link", () => {
     expect(states).toEqual(["connected/down", "connected/up", "connected/down", "disconnected/down"])
   })
 
-  it("gives back a fast link the glasses did not bring back, and a new open asks again", async () => {
-    const link = createLink("app fast link")
-    await link.openFast()
-    await tick()
-    mockHolds[0].emit({type: "ended", reason: "glasses did not come back"})
-    await tick()
-    expect(mockHolds[0].released).toBe(true)
-    await link.openFast()
-    expect(mockHolds).toHaveLength(2)
-  })
-
   it("rejects when the fast link can't come up, holding nothing", async () => {
     mockState.fail = new Error("The glasses did not enable their hotspot")
     const link = createLink("app fast link")

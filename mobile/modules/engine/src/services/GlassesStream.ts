@@ -8,15 +8,15 @@
  * link, opens the receiver at the phone's address on it, tells the glasses to publish there and
  * waits for the first frame, then keeps that going:
  *
- * - The link went down: the glasses Wi-Fi service brings it back (it owns joins, retries and the
- *   deadline). The stream waits for it, then reopens the receiver at the new address and publishes
- *   again. A link that ends fails the stream.
+ * - The link went down: the glasses Wi-Fi service keeps trying to restore it. The stream waits
+ *   up to three minutes, then fails and releases its hold. If the link comes back in time the
+ *   stream reopens the receiver at the new address and publishes again.
  * - The media failed (the glasses' publisher stopped, the receiver failed): the consumer calls
  *   [GlassesStream.restart] and the stream rebuilds the receiver and the publisher.
  *
  * A rebuild that fails is tried again, a few times, before the stream gives up. Telling the glasses
  * to publish takes Bluetooth, which can drop while the link stays up: a rebuild then waits for the
- * glasses to come back, as long as the service waits for a lost link, and that costs no attempt.
+ * glasses to come back, for up to three minutes, and that costs no attempt.
  * A photo can pause the publisher while the link and the receiver stay up.
  *
  * The stream knows nothing of the link's kind: the binding it gets from the service is the
@@ -25,7 +25,7 @@
 
 import {
   holdGlassesWifi,
-  RESTORE_DEADLINE_MS,
+  backgroundDelay,
   whenGlassesReady,
   type GlassesWifiHold,
   type GlassesWifiHoldOptions,
@@ -53,7 +53,7 @@ export interface GlassesStreamState {
   steps: GlassesStreamStepState[]
   /** Bumped by every rebuild of the receiver and the publisher. */
   generation: number
-  /** While the link is down: why, and when the glasses Wi-Fi service ends it. */
+  /** While the link is down: why, and when the stream gives up on it. */
   lost?: {reason: string; deadlineAt: number}
   /** Why the stream is rebuilding, while it is. */
   reason?: string
@@ -121,6 +121,7 @@ export interface GlassesStreamDeps {
   holdWifi?(options: GlassesWifiHoldOptions): Promise<GlassesWifiHold>
   /** The glasses' Bluetooth, which publishing needs; tests pass a fake. */
   whenGlassesReady?(signal: AbortSignal, timeoutMs: number): Promise<"ready" | "returned" | "away">
+  backgroundDelay?(ms: number): Promise<void>
   sleep?(ms: number): Promise<void>
   now?(): number
 }
@@ -129,6 +130,7 @@ export interface GlassesStreamDeps {
 export const STREAM_REBUILD_ATTEMPTS = 3
 /** A stream live this long has its rebuild count reset. */
 export const STREAM_HEALTHY_MS = 60_000
+const RESTORE_DEADLINE_MS = 3 * 60_000
 const REBUILD_BACKOFF_MS = 1_000
 
 class Cancelled extends Error {
@@ -163,6 +165,7 @@ export class GlassesStream {
   private readonly photoPause: PhotoPauseController
   private readonly holdWifi: (options: GlassesWifiHoldOptions) => Promise<GlassesWifiHold>
   private readonly whenGlassesReady: (signal: AbortSignal, timeoutMs: number) => Promise<"ready" | "returned" | "away">
+  private readonly backgroundDelay: typeof backgroundDelay
   private readonly sleep: (ms: number) => Promise<void>
   private readonly now: () => number
 
@@ -172,6 +175,7 @@ export class GlassesStream {
   ) {
     this.holdWifi = deps.holdWifi ?? holdGlassesWifi
     this.whenGlassesReady = deps.whenGlassesReady ?? whenGlassesReady
+    this.backgroundDelay = deps.backgroundDelay ?? backgroundDelay
     this.sleep = deps.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)))
     this.now = deps.now ?? Date.now
     this.photoPause = new PhotoPauseController({
@@ -221,9 +225,8 @@ export class GlassesStream {
         this.hold = hold
         this.checkpoint()
         this.unsubscribe = hold.onChange((event) => {
-          if (event.type === "lost") this.onLost(event.reason, event.deadlineAt)
-          else if (event.type === "restored") this.lost = null
-          else this.fail(new GlassesStreamError("link", new Error(`Glasses Wi-Fi link ended: ${event.reason}`)))
+          if (event.type === "lost") this.onLost(event.reason)
+          else this.lost = null
         })
         report(
           hold.binding.phoneIpv4 ? `Phone is ${hold.binding.phoneIpv4} on ${hold.binding.ssid}` : hold.binding.ssid,
@@ -294,8 +297,18 @@ export class GlassesStream {
     return stopped
   }
 
-  private onLost(reason: string, deadlineAt: number): void {
-    this.lost = {reason, deadlineAt}
+  private onLost(reason: string): void {
+    if (this.lost || this.stopping.signal.aborted) return
+    const loss = {reason, deadlineAt: this.now() + RESTORE_DEADLINE_MS}
+    this.lost = loss
+    // A previous loss may have recovered and a different one begun while this native wait ran.
+    void this.backgroundDelay(RESTORE_DEADLINE_MS).then(() => {
+      if (this.lost !== loss || this.stopping.signal.aborted) return
+      this.stopping.abort()
+      this.fail(new GlassesStreamError("link", new Error("Glasses Wi-Fi link ended: the glasses did not bring the link back")))
+      // The owner may already be stopping in onFailed. Both paths share one teardown.
+      void this.stop().catch((error) => console.warn("[GlassesStream] cleanup after link loss failed", error))
+    })
     if (this.phase === "live" || this.phase === "recovering") this.scheduleRebuild(`Glasses Wi-Fi link lost: ${reason}`)
     else this.emit()
   }
@@ -358,7 +371,7 @@ export class GlassesStream {
           why = this.rebuildAgain
         } catch (error) {
           if (error instanceof Cancelled || this.stopping.signal.aborted) return
-          // The link did not come back: the Wi-Fi service ended it, and no rebuild can bring it.
+          // A failed wait cannot be repaired by rebuilding the media.
           if (error instanceof GlassesStreamError && error.step === "link") {
             this.fail(error)
             return

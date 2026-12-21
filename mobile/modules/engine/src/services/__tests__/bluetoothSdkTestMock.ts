@@ -34,7 +34,7 @@ const glassesWifi = {
     throw new Error("holdGlassesWifi is not stubbed in this suite")
   },
   holdGlassesWifiIfUp: async () => null,
-  RESTORE_DEADLINE_MS: 180_000,
+  backgroundDelay: () => new Promise<void>(() => {}),
   whenGlassesReady: async () => "ready" as const,
   glassesWifiLink: {
     isScoped: () => false,

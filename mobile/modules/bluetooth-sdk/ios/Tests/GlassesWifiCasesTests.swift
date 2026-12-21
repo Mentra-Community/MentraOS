@@ -207,9 +207,8 @@ final class GlassesWifiCasesTests: XCTestCase {
 
     private func describe(_ event: GlassesWifiEvent) -> String {
         switch event {
-        case let .lost(reason, _): return "lost \(reason)"
+        case let .lost(reason): return "lost \(reason)"
         case let .restored(binding): return "restored \(binding.ssid) \(binding.phoneIpv4 ?? "-")"
-        case let .ended(reason): return "ended \(reason)"
         }
     }
 

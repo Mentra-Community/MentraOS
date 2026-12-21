@@ -72,20 +72,10 @@ export function createLink(consumer: string): GlassesLink {
       let entry = current
       if (!entry) {
         const abort = new AbortController()
-        const opened = {abort, hold: holdGlassesWifi({
-            consumer,
-            signal: abort.signal,
-            wifiDirectOnly: options?.wifiDirectOnly,
-          })}
-        current = entry = opened
-        // A link the glasses did not bring back is given back, so the next open asks again.
-        void opened.hold
-          .then((hold) =>
-            hold.onChange((event) => {
-              if (event.type === "ended" && current === opened) void closeFast()
-            }),
-          )
-          .catch(() => undefined)
+        current = entry = {
+          abort,
+          hold: holdGlassesWifi({consumer, signal: abort.signal, wifiDirectOnly: options?.wifiDirectOnly}),
+        }
       }
       try {
         await (await entry.hold).ready()

@@ -8,7 +8,13 @@ const mockPlatform = Platform as {OS: string}
 
 type Listener = (event: never) => void
 const mockListeners = new Map<string, Set<Listener>>()
-const binding = {ssid: "MentraLive_abc123", password: "pw", gateway: "192.168.43.1", phoneIpv4: "192.168.43.20", kind: "hotspot"}
+const binding = {
+  ssid: "MentraLive_abc123",
+  password: "pw",
+  gateway: "192.168.43.1",
+  phoneIpv4: "192.168.43.20",
+  kind: "hotspot",
+}
 const mockNative = {
   glassesWifiLink: jest.fn((): typeof binding | null => null),
   glassesWifiHold: jest.fn(async (..._args: unknown[]): Promise<unknown> => ({ok: true, binding})),
@@ -49,14 +55,14 @@ describe("holding the glasses Wi-Fi link", () => {
     expect(hold.binding).toEqual(binding)
     const events: unknown[] = []
     hold.onChange((event) => events.push(event))
-    emit("glassesWifiHoldEvent", {holdId: "another", type: "ended", reason: "no"})
-    emit("glassesWifiHoldEvent", {holdId: holdIdOf(), type: "lost", reason: "gone", deadlineAt: 5})
+    emit("glassesWifiHoldEvent", {holdId: "another", type: "lost", reason: "no"})
+    emit("glassesWifiHoldEvent", {holdId: holdIdOf(), type: "lost", reason: "gone"})
     const ready = hold.ready()
     emit("glassesWifiHoldEvent", {holdId: holdIdOf(), type: "restored", binding: {...binding, ssid: "MentraLive_new"}})
     await expect(ready).resolves.toMatchObject({ssid: "MentraLive_new"})
     expect(hold.binding.ssid).toBe("MentraLive_new")
     expect(events).toEqual([
-      {type: "lost", reason: "gone", deadlineAt: 5},
+      {type: "lost", reason: "gone"},
       {type: "restored", binding: expect.objectContaining({ssid: "MentraLive_new"})},
     ])
     await hold.release()
@@ -64,15 +70,23 @@ describe("holding the glasses Wi-Fi link", () => {
     expect(mockNative.glassesWifiRelease).toHaveBeenCalledTimes(1)
   })
 
-  it("rejects ready() with the reason the link ended", async () => {
+  it("cancels a pending ready when the holder gives up", async () => {
     const hold = await service.holdGlassesWifi({consumer: "ota"})
-    emit("glassesWifiHoldEvent", {holdId: holdIdOf(), type: "lost", reason: "gone", deadlineAt: 5})
-    emit("glassesWifiHoldEvent", {holdId: holdIdOf(), type: "ended", reason: "The glasses did not come back"})
-    await expect(hold.ready()).rejects.toThrow("The glasses did not come back")
+    emit("glassesWifiHoldEvent", {holdId: holdIdOf(), type: "lost", reason: "gone"})
+    const waiting = expect(hold.ready()).rejects.toThrow("cancelled")
+    await hold.release()
+    await waiting
+    await expect(hold.ready()).rejects.toThrow("cancelled")
   })
 
   it("turns a native failure into a GlassesWifiError with its stage and code", async () => {
-    mockNative.glassesWifiHold.mockResolvedValue({ok: false, stage: "join", code: "SOFTAP_UNAVAILABLE", message: "no", cancelled: false})
+    mockNative.glassesWifiHold.mockResolvedValue({
+      ok: false,
+      stage: "join",
+      code: "SOFTAP_UNAVAILABLE",
+      message: "no",
+      cancelled: false,
+    })
     const error = await service.holdGlassesWifi({consumer: "gallery"}).catch((e: unknown) => e)
     expect(error).toBeInstanceOf(service.GlassesWifiError)
     expect(error).toMatchObject({stage: "join", code: "SOFTAP_UNAVAILABLE", message: "no"})
@@ -138,7 +152,12 @@ describe("holding the glasses Wi-Fi link", () => {
   it("passes on Wi-Fi Direct join failures as GlassesWifiErrors", () => {
     const failures: unknown[] = []
     service.onWifiDirectJoinFailure((failure) => failures.push(failure))
-    emit("glassesWifiJoinFailure", {stage: "join", code: "WIFI_DIRECT_TIMEOUT", message: "timed out", consumers: ["ota"]})
+    emit("glassesWifiJoinFailure", {
+      stage: "join",
+      code: "WIFI_DIRECT_TIMEOUT",
+      message: "timed out",
+      consumers: ["ota"],
+    })
     expect(failures).toEqual([{error: expect.any(service.GlassesWifiError), consumers: ["ota"]}])
     expect((failures[0] as {error: {code: string}}).error.code).toBe("WIFI_DIRECT_TIMEOUT")
   })

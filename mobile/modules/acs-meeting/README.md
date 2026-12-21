@@ -827,7 +827,7 @@ That recovery is the glasses stream's rebuild: the glasses Wi-Fi service brings 
 back, then the stream calls `rebindSoftApIngest` (which force-closes the old generation and
 refuses a null or unchanged URL), re-publishes, and waits for a fresh first frame. **The ACS
 call is preserved** — a lost link is a media outage, not call termination. The wearer has
-until the glasses Wi-Fi service's restore deadline (3 min) to come back in range. `MediaDiagnostics.SOFTAP_RECOVERY_ENABLED` is the kill switch.
+3 min (the stream's limit on a lost link) to come back in range. `MediaDiagnostics.SOFTAP_RECOVERY_ENABLED` is the kill switch.
 
 ## Threads and concurrency
 

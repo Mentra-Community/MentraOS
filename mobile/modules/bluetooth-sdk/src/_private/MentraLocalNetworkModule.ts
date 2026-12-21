@@ -48,9 +48,8 @@ export type NativeGlassesWifiHoldResult =
   | {ok: false; stage?: "enable" | "join"; code?: string; message: string; cancelled: boolean}
 
 export type NativeGlassesWifiHoldEvent =
-  | {holdId: string; type: "lost"; reason: string; deadlineAt: number}
+  | {holdId: string; type: "lost"; reason: string}
   | {holdId: string; type: "restored"; binding: NativeGlassesWifiBinding}
-  | {holdId: string; type: "ended"; reason: string}
 
 type LocalNetworkEvents = {
   uploadProgress: (event: {requestId: string; bytesSent: number; contentLength: number}) => void
@@ -60,7 +59,7 @@ type LocalNetworkEvents = {
   socketClosed: (event: {socketId: string; reason: string}) => void
   /** The link went up (its binding) or down (null), whoever holds it. */
   glassesWifiLinkChanged: (event: {binding: NativeGlassesWifiBinding | null}) => void
-  /** A hold's link was lost, restored or ended. */
+  /** A hold's link was lost or restored. */
   glassesWifiHoldEvent: (event: NativeGlassesWifiHoldEvent) => void
   /** A hold's step before the join is due: answer with `glassesWifiBeforeJoinDone`. */
   glassesWifiBeforeJoin: (event: {holdId: string; ssid: string}) => void
@@ -93,7 +92,7 @@ declare class MentraLocalNetworkNativeModule extends NativeModule<LocalNetworkEv
   awaitPhoneInternet(timeoutMs: number): Promise<boolean>
   /** The link as it is now, or null when it is down. */
   glassesWifiLink(): NativeGlassesWifiBinding | null
-  /** Android: the fifth argument is `wifiDirectOnly`, then `needsPhoneInternet`. */
+  /** Android: `wifiDirectOnly`, then `needsPhoneInternet`. */
   glassesWifiHold(
     holdId: string,
     consumer: string,

@@ -4,7 +4,6 @@ import com.mentra.bluetoothsdk.glasseswifi.GlassesWifiException.Stage
 import com.mentra.bluetoothsdk.utils.NativeLog as Log
 import java.util.concurrent.CopyOnWriteArraySet
 import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -41,8 +40,8 @@ import kotlinx.coroutines.CompletableDeferred
  * When the link goes down, holders hear [GlassesWifiEvent.Lost]; the service asks for the link
  * again when the OS or the glasses report what it waited for (the glasses back and ready, the
  * phone's Wi-Fi on), with a retry every [RESTORE_RETRY_MS] as the fallback, and holders hear
- * [GlassesWifiEvent.Restored] with the new binding. Glasses that do not come back within [RESTORE_DEADLINE_MS] end it: holders hear
- * [GlassesWifiEvent.Ended] and still release.
+ * [GlassesWifiEvent.Restored] with the new binding, however long it took: a held link is wanted until
+ * its release. A use with a time limit of its own gives its hold back.
  *
  * Its state lives on one dispatcher, [dispatcher]; every entry point moves there. The same logic
  * is in Swift (`GlassesWifiService.swift`), and both run `test-cases/glasses-wifi.json`.
@@ -69,8 +68,9 @@ class GlassesWifiService(
          */
         const val HOTSPOT_RENAME_REJOINS = 5
 
-        /** How long holders wait for glasses that restarted or left before the link ends. */
-        const val RESTORE_DEADLINE_MS = 3 * 60_000L
+        /** How long after a loss a failed restore is tried every [RESTORE_RETRY_MS]; then every [RESTORE_LATE_RETRY_MS]. */
+        const val RESTORE_LATE_MS = 3 * 60_000L
+        const val RESTORE_LATE_RETRY_MS = 30_000L
 
         /** How long after the last release an enabled report is taken as a late enable to undo (OS-2133). */
         const val LATE_ENABLE_WINDOW_MS = 60_000L
@@ -112,14 +112,10 @@ class GlassesWifiService(
     /** The radio of the link up or coming up. */
     private var linkType: GlassesWifiKind? = null
     private var lostAt: Long? = null
-
-    /** Why the link ended, while it stays down; ready() throws it. */
-    private var endedReason: String? = null
     private var releasedAt = Long.MIN_VALUE / 2
     private val commands = Mutex()
     private var watching = false
     private var restoreJob: Job? = null
-    private var deadlineJob: Job? = null
     private val upListeners = CopyOnWriteArraySet<(GlassesWifiBinding?) -> Unit>()
     private val failureListeners = CopyOnWriteArraySet<(WifiDirectJoinFailure) -> Unit>()
 
@@ -285,7 +281,6 @@ class GlassesWifiService(
         override suspend fun ready(): GlassesWifiBinding =
             withContext(dispatcher) {
                 this@GlassesWifiService.binding?.let { return@withContext it }
-                endedReason?.let { throw IllegalStateException(it) }
                 suspendCancellableCoroutine { continuation ->
                     var remove: () -> Unit = {}
                     remove =
@@ -295,10 +290,6 @@ class GlassesWifiService(
                                 is GlassesWifiEvent.Restored -> {
                                     remove()
                                     continuation.resume(event.binding)
-                                }
-                                is GlassesWifiEvent.Ended -> {
-                                    remove()
-                                    continuation.resumeWithException(IllegalStateException(event.reason))
                                 }
                             }
                         }
@@ -382,7 +373,6 @@ class GlassesWifiService(
                 val wasLost = lostAt != null
                 setBinding(joined)
                 lostAt = null
-                endedReason = null
                 if (wasLost) notify(GlassesWifiEvent.Restored(joined))
                 joined
             }
@@ -654,9 +644,9 @@ class GlassesWifiService(
         if (!holders.remove(holder)) return
         Log.i(TAG, "${holder.options.consumer} released the link (${holders.size} left)")
         if (holders.isNotEmpty()) return
-        // A link that is up waits a little before it goes down. One still coming up, lost or ended
+        // A link that is up waits a little before it goes down. One still coming up or lost
         // goes down now: giving it back is what stops a bring-up nobody wants any more.
-        if (binding != null && bringingUp == null && lostAt == null && endedReason == null) {
+        if (binding != null && bringingUp == null && lostAt == null) {
             linger =
                 scope.launch {
                     delay(RELEASE_LINGER_MS)
@@ -692,7 +682,6 @@ class GlassesWifiService(
         }
         setBinding(null)
         lostAt = null
-        endedReason = null
         try {
             platform.leave()
         } catch (error: Exception) {
@@ -747,22 +736,13 @@ class GlassesWifiService(
         if (binding == null || holders.isEmpty()) return
         Log.w(TAG, "The link went down: $reason")
         setBinding(null)
-        val at = now()
-        lostAt = at
+        lostAt = now()
         fireLeave()
-        notify(GlassesWifiEvent.Lost(reason, at + RESTORE_DEADLINE_MS))
+        notify(GlassesWifiEvent.Lost(reason))
         scheduleRestore()
-        // Glasses that never come back still end the link at the deadline.
-        deadlineJob?.cancel()
-        deadlineJob =
-            scope.launch {
-                delay(RESTORE_DEADLINE_MS + 1)
-                deadlineJob = null
-                restore()
-            }
     }
 
-    /** Ask for the link again once the glasses are ready, until it is back or the deadline passes. */
+    /** Ask for the link again once the glasses are ready, until it is back or released. */
     private fun scheduleRestore(delayMs: Long = 0) {
         restoreJob?.cancel()
         restoreJob =
@@ -776,20 +756,13 @@ class GlassesWifiService(
     private suspend fun restore() {
         val since = lostAt
         if (binding != null || bringingUp != null || holders.isEmpty() || since == null) return
-        if (now() - since > RESTORE_DEADLINE_MS) {
-            lostAt = null
-            val reason = "the glasses did not bring the link back"
-            endedReason = reason
-            notify(GlassesWifiEvent.Ended(reason))
-            return
-        }
         if (!platform.glassesLink().ready) return // the connection watch calls again
         try {
             bringUp(null).await()
         } catch (error: Exception) {
             if (error is CancellationException) throw error
             Log.w(TAG, "Bringing the link back failed; trying again", error)
-            scheduleRestore(RESTORE_RETRY_MS)
+            scheduleRestore(if (now() - since < RESTORE_LATE_MS) RESTORE_RETRY_MS else RESTORE_LATE_RETRY_MS)
         }
     }
 
@@ -797,8 +770,6 @@ class GlassesWifiService(
         watching = false
         restoreJob?.cancel()
         restoreJob = null
-        deadlineJob?.cancel()
-        deadlineJob = null
     }
 
     /** Whether anyone holds the link now. */

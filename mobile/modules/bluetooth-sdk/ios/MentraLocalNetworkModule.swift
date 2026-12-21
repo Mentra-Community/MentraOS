@@ -261,16 +261,12 @@ public final class MentraLocalNetworkModule: Module {
         hold.addListener { [weak self] event in
             var body: [String: Any] = ["holdId": holdId]
             switch event {
-            case let .lost(reason, deadlineAt):
+            case let .lost(reason):
                 body["type"] = "lost"
                 body["reason"] = reason
-                body["deadlineAt"] = Double(deadlineAt)
             case let .restored(binding):
                 body["type"] = "restored"
                 body["binding"] = binding.toMap()
-            case let .ended(reason):
-                body["type"] = "ended"
-                body["reason"] = reason
             }
             self?.sendEvent("glassesWifiHoldEvent", body)
         }

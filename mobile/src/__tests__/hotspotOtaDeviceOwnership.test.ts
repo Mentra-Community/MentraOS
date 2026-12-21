@@ -174,7 +174,7 @@ describe("the address the glasses can reach", () => {
   type LinkEvent =
     | {type: "lost"; reason: string}
     | {type: "restored"; binding: typeof binding}
-    | {type: "ended"; reason: string}
+  let expire: () => void
   let emitLink: (event: LinkEvent) => void
   const servedAt = (address: string) => ({
     host: address,
@@ -186,6 +186,7 @@ describe("the address the glasses can reach", () => {
   }
 
   beforeEach(() => {
+    service.backgroundDelay = jest.fn(() => new Promise<void>((resolve) => (expire = resolve)))
     service.holdGlassesWifi.mockReset().mockImplementation(async () => ({
       binding,
       onChange: (listener: (event: LinkEvent) => void) => {
@@ -231,13 +232,45 @@ describe("the address the glasses can reach", () => {
     expect(onEndpoint).toHaveBeenCalledWith("http://192.168.43.47/version.json")
   })
 
-  it("a waiting start fails when the link ends or the transport is torn down", async () => {
+  it("rejects a waiting start and releases the update hold after three minutes", async () => {
     await hotspotOtaTransport.prepare(check)
     emitLink({type: "lost", reason: "glasses rebooted"})
     const ended = hotspotOtaTransport.endpoint(check, () => true)
-    emitLink({type: "ended", reason: "hotspot off"})
-    await expect(ended).rejects.toThrow("link ended")
+    expect(service.backgroundDelay).toHaveBeenCalledWith(180_000)
+    expire()
+    await expect(ended).rejects.toThrow("did not return")
+    await settle()
+    expect(release).toHaveBeenCalledTimes(1)
+    expect(hotspotOtaTransport.isServing()).toBe(false)
+  })
 
+  it("times an outbound upload even when the link drops during the identity check", async () => {
+    identity.joinedGlassesIdentity.mockImplementationOnce(async () => {
+      emitLink({type: "lost", reason: "glasses rebooted"})
+      return "same_glasses"
+    })
+    await hotspotOtaTransport.prepare(check, undefined, undefined, "client")
+    expire()
+    await settle()
+    expect(release).toHaveBeenCalledTimes(1)
+    expect(hotspotOtaTransport.isServing()).toBe(false)
+  })
+
+  it("ignores an old timeout and republishes if the address changes during setup", async () => {
+    server.start.mockImplementationOnce(async () => {
+      emitLink({type: "lost", reason: "glasses rebooted"})
+      emitLink({type: "restored", binding: {...binding, phoneIpv4: "192.168.43.47"}})
+      return servedAt(binding.phoneIpv4)
+    })
+    expect(await hotspotOtaTransport.prepare(check)).toBe("http://192.168.43.47/version.json")
+    expire()
+    await settle()
+    expect(release).not.toHaveBeenCalled()
+  })
+
+  it("rejects a waiting start when the transport is torn down", async () => {
+    await hotspotOtaTransport.prepare(check)
+    emitLink({type: "lost", reason: "glasses rebooted"})
     const tornDown = hotspotOtaTransport.endpoint(check, () => true)
     await hotspotOtaTransport.teardown()
     await expect(tornDown).rejects.toThrow("torn down")
