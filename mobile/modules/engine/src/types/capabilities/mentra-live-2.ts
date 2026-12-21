@@ -61,7 +61,7 @@ export const mentraLive2: Capabilities = {
     count: 2,
   },
 
-  // Two speakers, one AW88166 amplifier each, with A2DP downmixed to mono on both
+  // Two speakers, one AW88166 amplifier each, playing A2DP in stereo
   // (mentra_live_2/thundercomm-items.md, item 1 and PREVELA-44).
   speaker: {
     count: 2,
