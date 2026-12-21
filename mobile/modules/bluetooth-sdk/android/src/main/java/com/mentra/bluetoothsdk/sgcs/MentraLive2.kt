@@ -218,11 +218,12 @@ open class MentraLive2 : MentraLiveBase() {
                             GlassesTransport.shared.peer(device.address)
                             GlassesTransport.shared.linkChanged()
                             gattLifecycleHandler.post {
-                                if (messageChannel === channel) messageChannelReopen.opened()
+                                if (messageChannel !== channel) return@post
+                                messageChannelReopen.opened()
+                                requestVersionInfoForReadiness()
                                 // Files follow their `file` request on the file channel.
                                 openL2capFileChannel()
                             }
-                            requestVersionInfoUntilAnswered(bleSessionGeneration.get(), 0)
                         },
                         // The glasses closed it, or it didn't open: GATT may still be up, and then
                         // it opens again by itself.
@@ -234,6 +235,31 @@ open class MentraLive2 : MentraLiveBase() {
                 )
         messageChannel = channel
         channel.open { MentraLiveL2capChannel.AndroidSduSocket(device.createInsecureL2capChannel(L2CAP_MESSAGE_PSM)) }
+    }
+
+    // On the GATT lifecycle thread. Channel open and ASG readiness share one request.
+    private val versionAsk = MentraLive2AsgAsk<MentraLiveL2capChannel>()
+
+    override fun requestVersionInfoForReadiness() {
+        val channel = messageChannel ?: return
+        if (channel.isOpen && versionAsk.begin(channel)) askVersion(channel, 1)
+    }
+
+    private fun askVersion(channel: MentraLiveL2capChannel, attempt: Int) {
+        if (messageChannel !== channel || !channel.isOpen) return
+        requestMessage(Nodes.ASG, MessageType.VERSION, JSONObject()) { answer ->
+            if (messageChannel !== channel || !channel.isOpen) return@requestMessage
+            if (answer.ok) {
+                // requestMessage ran readiness first, so its cache reset cannot erase this answer.
+                versionAsk.finish(channel)
+                emitMentraLive2VersionAnswer(answer, null)
+            } else {
+                gattLifecycleHandler.postDelayed(
+                        { askVersion(channel, attempt + 1) },
+                        MentraLive2AsgAsk.retryDelayMs(attempt),
+                )
+            }
+        }
     }
 
     /** On the GATT lifecycle thread: the message channel closed with GATT up; open it again later. */
@@ -335,11 +361,12 @@ open class MentraLive2 : MentraLiveBase() {
     ): Boolean {
         val delivery = TransportDelivery()
         deliveryCapture.get()?.transported = delivery
+        val channel = messageChannel
         GlassesTransport.shared.messages.request(to, type, body, timeoutMs = timeoutMs) { answer ->
             delivery.finish(answer.code != Codes.UNREACHABLE)
             if (!answer.ok) Bridge.log("LIVE: glasses messages: $type to $to failed: ${answer.code} ${answer.message ?: ""}")
             gattLifecycleHandler.post {
-                if (to == Nodes.ASG && answer.ok) noteAsgSession()
+                if (to == Nodes.ASG && answer.ok && channel != null && messageChannel === channel) noteAsgSession()
                 onAnswer(answer)
             }
         }
@@ -382,6 +409,7 @@ open class MentraLive2 : MentraLiveBase() {
      * and the ASG client speaks.
      */
     private fun noteAsgSession() {
+        if (!messageChannelUp()) return
         val ses = GlassesTransport.shared.messages.session(Nodes.ASG) ?: return
         val previous = readyAsgSession
         if (ses == previous || !isConnected) return
@@ -435,6 +463,7 @@ open class MentraLive2 : MentraLiveBase() {
     override fun messagesLinkUp(): Boolean = messageChannelUp()
 
     override fun closeMessageChannel() {
+        messageChannel?.let { versionAsk.finish(it) }
         messageChannel?.close()
         messageChannel = null
         readyAsgSession = null

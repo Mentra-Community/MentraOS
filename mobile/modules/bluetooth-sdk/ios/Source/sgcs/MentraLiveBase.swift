@@ -4286,8 +4286,7 @@ class MentraLiveBase: NSObject, SGCManager {
         requestBatteryStatus()
         requestWifiStatus()
         wifiLanCapability.reset()
-        versionInfoRequestSession = UUID()
-        requestVersionInfoUntilAnswered(session: versionInfoRequestSession!, attempt: 0)
+        requestVersionInfoForReadiness()
         sendCoreTokenToAsgClient()
         sendStoredUserEmailToAsgClient()
 
@@ -5490,6 +5489,14 @@ class MentraLiveBase: NSObject, SGCManager {
 
     /// The glasses_ready that asked for version_info; nil once it is answered or the link drops.
     var versionInfoRequestSession: UUID?
+
+    /// glasses_ready's version_info ask: until it is answered, four tries 3 s apart. Mentra Live 2
+    /// asks its own way (MentraLive2.askVersion), for as long as its ASG client takes to start.
+    func requestVersionInfoForReadiness() {
+        let session = UUID()
+        versionInfoRequestSession = session
+        requestVersionInfoUntilAnswered(session: session, attempt: 0)
+    }
 
     /// Asks for version_info until it arrives. Until then the phone can't know whether the service
     /// app ACKs messages, so this request has no ACK to retry on: its answer is the ACK.

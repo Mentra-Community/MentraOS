@@ -23,7 +23,7 @@ class MentraLive2: MentraLiveBase {
         // A new ASG client session is a restart: Mentra Live 2 runs its readiness again.
         transport.messages.addSessionListener { [weak self] node in
             guard node == Nodes.asg else { return }
-            DispatchQueue.main.async { self?.handleLive2Ready() }
+            DispatchQueue.main.async { self?.noteLive2AsgSession() }
         }
     }
 
@@ -153,17 +153,36 @@ class MentraLive2: MentraLiveBase {
         Bridge.log("LIVE: L2CAP message: channel open (largest message \(Envelope.maxBytes) B)")
         if let id = connectedPeripheral?.identifier.uuidString { GlassesTransport.shared.peer(id) }
         GlassesTransport.shared.linkChanged()
-        handleLive2Ready()
+        // The BES opens this channel before Android has booted. Wait for the ASG client.
+        requestVersionInfoForReadiness()
         // Files go on the file channel.
         openL2capFileChannel()
     }
 
-    /// Mentra Live 2 is ready: its message channel came up, or the ASG client restarted (a new
-    /// `ses`) under it. What glasses_ready does on Mentra Live.
-    private func handleLive2Ready() {
-        guard messageChannel != nil else { return }
-        readinessCompletedThisBleSession = true
-        handleGlassesReady()
+    /// Channel open and the first ASG message share one outstanding version request. A new
+    /// channel has its own ID, so neither a delayed retry nor an old reply can cross links.
+    private var versionRequestChannel: UUID?
+
+    override func requestVersionInfoForReadiness() {
+        guard let id = messageChannelId, id != versionRequestChannel else { return }
+        versionRequestChannel = id
+        askVersion(channel: id, attempt: 1)
+    }
+
+    private func askVersion(channel: UUID, attempt: Int) {
+        guard messageChannelId == channel else { return }
+        _ = requestLive2(Nodes.asg, .version, [:]) { [weak self] answer in
+            guard let self, self.messageChannelId == channel else { return }
+            if answer.ok {
+                // requestLive2 ran readiness first. Apply the answer after its cache reset.
+                self.versionRequestChannel = nil
+                self.handleLive2VersionAnswer(answer, requestId: nil)
+                return
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(min(attempt, 5))) { [weak self] in
+                self?.askVersion(channel: channel, attempt: attempt + 1)
+            }
+        }
     }
 
     /// An envelope from Mentra Live 2's message channel, for the glasses transport, which
@@ -242,12 +261,13 @@ class MentraLive2: MentraLiveBase {
         onAnswer: @escaping (MessageNode.Answer) -> Void
     ) -> Bool {
         let id = trackLive2Message()
+        let channel = messageChannelId
         GlassesTransport.shared.messages.request(to, type.rawValue, body, timeoutMs: timeoutMs) { [weak self] answer in
             DispatchQueue.main.async {
                 if !answer.ok {
                     Bridge.log("LIVE: transport: \(type.rawValue) failed: \(answer.code ?? "?") \(answer.message ?? "")")
                 }
-                if to == Nodes.asg, answer.ok { self?.noteLive2AsgSession() }
+                if to == Nodes.asg, answer.ok, channel == self?.messageChannelId { self?.noteLive2AsgSession() }
                 onAnswer(answer)
                 self?.finishDelivery(id, delivered: answer.code != Codes.unreachable)
             }
@@ -347,13 +367,15 @@ class MentraLive2: MentraLiveBase {
     /// Mentra Live 2: the ASG client's session, which payloads naming a session (`sid`) carry, as
     /// Mentra Live's glasses_ready tells it: stream control and the Wi-Fi protocol start under it.
     private func noteLive2AsgSession() {
-        guard let ses = GlassesTransport.shared.messages.session(Nodes.asg) else { return }
+        guard messageChannel != nil, let ses = GlassesTransport.shared.messages.session(Nodes.asg) else { return }
         let sid = Self.live2Sid(ses)
         guard sid != glassesSessionId else { return }
         glassesSessionId = sid
         streamControlVersion = 1
         Bridge.sendTypedMessage("wifi_protocol_session_ready", body: ["sid": sid])
         Bridge.sendTypedMessage("stream_control_ready", body: ["sid": sid, "streamControlVersion": 1])
+        readinessCompletedThisBleSession = true
+        handleGlassesReady()
     }
 
     /// A session as payloads name it (sid): eight hex digits, as the ASG client writes its own.
@@ -541,7 +563,7 @@ class MentraLive2: MentraLiveBase {
         _ = requestLive2(Nodes.asg, .reboot, [:]) { _ in }
     }
 
-    /// Mentra Live 2 is ready when its message channel is up.
+    /// The first ASG message runs readiness on Mentra Live 2.
     override func startReadinessChecks() {}
 
     /// Mentra Live 2 has no heartbeat: the BES pushes its battery.

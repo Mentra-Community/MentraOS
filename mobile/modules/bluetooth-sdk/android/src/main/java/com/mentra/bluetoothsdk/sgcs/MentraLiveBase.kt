@@ -3837,6 +3837,11 @@ abstract class MentraLiveBase : SGCManager() {
         }
     }
 
+    /** Live 2 uses its message channel's outstanding version request instead. */
+    internal open fun requestVersionInfoForReadiness() {
+        requestVersionInfoUntilAnswered(bleSessionGeneration.get(), 0)
+    }
+
     /** The BLE session whose version_info has arrived; stops [requestVersionInfoUntilAnswered]. */
     @Volatile private var versionInfoAnsweredSession = -1L
 
@@ -5739,7 +5744,7 @@ abstract class MentraLiveBase : SGCManager() {
             // Wi-Fi Direct is unknown, not unsupported, until the answer says.
             LanLease.supported = false
             GlassesWifiDirect.version = null
-            requestVersionInfoUntilAnswered(bleSessionGeneration.get(), 0)
+            requestVersionInfoForReadiness()
         } catch (t: Throwable) {
             Bridge.log("LIVE: ⚠️ glasses_ready: request_version threw: " + t)
         }
