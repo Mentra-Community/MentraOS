@@ -111,7 +111,6 @@ export function LoginView({
           interactionId={state.interactionId}
           clientName={state.clientName}
           initialError={state.error}
-          companyNotConnected={state.companyNotConnected}
           onSignedIn={() => onSignedIn(state.interactionId, state.clientName)}
           onCompanySignIn={offered ? () => setMode("company") : undefined}
         />

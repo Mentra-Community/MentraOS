@@ -10,17 +10,20 @@ import showAlert from "@/utils/AlertUtils"
 
 /**
  * A work email whose company is in Microsoft but hasn't connected Mentra. Nobody signs in with it until IT
- * connects the company in the Mentra Portal: the person sends IT the connect link, or opens it as the admin.
+ * connects the company in the Mentra Portal: the person sends IT the connect link, or, as the admin, signs in with
+ * Microsoft to connect it (an older Core gives only the link).
  */
 export default function CompanyNotConnectedScreen() {
   const {
     email = "",
     domain = "",
     connectUrl,
+    connectStartUrl = connectUrl,
   } = useLocalSearchParams<{
     email?: string
     domain?: string
     connectUrl?: string
+    connectStartUrl?: string
   }>()
   const {goBack, replaceAll} = useNavigationStore.getState()
   const {theme} = useAppTheme()
@@ -35,9 +38,9 @@ export default function CompanyNotConnectedScreen() {
   }
 
   const openAsAdmin = async () => {
-    if (!connectUrl) return
+    if (!connectStartUrl) return
     try {
-      await Linking.openURL(connectUrl)
+      await Linking.openURL(connectStartUrl)
     } catch (error) {
       showAlert(translate("common:error"), error instanceof Error ? error.message : String(error), [
         {text: translate("common:ok")},

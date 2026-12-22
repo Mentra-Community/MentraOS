@@ -351,9 +351,11 @@ site itself. See [Store integration](store-integration.md).
 A company person's session lasts an hour. The next site they open then goes back
 to Microsoft for them, usually without a prompt. They get the sign-in page
 instead when that wouldn't sign them in: their company's directory isn't
-connected any more, which the page says, or their last trip to Microsoft never
-came back, as when their company disabled their account. A Mentra account that
-signs in there replaces the old session.
+connected any more, or their last trip to Microsoft never came back, as when
+their company disabled their account. A Mentra account that signs in there
+replaces the old session. For a company that isn't connected, **Sign in to your
+organization** there, with a work email, offers the link to send to its IT team
+and, for the admin, Microsoft's sign-in to connect it.
 
 ## The portals
 

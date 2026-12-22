@@ -1,6 +1,5 @@
 import { signOutLocally } from "./account-actions";
 import { isAuthSessionError } from "./auth-errors";
-import type { NotConnectedCompany } from "./company-signin";
 import type { InteractionApi } from "./interaction-api";
 import { readInteractionId } from "./links";
 import { MESSAGES } from "./messages";
@@ -26,7 +25,6 @@ export type LoginState =
       clientName: string;
       error: string | null;
       companySignIn?: boolean;
-      companyNotConnected?: NotConnectedCompany | null;
     }
   | { kind: "redirecting" }
   | { kind: "error" };
@@ -64,7 +62,6 @@ export async function startLogin(deps: LoginDeps, search: string): Promise<Login
     clientName: details.clientName,
     error: null,
     companySignIn: details.companySignIn,
-    companyNotConnected: details.companyNotConnected,
   };
   try {
     const { data, error } = await deps.auth.getSession();

@@ -145,13 +145,15 @@ test("a directory that hasn't connected goes to the IT screen", async () => {
   mockDiscover.mockResolvedValue({
     result: "not_connected",
     domain: "c.example",
-    connectUrl: "https://connect.example/c",
+    connectUrl: "https://portal.example/connect",
+    connectStartUrl: "https://portal.example/start?email=person%40c.example",
   })
   await submit("person@c.example")
   expect(mockPush).toHaveBeenCalledWith("/auth/company-not-connected", {
     email: "person@c.example",
     domain: "c.example",
-    connectUrl: "https://connect.example/c",
+    connectUrl: "https://portal.example/connect",
+    connectStartUrl: "https://portal.example/start?email=person%40c.example",
   })
 })
 
@@ -190,13 +192,28 @@ test("a managed work email opens on its company's sign-in screen", async () => {
   expect(mockSignInWithCompany).not.toHaveBeenCalled()
 })
 
-test("the IT screen opens the connect link for the admin, or offers a Mentra account instead", () => {
-  const {Linking} = require("react-native")
+test("the IT screen shares the connect link, opens Microsoft's sign-in for the admin, or offers a Mentra account instead", () => {
+  const {Linking, Share} = require("react-native")
+  const share = jest.spyOn(Share, "share").mockResolvedValue({action: "sharedAction"})
   jest.spyOn(Linking, "openURL").mockImplementation((url: unknown) => mockOpenURL(url))
-  mockParams = {email: "person@c.example", domain: "c.example", connectUrl: "https://connect.example/c"}
+  const connectUrl = "https://portal.example/connect"
+  const connectStartUrl = "https://portal.example/start?email=person%40c.example"
+  mockParams = {email: "person@c.example", domain: "c.example", connectUrl, connectStartUrl}
   const screen = render(<CompanyNotConnectedScreen />)
+  fireEvent.press(screen.getByText("workspace:sendToItTeam"))
+  const shared = JSON.stringify(share.mock.calls)
+  expect(shared).toContain("connectShareMessage")
+  expect(shared).not.toContain("person")
   fireEvent.press(screen.getByText("workspace:itAdmin"))
-  expect(mockOpenURL).toHaveBeenCalledWith("https://connect.example/c")
+  expect(mockOpenURL).toHaveBeenLastCalledWith(connectStartUrl)
   fireEvent.press(screen.getByText("workspace:useMentraAccount"))
   expect(mockReplaceAll).toHaveBeenCalledWith("/auth/start")
+})
+
+test("with an older Core, which gives only the connect link, the admin opens that", () => {
+  const {Linking} = require("react-native")
+  jest.spyOn(Linking, "openURL").mockImplementation((url: unknown) => mockOpenURL(url))
+  mockParams = {email: "person@c.example", domain: "c.example", connectUrl: "https://portal.example/connect"}
+  fireEvent.press(render(<CompanyNotConnectedScreen />).getByText("workspace:itAdmin"))
+  expect(mockOpenURL).toHaveBeenLastCalledWith("https://portal.example/connect")
 })

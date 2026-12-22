@@ -111,6 +111,7 @@ export default function WorkspaceScreen() {
             email: step.email,
             domain: step.domain,
             ...(step.connectUrl ? {connectUrl: step.connectUrl} : {}),
+            ...(step.connectStartUrl ? {connectStartUrl: step.connectStartUrl} : {}),
           })
           return
         case "message":

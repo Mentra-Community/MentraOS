@@ -150,8 +150,22 @@ describe("decideCompanySignIn", () => {
 
   it("sends a directory that hasn't connected to the IT screen with its connect link", async () => {
     await expect(
-      decideCompanySignIn(email, answer({result: "not_connected", domain, connectUrl: "https://connect.example/x"})),
-    ).resolves.toEqual({next: "not-connected", email, domain, connectUrl: "https://connect.example/x"})
+      decideCompanySignIn(
+        email,
+        answer({
+          result: "not_connected",
+          domain,
+          connectUrl: "https://connect.example/x",
+          connectStartUrl: "https://connect.example/start",
+        }),
+      ),
+    ).resolves.toEqual({
+      next: "not-connected",
+      email,
+      domain,
+      connectUrl: "https://connect.example/x",
+      connectStartUrl: "https://connect.example/start",
+    })
   })
 
   it.each([

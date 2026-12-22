@@ -15,7 +15,7 @@ import { MESSAGES } from "./messages";
 
 export type FoundCompany =
   | { kind: "connected"; domain: string; organizationName: string }
-  | { kind: "not_connected"; domain: string; connectUrl: string | null }
+  | { kind: "not_connected"; domain: string; connectUrl: string | null; connectStartUrl: string | null }
   | { kind: "personal"; domain: string }
   | { kind: "unsupported_cloud"; domain: string }
   | { kind: "not_found"; domain: string }
@@ -36,26 +36,16 @@ function domainOf(value: unknown): string | null {
   return typeof value === "string" && DOMAIN_PATTERN.test(value) ? value : null;
 }
 
-/** A company this browser was signed in with, which isn't connected to Mentra any more; Core names neither part it doesn't know. */
-export interface NotConnectedCompany {
-  domain: string | null;
-  connectUrl: string | null;
-}
+/** The Portal's connect page, to send to the IT team, and Microsoft's sign-in to connect the company, for the admin. */
+type ConnectPath = "/connect" | "/api/portal/connect/start";
 
-/** The sign-in's `companyNotConnected`, checked as the lookup's answers are; null when there is none. */
-export function notConnectedCompany(value: unknown): NotConnectedCompany | null {
-  if (typeof value !== "object" || value === null) return null;
-  const { domain, connectUrl } = value as Record<string, unknown>;
-  return { domain: domainOf(domain), connectUrl: connectLink(connectUrl) };
-}
-
-/** The Portal's connect page Core named, followed only as an absolute https (or local http) link. */
-function connectLink(value: unknown): string | null {
+/** A link to the Portal Core named, followed only as an absolute https (or local http) link to `path`. */
+function portalLink(value: unknown, path: ConnectPath): string | null {
   if (typeof value !== "string") return null;
   try {
     const url = new URL(value);
     const local = url.protocol === "http:" && (url.hostname === "localhost" || url.hostname === "127.0.0.1");
-    if ((url.protocol !== "https:" && !local) || url.username || url.password || url.pathname !== "/connect") return null;
+    if ((url.protocol !== "https:" && !local) || url.username || url.password || url.pathname !== path) return null;
     return url.href;
   } catch {
     return null;
@@ -91,7 +81,12 @@ export async function discoverCompany(email: string, fetchImpl: Fetch = (input, 
         ? { kind: "connected", domain, organizationName: body.organizationName.trim() }
         : { kind: "error" };
     case "not_connected":
-      return { kind: "not_connected", domain, connectUrl: connectLink(body.connectUrl) };
+      return {
+        kind: "not_connected",
+        domain,
+        connectUrl: portalLink(body.connectUrl, "/connect"),
+        connectStartUrl: portalLink(body.connectStartUrl, "/api/portal/connect/start"),
+      };
     case "personal":
     case "unsupported_cloud":
     case "not_found":

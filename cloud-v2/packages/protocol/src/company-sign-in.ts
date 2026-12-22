@@ -7,7 +7,12 @@
 /** What `POST …/discover` answers (`core/src/services/microsoft/find-company.service.ts`). */
 export type CompanyDiscovery =
   | {result: "connected"; domain: string; organizationName: string; signIn: "microsoft"}
-  | {result: "not_connected"; domain: string; connectUrl: string | null}
+  /**
+   * `connectUrl` is the Portal's connect page, to send to the company's IT team: it never carries the email typed.
+   * `connectStartUrl` is for the person themselves, as the IT admin: Microsoft's sign-in to connect the company, with
+   * that email. An older Core doesn't send it.
+   */
+  | {result: "not_connected"; domain: string; connectUrl: string | null; connectStartUrl?: string | null}
   | {result: "personal"; domain: string}
   | {result: "unsupported_cloud"; domain: string}
   | {result: "not_found"; domain: string}

@@ -37,7 +37,7 @@ import {setConnectCookie} from "./connect-cookie"
 
 /** What GET and PUT both answer: the workspace's status with the connect page's links. */
 function settingsAnswer(workspaceId: string, status: CompanySignInStatus) {
-  const connect = connectUrl(null)
+  const connect = connectUrl()
   return {
     ...status,
     connectUrl: connect ? `${connect}?workspaceId=${encodeURIComponent(workspaceId)}` : null,

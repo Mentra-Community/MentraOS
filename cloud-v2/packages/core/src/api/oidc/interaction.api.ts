@@ -19,8 +19,7 @@
  *        client goes to the sign-in page's `/consent?interaction=<uid>`.
  *   GET  /interaction/:uid/details
  *        `{prompt, client: {name, packageName, kind}, redirectUri, scopes}` for the sign-in page, and on a login
- *        `companySignIn`: whether it offers work-email sign-in, and `companyNotConnected`: this browser was signed in
- *        with a company that is no longer connected (`{domain, connectUrl}`), else null. For an AI client of
+ *        `companySignIn`: whether it offers work-email sign-in. For an AI client of
  *        the Mentra MCP (`kind: "mcp"`), the screen asks for Read, always, and Write (`services/mcp/grants.ts`).
  *   POST /interaction/:uid/supabase   (hosted)
  *        The sign-in page's hand-off: `{access_token}` of the person's Supabase
@@ -80,7 +79,7 @@ import {MicrosoftRefused, microsoftAppConfigured, redeemCode, webSignInUrl} from
 import {DeletedAccount, DirectoryNotConnected, signInFromDirectory} from "../../services/microsoft/connection.service"
 import {isDirectoryConnected} from "../../services/microsoft/directory-access"
 import {emailDomain, isPersonalDomain} from "../../services/microsoft/discovery"
-import {connectUrl, findCompany} from "../../services/microsoft/find-company.service"
+import {connectStartUrl, findCompany} from "../../services/microsoft/find-company.service"
 import {
   directoryOfTenant,
   displayAddress,
@@ -137,9 +136,9 @@ const tooManyPage = (ctx: KoaContext, uid: string | null) =>
   page(ctx, 429, "Too many attempts", "Wait a minute, then try again.", uid ? [tryAgain(uid), useAnotherAccount(uid)] : startOver())
 const notConfiguredPage = (ctx: KoaContext) =>
   page(ctx, 503, "Sign-in is not configured", "Sign-in is not configured on this deployment.")
-/** `address` is the person's own, from Microsoft's token: its domain names the company, and the connect page starts with it. */
+/** `address` is the person's own, from Microsoft's token: its domain names the company, and connecting it signs in with it. */
 function notConnectedPage(ctx: KoaContext, uid: string, address: string | null): void {
-  const connect = connectUrl(address)
+  const connect = connectStartUrl(address)
   page(
     ctx,
     403,
@@ -220,9 +219,7 @@ async function describeInteraction(provider: Provider, ctx: KoaContext, uid: str
     redirectUri: String(details.params.redirect_uri ?? ""),
     scopes: grantableScopes(details.params.scope).split(" ").filter(Boolean),
     // A login on hosted Mentra with Mentra's Microsoft app: the page offers "work email" sign-in (`/interaction/:uid/microsoft`).
-    ...(details.prompt.name === "login"
-      ? {companySignIn: microsoftAppConfigured(), companyNotConnected: await disconnectedCompany(details)}
-      : {}),
+    ...(details.prompt.name === "login" ? {companySignIn: microsoftAppConfigured()} : {}),
   })
 }
 
@@ -330,43 +327,24 @@ function microsoftRedirectUri(issuer: string): string {
 const asksToChooseAccount = (details: Details): boolean => String(details.params.prompt ?? "").split(" ").includes("login")
 
 /**
- * The company person this browser's sign-in server session is, or was until it ended: their directory, and the sign-in
- * name Microsoft knows them by (someone without a mailbox has no email), or the email for a sign-in recorded before Core
- * kept the name. Null for anyone else, and for someone who deleted their Mentra data, whose sign-in record is gone.
- */
-async function companySession(details: Details): Promise<{tid: string; address: string | null} | null> {
-  const accountId = details.session?.accountId
-  if (!accountId || !microsoftAppConfigured()) return null
-  const identity = await SigninIdentityModel.findOne({mentraUserId: accountId}, {tenantId: 1, sourceId: 1, email: 1, signInName: 1}).lean()
-  const tid = identity?.sourceId === MICROSOFT_SOURCE_ID ? directoryOfTenant(identity.tenantId) : null
-  return tid ? {tid, address: identity!.signInName || identity!.email || null} : null
-}
-
-/**
- * The address to send a company person back to Microsoft with, when their session has ended (their hour is over,
- * `services/oidc/account.ts`): Microsoft knows them and usually answers without a prompt, instead of Mentra's sign-in
- * page. Null when the site asked to choose another account, and when Microsoft wouldn't get them in, since every site
- * they open would send them there again:
- *   - their directory isn't connected (the page says so, `disconnectedCompany`);
+ * The address to send a company person back to Microsoft with, when this browser's sign-in server session is theirs and
+ * has ended (their hour is over, `services/oidc/account.ts`): Microsoft knows them and usually answers without a
+ * prompt, instead of Mentra's sign-in page. It's their sign-in name (someone without a mailbox has no email), or the
+ * email for a sign-in recorded before Core kept the name. Null for anyone else, for someone who deleted their Mentra
+ * data, whose sign-in record is gone, and when the site asked to choose another account. Null too when Microsoft
+ * wouldn't get them in, since every site they open would send them there again:
+ *   - their directory isn't connected;
  *   - their last trip to Microsoft never came back, so this browser still holds its transaction: Microsoft keeps
  *     someone their company disabled, or didn't assign to Mentra, on an error page of its own.
  */
 async function companySignInAgain(ctx: KoaContext, issuer: string, details: Details): Promise<string | null> {
-  if (asksToChooseAccount(details)) return null
-  const company = await companySession(details)
-  if (!company?.address || ctx.cookies.get(txCookieName(issuer), {signed: false})) return null
-  return (await isDirectoryConnected(company.tid)) ? company.address : null
-}
-
-/**
- * For the sign-in page: this browser was signed in with a company that isn't connected any more, which is why the
- * person is asked to sign in. Null otherwise, and for someone who asked to use another account.
- */
-async function disconnectedCompany(details: Details): Promise<{domain: string | null; connectUrl: string | null} | null> {
-  if (asksToChooseAccount(details)) return null
-  const company = await companySession(details)
-  if (!company || (await isDirectoryConnected(company.tid))) return null
-  return {domain: emailDomain(company.address), connectUrl: connectUrl(company.address)}
+  const accountId = details.session?.accountId
+  if (!accountId || !microsoftAppConfigured() || asksToChooseAccount(details)) return null
+  if (ctx.cookies.get(txCookieName(issuer), {signed: false})) return null
+  const identity = await SigninIdentityModel.findOne({mentraUserId: accountId}, {tenantId: 1, sourceId: 1, email: 1, signInName: 1}).lean()
+  const tid = identity?.sourceId === MICROSOFT_SOURCE_ID ? directoryOfTenant(identity.tenantId) : null
+  if (!tid || !(await isDirectoryConnected(tid))) return null
+  return identity!.signInName || identity!.email || null
 }
 
 /**

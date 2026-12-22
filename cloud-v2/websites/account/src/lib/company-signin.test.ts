@@ -20,10 +20,30 @@ describe("finding the company of a work email", () => {
     const cases: Array<[number, unknown, unknown]> = [
       [
         200,
-        { result: "not_connected", domain: "acme.test", connectUrl: "https://portal.example/connect?email=bob%40acme.test" },
-        { kind: "not_connected", domain: "acme.test", connectUrl: "https://portal.example/connect?email=bob%40acme.test" },
+        {
+          result: "not_connected",
+          domain: "acme.test",
+          connectUrl: "https://portal.example/connect",
+          connectStartUrl: "https://portal.example/api/portal/connect/start?email=bob%40acme.test",
+        },
+        {
+          kind: "not_connected",
+          domain: "acme.test",
+          connectUrl: "https://portal.example/connect",
+          connectStartUrl: "https://portal.example/api/portal/connect/start?email=bob%40acme.test",
+        },
       ],
-      [200, { result: "not_connected", domain: "acme.test", connectUrl: null }, { kind: "not_connected", domain: "acme.test", connectUrl: null }],
+      // An older Core names only the connect page.
+      [
+        200,
+        { result: "not_connected", domain: "acme.test", connectUrl: "https://portal.example/connect?email=bob%40acme.test" },
+        { kind: "not_connected", domain: "acme.test", connectUrl: "https://portal.example/connect?email=bob%40acme.test", connectStartUrl: null },
+      ],
+      [
+        200,
+        { result: "not_connected", domain: "acme.test", connectUrl: null, connectStartUrl: null },
+        { kind: "not_connected", domain: "acme.test", connectUrl: null, connectStartUrl: null },
+      ],
       [200, { result: "personal", domain: "gmail.com" }, { kind: "personal", domain: "gmail.com" }],
       [200, { result: "unsupported_cloud", domain: "army.test" }, { kind: "unsupported_cloud", domain: "army.test" }],
       [200, { result: "not_found", domain: "nowhere.test" }, { kind: "not_found", domain: "nowhere.test" }],
@@ -43,16 +63,17 @@ describe("finding the company of a work email", () => {
     expect(await discoverCompany("bob@acme.test", offline)).toEqual({ kind: "error" });
   });
 
-  test("never shows text it can't vouch for: a domain that isn't one, or a link that isn't the Portal's connect page", async () => {
+  test("never shows text it can't vouch for: a domain that isn't one, or a link that isn't to connect in the Portal", async () => {
     expect(await discoverCompany("x@y", respond(200, { result: "not_found", domain: "<img src=x>" }))).toEqual({ kind: "error" });
     expect(await discoverCompany("x@y", respond(200, { result: "connected", domain: "acme.test", organizationName: "  " }))).toEqual({
       kind: "error",
     });
     for (const connectUrl of ["javascript:alert(1)", "https://evil.example/phish", "http://portal.example/connect", "https://u:p@portal.example/connect", 7]) {
-      expect(await discoverCompany("bob@acme.test", respond(200, { result: "not_connected", domain: "acme.test", connectUrl }))).toEqual({
+      expect(await discoverCompany("bob@acme.test", respond(200, { result: "not_connected", domain: "acme.test", connectUrl, connectStartUrl: connectUrl }))).toEqual({
         kind: "not_connected",
         domain: "acme.test",
         connectUrl: null,
+        connectStartUrl: null,
       });
     }
     // A local Portal for development.
@@ -75,6 +96,6 @@ describe("finding the company of a work email", () => {
     expect(companyFieldError({ kind: "invalid_email" })).toBe(MESSAGES.workEmailInvalid);
     expect(companyFieldError({ kind: "rate-limited" })).toBe(MESSAGES.rateLimited);
     expect(companyFieldError({ kind: "connected", domain: "acme.test", organizationName: "Acme" })).toBeNull();
-    expect(companyFieldError({ kind: "not_connected", domain: "acme.test", connectUrl: null })).toBeNull();
+    expect(companyFieldError({ kind: "not_connected", domain: "acme.test", connectUrl: null, connectStartUrl: null })).toBeNull();
   });
 });

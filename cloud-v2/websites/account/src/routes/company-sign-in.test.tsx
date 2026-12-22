@@ -72,15 +72,19 @@ describe("Sign in to your organization", () => {
   });
 
   test("a company that hasn't connected: its IT team connects it, with the link to send and the admin's own way in", () => {
-    const html = company({ kind: "not-connected", domain: "acme.test", email: "bob@acme.test", connectUrl: "https://portal.example/connect?email=bob%40acme.test" });
+    const connectUrl = "https://portal.example/connect";
+    const connectStartUrl = "https://portal.example/api/portal/connect/start?email=bob%40acme.test";
+    const html = company({ kind: "not-connected", domain: "acme.test", email: "bob@acme.test", connectUrl, connectStartUrl });
     expect(html).toContain("Your organization hasn&#x27;t set up Mentra yet");
     expect(html).toContain("Your IT team needs to connect acme.test to Mentra before you can sign in with bob@acme.test.");
     expect(html).toContain(">Send to your IT team<");
-    expect(html).toContain('href="https://portal.example/connect?email=bob%40acme.test"');
-    expect(html).toContain(">I&#x27;m the IT admin<");
+    expect(html).toContain(`href="${connectStartUrl}">I&#x27;m the IT admin<`);
     expect(html).toContain("Use a Mentra account instead");
+    // An older Core names only the connect page: the admin starts there.
+    const older = company({ kind: "not-connected", domain: "acme.test", email: "bob@acme.test", connectUrl, connectStartUrl: null });
+    expect(older).toContain(`href="${connectUrl}">I&#x27;m the IT admin<`);
     // A Core without a Portal has no link to send.
-    const noPortal = company({ kind: "not-connected", domain: "acme.test", email: "bob@acme.test", connectUrl: null });
+    const noPortal = company({ kind: "not-connected", domain: "acme.test", email: "bob@acme.test", connectUrl: null, connectStartUrl: null });
     expect(noPortal).toContain("Ask your IT team to connect acme.test to Mentra.");
     expect(noPortal).not.toContain("Send to your IT team");
   });

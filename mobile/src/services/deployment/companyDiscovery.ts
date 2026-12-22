@@ -36,7 +36,12 @@ const discoverySchema: z.ZodType<CompanyDiscovery> = z.discriminatedUnion("resul
     organizationName: z.string().min(1),
     signIn: z.literal("microsoft"),
   }),
-  z.object({result: z.literal("not_connected"), domain, connectUrl: z.string().url().nullable()}),
+  z.object({
+    result: z.literal("not_connected"),
+    domain,
+    connectUrl: z.string().url().nullable(),
+    connectStartUrl: z.string().url().nullish(),
+  }),
   z.object({result: z.literal("personal"), domain}),
   z.object({result: z.literal("unsupported_cloud"), domain}),
   z.object({result: z.literal("not_found"), domain}),
@@ -87,8 +92,8 @@ export type CompanySignInStep =
   | {next: "organization"; address: string}
   /** The company has connected: open its Microsoft sign-in, hinted with the email and its domain. */
   | {next: "microsoft"; email: string; domain: string; organizationName: string}
-  /** A Microsoft directory that hasn't connected Mentra: send IT the connect link, or open it as the admin. */
-  | {next: "not-connected"; email: string; domain: string; connectUrl: string | null}
+  /** A Microsoft directory that hasn't connected Mentra: send IT the connect link, or connect it as the admin. */
+  | {next: "not-connected"; email: string; domain: string; connectUrl: string | null; connectStartUrl?: string | null}
   /** Stay on the screen with this message under the field; `personal` offers the way back to Mentra accounts. */
   | {next: "message"; reason: CompanySignInMessage; domain?: string}
 
@@ -122,7 +127,13 @@ export async function decideCompanySignIn(
     case "connected":
       return {next: "microsoft", email, domain, organizationName: found.organizationName}
     case "not_connected":
-      return {next: "not-connected", email, domain, connectUrl: found.connectUrl}
+      return {
+        next: "not-connected",
+        email,
+        domain,
+        connectUrl: found.connectUrl,
+        connectStartUrl: found.connectStartUrl,
+      }
     case "personal":
       return {next: "message", reason: "personal", domain}
     case "not_found":

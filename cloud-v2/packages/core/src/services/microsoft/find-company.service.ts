@@ -7,7 +7,7 @@
  * database whether that directory has connected. See `discovery.ts` for the
  * answers. A connected company is named by its workspace; for one that
  * hasn't connected, the answer carries the Portal's connect link to send to
- * IT (and for the admin to open).
+ * IT, and for the admin the start of Microsoft's sign-in to connect it.
  *
  * `findCompanyToConnect` is the same question from the Portal's connect page,
  * where the person came to connect the company rather than to sign in. For one
@@ -34,11 +34,20 @@ import {emailDomain, isPersonalDomain, lookUpDomain} from "./discovery"
 /** The answer, shared with the Mentra App through the protocol package. */
 export type FoundCompany = CompanyDiscovery
 
-/** The Portal's connect page for this address, or null when this Core has no Portal. */
-export function connectUrl(email: string | null): string | null {
+/** The Portal's connect page, or null when this Core has no Portal. It is a link to send on, so it names nobody. */
+export function connectUrl(): string | null {
+  const site = portalSite("portal")
+  return site && new URL("/connect", site.origin).href
+}
+
+/**
+ * For someone who just gave this address and connects the company themselves: straight to Microsoft's sign-in with it
+ * (`GET /api/portal/connect/start`), which comes back to the connect page. Null when this Core has no Portal.
+ */
+export function connectStartUrl(email: string | null): string | null {
   const site = portalSite("portal")
   if (!site) return null
-  const url = new URL("/connect", site.origin)
+  const url = new URL("/api/portal/connect/start", site.origin)
   if (email) url.searchParams.set("email", email)
   return url.href
 }
@@ -64,7 +73,8 @@ async function lookUpCompany(rawEmail: unknown): Promise<{found: FoundCompany; c
       const connection = await connectedDirectory(lookup.tid)
       const workspace = connection && (await WorkspaceModel.findOne({workspaceId: connection.workspaceId, status: "active"}, {name: 1}).lean())
       if (!connection || !workspace) {
-        return {found: {result: "not_connected", domain, connectUrl: connectUrl(String(rawEmail).trim().toLowerCase())}}
+        const email = String(rawEmail).trim().toLowerCase()
+        return {found: {result: "not_connected", domain, connectUrl: connectUrl(), connectStartUrl: connectStartUrl(email)}}
       }
       return {found: {result: "connected", domain, organizationName: workspace.name, signIn: "microsoft"}, connection}
     }

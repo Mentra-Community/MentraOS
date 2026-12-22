@@ -237,14 +237,15 @@ async function connect(
     approve?: boolean
     choice?: {workspaceId: string} | {newWorkspaceName: string}
     browser?: Browser
-    startQuery?: string
+    /** What starts it: the connect page's own link unless given. */
+    startUrl?: string
     tamperState?: boolean
     /** Microsoft's answer to the silent Intune check, when the connect asks for one: its own, or this error. */
     checkError?: string
   } = {},
 ) {
   const browser = opts.browser ?? new Browser(app)
-  const start = await browser.request(`${PORTAL_ORIGIN}/api/portal/connect/start${opts.startQuery ?? `?email=${encodeURIComponent(admin.email ?? "")}`}`)
+  const start = await browser.request(opts.startUrl ?? `${PORTAL_ORIGIN}/api/portal/connect/start?email=${encodeURIComponent(admin.email ?? "")}`)
   expect(start.status).toBe(302)
   const signInAt = new URL(start.headers.get("location")!)
   expect(`${signInAt.origin}${signInAt.pathname}`).toBe("https://login.microsoftonline.com/organizations/oauth2/v2.0/authorize")
@@ -314,7 +315,13 @@ describe("finding the company from a work email", () => {
 
   test("a directory that hasn't connected gets the connect link; once connected, the company's name", async () => {
     const before = await discover("bob@acme.test")
-    expect(before.body).toEqual({result: "not_connected", domain: "acme.test", connectUrl: `${PORTAL_ORIGIN}/connect?email=bob%40acme.test`})
+    expect(before.body).toEqual({
+      result: "not_connected",
+      domain: "acme.test",
+      // To send to the IT team: it doesn't say who sent it.
+      connectUrl: `${PORTAL_ORIGIN}/connect`,
+      connectStartUrl: `${PORTAL_ORIGIN}/api/portal/connect/start?email=bob%40acme.test`,
+    })
     const {done} = await connect(acmeAdmin())
     expect(done!.searchParams.get("connected")).toMatch(/^ws_/)
     // The directory was cached; whether it is connected is read from the database.
@@ -711,7 +718,7 @@ describe("an admin connects their directory", () => {
     const admin = acmeAdmin()
     const {view, done, error} = await connect(admin, {
       browser,
-      startQuery: `?email=ada%40acme.test&workspaceId=${workspace.workspaceId}`,
+      startUrl: `${PORTAL_ORIGIN}/api/portal/connect/start?email=ada%40acme.test&workspaceId=${workspace.workspaceId}`,
       choice: {workspaceId: workspace.workspaceId},
     })
     expect(error).toBeNull()
@@ -1164,32 +1171,53 @@ describe("a website signs in with Microsoft through Core's sign-in server", () =
     return browser.cookies(PORTAL_ORIGIN).get(PORTAL_COOKIE)!.value
   }
 
-  test("the Owner who deleted their connected workspace gets the sign-in page, which says why and links to connecting again", async () => {
+  /** Ada connects Acme, signs in to the Portal and deletes the workspace, which disconnects Acme and signs her out. */
+  async function deletedOwnWorkspace(): Promise<{browser: Browser; ada: MsPerson}> {
     const ada = acmeAdmin()
     const {done} = await connect(ada)
-    const workspaceId = done!.searchParams.get("connected")!
     const {browser, session} = await portalMicrosoftSignIn(ada)
-    const deleted = await portalApi(`${PORTAL_COOKIE}=${session}`, `/workspaces/${workspaceId}`, {method: "DELETE", body: {confirmName: "Acme"}})
+    const deleted = await portalApi(`${PORTAL_COOKIE}=${session}`, `/workspaces/${done!.searchParams.get("connected")}`, {method: "DELETE", body: {confirmName: "Acme"}})
     expect(deleted.status).toBe(204)
+    return {browser, ada}
+  }
+
+  test("the Owner who deleted their connected workspace gets the sign-in page on every visit, and gets in with another account", async () => {
+    const {browser} = await deletedOwnWorkspace()
+    expect((await portalLoginGoesTo(browser)).pathname).toBe("/login")
     const signInPage = await portalLoginGoesTo(browser)
     expect(signInPage.pathname).toBe("/login")
-    expect(await detailsOf(browser, signInPage)).toMatchObject({
-      companySignIn: true,
-      companyNotConnected: {domain: "acme.test", connectUrl: `${PORTAL_ORIGIN}/connect?email=ada%40acme.test`},
-    })
+    expect(await finishWithMentraAccount(browser, signInPage, "google")).toBeTruthy()
+    expect((await portalLoginGoesTo(browser)).pathname).toBe("/api/portal/auth/callback")
+  })
+
+  test("the Owner who deleted their connected workspace connects the company again from the sign-in page, with their work email", async () => {
+    const {browser, ada} = await deletedOwnWorkspace()
+    const signInPage = await portalLoginGoesTo(browser)
+    expect(signInPage.pathname).toBe("/login")
+    // The page offers a work email, and Core's answer to hers is Microsoft's sign-in to connect the company.
+    expect(await detailsOf(browser, signInPage)).toMatchObject({companySignIn: true})
+    const {body} = await discover("ada@acme.test")
+    expect(body.result).toBe("not_connected")
+    const {done, error} = await connect(ada, {browser, startUrl: body.connectStartUrl as string})
+    expect(error).toBeNull()
+    expect(done!.searchParams.get("connected")).toBeTruthy()
+    // Her Microsoft account signs her in to the Portal again.
+    const toPortal = await portalLoginGoesTo(browser)
+    expect(toPortal.pathname).toBe("/api/portal/auth/callback")
+    expect((await browser.request(toPortal)).status).toBe(302)
+    const me = await portalApi(`${PORTAL_COOKIE}=${browser.cookies(PORTAL_ORIGIN).get(PORTAL_COOKIE)!.value}`, "/me")
+    expect(me.status).toBe(200)
+    expect(((await me.json()) as {user: {email: string}}).user.email).toBe("ada@acme.test")
   })
 
   for (const method of ["google", "email"] as const) {
-    test(`disconnected while signed in: the Portal asks to sign in and says why, and a Mentra account (${method}) gets in and stays in`, async () => {
+    test(`disconnected while signed in: the Portal asks to sign in, and a Mentra account (${method}) gets in and stays in`, async () => {
       const {browser} = await disconnectedWhileSignedIn()
       // Every visit, not only the first: the sign-in page, never Microsoft, which would answer and be refused again.
       expect((await portalLoginGoesTo(browser)).pathname).toBe("/login")
       const signInPage = await portalLoginGoesTo(browser)
       expect(signInPage.pathname).toBe("/login")
-      expect(await detailsOf(browser, signInPage)).toMatchObject({
-        companySignIn: true,
-        companyNotConnected: {domain: "acme.test", connectUrl: `${PORTAL_ORIGIN}/connect?email=bob%40acme.test`},
-      })
+      expect(await detailsOf(browser, signInPage)).toMatchObject({companySignIn: true})
 
       const session = await finishWithMentraAccount(browser, signInPage, method)
       const me = await app.request(`${PORTAL_ORIGIN}/api/portal/me`, {headers: {cookie: `${PORTAL_COOKIE}=${session}`}})
@@ -1200,7 +1228,7 @@ describe("a website signs in with Microsoft through Core's sign-in server", () =
     })
   }
 
-  test("a company that isn't connected, at Microsoft's answer: the page names it, and goes on with the same sign-in or to the connect page", async () => {
+  test("a company that isn't connected, at Microsoft's answer: the page names it, and goes on with the same sign-in or connects the company", async () => {
     const {browser, bob} = await disconnectedWhileSignedIn()
     const signInPage = await portalLoginGoesTo(browser)
     const uid = signInPage.searchParams.get("interaction")!
@@ -1208,19 +1236,13 @@ describe("a website signs in with Microsoft through Core's sign-in server", () =
     const page = await browser.request(ms.signIn(toMicrosoft.headers.get("location")!, bob))
     expect(page.status).toBe(403)
     expect(await page.clone().text()).toContain("<title>acme.test isn&#39;t connected to Mentra</title>")
-    expect(await button(page.clone(), "Connect your organization")).toBe(`${PORTAL_ORIGIN}/connect?email=bob%40acme.test`)
+    // To Microsoft's sign-in to connect it, with his account; not an admin, he lands on the page that says so.
+    const refused = await connect(bob, {browser, startUrl: await button(page.clone(), "Connect your organization")})
+    expect(refused.error).toBe("not_admin")
 
     const another = await browser.request(await button(page, "Use another account"))
     expect(another.headers.get("location")).toBe(`${OIDC_ISSUER}/login?interaction=${uid}`)
     expect(await finishWithMentraAccount(browser, new URL(another.headers.get("location")!), "google")).toBeTruthy()
-  })
-
-  test("someone who asked to use another account isn't told about the last one's company", async () => {
-    const {browser} = await disconnectedWhileSignedIn()
-    const login = await browser.request(`${PORTAL_ORIGIN}/api/portal/auth/login?prompt=select_account`)
-    const step = await browser.follow(login.headers.get("location")!, location => location.pathname === "/login")
-    if (!("stoppedAt" in step)) throw new Error("no sign-in page")
-    expect(await detailsOf(browser, step.stoppedAt)).toMatchObject({companyNotConnected: null})
   })
 
   test("someone Microsoft keeps on its own page (their company disabled them, or didn't assign Mentra) gets the sign-in page next time", async () => {
@@ -1234,7 +1256,7 @@ describe("a website signs in with Microsoft through Core's sign-in server", () =
     // Microsoft shows its error and never sends him back. The next visit doesn't go there again.
     const signInPage = await portalLoginGoesTo(browser)
     expect(signInPage.pathname).toBe("/login")
-    expect(await detailsOf(browser, signInPage)).toMatchObject({companySignIn: true, companyNotConnected: null})
+    expect(await detailsOf(browser, signInPage)).toMatchObject({companySignIn: true})
     // Allowed again, he signs in from there with his company, and his renewals are silent as before.
     const toMicrosoft = await browser.request(`${OIDC_ISSUER}/interaction/${signInPage.searchParams.get("interaction")}/microsoft?email=bob%40acme.test`)
     const back = await browser.request(ms.signIn(toMicrosoft.headers.get("location")!, bob))
@@ -1255,9 +1277,7 @@ describe("a website signs in with Microsoft through Core's sign-in server", () =
     // As a deletion leaves it (`finishAccountDeletion`): no sign-in record, and an account Core refuses.
     await SigninIdentityModel.deleteOne({mentraUserId: user!.mentraUserId})
     await UserModel.updateOne({mentraUserId: user!.mentraUserId}, {$set: {supportTelemetryDeletedAt: new Date()}})
-    const signInPage = await portalLoginGoesTo(browser)
-    expect(signInPage.pathname).toBe("/login")
-    expect(await detailsOf(browser, signInPage)).toMatchObject({companyNotConnected: null})
+    expect((await portalLoginGoesTo(browser)).pathname).toBe("/login")
   })
 
   test("every page that ends a sign-in has a way on: this sign-in as someone else, or the Portal once it's gone", async () => {

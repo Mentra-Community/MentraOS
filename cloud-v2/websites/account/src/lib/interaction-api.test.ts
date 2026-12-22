@@ -67,25 +67,12 @@ describe("calls to Core's sign-in server", () => {
       packageName: "com.mentra.notes",
       clientKind: "first_party",
       companySignIn: false,
-      companyNotConnected: null,
     });
     // A login on hosted Mentra with Mentra's Microsoft app offers company sign-in; only an explicit true counts.
     const login = (companySignIn: unknown) =>
       createInteractionApi(ORIGIN, respond(200, { prompt: "login", client: { name: "Mentra Portal" }, scopes: [], companySignIn })).details("uid-1234567890");
     expect(await login(true)).toMatchObject({ prompt: "login", companySignIn: true });
     expect(await login("true")).toMatchObject({ companySignIn: false });
-    // A company that isn't connected any more: only a domain is shown, and only the Portal's connect page is linked.
-    const notConnected = async (companyNotConnected: unknown) => {
-      const details = await createInteractionApi(ORIGIN, respond(200, { prompt: "login", companyNotConnected })).details("uid-1234567890");
-      return details.kind === "ok" ? details.companyNotConnected : details;
-    };
-    expect(await notConnected({ domain: "acme.test", connectUrl: "https://portal.example/connect?email=bob%40acme.test" })).toEqual({
-      domain: "acme.test",
-      connectUrl: "https://portal.example/connect?email=bob%40acme.test",
-    });
-    expect(await notConnected({ domain: "<b>acme</b>", connectUrl: "javascript:alert(1)" })).toEqual({ domain: null, connectUrl: null });
-    expect(await notConnected("acme.test")).toBeNull();
-    expect(await notConnected(null)).toBeNull();
     // An AI client: its kind. A list of miniapps from an older Core is not read: the grant covers every one.
     const ai = createInteractionApi(
       ORIGIN,

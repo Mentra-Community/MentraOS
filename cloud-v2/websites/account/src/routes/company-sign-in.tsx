@@ -24,12 +24,13 @@ export type CompanyStep =
   | { kind: "form"; error: string | null; personal: boolean }
   | { kind: "busy" }
   | { kind: "leaving"; organizationName: string }
-  | { kind: "not-connected"; domain: string; email: string; connectUrl: string | null };
+  | { kind: "not-connected"; domain: string; email: string; connectUrl: string | null; connectStartUrl: string | null };
 
 /**
  * "Sign in to your organization": one field, the work email. A company that has connected goes on to its Microsoft
- * sign-in; one that hasn't says its IT team connects it first, with the link to send them. Everything else (a
- * personal email, a domain Microsoft doesn't know, US Government clouds) stays on the form with a fixed line.
+ * sign-in; one that hasn't says its IT team connects it first, with the link to send them, and Microsoft's sign-in for
+ * the admin themselves. Everything else (a personal email, a domain Microsoft doesn't know, US Government clouds) stays
+ * on the form with a fixed line.
  */
 export function CompanySignInView({
   interactionId,
@@ -56,7 +57,8 @@ export function CompanySignInView({
       return;
     }
     if (found.kind === "not_connected") {
-      setStep({ kind: "not-connected", domain: found.domain, email: typed.toLowerCase(), connectUrl: found.connectUrl });
+      const { domain, connectUrl, connectStartUrl } = found;
+      setStep({ kind: "not-connected", domain, email: typed.toLowerCase(), connectUrl, connectStartUrl });
       return;
     }
     setStep({ kind: "form", error: companyFieldError(found), personal: found.kind === "personal" });
@@ -65,7 +67,7 @@ export function CompanySignInView({
   if (step.kind === "leaving") return <Loading label={`Opening ${step.organizationName}'s sign-in…`} />;
 
   if (step.kind === "not-connected") {
-    const { connectUrl } = step;
+    const { connectUrl, connectStartUrl } = step;
     return (
       <Page title="Your organization hasn't set up Mentra yet">
         <p className="muted">
@@ -86,7 +88,8 @@ export function CompanySignInView({
             >
               Send to your IT team
             </button>
-            <a className="button button-secondary" href={connectUrl}>
+            {/* An older Core names only the connect page. */}
+            <a className="button button-secondary" href={connectStartUrl ?? connectUrl}>
               I'm the IT admin
             </a>
           </div>
