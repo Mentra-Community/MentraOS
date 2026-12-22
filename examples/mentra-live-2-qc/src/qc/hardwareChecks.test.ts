@@ -1,19 +1,42 @@
-import {expect, mock, spyOn, test} from 'bun:test';
+import {expect, mock, test} from 'bun:test';
 
 const sdk: {getGlassesStatus?: () => Promise<object>} = {};
 mock.module('@mentra/engine/bluetooth-sdk', () => ({default: sdk}));
 const playing = new Set<object>();
+let volume = 3;
+let finished: () => void;
 mock.module('expo-audio', () => ({
   createAudioPlayer: () => {
-    const player = {play: () => playing.add(player), remove: () => playing.delete(player)};
+    const player = {
+      play: () => playing.add(player),
+      remove: () => playing.delete(player),
+      addListener: (_: string, notify: (status: {didJustFinish: boolean}) => void) => {
+        finished = () => notify({didJustFinish: true});
+      },
+    };
     return player;
   },
 }));
 mock.module('expo-file-system', () => ({File: class { write() {} }, Paths: {}}));
 mock.module('../../modules/video-sound', () => ({decodeAudio: async () => null}));
-mock.module('../../modules/media-volume', () => ({atMaxMediaVolume: <T>(use: () => Promise<T>) => use()}));
+mock.module('../../modules/media-volume', () => ({
+  atMaxMediaVolume: async <T>(use: () => Promise<T>) => {
+    const before = volume;
+    volume = 15;
+    try {
+      return await use();
+    } finally {
+      volume = before;
+    }
+  },
+  setListeningVolume: () => {
+    const before = volume;
+    volume = 11;
+    return () => { volume = before; };
+  },
+}));
 
-const {checkIdentity, heardAbove, pcmSamples, measureVideoSound, playOperatorTone, speakerVerdict, toneLevel, toneWav, videoSoundVerdict} = await import('./hardwareChecks');
+const {checkIdentity, checkSpeakers, pcmSamples, measureVideoSound, playOperatorTone, speakerVerdict, videoSoundVerdict} = await import('./hardwareChecks');
 
 test('pcmSamples reads mic bytes as 16-bit little-endian samples', () => {
   expect([...pcmSamples(Uint8Array.from([0x34, 0x12, 0xff, 0xff]))]).toEqual([0x1234, -1]);
@@ -26,52 +49,74 @@ test('Serial and MACs passes with all three reported and names those missing', a
   expect((await checkIdentity()).pass).toBe(true);
 });
 
-test('toneLevel measures a 1 kHz tone and ignores another frequency', () => {
-  const tone = Int16Array.from({length: 16_000}, (_, i) => Math.round(Math.sin((2 * Math.PI * 1000 * i) / 16_000) * 16_384));
-  expect(Math.round(toneLevel(tone, 1000))).toBe(-6);
-  expect(toneLevel(tone, 1500)).toBeLessThan(-60);
-});
-
-test("a side's tone stops with its question, so the other side plays alone", () => {
-  const stopLeft = playOperatorTone('left');
+test('each listen restores media volume on finish or interruption, and avoids the phone speaker', async () => {
+  const failed = mock(() => {});
+  sdk.getGlassesStatus = async () => ({bluetoothAudioRouted: true});
+  const first = playOperatorTone('mono', failed);
+  await Promise.resolve();
   expect(playing.size).toBe(1);
-  stopLeft();
+  expect(volume).toBe(11);
+  finished();
+  expect(volume).toBe(3);
   expect(playing.size).toBe(0);
+  const replay = playOperatorTone('mono', failed);
+  await Promise.resolve();
+  first();
+  expect(playing.size).toBe(1);
+  replay();
+  expect(volume).toBe(3);
+  expect(playing.size).toBe(0);
+  playOperatorTone('left', failed)();
+  await Promise.resolve();
+  expect(playing.size).toBe(0);
+  expect(failed).not.toHaveBeenCalled();
+  sdk.getGlassesStatus = async () => ({bluetoothAudioRouted: false});
+  playOperatorTone('mono', failed);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(failed).toHaveBeenCalledTimes(1);
+  expect(playing.size).toBe(0);
+  expect(volume).toBe(3);
 });
 
-test('the shared sample is a single-channel WAV and the operator hears it once', () => {
-  const wav = toneWav('mono');
-  const header = new DataView(wav.buffer);
-  expect(header.getUint16(22, true)).toBe(1);
-  expect(header.getUint16(32, true)).toBe(2);
-  expect(header.getUint32(40, true)).toBe(44_100 * 1.5 * 2);
-  expect(header.getInt16(46, true)).toBeGreaterThan(0);
-  const timer = spyOn(globalThis, 'setInterval');
-  try {
-    const stop = playOperatorTone('mono');
-    expect(playing.size).toBe(1);
-    expect(timer).not.toHaveBeenCalled();
-    stop();
-    expect(playing.size).toBe(0);
-  } finally {
-    timer.mockRestore();
-  }
+test('aborting an automatic sample stops playback, restores volume and unsubscribes without a retry', async () => {
+  const controller = new AbortController();
+  const remove = mock(() => {});
+  const mic = mock(async (_enabled: boolean) => {});
+  const gate = mock(async (_enabled: boolean) => {});
+  Object.assign(sdk, {
+    requestVersionInfo: async () => ({boardFaults: [], mtkFirmwareVersion: '306000767'}),
+    getGlassesStatus: async () => ({bluetoothAudioRouted: true}),
+    setLoudnessGateEnabled: gate,
+    setMicState: mic,
+    addListener: () => {
+      queueMicrotask(() => controller.abort());
+      return {remove};
+    },
+  });
+  await expect(checkSpeakers(controller.signal)).rejects.toThrow();
+  expect(playing.size).toBe(0);
+  expect(volume).toBe(3);
+  expect(remove).toHaveBeenCalledTimes(1);
+  expect(mic).toHaveBeenLastCalledWith(false);
+  expect(gate).toHaveBeenLastCalledWith(true);
 });
 
-test('a shared tone must be audible and cannot hide a fault on either amplifier', () => {
-  const levels = {room: -70, mono: -30};
-  expect(speakerVerdict(levels, [], false).pass).toBe(true);
-  expect(speakerVerdict({...levels, mono: -60}, [], false).pass).toBe(false);
-  expect(speakerVerdict(levels, [], true).pass).toBe(false);
-  const combined = speakerVerdict({...levels, mono: -Infinity}, ['amplifier_right'], false);
-  expect(combined.pass).toBe(false);
-  expect(JSON.stringify(combined)).toContain('Right amplifier not detected');
-  expect(JSON.stringify(combined)).toContain('Speaker tone not heard');
+test('every note and each amplifier matter, even with only one mono sample', () => {
+  const heard = {matched: 4, level: -30};
+  const missing = {matched: 3, level: -30};
+  expect(speakerVerdict({mono: heard}, []).pass).toBe(true);
+  expect(speakerVerdict({mono: missing}, []).pass).toBe(false);
   for (const side of ['left', 'right']) {
-    const failed = speakerVerdict(levels, ['amplifier_' + side], false);
+    const failed = speakerVerdict({mono: heard}, ['amplifier_' + side]);
     expect(failed.pass).toBe(false);
     expect(JSON.stringify(failed).toLowerCase()).toContain(side + ' amplifier not detected');
   }
+  const combined = speakerVerdict({mono: missing}, ['amplifier_right']);
+  expect(JSON.stringify(combined)).toContain('Right amplifier not detected');
+  expect(JSON.stringify(combined)).toContain('Speaker pattern incomplete');
+  expect(speakerVerdict({left: heard, right: heard}, []).pass).toBe(true);
+  expect(JSON.stringify(speakerVerdict({left: heard, right: missing}, []))).toContain('Right speaker not heard');
+  expect(speakerVerdict({left: heard, right: heard}, ['amplifier_left']).pass).toBe(false);
 });
 
 const {imageStats, jpegSize} = await import('./image');
@@ -91,35 +136,6 @@ test('imageStats tells a sharp checkerboard from a flat gray', () => {
   expect(flat.contrast).toBe(0);
   expect(checker.contrast).toBeGreaterThan(100);
   expect(checker.sharpness).toBeGreaterThan(flat.sharpness + 1000);
-});
-
-test('a speaker tone needs a measured level', () => {
-  expect(heardAbove(-Infinity, -Infinity)).toBe(false);
-  expect(heardAbove(-Infinity, -60)).toBe(false);
-});
-
-test('a speaker tone needs the margin over the room', () => {
-  expect(heardAbove(-30, -60)).toBe(true);
-  expect(heardAbove(-50, -60)).toBe(false);
-  expect(heardAbove(-30, -Infinity)).toBe(true);
-});
-
-test('the Speakers row names each failed side and why', () => {
-  const levels = {room: -70, left: -30, right: -75};
-  expect(speakerVerdict(levels, [], false)).toEqual({
-    pass: false,
-    detail: expect.objectContaining({text: '{faults} (L {left}, R {right}, room {room} dB)'}),
-  });
-  expect(JSON.stringify(speakerVerdict(levels, [], false))).toContain('Right speaker not heard');
-  expect(JSON.stringify(speakerVerdict(levels, ['amplifier_right'], false))).toContain('Right amplifier not detected');
-  expect(JSON.stringify(speakerVerdict(levels, ['amplifier_left', 'amplifier_right'], false))).toContain('Left amplifier not detected');
-  expect(speakerVerdict({room: -70, left: -30, right: -30}, [], false).pass).toBe(true);
-  expect(JSON.stringify(speakerVerdict(levels, [], true))).toContain("Can't measure");
-  // Unchecked amplifiers (not started yet) or no report are no fault and no pass: the tones decide.
-  for (const faults of [['amplifiers_unchecked'], undefined]) {
-    expect(JSON.stringify(speakerVerdict(levels, faults, false))).toContain('Right speaker not heard');
-    expect(JSON.stringify(speakerVerdict(levels, faults, false))).not.toContain('amplifier');
-  }
 });
 
 test("a video's sound is judged over the clip: one click doesn't pass a silent clip, mostly clipped fails", () => {

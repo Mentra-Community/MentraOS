@@ -1,5 +1,5 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
-import {ActivityIndicator, AppState, Image, Pressable, type LayoutChangeEvent, ScrollView, StatusBar, StyleSheet, Switch, Text, View} from 'react-native';
+import {ActivityIndicator, Alert, AppState, Image, Pressable, type LayoutChangeEvent, ScrollView, StatusBar, StyleSheet, Switch, Text, View} from 'react-native';
 import {SafeAreaProvider, SafeAreaView} from 'react-native-safe-area-context';
 import BluetoothSdk, {type VersionInfoResult} from '@mentra/engine/bluetooth-sdk';
 import {DeviceTypes, engine} from '@mentra/engine';
@@ -24,6 +24,8 @@ import {lastVerdict, recordVerdict, runVerdict, skipsOf, unitKey, type LastStatu
 import {QcUpdate, type UpdateLine} from './qc/QcUpdate';
 import {startEngine} from './qc/engineRuntime';
 import {checkBattery, checkIdentity, checkLed, checkMic, checkSpeakers, checkWifiScan, videoSound, videoSoundVerdict} from './qc/hardwareChecks';
+import {RunMedia} from './qc/media';
+import {photoWithRetry} from './qc/photoRetry';
 import {takeTestPhoto} from './qc/camera';
 import {recordTestVideo} from './qc/video';
 import {openWifiLink, releaseWifiLink} from './qc/wifiLink';
@@ -49,6 +51,8 @@ type StepKey =
   | 'pair'
   | 'bes'
   | 'system'
+  | 'beforeMedia'
+  | 'cleanup'
   | 'versions'
   | 'board'
   | 'identity'
@@ -77,13 +81,14 @@ const STEPS: {key: StepKey; label: string; lane: Lane; after: StepKey[]}[] = [
   // The BES and the system update side by side, in one Engine update (src/qc/QcUpdate.tsx).
   {key: 'bes', label: 'BES update', lane: 'link', after: ['pair']},
   {key: 'system', label: 'System update', lane: 'system', after: ['pair']},
-  {key: 'versions', label: 'Versions', lane: 'status', after: ['bes', 'system']},
-  {key: 'board', label: 'Board', lane: 'status', after: ['bes', 'system']},
-  {key: 'identity', label: 'Serial and MACs', lane: 'status', after: ['bes', 'system']},
-  {key: 'battery', label: 'Battery', lane: 'status', after: ['bes', 'system']},
-  {key: 'led', label: 'LED', lane: 'led', after: ['bes', 'system']},
+  {key: 'beforeMedia', label: 'Gallery before QC', lane: 'status', after: ['bes', 'system']},
+  {key: 'versions', label: 'Versions', lane: 'status', after: ['beforeMedia']},
+  {key: 'board', label: 'Board', lane: 'status', after: ['beforeMedia']},
+  {key: 'identity', label: 'Serial and MACs', lane: 'status', after: ['beforeMedia']},
+  {key: 'battery', label: 'Battery', lane: 'status', after: ['beforeMedia']},
+  {key: 'led', label: 'LED', lane: 'led', after: ['beforeMedia']},
 
-  {key: 'wifi', label: 'Wi-Fi scan', lane: 'wifi', after: ['bes', 'system']},
+  {key: 'wifi', label: 'Wi-Fi scan', lane: 'wifi', after: ['beforeMedia']},
   // The glasses Wi-Fi link, held until the run ends, so Photo's full-size photo and Gallery sync go over it. After the
   // scan, which the glasses run on the same radio.
   {key: 'wifiLink', label: 'Wi-Fi link', lane: 'wifi', after: ['wifi']},
@@ -99,6 +104,7 @@ STEPS.push({key: 'operator', label: 'Your turn', lane: 'operator', after: STEPS.
 STEPS.push({key: 'gallery', label: 'Gallery sync', lane: 'wifi', after: ['photo', 'video', 'wifi', 'operator']});
 // The videos' sound, once they are on the phone.
 STEPS.push({key: 'videoSound', label: 'Video sound', lane: 'wifi', after: ['gallery']});
+STEPS.push({key: 'cleanup', label: 'Media cleanup', lane: 'wifi', after: ['videoSound']});
 // Last, once every other check is done: the unit leaves QC with no owner, so it opens pairing for its customer.
 STEPS.push({key: 'unpair', label: 'Unpair', lane: 'link', after: STEPS.map(s => s.key)});
 
@@ -119,11 +125,25 @@ function skipResult(key: StepKey, on: Sections, model: Model): CheckResult | und
 /** What the run didn't check that a full QC does (src/qc/lastVerdict.ts), in the checklist's order. */
 const runSkips = (on: Sections, model: Model, results: Results) => skipsOf(skippedSections(on, model), STEPS.map(s => results[s.key]));
 
-/** A unit that didn't pair or update can't be checked further. */
-const GATES: StepKey[] = ['pair', 'bes', 'system'];
+/** Pairing, updates and an empty gallery gate capture. Cleanup gates release. */
+const GATES: StepKey[] = ['pair', 'bes', 'system', 'beforeMedia', 'cleanup'];
 
-/** The checks that run on their own, with how long each may take. */
-const AUTO_STEPS: Partial<Record<StepKey, {run: () => Promise<CheckResult>; timeoutMs?: number}>> = {
+/** Only the SDK’s live status response can confirm an empty active gallery. */
+const mediaApi = {
+  query: () => BluetoothSdk.queryGalleryStatus(),
+  wait: (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)),
+  sync: syncGallery,
+  confirm: ({photos, videos}: {photos: number; videos: number}) => new Promise<boolean>(resolve => {
+    Alert.alert(t('Interrupted QC'), t('Only proceed if all {photos} photo(s) and {videos} video(s) are QC files. Sync removes them from the active gallery.', {photos, videos}), [
+      {text: t('Keep files'), onPress: () => resolve(false)},
+      {text: t('Only QC files. Sync now'), onPress: () => resolve(true)},
+    ]);
+  }),
+};
+
+type AutoCheck = {run: (signal: AbortSignal, media: RunMedia, results: Results) => Promise<CheckResult>; timeoutMs?: number};
+const AUTO_STEPS: Partial<Record<StepKey, AutoCheck>> = {
+  beforeMedia: {run: (signal, media) => media.track(media.prepare(signal)), timeoutMs: 480_000},
   versions: {run: async () => checkVersions(await BluetoothSdk.requestVersionInfo())},
   board: {
     run: async () => {
@@ -145,12 +165,16 @@ const AUTO_STEPS: Partial<Record<StepKey, {run: () => Promise<CheckResult>; time
   wifi: {run: checkWifiScan},
   // Joining the glasses' Wi-Fi can take a while on the phone's side.
   wifiLink: {run: () => openWifiLink(), timeoutMs: 90_000},
-  photo: {run: takeTestPhoto},
+  photo: {run: (signal, media) => media.track(photoWithRetry(() => {
+    media.expect('photos');
+    return takeTestPhoto();
+  }, signal)), timeoutMs: 90_000},
   // Two tries of up to 15 s each, the stop of a late first start, and the 5 s video.
-  video: {run: () => recordTestVideo(BluetoothSdk), timeoutMs: 90_000},
+  video: {run: (signal, media) => media.track(recordTestVideo(BluetoothSdk, undefined, signal, () => media.expect('videos'))), timeoutMs: 90_000},
   // The engine resumes a transfer that died up to 3 times, one of them after 3 minutes without progress.
-  gallery: {run: syncGallery, timeoutMs: 480_000},
-  videoSound: {run: checkSyncedVideoSound},
+  gallery: {run: (signal, media, results) => media.track(media.gallery(signal, !!(results.photo?.pass && results.video?.pass))), timeoutMs: 480_000},
+  videoSound: {run: (_, media, results) => checkSyncedVideoSound(results.gallery?.pass ? media.videos : [])},
+  cleanup: {run: (signal, media) => media.cleanup(signal), timeoutMs: 480_000},
   unpair: {run: unpairUnit},
 };
 
@@ -214,6 +238,7 @@ function QcUnit({onNextUnit}: {onNextUnit: () => void}) {
   // The model, saved, as this unit's scan took it: a change on the Settings page starts a new scan.
   const [model] = useState(savedModel);
   const [chosenModel, setChosenModel] = useState(model);
+  const media = useRef<RunMedia | null>(null);
   const [started, setStarted] = useState<Set<StepKey>>(new Set());
   const [results, setResults] = useState<Results>({});
   const [unit, setUnit] = useState<string>();
@@ -295,6 +320,9 @@ function QcUnit({onNextUnit}: {onNextUnit: () => void}) {
   }, [phase, state]);
 
   const start = useCallback((selected: MentraLivePairingGlasses) => {
+    const key = unitKey(selected);
+    recordVerdict(settings, key, 'Aborted'); // Invalidate a previous PASS even if the app is killed.
+    media.current = new RunMedia(key, settings, mediaApi);
     setGlasses(selected);
     setRunSections(savedSections());
     setPhase('running');
@@ -322,8 +350,8 @@ function QcUnit({onNextUnit}: {onNextUnit: () => void}) {
   // The Wi-Fi link row's hold ends with the run, an abort, or the unit's session: the link goes down once nobody
   // else holds it.
   useEffect(() => {
-    if (phase === 'result' || aborted) void releaseWifiLink();
-  }, [phase, aborted]);
+    if (phase === 'result') void releaseWifiLink();
+  }, [phase]);
   useEffect(() => () => void releaseWifiLink(), []);
 
   if (phase === 'start') {
@@ -336,7 +364,7 @@ function QcUnit({onNextUnit}: {onNextUnit: () => void}) {
         onSettings={() => setPhase('settings')}
         skipped={skippedSections(sections, model)}
         model={model}
-        checkPhone={sections.auto || (model === 'live_2' && sections.system)}
+        checkPhone={sections.auto || sections.actions || (model === 'live_2' && sections.system)}
       />
     );
   }
@@ -370,7 +398,7 @@ function QcUnit({onNextUnit}: {onNextUnit: () => void}) {
     setAborted(true);
   };
 
-  if (aborted) return <AbortPage unit={unit} onDone={onNextUnit} />;
+  if (aborted) return <AbortPage media={media.current!} unit={unit} onDone={onNextUnit} />;
 
   const done = phase === 'result';
   const skippedRun = runSkips(runSections, model, results);
@@ -398,6 +426,7 @@ function QcUnit({onNextUnit}: {onNextUnit: () => void}) {
         {running.includes('operator') ? (
           <QcOperator
             checks={operatorChecksOn(operatorChecksFor(model === 'live_2' ? versions.mtkFirmware : undefined), runSections)}
+            onButtonTest={kind => media.current!.expect(kind)}
             onFailure={() => setOperatorFailed(true)}
             onDone={result => finish('operator', result)}
           />
@@ -457,7 +486,7 @@ function QcUnit({onNextUnit}: {onNextUnit: () => void}) {
           return auto ? (
             <AutoStep
               key={key}
-              run={auto.run}
+              run={signal => auto.run(signal, media.current!, results)}
               timeoutMs={auto.timeoutMs}
               onDone={result => finish(key, result)}
             />
@@ -469,38 +498,48 @@ function QcUnit({onNextUnit}: {onNextUnit: () => void}) {
 
 /** The Mentra App's gallery sync (engine's service): the unit passes when the photo and video it just took are on
  * the phone. Every synced file is shown under the row. */
-async function syncGallery(): Promise<CheckResult> {
-  // The glasses answer the status query a moment after it's sent.
-  await engine.gallery.refreshStatus();
-  const onGlasses = await galleryState(({glassesGallery}) => glassesGallery.photos > 0 && glassesGallery.videos > 0, 10_000);
-  if (!onGlasses) return {pass: false, detail: msg("The test photo and video aren't in the glasses' gallery")};
+async function syncGallery(signal: AbortSignal): Promise<CheckResult & {photos?: number; videos?: string[]}> {
   const startedAt = Date.now();
-  await engine.gallery.sync();
-  // The sync runs on its own after `sync()` returns, resuming a transfer that died as the Mentra App's does; it ends
-  // complete, failed or cancelled. Read as it ended: a later sync would clear its reason.
-  const status = (await galleryState(({syncState}) => ['complete', 'error', 'cancelled'].includes(syncState)))!;
+  signal.throwIfAborted();
+  // Engine retains the last display queue until a new manifest arrives, including after an error.
+  engine.gallery.clearQueue();
+  const cancel = () => void engine.gallery.cancel().catch(() => undefined);
+  signal.addEventListener('abort', cancel);
+  let status: GallerySyncStatus;
+  try {
+    await engine.gallery.sync();
+    signal.throwIfAborted();
+    status = await galleryEnd(signal);
+  } finally {
+    signal.removeEventListener('abort', cancel);
+  }
   const ended = status.syncState;
-  const synced = status.queue.filter(item => item.filePath);
+  const synced = status.queue.filter(item => item.filePath && fileSize(item.filePath) > 0);
   const previews = synced.map(item => ({uri: item.thumbnailPath ?? item.url, video: !!item.is_video}));
   const videos = synced.filter(item => item.is_video).length;
   const photos = synced.length - videos;
-  if (ended !== 'complete') {
+  if (ended !== 'complete' || status.failedFiles.length) {
     return {pass: false, detail: msg('Sync {state}: {reason}', {state: msg(ended), reason: [status.lastError, status.failedFiles.join(', ')].filter(Boolean).join(' · ') || msg('no reason given')}), previews};
   }
   // The whole sync, from joining the glasses' Wi-Fi to the last byte: a weak antenna makes it slow.
   const seconds = Math.round((Date.now() - startedAt) / 1000);
   const bytes = synced.reduce((sum, item) => sum + fileSize(item.filePath!), 0);
   const detail = msg('{photos} photo(s), {videos} video(s) · {mb} MB in {seconds} s', {photos, videos, mb: (bytes / 1e6).toFixed(1), seconds});
-  return {pass: photos > 0 && videos > 0, detail: withInterruptions(detail, status.interruptions), previews};
+  const distinct = new Set(synced.map(item => item.name)).size === synced.length;
+  return {
+    pass: distinct && photos > 0 && videos > 0,
+    detail: withInterruptions(detail, status.interruptions),
+    previews,
+    photos,
+    videos: synced.filter(item => item.is_video).map(item => item.filePath!),
+  };
 }
 
 /** Every video the sync brought, QC's and the button's, must have sound: the row shows a silent one, or else the first. */
-async function checkSyncedVideoSound(): Promise<CheckResult> {
-  const videos = engine.gallery.status().queue.filter(item => item.is_video && item.filePath);
-  if (!videos.length) return {pass: false, detail: msg('No video on the phone')};
+async function checkSyncedVideoSound(videos: string[]): Promise<CheckResult> {
+  if (!videos.length) return {pass: false, detail: msg('No video from this QC run')};
   const results = [];
-  for (const video of videos) {
-    const path = video.filePath!;
+  for (const path of videos) {
     results.push(videoSoundVerdict(await videoSound(path.startsWith('file://') ? path : `file://${path}`)));
   }
   return results.find(result => !result.pass) ?? results[0];
@@ -514,18 +553,21 @@ function fileSize(path: string): number {
   }
 }
 
-/** Resolves with the gallery status once `holds` is true of it, or null after `ms`. */
-function galleryState(holds: (status: GallerySyncStatus) => boolean, ms = Infinity): Promise<GallerySyncStatus | null> {
-  return new Promise(resolve => {
-    const finish = (status: GallerySyncStatus | null) => {
+function galleryEnd(signal: AbortSignal): Promise<GallerySyncStatus> {
+  return new Promise((resolve, reject) => {
+    const abort = () => {
       unsubscribe();
-      clearTimeout(timer);
+      reject(new Error('Sync cancelled'));
+    };
+    const check = (status: GallerySyncStatus) => {
+      if (!['complete', 'error', 'cancelled'].includes(status.syncState)) return;
+      unsubscribe();
+      signal.removeEventListener('abort', abort);
       resolve(status);
     };
-    const unsubscribe = engine.gallery.onStatus(status => holds(status) && finish(status));
-    const timer = Number.isFinite(ms) ? setTimeout(() => finish(null), ms) : undefined;
-    const now = engine.gallery.status();
-    if (holds(now)) finish(now);
+    const unsubscribe = engine.gallery.onStatus(check);
+    signal.addEventListener('abort', abort);
+    check(engine.gallery.status());
   });
 }
 
@@ -832,11 +874,21 @@ function VerdictMark({verdict}: {verdict?: LastStatus}) {
  * to Start. Not the last step's forget-all: an abort can come before pairing, or before the update brings a BES that
  * has it. A failed unpair stays on screen; the next unit's pairing clears the phone again. An aborted unit is QC'd again.
  */
-function AbortPage({unit, onDone}: {unit?: string; onDone: () => void}) {
+function AbortPage({media, unit, onDone}: {media: RunMedia; unit?: string; onDone: () => void}) {
   useLanguage();
   const [error, setError] = useState<string>();
   useEffect(() => {
-    engine.glasses.unpair({removeBond: true}).then(onDone, e => setError(e instanceof Error ? e.message : String(e)));
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      controller.abort();
+      setError(t('Cleanup pending. Keep this unit aside and retry QC on this phone.'));
+    }, 480_000);
+    media.cleanup(controller.signal).then(async result => {
+      controller.signal.throwIfAborted();
+      if (!result.pass) throw new Error(t(result.detail.text, result.detail.params));
+      await engine.glasses.unpair({removeBond: true});
+      if (!controller.signal.aborted) onDone();
+    }).catch(e => !controller.signal.aborted && setError(e instanceof Error ? e.message : String(e))).finally(() => clearTimeout(timer));
     // Unpairs once, when the worker aborts.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -867,10 +919,11 @@ function AutoStep({
   timeoutMs = STEP_TIMEOUT_MS,
 }: {
   timeoutMs?: number;
-  run: () => Promise<CheckResult>;
+  run: (signal: AbortSignal) => Promise<CheckResult>;
   onDone: (result: CheckResult) => void;
 }) {
   useEffect(() => {
+    const controller = new AbortController();
     let settled = false;
     const settle = (result: CheckResult) => {
       if (settled) return;
@@ -878,10 +931,14 @@ function AutoStep({
       clearTimeout(timer);
       onDone(result);
     };
-    const timer = setTimeout(() => settle({pass: false, detail: msg('No answer within {seconds} s', {seconds: timeoutMs / 1000})}), timeoutMs);
-    run().then(settle, error => settle({pass: false, detail: errorDetail(error)}));
+    const timer = setTimeout(() => {
+      controller.abort();
+      settle({pass: false, detail: msg('No answer within {seconds} s', {seconds: timeoutMs / 1000})});
+    }, timeoutMs);
+    run(controller.signal).then(settle, error => settle({pass: false, detail: errorDetail(error)}));
     return () => {
       settled = true;
+      controller.abort();
       clearTimeout(timer);
     };
     // The step runs once when it opens.

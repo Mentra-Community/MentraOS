@@ -21,11 +21,13 @@ const SHOWN_MS = 700;
  */
 export function QcOperator({
   checks,
+  onButtonTest,
   onFailure,
   onDone,
 }: {
   checks: OperatorCheck[];
   /** A check failed or wasn't detected in time, the first time and each after. */
+  onButtonTest: (kind: 'photos' | 'videos') => void;
   onFailure: () => void;
   onDone: (result: CheckResult) => void;
 }) {
@@ -33,10 +35,12 @@ export function QcOperator({
   const [mark, setMark] = useState<boolean>();
   // The check wasn't seen in time: the worker retries it or goes on.
   const [missed, setMissed] = useState(false);
+  const [playbackFailed, setPlaybackFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const passed = useRef<Record<string, boolean>>({});
   useLanguage();
   const check = checks[at];
+  const listening = check?.kind === 'ask' && check.show !== 'privacy' && check.show !== 'rgb';
 
   // Each check ends once: its answer, its event, or the worker's Continue, whichever comes first.
   const answer = useRef<(pass: boolean) => void>(() => undefined);
@@ -45,11 +49,13 @@ export function QcOperator({
       onDone(operatorVerdict(checks, passed.current));
       return;
     }
+    if (check.kind === 'button') onButtonTest(check.key === 'hold' ? 'videos' : 'photos');
     let ended = false;
     let next: ReturnType<typeof setTimeout> | undefined;
     const end = (pass: boolean) => {
       if (ended) return;
       ended = true;
+      if (listening) stop();
       passed.current[check.key] = pass;
       if (!pass) onFailure();
       setMissed(false);
@@ -65,7 +71,8 @@ export function QcOperator({
       setMissed(true);
       onFailure();
     };
-    const stop = check.kind === 'ask' ? show(check.show) : listen(check, end, notSeen);
+    setPlaybackFailed(false);
+    const stop = check.kind === 'ask' ? show(check.show, () => setPlaybackFailed(true)) : listen(check, end, notSeen);
     return () => {
       ended = true;
       clearTimeout(next);
@@ -89,10 +96,18 @@ export function QcOperator({
           <Text style={[styles.mark, {color: mark ? colors.greenDeep : colors.red}]}>{mark ? '✓' : '✗'}</Text>
         ) : null}
       </View>
+      {listening && mark === undefined ? (
+        <View style={styles.missed}>
+          {playbackFailed ? <Text style={styles.missedText}>{t('Unable to play on the glasses. Check Bluetooth audio and replay.')}</Text> : null}
+          <Pressable accessibilityRole="button" style={styles.replay} onPress={() => setAttempt(n => n + 1)}>
+            <Text style={styles.replayText}>{t('Replay')}</Text>
+          </Pressable>
+        </View>
+      ) : null}
       {check.kind === 'ask' && mark === undefined ? (
         <View style={styles.answers}>
           <Answer label={t('Fail')} tone={colors.red} onPress={() => answer.current(false)} />
-          <Answer label={t('Pass')} tone={colors.greenDeep} onPress={() => answer.current(true)} />
+          {listening && playbackFailed ? null : <Answer label={t('Pass')} tone={colors.greenDeep} onPress={() => answer.current(true)} />}
         </View>
       ) : null}
       {check.kind !== 'ask' && missed && mark === undefined ? (
@@ -163,7 +178,7 @@ const RGB_LOOP: RgbLedColor[] = ['red', 'green', 'blue'];
 const RGB_STEP_MS = 700;
 
 /** Shows what the worker is asked about, until they answer; returns what stops it. */
-function show(what: Extract<OperatorCheck, {kind: 'ask'}>['show']): () => void {
+function show(what: Extract<OperatorCheck, {kind: 'ask'}>['show'], failed: () => void): () => void {
   let stopped = false;
   if (what === 'rgb') {
     let i = 0;
@@ -194,7 +209,7 @@ function show(what: Extract<OperatorCheck, {kind: 'ask'}>['show']): () => void {
       void hold?.release().catch(() => undefined);
     };
   }
-  return playOperatorTone(what);
+  return playOperatorTone(what, failed);
 }
 
 function Answer({label, tone, onPress}: {label: string; tone: string; onPress: () => void}) {
@@ -213,6 +228,8 @@ const styles = StyleSheet.create({
   mark: {fontSize: 96, fontWeight: '800'},
   missed: {gap: 16},
   missedText: {fontSize: 26, fontWeight: '800', color: colors.red, textAlign: 'center'},
+  replay: {borderRadius: 16, paddingVertical: 16, backgroundColor: colors.greenSoft, alignItems: 'center'},
+  replayText: {fontSize: 24, fontWeight: '700', color: colors.greenInk},
   answers: {flexDirection: 'row', gap: 16},
   answer: {flex: 1, borderRadius: 16, borderWidth: 3, paddingVertical: 28, alignItems: 'center'},
   answerText: {fontSize: 30, fontWeight: '800'},

@@ -12,22 +12,23 @@ the page says to turn the glasses on and, if they don't appear, to put them in p
 button on a Mentra Live 2, three presses of the power button on a Mentra Live 1. Start also waits for the phone to be ready for
 the Wi-Fi link, Gallery sync and the system update, as Engine's sync checks it (`engine.gallery.phoneReadiness()`): Location on, Wi-Fi
 on (no internet is needed) and 500 MB free. The page says which to fix, and reads them again every 3 s and when QC comes
-back from the phone's settings. With the automatic checks and the system update both switched off, the phone isn't
+back from the phone's settings. With automatic checks, operator actions and the system update switched off, the phone isn't
 checked. The worker presses Start; the automatic checks
 run by themselves, independent ones in parallel:
 
 - **Pairing:** pairs the selected unit at once, through the same pairing flow that scanned for it, with no button press,
   and shows it verified. The phone unpaired the last unit before the Start page's scan.
 - **BES update** and **System update**, side by side, through Engine's Mentra Live update flow, as the Mentra App installs them, from the images packaged in QC (`src/qc/QcUpdate.tsx`): the BES `qc-update.json` pins, over Bluetooth, and the system it pins, over the glasses' hotspot, which brings the glasses app that system carries. Engine picks the image as it does for the Mentra App: the patch from the factory system (`mentra_live_2/sw5100/factory-systems.json`) on a unit flashed with it, and the full system image on a unit on any other system. No internet is needed, on the phone or the glasses. Each line passes once its part is installed. A unit already on the pinned system passes System update at once.
+- **Gallery before QC** asks the glasses for a fresh count before taking any photos or videos. Back up and remove existing files first. After an interrupted run, use the same phone and confirm recovery only if all files belong to QC. Starting another run clears the previous PASS.
 - **Versions:** the unit reports its system and BES (`src/qc/checks.ts`).
 - **Board:** no board fault from the BES at the unit's last link-up, other than the amplifiers, which Speakers reports (`src/qc/checks.ts`).
 - **Serial and MACs:** the unit reports its serial and its Bluetooth and Wi-Fi addresses (`src/qc/hardwareChecks.ts`).
 - Glasses software from before these answers can't give them, so on Mentra Live 2 the two rows are skipped, grey with the versions that say so, as the unit reports them (`notSentBy` in `src/qc/checks.ts`): Board before glasses app and BES 306000515 / 3.6.0.515, Serial and MACs before glasses app and system 306000519, such as the PVT factory software (306000439, BES 3.6.0.437). Release numbers grow with the code; pull-request builds (sequence 3000 and up) are always checked. Software that sends them and doesn't answer fails.
 - **Battery, LED, Wi-Fi scan:** `src/qc/hardwareChecks.ts`.
 - **Wi-Fi link:** after the scan, QC holds the glasses' Wi-Fi link through the glasses Wi-Fi service (`holdGlassesWifi`, which gallery sync holds it through too) until the run ends (`src/qc/wifiLink.ts`). It passes once the link is up, with how long it took, and fails with the service's reason otherwise. Photo and Gallery sync run either way: a full photo comes over Bluetooth while the link is down.
-- **Photo:** a full-size photo, over the Wi-Fi link, judged on brightness and contrast (`src/qc/camera.ts`).
+- **Photo:** a full-size photo, over the Wi-Fi link, judged on brightness and contrast (`src/qc/camera.ts`). QC retries the camera’s auto-exposure sequence failure code 0 once and shows the reason.
 - **Video, microphone:** a 5 s video, then 3 s of the glasses' microphone.
-- **Speakers:** at full media volume the glasses’ microphone measures one shared tone on Live 2 systems 306000765 and 306000767, or one per side on other Live 2 systems. A missing left or right amplifier always fails this check.
+- **Speakers:** at full media volume the glasses’ microphone listens for a four-note pattern and retries a missed pattern once. The pattern plays in mono on Live 2 systems 306000765 and 306000767, or once per side on other Live 2 systems. A missing left or right amplifier always fails this check.
 
 Then **Your turn** fills the screen, one check at a time (`src/qc/QcOperator.tsx`, list in `src/qc/operatorChecks.ts`): first with the glasses in hand, then worn, as the touch pad and speakers are used, then set down:
 
@@ -38,7 +39,7 @@ Then **Your turn** fills the screen, one check at a time (`src/qc/QcOperator.tsx
 - **RGB light:** it cycles red, green and blue; the worker taps Pass or Fail.
 - **Glasses on:** the worker puts the glasses on; it turns green when the wear sensor reports worn (QC asks it every second).
 - **Touch pad:** single, double and triple tap, touch and hold, and swipe forward and backward, with the glasses on (the pad is one strip along the temple, so there is no up or down). Each turns green when the glasses report it.
-- **Speakers by ear:** on systems 306000765 and 306000767 one mono tone plays once. Pass only if both speakers sound clear. Other systems ask about each side separately.
+- **Speakers by ear:** on systems 306000765 and 306000767 one four-second mono sample plays at 75% of the phone’s media volume steps. Replay repeats it on demand and QC restores the previous volume. Pass only if both speakers sound clear. Other systems ask about each side separately.
 - **Set down, last:** the worker takes the glasses off and sets them down untouched, since a hand on the frame reads as worn; it turns green when the sensor reports not worn.
 
 A state, button or touch check not seen within 10 s says Not detected: Retry waits for it again, Continue fails it and goes on.
@@ -47,6 +48,8 @@ Last, by themselves:
 
 - **Gallery sync:** the photo and the videos come to the phone over the glasses' Wi-Fi, the button's video included.
 - **Video sound:** QC decodes each video's sound track on the phone (`modules/video-sound`) and takes its typical loudness, the median of 20 ms windows, so a click doesn't count. Quieter than about -70 dB is silent and fails, and so does a video more than half clipped. A working microphone in a quiet room records about -62 dB.
+- **Media cleanup** checks the active gallery again before unpairing, including on failure and abort. QC still syncs test captures to clear the glasses if Gallery sync scoring is disabled. The phone only scores video from a successful sync in this run. If cleanup cannot be confirmed, set the unit aside and retry on this phone. Stop an active button recording first.
+  On systems 765 and 767, acknowledged files leave the visible gallery but remain in recoverable trash for at least seven days. An empty gallery does not certify physical erasure.
 - **Unpair:** last, while the unit is still connected, it forgets every phone and QC checks it kept no owner and no bond, so it opens pairing for its customer at its next start; the phone removes its own bond too. On Mentra Live 2 a BES without forget-all, such as the PVT factory BES, fails Unpair; QC's BES update brings one that has it. A Mentra Live 1 is unpaired from this phone, as Abort does.
 
 QC shows PASS when all required checks pass and FAIL otherwise. The result lists disabled sections and any individual checks skipped, with their reasons.

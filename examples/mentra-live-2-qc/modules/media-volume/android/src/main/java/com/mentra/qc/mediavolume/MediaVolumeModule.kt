@@ -13,10 +13,11 @@ class MediaVolumeModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("MediaVolume")
 
-    /** Sets it to its maximum; returns what it was. */
-    Function("setMax") {
+    // Use a consistent fraction of the route's available media levels. Android's volume limits still apply.
+    Function("setFraction") { fraction: Double ->
       val before = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
-      audio.setStreamVolume(AudioManager.STREAM_MUSIC, audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC), 0)
+      val maximum = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+      audio.setStreamVolume(AudioManager.STREAM_MUSIC, (maximum * fraction.coerceIn(0.0, 1.0)).toInt(), 0)
       before
     }
 

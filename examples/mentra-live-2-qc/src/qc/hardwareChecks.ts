@@ -3,8 +3,9 @@ import {createAudioPlayer} from 'expo-audio';
 import {File, Paths} from 'expo-file-system';
 
 import {msg, usesMonoTone, type CheckResult} from './checks';
+import {LISTEN_MS, TEST_MS, testPattern, toneWav, type Measurement, type Tone} from './speakerPattern';
 import {decodeAudio} from '../../modules/video-sound';
-import {atMaxMediaVolume} from '../../modules/media-volume';
+import {atMaxMediaVolume, setListeningVolume} from '../../modules/media-volume';
 
 /** The unit reports its serial number and both MAC addresses. */
 export async function checkIdentity(): Promise<CheckResult> {
@@ -91,66 +92,6 @@ export async function checkMic(): Promise<CheckResult> {
     : {pass: false, detail: msg('Silent: every sample is zero')};
 }
 
-const TONE_HZ = 1000;
-const TONE_RATE = 44_100;
-const TONE_MS = 1_500;
-
-type Tone = 'left' | 'right' | 'mono';
-
-/** A 16-bit 1 kHz WAV. Mono drives both speakers, stereo isolates one side. */
-export function toneWav(side: Tone): Uint8Array {
-  const channels = side === 'mono' ? 1 : 2;
-  const frameBytes = channels * 2;
-  const frames = Math.round((TONE_RATE * TONE_MS) / 1000);
-  const bytes = new Uint8Array(44 + frames * frameBytes);
-  const view = new DataView(bytes.buffer);
-  const text = (at: number, value: string) => [...value].forEach((c, i) => view.setUint8(at + i, c.charCodeAt(0)));
-  text(0, 'RIFF');
-  view.setUint32(4, 36 + frames * frameBytes, true);
-  text(8, 'WAVEfmt ');
-  view.setUint32(16, 16, true);
-  view.setUint16(20, 1, true);
-  view.setUint16(22, channels, true);
-  view.setUint32(24, TONE_RATE, true);
-  view.setUint32(28, TONE_RATE * frameBytes, true);
-  view.setUint16(32, frameBytes, true);
-  view.setUint16(34, 16, true);
-  text(36, 'data');
-  view.setUint32(40, frames * frameBytes, true);
-  for (let i = 0; i < frames; i++) {
-    const sample = Math.round(Math.sin((2 * Math.PI * TONE_HZ * i) / TONE_RATE) * 0.5 * 32767);
-    const at = 44 + i * frameBytes;
-    view.setInt16(at, side === 'right' ? 0 : sample, true);
-    if (channels === 2) view.setInt16(at + 2, side === 'right' ? sample : 0, true);
-  }
-  return bytes;
-}
-
-/** The level of one frequency in 16 kHz samples (Goertzel), in dB relative to full scale. */
-export function toneLevel(samples: Int16Array, hz: number): number {
-  if (samples.length === 0) return -Infinity;
-  const coefficient = 2 * Math.cos((2 * Math.PI * hz) / 16_000);
-  let previous = 0;
-  let beforePrevious = 0;
-  for (const sample of samples) {
-    const next = sample / 32768 + coefficient * previous - beforePrevious;
-    beforePrevious = previous;
-    previous = next;
-  }
-  const power = previous * previous + beforePrevious * beforePrevious - coefficient * previous * beforePrevious;
-  const amplitude = (2 * Math.sqrt(Math.max(power, 0))) / samples.length;
-  return amplitude > 0 ? 20 * Math.log10(amplitude) : -Infinity;
-}
-
-/** The tone's level in its loudest quarter second. */
-export function loudestWindow(samples: Int16Array): number {
-  let loudest = -Infinity;
-  for (let at = 0; at + 4_000 <= samples.length; at += 2_000) {
-    loudest = Math.max(loudest, toneLevel(samples.subarray(at, at + 4_000), TONE_HZ));
-  }
-  return loudest;
-}
-
 /** Records the glasses' microphone while `during` runs. */
 async function recordGlassesMic(during: () => Promise<void>): Promise<Int16Array> {
   const frames: Int16Array[] = [];
@@ -167,68 +108,83 @@ async function recordGlassesMic(during: () => Promise<void>): Promise<Int16Array
   return all;
 }
 
-const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
-
-/** A speaker passes when its tone is this far above the room at the same frequency. */
-const SPEAKER_MARGIN_DB = 20;
-
-/** A tone is heard when it measured something and stands SPEAKER_MARGIN_DB above the room (a silent room counts as no floor). */
-export function heardAbove(tone: number, room: number): boolean {
-  return Number.isFinite(tone) && tone - (Number.isFinite(room) ? room : -Infinity) >= SPEAKER_MARGIN_DB;
-}
-
-type SpeakerLevels = {room: number} & ({mono: number} | {left: number; right: number});
-
-/**
- * The Speakers row from what was measured: a side fails when the BES says its amplifier didn't start (a board fault),
- * else when its tone isn't SPEAKER_MARGIN_DB above the room. A room recording with no sound can't measure either side.
- */
-export function speakerVerdict(
-  levels: SpeakerLevels,
-  boardFaults: string[] | undefined,
-  roomSilent: boolean,
-): CheckResult {
-  const db = (level: number) => (Number.isFinite(level) ? Math.round(level) : '-∞');
-  if (roomSilent) return {pass: false, detail: msg("Can't measure: the microphone recorded no sound")};
-  const faults = (['left', 'right'] as const).flatMap(side => {
-    if (boardFaults?.includes(`amplifier_${side}`)) {
-      return [side === 'left' ? msg('Left amplifier not detected') : msg('Right amplifier not detected')];
-    }
-    if (!('mono' in levels) && !heardAbove(levels[side], levels.room)) {
-      return [side === 'left' ? msg('Left speaker not heard') : msg('Right speaker not heard')];
-    }
-    return [];
+function wait(ms: number, signal: AbortSignal) {
+  signal.throwIfAborted();
+  return new Promise<void>((resolve, reject) => {
+    const abort = () => {
+      clearTimeout(timer);
+      reject(signal.reason);
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', abort);
+      resolve();
+    }, ms);
+    signal.addEventListener('abort', abort, {once: true});
   });
-  if ('mono' in levels && !heardAbove(levels.mono, levels.room)) faults.push(msg('Speaker tone not heard'));
-  const fault = faults.length ? faults.reduce((first, second) => msg('{first} · {second}', {first, second})) : undefined;
-  if ('mono' in levels) {
-    const params = {tone: db(levels.mono), room: db(levels.room)};
-    return fault
-      ? {pass: false, detail: msg('{fault} (tone {tone}, room {room} dB)', {...params, fault})}
-      : {pass: true, detail: msg('Tone {tone} dB', params)};
-  }
-  const params = {left: db(levels.left), right: db(levels.right), room: db(levels.room)};
-  return fault
-    ? {pass: false, detail: msg('{faults} (L {left}, R {right}, room {room} dB)', {...params, faults: fault})}
-    : {pass: true, detail: msg('L {left} · R {right} dB', params)};
 }
 
-// Play the shared sample once. Separate stereo questions repeat their own side until answered.
-export function playOperatorTone(side: Tone): () => void {
-  const file = new File(Paths.cache, `qc-tone-${side}.wav`);
-  file.write(toneWav(side));
+type SpeakerLevels = {mono: Measurement} | {left: Measurement; right: Measurement};
+
+/** Keep hardware faults visible even when the microphone could not distinguish the sample. */
+export function speakerVerdict(levels: SpeakerLevels, boardFaults: string[] | undefined): CheckResult {
+  const faults = [];
+  if (boardFaults?.includes('amplifier_left')) faults.push(msg('Left amplifier not detected'));
+  if (boardFaults?.includes('amplifier_right')) faults.push(msg('Right amplifier not detected'));
+  const db = (measurement: Measurement) => Number.isFinite(measurement.level) ? Math.round(measurement.level) : '–';
+  if ('mono' in levels) {
+    if (levels.mono.matched < 4) faults.push(msg('Speaker pattern incomplete'));
+  } else {
+    if (levels.left.matched < 4) faults.push(msg('Left speaker not heard'));
+    if (levels.right.matched < 4) faults.push(msg('Right speaker not heard'));
+  }
+  const fault = faults.length ? faults.reduce((first, second) => msg('{first} · {second}', {first, second})) : undefined;
+  const reading = 'mono' in levels
+    ? msg('{count}/4 notes · {level} dB', {count: levels.mono.matched, level: db(levels.mono)})
+    : msg('L {left}/4 · R {right}/4', {left: levels.left.matched, right: levels.right.matched});
+  return fault ? {pass: false, detail: msg('{fault} ({reading})', {fault, reading})} : {pass: true, detail: reading};
+}
+
+/** One bounded sample per listen. Replay and leaving the question both stop the previous player first. */
+export function playOperatorTone(side: Tone, failed: () => void): () => void {
   let player: ReturnType<typeof createAudioPlayer> | undefined;
-  const play = () => {
-    player?.remove();
+  let restore: (() => void) | undefined;
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  let stopped = false;
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    clearTimeout(timeout);
+    try {
+      player?.remove();
+    } finally {
+      restore?.();
+    }
+  };
+  void BluetoothSdk.getGlassesStatus().then(status => {
+    if (stopped) return;
+    if (!status.bluetoothAudioRouted) throw new Error('Glasses audio not routed');
+    const file = new File(Paths.cache, `qc-listen-${side}.wav`);
+    file.write(toneWav(side, true));
     player = createAudioPlayer(file.uri);
+    restore = setListeningVolume();
+    player.addListener('playbackStatusUpdate', status => {
+      if (stopped) return;
+      if (status.error) {
+        stop();
+        failed();
+      } else if (status.didJustFinish) stop();
+    });
+    timeout = setTimeout(() => {
+      stop();
+      failed();
+    }, LISTEN_MS + 1500);
     player.play();
-  };
-  play();
-  const loop = side === 'mono' ? undefined : setInterval(play, TONE_MS + 500);
-  return () => {
-    clearInterval(loop);
-    player?.remove();
-  };
+  }).catch(() => {
+    if (stopped) return;
+    stop();
+    failed();
+  });
+  return stop;
 }
 
 /**
@@ -278,52 +234,43 @@ export async function videoSound(uri: string): Promise<VideoSound | undefined> {
   return measureVideoSound((await decodeAudio(uri)) ?? []);
 }
 
-/**
- * The phone plays a 1 kHz tone over Bluetooth audio and the glasses'
- * microphone hears it. Bluetooth audio must be up first, or the phone's own speaker would play it.
- */
-export async function checkSpeakers(): Promise<CheckResult> {
-  // At full volume, as on every unit: QC measures the speakers, not the phone's volume setting.
-  return atMaxMediaVolume(measureSpeakers);
+async function measureSide(side: Tone, signal: AbortSignal): Promise<Measurement> {
+  signal.throwIfAborted();
+  const file = new File(Paths.cache, `qc-test-${side}.wav`);
+  file.write(toneWav(side));
+  return testPattern(async () => {
+    signal.throwIfAborted();
+    if (!(await BluetoothSdk.getGlassesStatus()).bluetoothAudioRouted) {
+      throw new Error("The phone's audio doesn't go to the glasses");
+    }
+    signal.throwIfAborted();
+    const player = createAudioPlayer(file.uri);
+    try {
+      return await atMaxMediaVolume(() => recordGlassesMic(async () => {
+        player.play();
+        await wait(TEST_MS + 1500, signal); // Allow for latency through Bluetooth and back through the mic.
+      }));
+    } finally {
+      player.remove();
+    }
+  });
 }
 
-async function measureSpeakers(): Promise<CheckResult> {
-  if (!(await BluetoothSdk.getGlassesStatus()).bluetoothAudioRouted) {
-    return {pass: false, detail: msg("The phone's audio doesn't go to the glasses")};
-  }
+export async function checkSpeakers(signal = new AbortController().signal): Promise<CheckResult> {
+  signal.throwIfAborted();
   const {boardFaults, mtkFirmwareVersion} = await BluetoothSdk.requestVersionInfo();
-  const mono = usesMonoTone(mtkFirmwareVersion);
-  const levels: Record<Tone, number> = {mono: -Infinity, left: -Infinity, right: -Infinity};
-  let roomLevel = -Infinity;
-  let roomSilent = true;
+  signal.throwIfAborted();
   try {
-    await Promise.resolve(BluetoothSdk.setLoudnessGateEnabled(false));
+    await BluetoothSdk.setLoudnessGateEnabled(false);
+    signal.throwIfAborted();
     await BluetoothSdk.setMicState(true, true);
-    await wait(800);
-    const room = await recordGlassesMic(() => wait(1_500));
-    roomSilent = !room.some(sample => sample !== 0);
-    roomLevel = loudestWindow(room);
-    const tones: Tone[] = mono ? ['mono'] : ['left', 'right'];
-    for (const side of tones) {
-      const file = new File(Paths.cache, `qc-tone-${side}.wav`);
-      file.write(toneWav(side));
-      const player = createAudioPlayer(file.uri);
-      try {
-        // Bluetooth delays the tone both ways: listen past its end and keep its loudest quarter second.
-        const heard = await recordGlassesMic(async () => {
-          player.play();
-          await wait(TONE_MS + 1_500);
-        });
-        levels[side] = loudestWindow(heard);
-      } finally {
-        player.remove();
-      }
-      await wait(300);
-    }
+    await wait(800, signal);
+    const levels = usesMonoTone(mtkFirmwareVersion)
+      ? {mono: await measureSide('mono', signal)}
+      : {left: await measureSide('left', signal), right: await measureSide('right', signal)};
+    return speakerVerdict(levels, boardFaults);
   } finally {
     await Promise.resolve(BluetoothSdk.setMicState(false)).catch(() => undefined);
     await Promise.resolve(BluetoothSdk.setLoudnessGateEnabled(true)).catch(() => undefined);
   }
-  const measured = mono ? {room: roomLevel, mono: levels.mono} : {room: roomLevel, left: levels.left, right: levels.right};
-  return speakerVerdict(measured, boardFaults, roomSilent);
 }

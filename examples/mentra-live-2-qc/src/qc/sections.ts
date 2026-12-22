@@ -26,7 +26,7 @@ export const DEFAULT_SECTIONS: Sections = {bes: false, system: false, auto: true
  * is skipped when both its sections are. Gallery sync and Video sound are automatic checks with a switch of their own;
  * the Wi-Fi link, which Photo and Gallery sync use, runs with the automatic checks. */
 export function rowSections(row: string): Section[] {
-  if (row === 'pair' || row === 'unpair' || row === 'operator') return [];
+  if (row === 'beforeMedia' || row === 'cleanup' || row === 'pair' || row === 'unpair' || row === 'operator') return [];
   if (row === 'bes' || row === 'system') return [row];
   return row === 'gallery' || row === 'videoSound' ? ['auto', 'gallery'] : ['auto'];
 }
