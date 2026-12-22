@@ -46,6 +46,12 @@ export function checkVersions(info: Pick<VersionInfoResult, 'mtkFirmwareVersion'
   return {pass: system !== 'unknown' && bes !== 'unknown', detail: msg('{system} · BES {bes}', {system, bes})};
 }
 
+// Factory and updated Live 2 units use a shared tone. The operator checks both sides by ear.
+export function usesMonoTone(system: string | undefined): boolean {
+  const build = familyBuildNumber(system);
+  return build === 306000765 || build === 306000767;
+}
+
 /** The amplifier faults are the Speakers row's: `amplifiers_unchecked` is neither a pass nor a fault. */
 const SPEAKER_FAULTS = ['amplifier_left', 'amplifier_right', 'amplifiers_unchecked'];
 

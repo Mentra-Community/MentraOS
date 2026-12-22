@@ -27,7 +27,7 @@ run by themselves, independent ones in parallel:
 - **Wi-Fi link:** after the scan, QC holds the glasses' Wi-Fi link through the glasses Wi-Fi service (`holdGlassesWifi`, which gallery sync holds it through too) until the run ends (`src/qc/wifiLink.ts`). It passes once the link is up, with how long it took, and fails with the service's reason otherwise. Photo and Gallery sync run either way: a full photo comes over Bluetooth while the link is down.
 - **Photo:** a full-size photo, over the Wi-Fi link, judged on brightness and contrast (`src/qc/camera.ts`).
 - **Video, microphone:** a 5 s video, then 3 s of the glasses' microphone.
-- **Speakers:** a tone on each side at the phone's full media volume (`modules/media-volume`, put back afterwards), heard back by the microphone; a side whose amplifier the BES didn't detect fails as such (Mentra Live 2 only).
+- **Speakers:** at full media volume the glasses’ microphone measures one shared tone on Live 2 systems 306000765 and 306000767, or one per side on other Live 2 systems. A missing left or right amplifier always fails this check.
 
 Then **Your turn** fills the screen, one check at a time (`src/qc/QcOperator.tsx`, list in `src/qc/operatorChecks.ts`): first with the glasses in hand, then worn, as the touch pad and speakers are used, then set down:
 
@@ -38,7 +38,7 @@ Then **Your turn** fills the screen, one check at a time (`src/qc/QcOperator.tsx
 - **RGB light:** it cycles red, green and blue; the worker taps Pass or Fail.
 - **Glasses on:** the worker puts the glasses on; it turns green when the wear sensor reports worn (QC asks it every second).
 - **Touch pad:** single, double and triple tap, touch and hold, and swipe forward and backward, with the glasses on (the pad is one strip along the temple, so there is no up or down). Each turns green when the glasses report it.
-- **Speakers by ear:** a tone on the left, then on the right; Pass or Fail for each.
+- **Speakers by ear:** on systems 306000765 and 306000767 one mono tone plays once. Pass only if both speakers sound clear. Other systems ask about each side separately.
 - **Set down, last:** the worker takes the glasses off and sets them down untouched, since a hand on the frame reads as worn; it turns green when the sensor reports not worn.
 
 A state, button or touch check not seen within 10 s says Not detected: Retry waits for it again, Continue fails it and goes on.
@@ -58,6 +58,14 @@ Changing the model scans for it again. A section switched off shows its rows as 
 app is in the Mentra monorepo's `design_docs/hardware/live-2/factory-qc-offline/plan.md`.
 
 App id: `com.mentra.qc`.
+
+## Factory firmware compatibility
+
+QC uses the published Engine and Bluetooth SDK from `3.6.0-dev.2185`. They speak the Wi-Fi scan,
+Direct, photo and gallery protocols on factory software 306000765 and the packaged update 306000767.
+Later SDKs reserve Wi-Fi on these glasses for updates, which prevents testing with updates off.
+Keep both dependencies pinned together in `package.json` and the examples lockfile. Before moving them,
+run the update-off and recheck routines on both firmware versions.
 
 ## Download
 

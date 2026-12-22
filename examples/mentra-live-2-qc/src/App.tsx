@@ -15,7 +15,7 @@ import {canAbort} from './qc/abort';
 import {checkBoard, checkVersions, errorDetail, msg, notSent, notSentBy, withInterruptions, type CheckResult, type Message} from './qc/checks';
 import {QcOperator} from './qc/QcOperator';
 import {anyRowFailed, failureVersions, keepVersions, type UnitVersions} from './qc/failureVersions';
-import {OPERATOR_CHECKS} from './qc/operatorChecks';
+import {operatorChecksFor} from './qc/operatorChecks';
 import {DEFAULT_SECTIONS, SECTIONS, operatorChecksOn, rowSections, sectionApplies, skippedSections, type Section, type Sections} from './qc/sections';
 import {MODELS, modelFrom, rowApplies, type Model} from './qc/model';
 import {QcPair} from './qc/QcPair';
@@ -397,7 +397,7 @@ function QcUnit({onNextUnit}: {onNextUnit: () => void}) {
         {done && skippedRun.length ? <SkippedNote skipped={skippedRun} /> : null}
         {running.includes('operator') ? (
           <QcOperator
-            checks={operatorChecksOn(OPERATOR_CHECKS, runSections)}
+            checks={operatorChecksOn(operatorChecksFor(model === 'live_2' ? versions.mtkFirmware : undefined), runSections)}
             onFailure={() => setOperatorFailed(true)}
             onDone={result => finish('operator', result)}
           />

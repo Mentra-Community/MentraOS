@@ -7,7 +7,7 @@ import {engine} from '@mentra/engine';
 import {colors} from '../components/theme';
 import {t, useLanguage} from '../i18n';
 import {type CheckResult} from './checks';
-import {repeatTone} from './hardwareChecks';
+import {playOperatorTone} from './hardwareChecks';
 import {chargerState, GESTURE_TIMEOUT_MS, operatorVerdict, type OperatorCheck} from './operatorChecks';
 
 /** How long a check's green or red stays on screen before the next one. */
@@ -148,7 +148,7 @@ const WEAR_QUERY_MS = 1000;
 
 /** The wear sensor's worn or unworn, asked every second. */
 function watchWear(seen: (state: string) => void): () => void {
-  const sub = InternalSdk.addListener('wear_diagnostics', event => seen(event.worn ? 'worn' : 'unworn'));
+  const sub = InternalSdk.addListener('wear_state', event => seen(event.worn ? 'worn' : 'unworn'));
   const ask = () => void InternalSdk.queryWearState().catch(() => undefined);
   ask();
   const poll = setInterval(ask, WEAR_QUERY_MS);
@@ -194,8 +194,7 @@ function show(what: Extract<OperatorCheck, {kind: 'ask'}>['show']): () => void {
       void hold?.release().catch(() => undefined);
     };
   }
-  // A speaker: its tone plays again until the worker answers.
-  return repeatTone(what);
+  return playOperatorTone(what);
 }
 
 function Answer({label, tone, onPress}: {label: string; tone: string; onPress: () => void}) {

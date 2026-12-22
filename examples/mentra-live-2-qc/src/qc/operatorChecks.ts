@@ -1,4 +1,4 @@
-import {msg, type CheckResult} from './checks';
+import {msg, usesMonoTone, type CheckResult} from './checks';
 
 /**
  * What the worker checks once the automatic checks are done, one at a time on the "Your turn" screen (QcOperator.tsx):
@@ -18,7 +18,7 @@ export type OperatorCheck =
       expect: 'plugged' | 'unplugged' | 'worn' | 'unworn';
       instruction: string;
     }
-  | {key: string; label: string; kind: 'ask'; show: 'rgb' | 'privacy' | 'left' | 'right'; instruction: string};
+  | {key: string; label: string; kind: 'ask'; show: 'rgb' | 'privacy' | 'left' | 'right' | 'mono'; instruction: string};
 
 export const OPERATOR_CHECKS: OperatorCheck[] = [
   // In hand.
@@ -86,6 +86,22 @@ export const OPERATOR_CHECKS: OperatorCheck[] = [
     instruction: 'Take the glasses off and set them down without touching them',
   },
 ];
+
+const BOTH_SPEAKERS: OperatorCheck = {
+  key: 'speakers',
+  label: 'Speakers',
+  kind: 'ask',
+  show: 'mono',
+  instruction: 'Did you hear clear sound from both sides, without buzzing or crackling?',
+};
+
+export function operatorChecksFor(system: string | undefined): OperatorCheck[] {
+  if (!usesMonoTone(system)) return OPERATOR_CHECKS;
+  return OPERATOR_CHECKS.flatMap<OperatorCheck>(check => {
+    if (check.key === 'left') return [BOTH_SPEAKERS];
+    return check.key === 'right' ? [] : [check];
+  });
+}
 
 /**
  * The charger's state as the glasses report it: a cable connected, whether the battery charges or is full. Mentra Live

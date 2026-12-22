@@ -305,8 +305,8 @@
       "dependencies": {
         "@craftzdog/react-native-buffer": "^6.1.2",
         "@dr.pogodin/react-native-fs": "^2.37.0",
-        "@mentra/bluetooth-sdk": "workspace:*",
-        "@mentra/engine": "workspace:*",
+        "@mentra/bluetooth-sdk": "3.6.0-dev.2185",
+        "@mentra/engine": "3.6.0-dev.2185",
         "@react-native-community/netinfo": "12.0.1",
         "axios": "^1.13.6",
         "expo": "~58.1.1",
@@ -2914,6 +2914,10 @@
 
     "mentra-elevenlabs-audio-repro/typescript": ["typescript@6.0.3", "", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="],
 
+    "mentra-live-2-qc/@mentra/bluetooth-sdk": ["@mentra/bluetooth-sdk@3.6.0-dev.2185", "", { "dependencies": { "@mentra/cloud-protocol": "3.6.0-dev.2185" }, "peerDependencies": { "@expo/config-plugins": ">=8.0.0", "@types/react": ">=18.0.0", "expo": ">=49.0.0", "react": ">=18.0.0", "react-native": ">=0.72.0" } }, "sha512-l9bGoZBdgQS5XhDTAUTfMG4Hh5nZMN0dVWvSlbsClBW5SW1+THWbfex5HxyZbjWbn53X41M/vdnBJ/cRlt0IvA=="],
+
+    "mentra-live-2-qc/@mentra/engine": ["@mentra/engine@3.6.0-dev.2185", "", { "dependencies": { "@mentra/acs-meeting": "3.6.0-dev.2185", "@mentra/bluetooth-sdk": "3.6.0-dev.2185", "@mentra/cloud-client": "3.6.0-dev.2185", "@mentra/cloud-protocol": "3.6.0-dev.2185", "@mentra/crust": "3.6.0-dev.2185", "@mentra/glasses-media": "3.6.0-dev.2185", "@mentra/miniapp": "3.6.0-dev.2185", "buffer": "^6.0.3", "events": "^3.3.0", "jszip": "^3.10.1", "react-native-marked": "8.1.1", "semver": "^7.7.4", "tweetnacl": "^1.0.3", "typesafe-ts": "^1.7.1" }, "peerDependencies": { "@craftzdog/react-native-buffer": "*", "@dr.pogodin/react-native-fs": "2.38.2", "@react-native-community/netinfo": "*", "@types/react": "*", "axios": "*", "expo": "~58.1.1", "expo-application": "~58.1.2", "expo-asset": "~58.0.21", "expo-audio": "~58.0.12", "expo-battery": "~58.0.4", "expo-calendar": "~58.0.8", "expo-clipboard": "~58.0.4", "expo-constants": "~58.0.16", "expo-device": "~58.0.5", "expo-document-picker": "~58.0.5", "expo-file-system": "~58.0.16", "expo-location": "~58.0.24", "expo-modules-core": "~58.2.1", "expo-notifications": "~58.1.11", "expo-secure-store": "~58.0.3", "expo-task-manager": "~58.0.15", "react": "*", "react-native": "*", "react-native-ble-manager": "*", "react-native-localize": "*", "react-native-mmkv": "^4.3.2", "react-native-nitro-bg-timer": "^0.2.0", "react-native-nitro-modules": "*", "react-native-permissions": "*", "react-native-reanimated": "4.7.1", "react-native-safe-area-context": "*", "react-native-share": "*", "react-native-svg": "*", "react-native-udp": "*", "react-native-webview": "14.0.1", "react-native-wifi-reborn": "~4.14.1", "react-native-worklets": "0.13.0", "react-native-zip-archive": "7.1.1", "zustand": "*" } }, "sha512-ozk8l3Z2EOazTiKtFRuO46t/pMCNrxdXTUAmYeXrtzzG4iAzfrUE5oQm30YRcx5djF0SLps8GO6pK8BYV3SIUg=="],
+
     "mentra-live-2-qc/typescript": ["typescript@6.0.3", "", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="],
 
     "metro/accepts": ["accepts@2.0.0", "", { "dependencies": { "mime-types": "^3.0.0", "negotiator": "^1.0.0" } }, "sha512-5cvg6CtKwfgdmVqY1WIiXKc3Q1bkRqGLi+2W/6ao+6Y7gu/RCwRuAhGEzh5B4KlszSuTLgZYuqFqo5bImjNKng=="],
@@ -3558,6 +3562,20 @@
 
     "mentra-bluetooth-sdk-macos-example/react-native/ws": ["ws@7.5.11", "", { "peerDependencies": { "bufferutil": "^4.0.1", "utf-8-validate": "^5.0.2" }, "optionalPeers": ["bufferutil", "utf-8-validate"] }, "sha512-zS54Oen9bITtp7kp2XM3AydrCIq1D+HwJOuH+c+e4LfpL/lotP5osijd+UoMnxwAam1GN8R4KtLAyIrIcBNpiA=="],
 
+    "mentra-live-2-qc/@mentra/bluetooth-sdk/@mentra/cloud-protocol": ["@mentra/cloud-protocol@3.6.0-dev.2185", "", { "dependencies": { "tldts": "7.4.19", "zod": "^3.24.1" } }, "sha512-nQUFNfh3xwOke28/Iuw1nJC5/BLpJx+K1vpVkvGgMlETYtfFoFMmCIJnB+4lb+gwP7BcOmMYXX4+tEVVe4X2lA=="],
+
+    "mentra-live-2-qc/@mentra/engine/@mentra/acs-meeting": ["@mentra/acs-meeting@3.6.0-dev.2185", "", { "dependencies": { "@expo/config-plugins": "~55.0.10", "@mentra/bluetooth-sdk": "3.6.0-dev.2185", "@mentra/glasses-media": "3.6.0-dev.2185" }, "peerDependencies": { "expo": "*", "react": "*", "react-native": "*" } }, "sha512-XVUo87rcpmpiyrzcnfKhHuRjvJrlP2tmpKP69KQJDmngvmmrF+9Cw12XpeZW0iBJ6Ei2nzlgRhu7aNbhnuwHmg=="],
+
+    "mentra-live-2-qc/@mentra/engine/@mentra/cloud-client": ["@mentra/cloud-client@3.6.0-dev.2185", "", { "dependencies": { "@mentra/cloud-protocol": "3.6.0-dev.2185", "tweetnacl": "^1.0.3" }, "peerDependencies": { "ws": "^8.18.0" }, "optionalPeers": ["ws"] }, "sha512-GsMNtTfq10O0WrYyxnRcyEPp66/4lvEasEzUANJAbbP//WECdAmh4Hoq/5bpY9Wh+f4kX6O+gRVyTV6VwTTj7w=="],
+
+    "mentra-live-2-qc/@mentra/engine/@mentra/cloud-protocol": ["@mentra/cloud-protocol@3.6.0-dev.2185", "", { "dependencies": { "tldts": "7.4.19", "zod": "^3.24.1" } }, "sha512-nQUFNfh3xwOke28/Iuw1nJC5/BLpJx+K1vpVkvGgMlETYtfFoFMmCIJnB+4lb+gwP7BcOmMYXX4+tEVVe4X2lA=="],
+
+    "mentra-live-2-qc/@mentra/engine/@mentra/crust": ["@mentra/crust@3.6.0-dev.2185", "", { "dependencies": { "@mentra/jspolyfill": "3.6.0-dev.2185" }, "peerDependencies": { "@types/react": "*", "expo": "*", "react": "*", "react-native": "*" } }, "sha512-x4BoSt7NPXAMFRg1L2uHtKb0FBCVWKrovHNs7lPtXUGBsWC0rJe/1LgD1DEfrt1anjpgn2vmmZrJP0CmbRzPFQ=="],
+
+    "mentra-live-2-qc/@mentra/engine/@mentra/glasses-media": ["@mentra/glasses-media@3.6.0-dev.2185", "", { "dependencies": { "@mentra/bluetooth-sdk": "3.6.0-dev.2185" }, "peerDependencies": { "expo-modules-core": "~58.2.1" } }, "sha512-ZQnpgfhw6LRFotUzcRkKr2ZjWKv0FYY2ThJJgL2FksUV0tspqniu/AQipobF3ZV2tWtfKgh2Lm6JBojvXsvA+g=="],
+
+    "mentra-live-2-qc/@mentra/engine/@mentra/miniapp": ["@mentra/miniapp@3.6.0-dev.2185", "", { "dependencies": { "@mentra/cloud-protocol": "3.6.0-dev.2185", "eventemitter3": "^5.0.1" }, "peerDependencies": { "react": ">=18.0.0" }, "optionalPeers": ["react"] }, "sha512-uMo1j5rRSMBDc47yXe1/nic9kOIAiWMI67qmGVeNyFCJR0kPWCg/t7xnGp/SNdTMYNv5zOKocrObNZ4LmAihuQ=="],
+
     "metro-babel-transformer/@babel/types/@babel/helper-string-parser": ["@babel/helper-string-parser@7.29.17", "", {}, "sha512-iY5lvqFhfgMXp4o4zWads4NvQZXizBxzCoADPOgFMcMwk1XefAdBJbc9i1y94aflY57lokjOjRTa3AOOW9R7BQ=="],
 
     "metro-babel-transformer/@babel/types/@babel/helper-validator-identifier": ["@babel/helper-validator-identifier@7.29.17", "", {}, "sha512-AG+olLB+teKhkQ2WYJeaZqJwNLjtWTz1waQIP/tEYITzVzpdHLP7IXx2c/bH2JTsNCgvWlkqdCv91xcb8lul8Q=="],
@@ -4053,6 +4071,8 @@
     "mentra-bluetooth-sdk-macos-example/react-native/metro-source-map/metro-symbolicate": ["metro-symbolicate@0.83.7", "", { "dependencies": { "flow-enums-runtime": "^0.0.6", "invariant": "^2.2.4", "metro-source-map": "0.83.7", "nullthrows": "^1.1.1", "source-map": "^0.5.6", "vlq": "^1.0.0" }, "bin": { "metro-symbolicate": "src/index.js" } }, "sha512-g4suyxw20WOHWI680c+Kq4wC/NF+Hx5pRH9afrMp+sMTxqLeKcPR1Xf4wMhsjlbvx7LbIREdke6q928jEjvJWw=="],
 
     "mentra-bluetooth-sdk-macos-example/react-native/metro-source-map/ob1": ["ob1@0.83.7", "", { "dependencies": { "flow-enums-runtime": "^0.0.6" } }, "sha512-9M5kpuOLyTPogMtZiQUIxdAZxl7Dxs6tVBbJErSumsqGMuhVSoUbkfeZ3XNPpLpwBBtqY5QDUzGwggLHX3slQg=="],
+
+    "mentra-live-2-qc/@mentra/engine/@mentra/crust/@mentra/jspolyfill": ["@mentra/jspolyfill@3.6.0-dev.2185", "", {}, "sha512-eiSH51ZQkyxWRi71UGwoBD0YDwhq+vr4y+qRBIkKczOKmLYVrEoKAjYJeHzwUR8P0X8cl0JyC2R2tQdvL107Sg=="],
 
     "metro-config/metro-cache/https-proxy-agent/agent-base": ["agent-base@7.1.4", "", {}, "sha512-MnA+YT8fwfJPgBx3m60MNqakm30XOkyIoH1y6huTQvC0PwZG7ki8NacLBcrPbNoo8vEZy7Jpuk7+jMO+CUovTQ=="],
 

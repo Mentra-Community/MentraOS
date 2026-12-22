@@ -1,4 +1,4 @@
-import {expect, mock, test} from 'bun:test';
+import {expect, mock, spyOn, test} from 'bun:test';
 
 const sdk: {getGlassesStatus?: () => Promise<object>} = {};
 mock.module('@mentra/engine/bluetooth-sdk', () => ({default: sdk}));
@@ -13,7 +13,7 @@ mock.module('expo-file-system', () => ({File: class { write() {} }, Paths: {}}))
 mock.module('../../modules/video-sound', () => ({decodeAudio: async () => null}));
 mock.module('../../modules/media-volume', () => ({atMaxMediaVolume: <T>(use: () => Promise<T>) => use()}));
 
-const {checkIdentity, heardAbove, pcmSamples, measureVideoSound, repeatTone, speakerVerdict, toneLevel, videoSoundVerdict} = await import('./hardwareChecks');
+const {checkIdentity, heardAbove, pcmSamples, measureVideoSound, playOperatorTone, speakerVerdict, toneLevel, toneWav, videoSoundVerdict} = await import('./hardwareChecks');
 
 test('pcmSamples reads mic bytes as 16-bit little-endian samples', () => {
   expect([...pcmSamples(Uint8Array.from([0x34, 0x12, 0xff, 0xff]))]).toEqual([0x1234, -1]);
@@ -33,10 +33,45 @@ test('toneLevel measures a 1 kHz tone and ignores another frequency', () => {
 });
 
 test("a side's tone stops with its question, so the other side plays alone", () => {
-  const stopLeft = repeatTone('left');
+  const stopLeft = playOperatorTone('left');
   expect(playing.size).toBe(1);
   stopLeft();
   expect(playing.size).toBe(0);
+});
+
+test('the shared sample is a single-channel WAV and the operator hears it once', () => {
+  const wav = toneWav('mono');
+  const header = new DataView(wav.buffer);
+  expect(header.getUint16(22, true)).toBe(1);
+  expect(header.getUint16(32, true)).toBe(2);
+  expect(header.getUint32(40, true)).toBe(44_100 * 1.5 * 2);
+  expect(header.getInt16(46, true)).toBeGreaterThan(0);
+  const timer = spyOn(globalThis, 'setInterval');
+  try {
+    const stop = playOperatorTone('mono');
+    expect(playing.size).toBe(1);
+    expect(timer).not.toHaveBeenCalled();
+    stop();
+    expect(playing.size).toBe(0);
+  } finally {
+    timer.mockRestore();
+  }
+});
+
+test('a shared tone must be audible and cannot hide a fault on either amplifier', () => {
+  const levels = {room: -70, mono: -30};
+  expect(speakerVerdict(levels, [], false).pass).toBe(true);
+  expect(speakerVerdict({...levels, mono: -60}, [], false).pass).toBe(false);
+  expect(speakerVerdict(levels, [], true).pass).toBe(false);
+  const combined = speakerVerdict({...levels, mono: -Infinity}, ['amplifier_right'], false);
+  expect(combined.pass).toBe(false);
+  expect(JSON.stringify(combined)).toContain('Right amplifier not detected');
+  expect(JSON.stringify(combined)).toContain('Speaker tone not heard');
+  for (const side of ['left', 'right']) {
+    const failed = speakerVerdict(levels, ['amplifier_' + side], false);
+    expect(failed.pass).toBe(false);
+    expect(JSON.stringify(failed).toLowerCase()).toContain(side + ' amplifier not detected');
+  }
 });
 
 const {imageStats, jpegSize} = await import('./image');

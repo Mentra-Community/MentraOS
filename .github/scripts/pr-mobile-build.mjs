@@ -27,13 +27,13 @@ export const MOBILE_INPUT_PATHS = [
 // The build workflows and scripts every PR app compiles with.
 const SHARED_BUILD_PATHS = MOBILE_INPUT_PATHS.filter((entry) => !MOBILE_SOURCE_PATHS.includes(entry))
 
-// What compiles into every app of the examples workspace besides its own
-// sources: the workspace and the SDK packages it links (the `examples`
-// component of the monorepo's component-fingerprints.mjs).
+// The examples share the workspace. Only the Bluetooth example links the local SDK sources.
 const EXAMPLES_WORKSPACE_PATHS = [
   "examples/package.json",
   "examples/bun.lock",
   "examples/patches",
+]
+const EXAMPLE_SDK_PATHS = [
   "mobile/modules/bluetooth-sdk",
   "mobile/modules/engine",
   "mobile/modules/crust",
@@ -50,6 +50,7 @@ const EXAMPLES_WORKSPACE_PATHS = [
 export const EXAMPLE_INPUT_PATHS = [
   "examples/bluetooth/react-native",
   ...EXAMPLES_WORKSPACE_PATHS,
+  ...EXAMPLE_SDK_PATHS,
   // The iOS build script, shared with the Mentra App, whose mobile/ tree includes it.
   "mobile/ci/pr-ios/build.mjs",
   "mobile/ci/pr-ios/xcode-attempt.mjs",
