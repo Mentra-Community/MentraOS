@@ -603,14 +603,16 @@ class FramePreviewSession(
 
   private fun checkAckTimeout(nowNs: Long) {
     if (!pacer.hasAckTimedOut(nowNs)) return
-    stats.onAckTimeout()
-    // The consumer stopped answering. Stop rather than mint a replacement credit.
+    // The consumer stopped answering. Stop rather than mint a replacement credit. requestStop
+    // counts it: every frame and status tick sees the timeout until the stop runs.
     requestStop("ack_timeout", null, null)
   }
 
   /** Stop from a frame, ack or decoder thread without doing the work there. */
   private fun requestStop(reason: String, packReason: PackFailureReason?, error: Throwable?) {
     if (!stopRequested.compareAndSet(false, true)) return
+    // Counted by the request that stops the run, once, before the stop can be seen.
+    if (reason == "ack_timeout") stats.onAckTimeout()
     try {
       control.execute {
         if (reason == "ack_timeout") {
