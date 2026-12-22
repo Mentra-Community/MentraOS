@@ -424,7 +424,6 @@ describe("an admin connects their directory", () => {
     expect(view).toMatchObject({step: "signed_in", admin: {name: "Ada Admin", email: "ada@acme.test"}, domain: "acme.test", connected: null, workspaces: []})
     expect(`${approvalUrl!.origin}${approvalUrl!.pathname}`).toBe(`https://login.microsoftonline.com/${ACME}/adminconsent`)
     expect(approvalUrl!.searchParams.get("redirect_uri")).toBe(`${PORTAL_ORIGIN}/api/portal/connect/approved`)
-    expect(done!.searchParams.get("created")).toBe("1")
     const workspaceId = done!.searchParams.get("connected")!
 
     const connection = await CompanyConnectionModel.findOne({tid: ACME}).lean()
@@ -569,8 +568,7 @@ describe("an admin connects their directory", () => {
     ms.approvalLagging.delete(ACME)
     const check = await checkAgain(browser)
     expect(check.status).toBe(200)
-    const body = (await check.json()) as {workspaceId: string; created: boolean}
-    expect(body.created).toBe(true)
+    const body = (await check.json()) as {workspaceId: string}
     expect(await CompanyConnectionModel.findOne({tid: ACME}).lean()).toMatchObject({status: "connected", workspaceId: body.workspaceId})
     // The attempt is spent.
     expect(await CompanyConnectAttemptModel.countDocuments({})).toBe(0)
@@ -700,7 +698,6 @@ describe("an admin connects their directory", () => {
     expect(error).toBeNull()
     expect(view!.workspaces).toEqual([{workspaceId: workspace.workspaceId, name: "Acme pilot"}])
     expect(done!.searchParams.get("connected")).toBe(workspace.workspaceId)
-    expect(done!.searchParams.get("created")).toBeNull()
     const owners = await WorkspaceMembershipModel.find({workspaceId: workspace.workspaceId, role: "owner", status: "active"}).lean()
     expect(owners).toHaveLength(2)
 
@@ -1337,7 +1334,6 @@ describe("company accounts without a verified email", () => {
     // The connect page names the admin by their sign-in name, and finds the company's domain from it.
     expect(view).toMatchObject({admin: {name: "Nia", email: "nia@acme.test"}, domain: "acme.test", suggestedName: "Acme"})
     const workspaceId = done!.searchParams.get("connected")!
-    expect(done!.searchParams.get("created")).toBe("1")
     expect(await CompanyConnectionModel.findOne({tid: ACME}).lean()).toMatchObject({workspaceId, domain: "acme.test"})
     const user = await UserModel.findOne({tenantId: `entra:${ACME}`, tenantUserId: admin.oid}).lean()
     // The sign-in name is shown, never taken for an email: no verified email is recorded.

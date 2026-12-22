@@ -24,7 +24,7 @@
  *                    (`company-sign-in.api.ts`) comes back here too, and goes
  *                    to Settings: `?tab=sign-in&intune=<outcome>`
  *   POST /check      after `?error=approval_pending`: checks the approval again
- *                    → `{workspaceId, created}`, or `{error}`. Same origin only.
+ *                    → `{workspaceId}`, or `{error}`. Same origin only.
  *
  * The attempt's cookie is `connect-cookie.ts`'s. Every redirect goes to the
  * Portal's own origin, from configuration.
@@ -197,7 +197,7 @@ export function createConnectApi(): Hono<AppEnv> {
       }
       const done = await finishConnectApproval({cookieValue, query})
       clearConnectCookie(c, portal)
-      return toPage(c, portal.origin, {connected: done.workspaceId, ...(done.created ? {created: "1"} : {})})
+      return toPage(c, portal.origin, {connected: done.workspaceId})
     } catch (err) {
       return refusedPage(c, portal.origin, err)
     }
@@ -212,7 +212,7 @@ export function createConnectApi(): Hono<AppEnv> {
     try {
       const done = await checkConnectApproval(readConnectCookie(c, portal))
       clearConnectCookie(c, portal)
-      return c.json({workspaceId: done.workspaceId, created: done.created})
+      return c.json({workspaceId: done.workspaceId})
     } catch (err) {
       if (err instanceof ConnectRefused) {
         logger.warn({reason: err.reason}, "connect check refused")
