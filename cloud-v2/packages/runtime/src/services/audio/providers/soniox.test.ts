@@ -21,7 +21,7 @@ process.env.SONIOX_RECONNECT_MAX_MS = "4";
 process.env.SONIOX_RECONNECT_MAX_ATTEMPTS = "5";
 process.env.SONIOX_ENDPOINT_DEBOUNCE_MS = "1";
 
-import { createSonioxProvider, sonioxLanguageHints, sonioxTranslationTarget } from "./soniox";
+import { createSonioxProvider, sonioxClientReferenceId, sonioxLanguageHints, sonioxTranslationTarget } from "./soniox";
 import type { TranscriptEvent } from "./provider";
 
 // Minimal shape of a Soniox realtime token we care about in these tests.
@@ -79,7 +79,7 @@ class FakeSession {
       throw new Error("fake connect failure");
     }
   }
-  sendAudio(): void {
+  sendAudio(_bytes?: Uint8Array): void {
     this.sendAudioCount += 1;
   }
   pause(): void {
@@ -759,10 +759,9 @@ describe("SonioxProvider audio-gap pause/resume", () => {
  * The underlying Soniox session can die WITHOUT our close() (network blip,
  * Soniox idle timeout). The provider object stays in the worker's per-user
  * provider map, keyed by subscription identity, and the worker's reconcile is
- * idempotent by that key — so it never recreates the provider. Without
- * self-heal, audio keeps flowing into the dead session and transcripts stop
- * until a full app restart forces a real detach. These tests assert the
- * provider reconnects its own session in place and resumes emitting.
+ * idempotent by that key — so it never recreates the provider. These tests
+ * assert the provider reopens its own session in place, without losing the
+ * audio that arrived meanwhile, and only while audio is arriving.
  */
 describe("SonioxProvider self-heal reconnect", () => {
   test("resumes transcripts after an unexpected upstream disconnect", async () => {
@@ -776,25 +775,117 @@ describe("SonioxProvider self-heal reconnect", () => {
     });
 
     const first = sessions[0]!;
-    // Transcripts flow on the original session.
+    // Audio and transcripts flow on the original session.
+    provider.writeAudio(new Int16Array([1, 2, 3, 4]));
     first.result([{ text: "hello", confidence: 0.9, is_final: false, speaker: "1" }]);
     expect(events.at(-1)!.text).toBe("hello");
 
-    // The upstream session dies unexpectedly (the hostile-drop wedge).
+    // The upstream session dies unexpectedly while audio is flowing: the
+    // provider reopens at once.
     first.disconnect();
-
-    // The provider should build + connect a replacement session.
-    await wait(50);
+    await wait(30);
     expect(sessions.length).toBe(2);
     const second = sessions[1]!;
     expect(second.connectCount).toBe(1);
 
-    // Audio that arrives after the heal must reach the NEW session, and its
-    // transcripts must reach the consumer — captions resume, no restart needed.
+    // Audio after the heal reaches the NEW session, and its transcripts reach
+    // the consumer — captions resume, no restart needed.
     provider.writeAudio(new Int16Array([1, 2, 3, 4]));
     expect(second.sendAudioCount).toBe(1);
     second.result([{ text: "world", confidence: 0.9, is_final: false, speaker: "1" }]);
     expect(events.at(-1)!.text).toBe("world");
+
+    await provider.close();
+  });
+
+  test("buffers the frames that arrive while it reconnects and replays them in order", async () => {
+    const { client, sessions, sent } = recordingClient();
+    let releaseConnect: () => void = () => {};
+    const provider = await createSonioxProvider({
+      scope: "user_replay",
+      language: "auto",
+      client: client as never,
+      onTranscript: () => {},
+    });
+    provider.writeAudio(new Int16Array([1]));
+
+    // The replacement's connect hangs until released, like a slow handshake.
+    nextConnectGate = new Promise<void>((resolve) => (releaseConnect = resolve));
+    sessions[0]!.disconnect();
+    provider.writeAudio(new Int16Array([2]));
+    provider.writeAudio(new Int16Array([3]));
+    await wait(10);
+    expect(sessions.length).toBe(2);
+    expect(sent.get(sessions[1]!) ?? []).toEqual([]);
+
+    releaseConnect();
+    await wait(10);
+    provider.writeAudio(new Int16Array([4]));
+    // Nothing is lost and nothing is reordered: the dead session took [1], the
+    // new one the buffered [2, 3] and then live [4].
+    expect(sent.get(sessions[0]!)).toEqual([1]);
+    expect(sent.get(sessions[1]!)).toEqual([2, 3, 4]);
+
+    await provider.close();
+  });
+
+  test("keeps the buffered frames for the next session when the replay itself fails", async () => {
+    const { client, sessions, sent } = recordingClient();
+    let releaseConnect: () => void = () => {};
+    const provider = await createSonioxProvider({
+      scope: "user_replay_fail",
+      language: "auto",
+      client: client as never,
+      onTranscript: () => {},
+      onError: () => {},
+    });
+    provider.writeAudio(new Int16Array([1]));
+
+    nextConnectGate = new Promise<void>((resolve) => (releaseConnect = resolve));
+    sessions[0]!.disconnect();
+    provider.writeAudio(new Int16Array([2]));
+    provider.writeAudio(new Int16Array([3]));
+    await wait(10);
+    expect(sessions.length).toBe(2);
+    // The replacement connects, then its socket dies on the first replayed frame.
+    const record = sessions[1]!.sendAudio;
+    sessions[1]!.sendAudio = () => {
+      throw new Error("socket closed");
+    };
+
+    releaseConnect();
+    await wait(20);
+    expect(sessions.length).toBe(3);
+    sessions[1]!.sendAudio = record;
+    provider.writeAudio(new Int16Array([4]));
+    // The third session gets everything the second one couldn't take, in order.
+    expect(sent.get(sessions[1]!) ?? []).toEqual([]);
+    expect(sent.get(sessions[2]!)).toEqual([2, 3, 4]);
+
+    await provider.close();
+  });
+
+  test("stays dormant after a drop with no audio arriving, instead of reconnecting in a loop", async () => {
+    // The prod loop: Soniox drops a session that gets no audio ("No audio
+    // received"), the provider reconnected at once, and the counter reset on
+    // every connect, so it never stopped (~1 reconnect every 0.75 s).
+    const { client, sessions } = multiSessionClient();
+    const provider = await createSonioxProvider({
+      scope: "user_silent",
+      language: "auto",
+      client: client as never,
+      onTranscript: () => {},
+      onError: () => {},
+    });
+    sessions[0]!.emit("error", new Error("No audio received"));
+    await wait(40);
+    expect(sessions.length).toBe(1);
+
+    // The next frame opens a session, and gets there.
+    provider.writeAudio(new Int16Array([7]));
+    await wait(20);
+    expect(sessions.length).toBe(2);
+    expect(sessions[1]!.sendAudioCount).toBe(1);
 
     await provider.close();
   });
@@ -825,23 +916,115 @@ describe("SonioxProvider self-heal reconnect", () => {
     });
 
     const first = sessions[0]!;
+    provider.writeAudio(new Int16Array([1, 2]));
     // Arm the next-built session to fail its first connect, then drop the live
     // one. Heal builds replacement #1 (connect rejects) → backs off → builds
-    // replacement #2 (connect ok).
+    // replacement #2 (connect ok), which gets the frame buffered meanwhile.
     nextFailCount = 1;
     first.disconnect();
+    provider.writeAudio(new Int16Array([3]));
 
     await wait(80);
 
-    // At least two replacements were built (the failed one + the live one), and
-    // self-heal did NOT give up (no error surfaced).
-    expect(sessions.length).toBeGreaterThanOrEqual(3);
+    expect(sessions.length).toBe(3);
     expect(errors.length).toBe(0);
-
-    // The final session is live and takes audio.
     const last = sessions.at(-1)!;
-    provider.writeAudio(new Int16Array([1, 2]));
     expect(last.sendAudioCount).toBe(1);
+    provider.writeAudio(new Int16Array([4]));
+    expect(last.sendAudioCount).toBe(2);
+
+    await provider.close();
+  });
+
+  test("gives up after max unhealthy sessions in a row, even when each one connects", async () => {
+    // Every replacement connects, then dies before a result: a bare connect
+    // must not reset the count (soniox.ts used to reset it there).
+    const { client, sessions } = multiSessionClient();
+    const errors: Error[] = [];
+    const provider = await createSonioxProvider({
+      scope: "user_giveup",
+      language: "auto",
+      client: client as never,
+      onTranscript: () => {},
+      onError: (e) => errors.push(e),
+    });
+
+    const pump = setInterval(() => {
+      provider.writeAudio(new Int16Array([1]));
+      sessions.at(-1)!.disconnect();
+    }, 2);
+    await wait(150);
+    clearInterval(pump);
+
+    // SONIOX_RECONNECT_MAX_ATTEMPTS=5: the initial session and four
+    // replacements die, then it stops, and stays stopped through the cooldown.
+    expect(sessions.length).toBe(5);
+    expect(errors.some((e) => e.message.includes("could not reconnect"))).toBe(true);
+    provider.writeAudio(new Int16Array([1]));
+    await wait(20);
+    expect(sessions.length).toBe(5);
+
+    await provider.close();
+  });
+
+  test("tries again once the cooldown after giving up has passed", async () => {
+    const prev = process.env.SONIOX_RECONNECT_COOLDOWN_MS;
+    process.env.SONIOX_RECONNECT_COOLDOWN_MS = "30";
+    try {
+      const { client, sessions } = multiSessionClient();
+      const provider = await createSonioxProvider({
+        scope: "user_cooldown",
+        language: "auto",
+        client: client as never,
+        onTranscript: () => {},
+        onError: () => {},
+      });
+      const pump = setInterval(() => {
+        provider.writeAudio(new Int16Array([1]));
+        sessions.at(-1)!.disconnect();
+      }, 2);
+      const deadline = Date.now() + 500;
+      while (sessions.length < 5 && Date.now() < deadline) await wait(1);
+      clearInterval(pump);
+      await wait(5);
+      expect(sessions.length).toBe(5);
+      // Inside the cooldown, a frame opens nothing.
+      provider.writeAudio(new Int16Array([1]));
+      await wait(5);
+      expect(sessions.length).toBe(5);
+
+      await wait(40);
+      provider.writeAudio(new Int16Array([1]));
+      await wait(20);
+      expect(sessions.length).toBe(6);
+      expect(sessions[5]!.sendAudioCount).toBe(1);
+
+      await provider.close();
+    } finally {
+      if (prev == null) delete process.env.SONIOX_RECONNECT_COOLDOWN_MS;
+      else process.env.SONIOX_RECONNECT_COOLDOWN_MS = prev;
+    }
+  });
+
+  test("a session that produced a result resets the retry count", async () => {
+    const { client, sessions } = multiSessionClient();
+    const errors: Error[] = [];
+    const provider = await createSonioxProvider({
+      scope: "user_healthy",
+      language: "auto",
+      client: client as never,
+      onTranscript: () => {},
+      onError: (e) => errors.push(e),
+    });
+    // Twelve drops, each after a result: none counts toward giving up.
+    for (let i = 0; i < 12; i++) {
+      provider.writeAudio(new Int16Array([1]));
+      sessions.at(-1)!.result([{ text: "hi", confidence: 0.9, is_final: false }]);
+      sessions.at(-1)!.disconnect();
+      await wait(5);
+    }
+    expect(sessions.length).toBe(13);
+    expect(errors.length).toBe(0);
 
     await provider.close();
   });
@@ -855,35 +1038,307 @@ describe("SonioxProvider self-heal reconnect", () => {
       onTranscript: () => {},
     });
 
+    provider.writeAudio(new Int16Array([1]));
     // close() finishes the session, which fires a `disconnected` on the real
     // SDK. That expected disconnect must NOT spin up a replacement session.
     await provider.close();
     sessions[0]!.disconnect(); // late teardown event, post-close
+    provider.writeAudio(new Int16Array([1]));
     await wait(30);
 
     expect(sessions.length).toBe(1);
   });
+});
 
-  test("drops audio frames while a reconnect is in flight", async () => {
-    const { client, sessions } = multiSessionClient();
-    const provider = await createSonioxProvider({
-      scope: "user_gap",
-      language: "auto",
-      client: client as never,
-      onTranscript: () => {},
-      // Slow the heal so we can observe the in-flight window.
-      onError: () => {},
-    });
+/**
+ * Idle close: Soniox bills a session for every second it is open, paused or
+ * not, and half of prod's billed hours had no audio arriving at all. A session
+ * with no audio for SONIOX_IDLE_CLOSE_MS is closed; the next frame opens a new
+ * one without losing words.
+ */
+describe("SonioxProvider idle close", () => {
+  async function withIdleClose<T>(fn: () => Promise<T>): Promise<T> {
+    const prev = process.env.SONIOX_IDLE_CLOSE_MS;
+    process.env.SONIOX_IDLE_CLOSE_MS = "60";
+    try {
+      return await withFastGapConfig(fn);
+    } finally {
+      if (prev == null) delete process.env.SONIOX_IDLE_CLOSE_MS;
+      else process.env.SONIOX_IDLE_CLOSE_MS = prev;
+    }
+  }
 
-    const first = sessions[0]!;
-    first.disconnect();
-    // Immediately after the drop, before the replacement connects, frames are
-    // dropped (no live session to take them) — no throw, no send on the dead one.
-    const beforeSends = first.sendAudioCount;
-    provider.writeAudio(new Int16Array([9, 9]));
-    expect(first.sendAudioCount).toBe(beforeSends);
+  test("the \"No audio received\" Soniox sends while it idle-closes is not an error", async () => {
+    await withIdleClose(async () => {
+      const { client, sessions } = multiSessionClient();
+      const errors: Error[] = [];
+      const provider = await createSonioxProvider({
+        scope: "user_idle_noaudio",
+        language: "auto",
+        client: client as never,
+        onTranscript: () => {},
+        onError: (e) => errors.push(e),
+      });
+      const s = sessions[0]!;
+      s.finish = async () => {
+        s.emit("error", new Error("No audio received."));
+        s.emit("disconnected", "closed");
+      };
+      provider.writeAudio(new Int16Array([1]));
 
-    await wait(50);
+      await wait(120);
+
+      expect(s.closeCount).toBe(1);
+      expect(errors).toEqual([]);
+      // Nothing reopened on the error, and the next frame still does.
+      expect(sessions.length).toBe(1);
+      provider.writeAudio(new Int16Array([2]));
+      await wait(10);
+      expect(sessions.length).toBe(2);
+
       await provider.close();
     });
   });
+
+  test("closes a session that gets no audio, committing its utterance first", async () => {
+    await withIdleClose(async () => {
+      const { client, sessions } = multiSessionClient();
+      const events: TranscriptEvent[] = [];
+      const errors: Error[] = [];
+      const provider = await createSonioxProvider({
+        scope: "user_idle",
+        language: "auto",
+        client: client as never,
+        onTranscript: (e) => events.push(e),
+        onError: (e) => errors.push(e),
+      });
+      provider.writeAudio(new Int16Array([1]));
+      sessions[0]!.result([{ text: "last words", confidence: 0.9, is_final: false }]);
+
+      await wait(120);
+
+      // Paused at the 2 s gap (20 ms here), then closed at the idle limit.
+      expect(sessions[0]!.pauseCount).toBe(1);
+      expect(sessions[0]!.closeCount).toBe(1);
+      expect(sessions.length).toBe(1);
+      const finals = events.filter((e) => e.isFinal);
+      expect(finals.map((e) => e.text)).toEqual(["last words"]);
+      // Subscribers see no error: closing for silence is not a failure.
+      expect(errors.length).toBe(0);
+
+      await provider.close();
+    });
+  });
+
+  test("commits the tokens finish() returns into the same caption, not a second one", async () => {
+    // An idle limit below the gap pause, so the utterance is still in flight
+    // (no finalize) when the session is closed, and Soniox's answer to
+    // finish() carries its last tokens.
+    await withIdleClose(async () => {
+      const prevThreshold = process.env.SONIOX_AUDIO_GAP_THRESHOLD_MS;
+      process.env.SONIOX_AUDIO_GAP_THRESHOLD_MS = "1000";
+      try {
+        const { client, sessions } = multiSessionClient();
+        const events: TranscriptEvent[] = [];
+        const provider = await createSonioxProvider({
+          scope: "user_idle_drain",
+          language: "auto",
+          client: client as never,
+          onTranscript: (e) => events.push(e),
+          onError: () => {},
+        });
+        const s = sessions[0]!;
+        s.finish = async () => {
+          s.result([{ text: "Hello world", confidence: 0.9, is_final: true }]);
+          s.emit("finished");
+        };
+        provider.writeAudio(new Int16Array([1]));
+        s.result([{ text: "Hello", confidence: 0.9, is_final: false }]);
+
+        await wait(120);
+
+        expect(s.pauseCount).toBe(0);
+        expect(s.closeCount).toBe(1);
+        const finals = events.filter((e) => e.isFinal);
+        expect(finals.map((e) => e.text)).toEqual(["Hello world"]);
+        // The interim and its final are one caption.
+        expect(new Set(events.map((e) => e.utteranceId)).size).toBe(1);
+
+        await provider.close();
+      } finally {
+        process.env.SONIOX_AUDIO_GAP_THRESHOLD_MS = prevThreshold;
+      }
+    });
+  });
+
+  test("close() commits the tokens finish() returns into the same caption", async () => {
+    const { client, sessions } = multiSessionClient();
+    const events: TranscriptEvent[] = [];
+    const provider = await createSonioxProvider({
+      scope: "user_close_drain",
+      language: "auto",
+      client: client as never,
+      onTranscript: (e) => events.push(e),
+    });
+    const s = sessions[0]!;
+    s.finish = async () => {
+      s.result([{ text: "Goodbye now", confidence: 0.9, is_final: true }]);
+      s.emit("finished");
+    };
+    provider.writeAudio(new Int16Array([1]));
+    s.result([{ text: "Goodbye", confidence: 0.9, is_final: false }]);
+    await provider.close();
+
+    expect(events.filter((e) => e.isFinal).map((e) => e.text)).toEqual(["Goodbye now"]);
+    expect(new Set(events.map((e) => e.utteranceId)).size).toBe(1);
+  });
+
+  test("reopens on the next frame and replays what arrived while connecting", async () => {
+    await withIdleClose(async () => {
+      const { client, sessions, sent } = recordingClient();
+      const events: TranscriptEvent[] = [];
+      const provider = await createSonioxProvider({
+        scope: "user_reopen",
+        language: "auto",
+        client: client as never,
+        onTranscript: (e) => events.push(e),
+      });
+      await wait(120);
+      expect(sessions[0]!.closeCount).toBe(1);
+
+      let releaseConnect: () => void = () => {};
+      nextConnectGate = new Promise<void>((resolve) => (releaseConnect = resolve));
+      provider.writeAudio(new Int16Array([10]));
+      await wait(5);
+      // Frames written while the connect is in flight open nothing more.
+      provider.writeAudio(new Int16Array([11]));
+      await wait(5);
+      expect(sessions.length).toBe(2);
+      releaseConnect();
+      await wait(5);
+      provider.writeAudio(new Int16Array([12]));
+
+      expect(sent.get(sessions[1]!)).toEqual([10, 11, 12]);
+      sessions[1]!.result([{ text: "first words", confidence: 0.9, is_final: false }]);
+      expect(events.at(-1)!.text).toBe("first words");
+
+      await provider.close();
+    });
+  });
+
+  test("keeps a session open while audio keeps coming", async () => {
+    await withIdleClose(async () => {
+      const { client, sessions } = multiSessionClient();
+      const provider = await createSonioxProvider({
+        scope: "user_busy",
+        language: "auto",
+        client: client as never,
+        onTranscript: () => {},
+      });
+      const pump = setInterval(() => provider.writeAudio(new Int16Array([1])), 5);
+      await wait(150);
+      clearInterval(pump);
+      expect(sessions.length).toBe(1);
+      expect(sessions[0]!.closeCount).toBe(0);
+      await provider.close();
+    });
+  });
+
+  test("SONIOX_IDLE_CLOSE_MS=0 keeps the old pause-only behavior", async () => {
+    const prev = process.env.SONIOX_IDLE_CLOSE_MS;
+    process.env.SONIOX_IDLE_CLOSE_MS = "0";
+    try {
+      await withFastGapConfig(async () => {
+        const { client, sessions } = multiSessionClient();
+        const provider = await createSonioxProvider({
+          scope: "user_noidle",
+          language: "auto",
+          client: client as never,
+          onTranscript: () => {},
+        });
+        await wait(120);
+        expect(sessions[0]!.pauseCount).toBe(1);
+        expect(sessions[0]!.closeCount).toBe(0);
+        await provider.close();
+      });
+    } finally {
+      if (prev == null) delete process.env.SONIOX_IDLE_CLOSE_MS;
+      else process.env.SONIOX_IDLE_CLOSE_MS = prev;
+    }
+  });
+});
+
+describe("Soniox client_reference_id", () => {
+  test("names the deployment and the subscription, capped at 256 characters", () => {
+    expect(sonioxClientReferenceId("prod", "t:a:en")).toBe("prod:t:a:en");
+    expect(sonioxClientReferenceId("staging", "x:a:>ko-KR")).toBe("staging:x:a:>ko-KR");
+    expect(sonioxClientReferenceId("dev", "t:a:" + "en,".repeat(200)).length).toBe(256);
+  });
+
+  test("is sent with every session the provider opens", async () => {
+    const configs: unknown[] = [];
+    const sessions: FakeSession[] = [];
+    const client = {
+      realtime: {
+        stt: (config: unknown) => {
+          configs.push(config);
+          const s = new FakeSession();
+          sessions.push(s);
+          return s;
+        },
+      },
+    };
+    const provider = await createSonioxProvider({
+      scope: "user_ref",
+      language: "auto",
+      client: client as never,
+      clientReferenceId: "prod:t:a:",
+      onTranscript: () => {},
+    });
+    provider.writeAudio(new Int16Array([1]));
+    sessions[0]!.disconnect();
+    await wait(20);
+    expect(configs.length).toBe(2);
+    for (const config of configs) {
+      expect((config as { client_reference_id?: string }).client_reference_id).toBe("prod:t:a:");
+    }
+    await provider.close();
+  });
+});
+
+/**
+ * When set, the next session's connect() waits for this promise. Lets a test
+ * hold a reconnect in flight and write audio meanwhile.
+ */
+let nextConnectGate: Promise<void> | null = null;
+
+/**
+ * A client whose sessions record the first sample of every frame sent to
+ * them, so a test can check order and loss across a reopen.
+ */
+function recordingClient(): { client: any; sessions: FakeSession[]; sent: Map<FakeSession, number[]> } {
+  const sessions: FakeSession[] = [];
+  const sent = new Map<FakeSession, number[]>();
+  const client = {
+    realtime: {
+      stt: () => {
+        const s = new FakeSession();
+        const gate = nextConnectGate;
+        nextConnectGate = null;
+        const connect = s.connect.bind(s);
+        s.connect = async () => {
+          if (gate) await gate;
+          await connect();
+        };
+        s.sendAudio = (bytes?: Uint8Array) => {
+          s.sendAudioCount += 1;
+          const samples = new Int16Array(bytes!.buffer, bytes!.byteOffset, bytes!.byteLength / 2);
+          sent.set(s, [...(sent.get(s) ?? []), samples[0]!]);
+        };
+        sessions.push(s);
+        return s;
+      },
+    },
+  };
+  return { client, sessions, sent };
+}
