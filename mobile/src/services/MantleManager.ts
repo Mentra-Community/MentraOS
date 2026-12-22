@@ -452,6 +452,7 @@ class MantleManager {
     // and a refused refresh (company sessions renew only so) is answered by exchanging a fresh one silently.
     const microsoftAuth = microsoftSignInProvider(deployment)
     const microsoft = microsoftSource(deployment.manifest)
+    const directoryScopes = microsoft?.directoryScopes ?? []
     engine.configure({
       auth: microsoftAuth
         ? {
@@ -474,23 +475,28 @@ class MantleManager {
             },
             // The person's work directory for `session.contacts`, searched with their own Graph token. Its scopes are
             // asked for here, when a miniapp first searches, never at sign-in: a directory that approved Mentra
-            // before they were added still signs in, and its search says the IT admin has to approve them.
-            getDirectoryAccess: async () => {
-              const scopes = microsoft?.directoryScopes ?? []
-              if (scopes.length === 0) return null
-              const session = await microsoftAuth.getSession()
-              if (!session) return null
-              const token = await microsoftAuth.getAccessToken({scopes}).catch((error: unknown) => {
-                if (isMicrosoftConsentRequired(error)) throw new DirectoryNotApprovedError()
-                throw error
-              })
-              return {
-                token,
-                // The person's directory, from their issuer (`<authority origin>/<directory>[/v2.0]`).
-                tenantId: new URL(session.identity.issuer).pathname.split("/").filter(Boolean)[0] ?? "",
-                objectId: session.identity.subject,
-              }
-            },
+            // before they were added still signs in, and its search says the IT admin has to approve them. Left out
+            // for a deployment without a directory, which is how Engine knows there is none.
+            ...(directoryScopes.length > 0
+              ? {
+                  getDirectoryAccess: async () => {
+                    const session = await microsoftAuth.getSession()
+                    if (!session) return null
+                    const token = await microsoftAuth
+                      .getAccessToken({scopes: directoryScopes})
+                      .catch((error: unknown) => {
+                        if (isMicrosoftConsentRequired(error)) throw new DirectoryNotApprovedError()
+                        throw error
+                      })
+                    return {
+                      token,
+                      // The person's directory, from their issuer (`<authority origin>/<directory>[/v2.0]`).
+                      tenantId: new URL(session.identity.issuer).pathname.split("/").filter(Boolean)[0] ?? "",
+                      objectId: session.identity.subject,
+                    }
+                  },
+                }
+              : {}),
             getSubjectToken: async () => {
               try {
                 return {

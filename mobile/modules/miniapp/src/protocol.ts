@@ -84,7 +84,11 @@ export enum MiniappRequestType {
 
   /** Search the people and roles of the person's work directory. Needs CONTACTS. */
   CONTACTS_SEARCH = "miniapp_contacts_search",
-  /** Presence of contacts a search returned, for the ones on screen. Needs CONTACTS. */
+  /** Everyone in the person's work directory, by name, a page at a time. Needs CONTACTS. */
+  CONTACTS_LIST = "miniapp_contacts_list",
+  /** Where the signed-in account has contacts, from the phone alone. Needs CONTACTS. */
+  CONTACTS_GET_SOURCES = "miniapp_contacts_get_sources",
+  /** Presence of contacts a search or list returned, for the ones on screen. Needs CONTACTS. */
   CONTACTS_GET_PRESENCE = "miniapp_contacts_get_presence",
 
   /** The signed-in person's name, as their account has it. Needs PROFILE. */

@@ -29,6 +29,9 @@ describe("MiniappRequestType wire values", () => {
   test("CALENDAR_LIST_EVENTS", () =>
     expect(MiniappRequestType.CALENDAR_LIST_EVENTS).toBe("miniapp_calendar_list_events"))
   test("CONTACTS_SEARCH", () => expect(MiniappRequestType.CONTACTS_SEARCH).toBe("miniapp_contacts_search"))
+  test("CONTACTS_LIST", () => expect(MiniappRequestType.CONTACTS_LIST).toBe("miniapp_contacts_list"))
+  test("CONTACTS_GET_SOURCES", () =>
+    expect(MiniappRequestType.CONTACTS_GET_SOURCES).toBe("miniapp_contacts_get_sources"))
   test("CONTACTS_GET_PRESENCE", () =>
     expect(MiniappRequestType.CONTACTS_GET_PRESENCE).toBe("miniapp_contacts_get_presence"))
   test("PROFILE_GET", () => expect(MiniappRequestType.PROFILE_GET).toBe("miniapp_profile_get"))

@@ -7,6 +7,8 @@ const methods = [
   "requireContactsPermission",
   "sendContactsFailure",
   "handleContactsSearch",
+  "handleContactsList",
+  "handleContactsGetSources",
   "handleContactsPresence",
   "handleMeetingCall",
   "handleMeetingJoin",
@@ -31,12 +33,15 @@ function fixture(options: {
   credential?: {token: string; identityMode: "guest" | "teams-user"; guestReason?: string}
   contact?: {objectId: string; name: string} | null
   directoryFails?: boolean
+  /** A Mentra account: no work directory. */
+  noDirectory?: boolean
   /** Holds `resolve` until the test lets it answer. */
   resolveGate?: Promise<void>
 }) {
   const results: unknown[][] = []
   const joined: unknown[] = []
   const searches: unknown[][] = []
+  const lists: unknown[][] = []
   const scope = {
     WorkDirectoryError,
     workDirectory: {
@@ -45,6 +50,12 @@ function fixture(options: {
         if (options.directoryFails) throw new WorkDirectoryError("The work directory refused the request (HTTP 403)")
         return {directory: {source: "work", name: "Example"}, contacts: []}
       },
+      list: async (...args: unknown[]) => {
+        lists.push(args)
+        if (options.directoryFails) throw new WorkDirectoryError("The work directory refused the request (HTTP 403)")
+        return {directory: {source: "work", name: "Example"}, contacts: [], next: "p_2"}
+      },
+      available: !options.noDirectory,
       presence: async () => ({presence: {}}),
       resolve: async () => {
         await options.resolveGate
@@ -111,7 +122,7 @@ function fixture(options: {
       },
       "req",
     ) as Promise<void>
-  return {host, call, results, joined, searches}
+  return {host, call, results, joined, searches, lists}
 }
 
 test("contacts need CONTACTS declared", async () => {
@@ -137,6 +148,34 @@ test("a search answers from the directory, and a directory failure is CONTACTS_U
   }
   // Why goes with it, so the miniapp can say the IT admin has to approve the directory.
   expect(failing.results[0]).toMatchObject({2: false, 4: {code: "CONTACTS_UNAVAILABLE", reason: "not-approved"}})
+})
+
+test("the list answers a page from the directory, and needs CONTACTS and a cursor of its own", async () => {
+  const f = fixture({})
+  await f.host.handleContactsList("com.mentra.call", {}, "req")
+  await f.host.handleContactsList("com.mentra.call", {cursor: "p_2"}, "req")
+  expect(f.lists).toEqual([
+    ["com.mentra.call", undefined],
+    ["com.mentra.call", "p_2"],
+  ])
+  expect(f.results[0]).toMatchObject({2: true, 3: {next: "p_2"}})
+  await f.host.handleContactsList("com.mentra.call", {cursor: 2}, "req")
+  expect(f.results[2]).toMatchObject({2: false, 4: {code: "INVALID_ARGUMENT"}})
+
+  const undeclared = fixture({permissions: []})
+  await undeclared.host.handleContactsList("com.mentra.call", {}, "req")
+  expect(undeclared.lists).toEqual([])
+  expect(undeclared.results[0]).toMatchObject({2: false, 4: {code: "PERMISSION_NOT_DECLARED"}})
+})
+
+test("where contacts are is answered at once, even by a directory that would fail", () => {
+  const work = fixture({directoryFails: true})
+  work.host.handleContactsGetSources("com.mentra.call", "req")
+  expect(work.results[0]).toMatchObject({2: true, 3: {sources: ["work"]}})
+  const mentra = fixture({noDirectory: true})
+  mentra.host.handleContactsGetSources("com.mentra.call", "req")
+  expect(mentra.results[0]).toMatchObject({2: true, 3: {sources: []}})
+  expect([...work.lists, ...work.searches]).toEqual([])
 })
 
 test("a call rings the contact's directory user as the caller's Teams user", async () => {

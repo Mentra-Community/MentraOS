@@ -61,9 +61,10 @@ export interface IslandAuth {
   getTeamsToken?: () => Promise<string>
   /**
    * The signed-in work account's directory: a Microsoft Graph token with the directory and presence scopes, and the
-   * account it is for. Null for an account with no work directory (a Mentra account). Engine searches the directory
-   * with it for `session.contacts`; it never reaches a miniapp. Asked for when a miniapp first searches, never at
-   * sign-in; throws {@link DirectoryNotApprovedError} when the company hasn't approved those scopes.
+   * account it is for. Leave it out for an account with no work directory (a Mentra account): whether it is here is
+   * how `session.contacts.getSources` answers without asking Microsoft. Null when nobody is signed in. Engine reads
+   * the directory with it for `session.contacts`; it never reaches a miniapp. Asked for when a miniapp first
+   * searches, never at sign-in; throws {@link DirectoryNotApprovedError} when the company hasn't approved those scopes.
    */
   getDirectoryAccess?: () => Promise<DirectoryAccess | null>
   /**

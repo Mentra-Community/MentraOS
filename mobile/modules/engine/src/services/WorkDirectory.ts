@@ -5,13 +5,15 @@
  * (`IslandAuth.getDirectoryAccess`), so Microsoft decides what they may see, as in Teams. A miniapp gets names, job
  * titles, presence and an opaque ID per contact; never a directory object ID, an email or a token.
  *
- * Opaque IDs are minted per miniapp and per sign-in, and dropped when the account changes, the person signs out, or
- * the miniapp's session ends. An ID resolves back to the directory user only here, for a call.
+ * Opaque IDs, and the cursors of a list, are minted per miniapp and per sign-in, and dropped when the account
+ * changes, the person signs out, or the miniapp's session ends. An ID resolves back to the directory user only here,
+ * for a call.
  */
 
 import type {
   Contact,
   ContactPresence,
+  ContactsListResult,
   ContactsPresenceResult,
   ContactsSearchResult,
   ContactsUnavailableReason,
@@ -23,6 +25,8 @@ import {getAuth, type DirectoryAccess} from "../runtime/bootstrap"
 const GRAPH = "https://graph.microsoft.com/v1.0"
 /** As the SDK says: at most 20 contacts a search. */
 const MAX_RESULTS = 20
+/** A page of the list: as many as one presence request of the SDK's takes. */
+const LIST_PAGE_SIZE = 50
 const MAX_QUERY_LENGTH = 100
 export const MAX_PRESENCE_IDS = 50
 /**
@@ -31,6 +35,17 @@ export const MAX_PRESENCE_IDS = 50
  * usually the same address and is set for accounts without a mailbox, which have no `mail`.
  */
 const SEARCH_PROPERTIES = ["displayName", "mail", "userPrincipalName"] as const
+/** Not everyone's `userType` is set (old accounts), so guests are refused rather than members asked for. */
+const NOT_A_GUEST = "userType ne 'Guest'"
+/**
+ * Accounts Teams can ring: with a Teams plan on, or in its grace period, whichever license it came with. Graph takes
+ * neither an `or` nor a `ne` inside `any`, so it's one clause a status.
+ */
+const HAS_TEAMS = `(${["Enabled", "Warning"]
+  .map((status) => `assignedPlans/any(p:p/service eq 'TeamspaceAPI' and p/capabilityStatus eq '${status}')`)
+  .join(" or ")})`
+/** What a contact shows. `userPrincipalName` never leaves engine: it tells an account of another directory apart. */
+const CONTACT_PROPERTIES = "id,displayName,jobTitle,department,officeLocation,userPrincipalName"
 const REQUEST_TIMEOUT_MS = 10_000
 
 /**
@@ -62,10 +77,10 @@ interface GraphUser {
   jobTitle?: unknown
   department?: unknown
   officeLocation?: unknown
+  userPrincipalName?: unknown
 }
 
 interface GraphPerson extends GraphUser {
-  userPrincipalName?: unknown
   personType?: {class?: unknown; subclass?: unknown}
 }
 
@@ -111,18 +126,29 @@ function detailOf(user: GraphUser): string | undefined {
   return parts.length ? parts.join(" · ") : undefined
 }
 
-function newOpaqueId(): string {
+/**
+ * An account that belongs to another directory and was invited into this one. It isn't always a guest: `userType` says
+ * `Member` for some (an Azure subscription's owner, a company with several directories). Teams rings such a person at
+ * home, not here, so nobody is offered it.
+ */
+function fromAnotherDirectory(user: GraphUser): boolean {
+  return typeof user.userPrincipalName === "string" && user.userPrincipalName.toUpperCase().includes("#EXT#")
+}
+
+function newOpaqueId(prefix: "c" | "p"): string {
   const bytes = new Uint8Array(12)
   const source = (globalThis as {crypto?: {getRandomValues?: (array: Uint8Array) => Uint8Array}}).crypto
   if (typeof source?.getRandomValues === "function") source.getRandomValues(bytes)
   else for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256)
-  return "c_" + Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("")
+  return `${prefix}_` + Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("")
 }
 
 export class WorkDirectory {
   /** The account the IDs below belong to: `<tenantId>:<objectId>`. */
   private account: string | null = null
   private readonly ids = new Map<string, PackageIds>()
+  /** Each miniapp's list cursors, and the Graph path each one reads next. */
+  private readonly pages = new Map<string, Map<string, string>>()
   private organization: {account: string; name: string} | null = null
   /**
    * Counts resets (sign-out, another account). A request that awaited Graph across one answers nothing: its results
@@ -146,11 +172,54 @@ export class WorkDirectory {
       phrase ? this.searchUsers(access, phrase) : this.relevantPeople(access),
     ])
     this.assertSameAccount(generation)
+    const contacts = await this.contactsOf(packageName, access, generation, users, MAX_RESULTS)
+    return {directory: {source: "work", name: organization}, contacts}
+  }
+
+  /** Whether the account signed in has a work directory. The host knows from the sign-in, so Microsoft isn't asked. */
+  get available(): boolean {
+    return typeof getAuth()?.getDirectoryAccess === "function"
+  }
+
+  /**
+   * Everyone in the directory who can be called, by name, a page at a time; `cursor` is the last page's `next`. Leaves
+   * out disabled accounts, guests, and accounts without Teams, which Graph filters, so the pages stay full however
+   * many of those a company has.
+   */
+  async list(packageName: string, cursor?: string): Promise<ContactsListResult> {
+    const access = await this.access()
+    if (!access) return {directory: null, contacts: [], next: null}
+    const generation = this.generation
+    const path = cursor === undefined ? undefined : this.pages.get(packageName)?.get(cursor)
+    if (cursor !== undefined && !path) {
+      throw new WorkDirectoryError("That page isn't one this sign-in's list returned")
+    }
+    const [organization, page] = await Promise.all([
+      this.organizationName(access),
+      path ? this.usersPage(access, path) : this.firstPage(access),
+    ])
+    this.assertSameAccount(generation)
+    const contacts = await this.contactsOf(packageName, access, generation, page.users, LIST_PAGE_SIZE)
+    return {
+      directory: {source: "work", name: organization},
+      contacts,
+      next: page.next ? this.mintCursor(packageName, page.next) : null,
+    }
+  }
+
+  /** Directory users as this miniapp's contacts, with their presence. */
+  private async contactsOf(
+    packageName: string,
+    access: DirectoryAccess,
+    generation: number,
+    users: GraphUser[],
+    limit: number,
+  ): Promise<Contact[]> {
     const found = users
       .filter((user): user is GraphUser & {id: string} => typeof user.id === "string" && !!user.id)
       // The person themself is no one to call.
-      .filter((user) => user.id !== access.objectId)
-      .slice(0, MAX_RESULTS)
+      .filter((user) => user.id !== access.objectId && !fromAnotherDirectory(user))
+      .slice(0, limit)
     const presence = await this.presenceByObjectId(
       access,
       found.map((user) => user.id),
@@ -158,7 +227,7 @@ export class WorkDirectory {
     this.assertSameAccount(generation)
     // IDs only now, after the last await: minted for the account the search was made with.
     const ids = this.idsFor(packageName)
-    const contacts: Contact[] = found.map((user) => {
+    return found.map((user) => {
       const name = text(user.displayName) ?? "Unknown"
       const id = this.mint(ids, user.id, name)
       const detail = detailOf(user)
@@ -172,7 +241,6 @@ export class WorkDirectory {
         ...(state ? {presence: state} : {}),
       }
     })
-    return {directory: {source: "work", name: organization}, contacts}
   }
 
   /** Presence now, for IDs a search gave this miniapp. IDs it doesn't know are left out. */
@@ -208,14 +276,16 @@ export class WorkDirectory {
     return this.ids.get(packageName)?.byId.get(contactId) ?? null
   }
 
-  /** The miniapp's session ended: its IDs go with it. */
+  /** The miniapp's session ended: its IDs and cursors go with it. */
   forget(packageName: string): void {
     this.ids.delete(packageName)
+    this.pages.delete(packageName)
   }
 
-  /** Sign-out, or a new account: every ID goes. */
+  /** Sign-out, or a new account: every ID and cursor goes. */
   reset(): void {
     this.ids.clear()
+    this.pages.clear()
     this.account = null
     this.organization = null
     this.generation++
@@ -274,10 +344,19 @@ export class WorkDirectory {
       ids.byId.set(existing, {objectId, name})
       return existing
     }
-    const id = newOpaqueId()
+    const id = newOpaqueId("c")
     ids.byObjectId.set(objectId, id)
     ids.byId.set(id, {objectId, name})
     return id
+  }
+
+  /** Graph's next link holds a paging token of the directory's: the miniapp gets an opaque cursor for it. */
+  private mintCursor(packageName: string, path: string): string {
+    let pages = this.pages.get(packageName)
+    if (!pages) this.pages.set(packageName, (pages = new Map()))
+    const cursor = newOpaqueId("p")
+    pages.set(cursor, path)
+    return cursor
   }
 
   private async organizationName(access: DirectoryAccess): Promise<string> {
@@ -299,23 +378,60 @@ export class WorkDirectory {
   private async searchUsers(access: DirectoryAccess, phrase: string): Promise<GraphUser[]> {
     const params = new URLSearchParams({
       $search: SEARCH_PROPERTIES.map((property) => `"${property}:${phrase}"`).join(" OR "),
-      $select: "id,displayName,jobTitle,department,officeLocation",
+      // Not disabled accounts too: a call queue's resource account is one, and a search finds it.
+      $filter: NOT_A_GUEST,
+      $count: "true",
+      $select: CONTACT_PROPERTIES,
       $top: String(MAX_RESULTS + 1),
     })
-    // Advanced queries ($search on users) need the eventual consistency level.
-    const body = await this.graph(access, `/users?${params}`, {headers: {ConsistencyLevel: "eventual"}})
-    const value = (body as {value?: unknown}).value
-    return Array.isArray(value) ? (value as GraphUser[]) : []
+    return (await this.usersPage(access, `/users?${params}`)).users
+  }
+
+  private async firstPage(access: DirectoryAccess): Promise<{users: GraphUser[]; next: string | null}> {
+    const path = (filters: string[]) =>
+      `/users?${new URLSearchParams({
+        $filter: filters.join(" and "),
+        $orderby: "displayName",
+        $count: "true",
+        $select: CONTACT_PROPERTIES,
+        $top: String(LIST_PAGE_SIZE),
+      })}`
+    const everyone = ["accountEnabled eq true", NOT_A_GUEST]
+    try {
+      return await this.usersPage(access, path([...everyone, HAS_TEAMS]))
+    } catch (error) {
+      // A directory that won't be filtered by license still has people to call: list them all rather than no one.
+      if (!(error instanceof WorkDirectoryError) || (error.status !== 400 && error.status !== 403)) throw error
+      return this.usersPage(access, path(everyone))
+    }
+  }
+
+  /** One page of `/users`, and the path of the next. */
+  private async usersPage(
+    access: DirectoryAccess,
+    path: string,
+  ): Promise<{users: GraphUser[]; next: string | null}> {
+    // Advanced queries ($search, and $filter with $orderby) need the eventual consistency level, on every page.
+    const body = (await this.graph(access, path, {headers: {ConsistencyLevel: "eventual"}})) as {
+      "value"?: unknown
+      "@odata.nextLink"?: unknown
+    }
+    const link = body["@odata.nextLink"]
+    return {
+      users: Array.isArray(body.value) ? (body.value as GraphUser[]) : [],
+      // The person's token goes with the next request, so only ever to Graph's own users.
+      next: typeof link === "string" && link.startsWith(`${GRAPH}/users?`) ? link.slice(GRAPH.length) : null,
+    }
   }
 
   /**
    * The people the person works with most, as directory users. The People API's `id` isn't documented as the user's
    * object ID, so each colleague is looked up in the directory (`/users/{userPrincipalName}`, in one `$batch`) and
-   * keeps the ID found there; one the directory doesn't find is left out.
+   * keeps the ID found there; one the directory doesn't find, has disabled or has as a guest is left out.
    */
   private async relevantPeople(access: DirectoryAccess): Promise<GraphUser[]> {
     const params = new URLSearchParams({
-      $select: "id,displayName,jobTitle,department,officeLocation,userPrincipalName,personType",
+      $select: `${CONTACT_PROPERTIES},personType`,
       $top: String(MAX_RESULTS + 1),
     })
     // The People API reads the person's mailbox: an account without one (no Exchange license) gets 404. Their
@@ -340,14 +456,23 @@ export class WorkDirectory {
         requests: colleagues.map(({key}, index) => ({
           id: String(index),
           method: "GET",
-          url: `/users/${encodeURIComponent(key)}?$select=id`,
+          url: `/users/${encodeURIComponent(key)}?$select=id,accountEnabled,userType`,
         })),
       }),
     })
     const objectIds = new Map<string, string>()
     const responses = (batch as {responses?: unknown}).responses
     for (const response of Array.isArray(responses) ? responses : []) {
-      const {id, status, body: user} = (response ?? {}) as {id?: unknown; status?: unknown; body?: {id?: unknown}}
+      const {
+        id,
+        status,
+        body: user,
+      } = (response ?? {}) as {
+        id?: unknown
+        status?: unknown
+        body?: {id?: unknown; accountEnabled?: unknown; userType?: unknown}
+      }
+      if (user?.accountEnabled === false || user?.userType === "Guest") continue
       if (typeof id === "string" && status === 200 && typeof user?.id === "string" && user.id) {
         objectIds.set(id, user.id)
       }

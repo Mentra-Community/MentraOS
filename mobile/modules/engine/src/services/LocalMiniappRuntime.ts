@@ -1554,6 +1554,12 @@ class LocalMiniappRuntime {
       case MiniappRequestType.CONTACTS_SEARCH:
         void this.handleContactsSearch(packageName, payload, requestId)
         break
+      case MiniappRequestType.CONTACTS_LIST:
+        void this.handleContactsList(packageName, payload, requestId)
+        break
+      case MiniappRequestType.CONTACTS_GET_SOURCES:
+        this.handleContactsGetSources(packageName, requestId)
+        break
       case MiniappRequestType.CONTACTS_GET_PRESENCE:
         void this.handleContactsPresence(packageName, payload, requestId)
         break
@@ -2603,6 +2609,33 @@ class LocalMiniappRuntime {
     } catch (error) {
       this.sendContactsFailure(packageName, requestId, error)
     }
+  }
+
+  private async handleContactsList(
+    packageName: string,
+    payload: Record<string, unknown>,
+    requestId?: string,
+  ): Promise<void> {
+    if (!this.requireContactsPermission(packageName, requestId, "to list contacts")) return
+    const cursor = payload.cursor
+    if (cursor !== undefined && typeof cursor !== "string") {
+      this.sendResult(packageName, requestId, false, undefined, {
+        code: MiniappErrorCode.INVALID_ARGUMENT,
+        message: "cursor must be a list result's next",
+      })
+      return
+    }
+    try {
+      this.sendResult(packageName, requestId, true, await workDirectory.list(packageName, cursor))
+    } catch (error) {
+      this.sendContactsFailure(packageName, requestId, error)
+    }
+  }
+
+  /** From the sign-in alone, never Microsoft: a miniapp decides with it what its first frame offers. */
+  private handleContactsGetSources(packageName: string, requestId?: string): void {
+    if (!this.requireContactsPermission(packageName, requestId, "to know where contacts are")) return
+    this.sendResult(packageName, requestId, true, {sources: workDirectory.available ? ["work"] : []})
   }
 
   private async handleContactsPresence(

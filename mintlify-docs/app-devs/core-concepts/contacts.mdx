@@ -31,8 +31,8 @@ if (!directory) {
 `search(query)` returns up to 20 people whose name or email address starts
 with the query, word by word: "ale" finds Alex Kim, and so does "alex.kim@"
 or "akim" when that's the start of their address. An empty query returns the
-people the person works with most, which makes a good first screen. The query
-is at most 100 characters.
+people the person works with most, who belong at the top of a first screen. The
+query is at most 100 characters.
 
 | Field | Type | Notes |
 |---|---|---|
@@ -46,6 +46,42 @@ is at most 100 characters.
 Your miniapp never sees an email address, a directory ID or a Microsoft token:
 the Mentra App searches with the person's own access, so they see exactly who
 they would see in Teams.
+
+## Listing everyone
+
+`list()` returns everyone in the directory who can be called, by name, 50 at a
+time. Load the next page as the person scrolls, never the whole directory: a
+company can have a hundred thousand people.
+
+```typescript
+const {directory, contacts, next} = await session.contacts.list()
+// When the person nears the end of the list:
+if (next) {
+  const page = await session.contacts.list({cursor: next})
+}
+```
+
+`next` is `null` after the last page. It's opaque, for your miniapp and this
+sign-in only, like a contact's `id`. A page can hold fewer than 50 people, even
+none, while `next` isn't `null`. A contact has the same `id` in a list, a search
+and the people the person works with, so you can leave out someone you already
+show.
+
+The list leaves out the person themself, disabled accounts, guests, and accounts
+without a Teams license.
+
+## Whether there are contacts
+
+`getSources()` answers at once, from the phone alone, even offline: use it to
+decide whether your screen offers calling someone.
+
+```typescript
+const {sources} = await session.contacts.getSources()
+const canCallSomeone = sources.includes("work") // empty for a Mentra account
+```
+
+`list()` and `getSources()` reject with `NEEDS_NEWER_APP` on a Mentra App from
+before it had them. `search()` works there.
 
 ## Presence
 
@@ -83,9 +119,9 @@ A call has no guest version. When none can be placed, `call()` rejects with
 |---|---|
 | `no-teams-identity` | The person isn't signed in with a work account that has Teams. |
 | `no-teams-license` | Microsoft says their account has no Teams license. |
-| `unknown-contact` | The ID isn't from this sign-in's search (they signed in again since). |
+| `unknown-contact` | The ID isn't from this sign-in (they signed in again since). |
 
-A search or presence request rejects with `CONTACTS_UNAVAILABLE` when the
+A search, list or presence request rejects with `CONTACTS_UNAVAILABLE` when the
 directory can't answer. Its `reason` says why:
 
 | `reason` | What it means |

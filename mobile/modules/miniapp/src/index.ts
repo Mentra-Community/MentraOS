@@ -255,9 +255,11 @@ export type {
   ContactKind,
   ContactPresence,
   ContactSource,
+  ContactsListResult,
   ContactsModule,
   ContactsPresenceResult,
   ContactsSearchResult,
+  ContactsSourcesResult,
   ContactsUnavailableError,
   ContactsUnavailableReason,
 } from "./modules/contacts"

@@ -2,7 +2,9 @@
  * @fileoverview ContactsModule — people and roles to call or pick, from the
  * person's work directory.
  *
+ *   session.contacts.getSources()        where this account has contacts, at once
  *   session.contacts.search(query)       up to 20 matches
+ *   session.contacts.list({cursor})      everyone, by name, a page at a time
  *   session.contacts.getPresence(ids)    presence of the ones on screen
  *
  * The Mentra App answers from the directory of the work account the person
@@ -52,13 +54,29 @@ export interface ContactsSearchResult {
   contacts: Contact[]
 }
 
+export interface ContactsListResult {
+  /** The work directory listed, or null when the person has none (a Mentra account). */
+  directory: {source: ContactSource; name: string} | null
+  /**
+   * The next people by name. A page holds up to 50, and can hold fewer, even none, while `next` isn't null.
+   */
+  contacts: Contact[]
+  /** Pass to `list` for the next page; null after the last one. Opaque, for this miniapp and this sign-in. */
+  next: string | null
+}
+
+export interface ContactsSourcesResult {
+  /** `["work"]` for an account with a work directory; empty for one without (a Mentra account). */
+  sources: ContactSource[]
+}
+
 /**
  * Why the work directory can't answer (`CONTACTS_UNAVAILABLE`): `not-approved`, the company's IT admin has to
  * approve Mentra's access to the directory (say so, and that signing in still works); `unavailable`, try again later.
  */
 export type ContactsUnavailableReason = "not-approved" | "unavailable"
 
-/** How `search` and `getPresence` reject when the directory can't answer. */
+/** How `search`, `list` and `getPresence` reject when the directory can't answer. */
 export interface ContactsUnavailableError {
   code: "CONTACTS_UNAVAILABLE"
   message: string
@@ -93,7 +111,32 @@ export class ContactsModule {
   }
 
   /**
-   * Presence now, for contacts a search returned: for the ones on screen, when results arrive and every 30 seconds
+   * Where the account signed in has contacts. The phone knows: nothing is asked of the network, so it answers at once
+   * and offline, for a screen to decide whether to offer calling someone at all. A directory the company has yet to
+   * approve is still a source; `search` and `list` say so.
+   */
+  getSources(): Promise<ContactsSourcesResult> {
+    return this.session.sendRequest<ContactsSourcesResult>({type: MiniappRequestType.CONTACTS_GET_SOURCES})
+  }
+
+  /**
+   * Everyone in the work directory who can be called, by name, a page at a time: load the next page as the person
+   * scrolls, never the whole directory. Leaves out the person themself, disabled accounts, guests, and accounts
+   * without a Teams license.
+   */
+  list(options: {cursor?: string} = {}): Promise<ContactsListResult> {
+    const {cursor} = options
+    if (cursor !== undefined && (typeof cursor !== "string" || !cursor)) {
+      throw {code: MiniappErrorCode.INVALID_ARGUMENT, message: "cursor must be a list result's next"}
+    }
+    return this.session.sendRequest<ContactsListResult>({
+      type: MiniappRequestType.CONTACTS_LIST,
+      ...(cursor ? {cursor} : {}),
+    })
+  }
+
+  /**
+   * Presence now, for contacts a search or list returned: for the ones on screen, when results arrive and every 30 seconds
    * while they stay. At most {@link MAX_PRESENCE_IDS} a request.
    */
   getPresence(ids: string[]): Promise<ContactsPresenceResult> {

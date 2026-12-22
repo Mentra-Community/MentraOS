@@ -168,8 +168,8 @@ describe("searching the work directory", () => {
     expect(await directory.resolve("com.example.call", alex.id)).toEqual({objectId: "u2", name: "Alex Park"})
     const batch = graph.calls.find((call) => call.url.pathname === "/v1.0/$batch")!
     expect(JSON.parse(String(batch.init.body)).requests).toEqual([
-      {id: "0", method: "GET", url: "/users/alex.park%40example.com?$select=id"},
-      {id: "1", method: "GET", url: "/users/gone%40example.com?$select=id"},
+      {id: "0", method: "GET", url: "/users/alex.park%40example.com?$select=id,accountEnabled,userType"},
+      {id: "1", method: "GET", url: "/users/gone%40example.com?$select=id,accountEnabled,userType"},
     ])
   })
 
@@ -253,6 +253,177 @@ describe("searching the work directory", () => {
       url.includes("getPresencesByUserId") ? new Response("{}", {status: 500}) : graph.fetchImpl(url, init)
     const result = await new WorkDirectory(fetchImpl).search("com.example.call", "alex")
     expect(result.contacts.map((contact) => contact.presence)).toEqual([undefined, undefined])
+  })
+})
+
+/**
+ * A fake Graph of `size` people for the list: it filters, sorts and pages `/users` as Graph does, and refuses what
+ * Graph refuses.
+ */
+function fakeCompany(people: Array<Record<string, unknown>>, options: {refusesPlans?: number} = {}) {
+  const calls: Call[] = []
+  const fetchImpl = async (url: string, init: RequestInit): Promise<Response> => {
+    const parsed = new URL(url)
+    calls.push({url: parsed, init})
+    const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), {status})
+    if (parsed.pathname === "/v1.0/organization") return json({value: [{displayName: "Example Field Services"}]})
+    if (parsed.pathname === "/v1.0/communications/getPresencesByUserId") {
+      const {ids} = JSON.parse(String(init.body)) as {ids: string[]}
+      return json({value: ids.map((id) => ({id, availability: "Available"}))})
+    }
+    if (parsed.pathname !== "/v1.0/users") return json({}, 404)
+    if ((init.headers as Record<string, string>).ConsistencyLevel !== "eventual") return json({}, 400)
+    const filter = parsed.searchParams.get("$filter") ?? ""
+    const byPlan = filter.includes("assignedPlans/any(")
+    if (byPlan && options.refusesPlans) return json({}, options.refusesPlans)
+    const found = people
+      .filter((user) => !filter.includes("accountEnabled eq true") || user.accountEnabled !== false)
+      .filter((user) => !filter.includes("userType ne 'Guest'") || user.userType !== "Guest")
+      .filter((user) => !byPlan || user.teams !== false)
+      .sort((a, b) => String(a.displayName).localeCompare(String(b.displayName)))
+    const top = Number(parsed.searchParams.get("$top"))
+    const from = Number(parsed.searchParams.get("$skiptoken") ?? 0)
+    const next = new URL(parsed)
+    next.searchParams.set("$skiptoken", String(from + top))
+    return json({
+      value: found.slice(from, from + top).map(({teams: _teams, ...user}) => user),
+      ...(from + top < found.length ? {"@odata.nextLink": next.toString()} : {}),
+    })
+  }
+  return {calls, fetchImpl, pagesAsked: () => calls.filter((call) => call.url.pathname === "/v1.0/users").length}
+}
+
+const colleagues = (count: number) =>
+  Array.from({length: count}, (_, index) => ({
+    id: `u${index}`,
+    displayName: `Person ${String(index).padStart(3, "0")}`,
+    userPrincipalName: `person${index}@example.com`,
+  }))
+
+describe("listing the work directory", () => {
+  test("gives everyone by name, a page at a time, and reads a page only when asked", async () => {
+    const company = fakeCompany(colleagues(120).reverse())
+    const directory = new WorkDirectory(company.fetchImpl)
+    const first = await directory.list("com.example.call")
+    expect(first.directory).toEqual({source: "work", name: "Example Field Services"})
+    expect(first.contacts).toHaveLength(50)
+    expect(first.contacts[0]).toMatchObject({name: "Person 000", kind: "person", presence: "available"})
+    expect(first.next).toMatch(/^p_[0-9a-f]{24}$/)
+    expect(company.pagesAsked()).toBe(1)
+
+    const second = await directory.list("com.example.call", first.next!)
+    const third = await directory.list("com.example.call", second.next!)
+    expect(third.next).toBeNull()
+    const names = [first, second, third].flatMap((page) => page.contacts.map((contact) => contact.name))
+    expect(names).toEqual(colleagues(120).map((person) => person.displayName))
+    // Someone on the list is called as someone found by a search is.
+    expect(await directory.resolve("com.example.call", third.contacts[0].id)).toEqual({
+      objectId: "u100",
+      name: "Person 100",
+    })
+    expect(JSON.stringify([first, second, third])).not.toMatch(/skiptoken|example\.com|graph/)
+  })
+
+  test("leaves out the person, disabled accounts, guests, other directories' accounts and those without Teams", async () => {
+    const company = fakeCompany([
+      {id: "me", displayName: "Sam Rivera", userPrincipalName: "sam@example.com"},
+      {id: "u1", displayName: "Alex Kim", userPrincipalName: "alex@example.com", userType: "Member"},
+      // An old account, from before Microsoft set a type.
+      {id: "u2", displayName: "Jordan Lee", userPrincipalName: "jordan@example.com", userType: null},
+      {id: "u3", displayName: "Left Last Year", userPrincipalName: "left@example.com", accountEnabled: false},
+      {id: "u4", displayName: "A Guest", userPrincipalName: "g_x.com#EXT#@example.com", userType: "Guest"},
+      // Invited from another directory, yet a member of this one: the type alone doesn't tell.
+      {id: "u5", displayName: "Billing Owner", userPrincipalName: "o_y.com#EXT#@example.com", userType: "Member"},
+      {id: "u6", displayName: "Service: database login", userPrincipalName: "db@example.com", teams: false},
+    ])
+    const {contacts, next} = await new WorkDirectory(company.fetchImpl).list("com.example.call")
+    expect(contacts.map((contact) => contact.name)).toEqual(["Alex Kim", "Jordan Lee"])
+    expect(next).toBeNull()
+  })
+
+  test("a directory that won't be filtered by license lists everyone else rather than no one", async () => {
+    for (const status of [400, 403]) {
+      const company = fakeCompany(
+        [...colleagues(2), {id: "u6", displayName: "Service: login", userPrincipalName: "db@example.com", teams: false}],
+        {refusesPlans: status},
+      )
+      const {contacts} = await new WorkDirectory(company.fetchImpl).list("com.example.call")
+      expect(contacts.map((contact) => contact.name)).toEqual(["Person 000", "Person 001", "Service: login"])
+    }
+  })
+
+  test("a directory that is down is asked once, and is CONTACTS_UNAVAILABLE", async () => {
+    const company = fakeCompany(colleagues(2), {refusesPlans: 503})
+    const error = await new WorkDirectory(company.fetchImpl).list("com.example.call").catch((e: unknown) => e)
+    expect(error).toMatchObject({code: "CONTACTS_UNAVAILABLE", reason: "unavailable"})
+    expect(company.pagesAsked()).toBe(1)
+  })
+
+  test("a page can be asked again after it failed", async () => {
+    const company = fakeCompany(colleagues(60))
+    let offline = false
+    const directory = new WorkDirectory(async (url, init) => {
+      if (offline) throw new Error("offline")
+      return company.fetchImpl(url, init)
+    })
+    const {next} = await directory.list("com.example.call")
+    offline = true
+    await expect(directory.list("com.example.call", next!)).rejects.toMatchObject({reason: "unavailable"})
+    offline = false
+    expect((await directory.list("com.example.call", next!)).contacts).toHaveLength(10)
+  })
+
+  test("a cursor is good only for the miniapp and the sign-in it was given to", async () => {
+    const company = fakeCompany(colleagues(60))
+    const directory = new WorkDirectory(company.fetchImpl)
+    const {next} = await directory.list("com.example.call")
+    const asked = company.calls.length
+    await expect(directory.list("com.example.other", next!)).rejects.toBeInstanceOf(WorkDirectoryError)
+    signIn({...ME, tenantId: "tenant-b"})
+    await expect(directory.list("com.example.call", next!)).rejects.toBeInstanceOf(WorkDirectoryError)
+    expect(company.calls).toHaveLength(asked)
+  })
+
+  test("the person's token follows a next link only to Graph's users", async () => {
+    const company = fakeCompany(colleagues(1))
+    const directory = new WorkDirectory(async (url, init) =>
+      new URL(url).pathname === "/v1.0/users"
+        ? new Response(JSON.stringify({value: colleagues(1), "@odata.nextLink": "https://evil.example.com/users?x=1"}))
+        : company.fetchImpl(url, init),
+    )
+    expect((await directory.list("com.example.call")).next).toBeNull()
+  })
+
+  test("a Mentra account has no one, and nothing is asked of Graph", async () => {
+    const company = fakeCompany(colleagues(2))
+    signIn(null, false)
+    const directory = new WorkDirectory(company.fetchImpl)
+    expect(await directory.list("com.example.call")).toEqual({directory: null, contacts: [], next: null})
+    expect(company.calls).toEqual([])
+  })
+
+  test("a search leaves guests and other directories' accounts out, and still finds a call queue's disabled account", async () => {
+    const company = fakeCompany([
+      {id: "q1", displayName: "Safety desk", userPrincipalName: "safety@example.com", accountEnabled: false},
+      {id: "u4", displayName: "Safety guest", userPrincipalName: "g_x.com#EXT#@example.com", userType: "Guest"},
+      {id: "u5", displayName: "Safety owner", userPrincipalName: "o_y.com#EXT#@example.com", userType: "Member"},
+    ])
+    const {contacts} = await new WorkDirectory(company.fetchImpl).search("com.example.call", "safety")
+    expect(contacts.map((contact) => contact.name)).toEqual(["Safety desk"])
+  })
+})
+
+describe("whether there is a work directory", () => {
+  test("is known from the sign-in, before anything is asked of Microsoft or its token is", () => {
+    const company = fakeCompany([])
+    let tokens = 0
+    const directory = new WorkDirectory(company.fetchImpl)
+    configure({auth: {getDirectoryAccess: async () => (tokens++, ME)}, config: {}})
+    expect(directory.available).toBe(true)
+    signIn(null, false)
+    expect(directory.available).toBe(false)
+    expect(tokens).toBe(0)
+    expect(company.calls).toEqual([])
   })
 })
 

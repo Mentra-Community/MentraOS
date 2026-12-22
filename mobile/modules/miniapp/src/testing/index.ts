@@ -549,7 +549,9 @@ export function fakeSession<TChannels extends object = any>(options: FakeSession
     },
     contacts: {
       // A Mentra account: no work directory. A script gives one with answer().
+      getSources: async () => ({sources: []}),
       search: async () => ({directory: null, contacts: []}),
+      list: async () => ({directory: null, contacts: [], next: null}),
       getPresence: async () => ({presence: {}}),
       get hasPermission() {
         return permissions.contacts
