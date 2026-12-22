@@ -9,6 +9,7 @@ import com.microsoft.identity.client.AuthenticationCallback
 import com.microsoft.identity.client.IAccount
 import com.microsoft.identity.client.IAuthenticationResult
 import com.microsoft.identity.client.ISingleAccountPublicClientApplication
+import com.microsoft.identity.client.Prompt
 import com.microsoft.identity.client.SilentAuthenticationCallback
 import com.microsoft.identity.client.exception.MsalException
 import com.microsoft.identity.client.exception.MsalUiRequiredException
@@ -51,6 +52,8 @@ class MentraEntraAuthModule : Module() {
         hints?.get("domainHint")?.takeIf { it.isNotBlank() }?.let {
           builder.withAuthorizationQueryStringParameters(listOf(AbstractMap.SimpleEntry("domain_hint", it)))
         }
+        // `prompt: login` asks for the password again even when the account is signed in, to confirm it's the person.
+        if (hints?.get("prompt") == "login") builder.withPrompt(Prompt.LOGIN)
         app.acquireToken(builder.build())
       }
     }

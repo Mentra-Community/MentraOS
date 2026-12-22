@@ -144,7 +144,9 @@ export function desiredManifest(
     optionalClaims: {
       // `xms_edov`: whether the directory verified the email's domain. Core trusts the email only when it's true.
       idToken: [{name: "email", essential: false}, {name: "xms_edov", essential: false}],
-      accessToken: [{name: "email", essential: false}, {name: "xms_edov", essential: false}],
+      // `auth_time`: when the person last actually signed in, so Core can tell a new sign-in, which a company
+      // account's deletion needs, from a silent renewal.
+      accessToken: [{name: "email", essential: false}, {name: "xms_edov", essential: false}, {name: "auth_time", essential: false}],
     },
     publicClient: {redirectUris: uris.publicClient},
     web: {redirectUris: uris.web, implicitGrantSettings: {enableIdTokenIssuance: false, enableAccessTokenIssuance: false}},

@@ -10,7 +10,7 @@
  *
  * A row goes when the person is back: they accept an invitation to the workspace, an Organization Admin makes
  * them its Owner, or an Owner or Admin allows them back (`services/microsoft/removal.service.ts`). Deleting the
- * account deletes its rows.
+ * person's Mentra data keeps them: the account they get when they sign in again takes them over.
  */
 
 import {Schema, type InferSchemaType} from "mongoose"

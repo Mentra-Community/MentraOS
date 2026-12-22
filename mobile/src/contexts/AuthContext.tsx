@@ -27,7 +27,8 @@ interface AuthContextProps {
   user: MentraAuthUser | null
   session: MentraAuthSession | null
   loading: boolean
-  logout: () => Promise<void>
+  /** Sign out; with `deleteAccount`, the account's data on this phone is erased instead of kept for its next sign-in. */
+  logout: (options?: {deleteAccount?: boolean}) => Promise<void>
   signInWorkspace: () => Promise<void>
   /**
    * Company sign-in on hosted Mentra: Microsoft's sign-in for this work email's company, then Core's first exchange.
@@ -218,12 +219,12 @@ export const AuthProvider: FC<{children: React.ReactNode}> = ({children}) => {
     }
   }
 
-  const logout = async () => {
+  const logout = async (options: {deleteAccount?: boolean} = {}) => {
     console.log("AuthContext: Starting logout process")
     try {
       if (microsoftAuth) {
         try {
-          await LogoutUtils.performCompleteLogout({skipAuthSignOut: true})
+          await LogoutUtils.performCompleteLogout({skipAuthSignOut: true, deleteAccount: options.deleteAccount})
           // Sign-out removes the Microsoft account too, so the next person signs in with their own.
           await queueProviderCleanup(microsoftAuth)
         } finally {
@@ -233,7 +234,7 @@ export const AuthProvider: FC<{children: React.ReactNode}> = ({children}) => {
           else await store.returnToMentra()
         }
       } else {
-        await LogoutUtils.performCompleteLogout()
+        await LogoutUtils.performCompleteLogout({deleteAccount: options.deleteAccount})
         const logoutSuccessful = await LogoutUtils.verifyLogoutSuccess()
         if (!logoutSuccessful) console.warn("AuthContext: Logout verification failed, but continuing...")
       }

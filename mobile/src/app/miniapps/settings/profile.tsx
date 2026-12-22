@@ -19,6 +19,7 @@ import showAlert from "@/utils/AlertUtils"
 import {profileAccountActions} from "@/utils/auth/accountActions"
 import mentraAuth from "@/utils/auth/authClient"
 import {mapAuthError} from "@/utils/auth/authErrors"
+import {deleteCompanyAccountData, deletionRefusal} from "@/utils/auth/companyAccountDeletion"
 import {askToForgetIosPairing} from "@/utils/pairing/iosStaleBond"
 import {settleFrame} from "@/utils/settleFrame"
 
@@ -51,6 +52,7 @@ export default function ProfileSettingsPage() {
       }
     : null
 
+  const companySignIn = activeDeployment.kind === "consumer" && Boolean(activeDeployment.companySignIn)
   const workspaceName = activeDeployment.manifest.displayName
   const accountActions = profileAccountActions(activeDeployment, userData?.provider)
 
@@ -75,7 +77,11 @@ export default function ProfileSettingsPage() {
     // Step 1: Initial warning
     showAlert(
       translate("profileSettings:deleteAccountWarning1Title"),
-      translate("profileSettings:deleteAccountWarning1Message"),
+      translate(
+        companySignIn
+          ? "profileSettings:deleteCompanyAccountWarning1Message"
+          : "profileSettings:deleteAccountWarning1Message",
+      ),
       [
         {text: translate("common:cancel"), style: "cancel"},
         {
@@ -86,8 +92,14 @@ export default function ProfileSettingsPage() {
             // Step 2: Generic confirmation - delay to let first modal close
             setTimeout(() => {
               showAlert(
-                translate("profileSettings:deleteAccountTitle"),
-                translate("profileSettings:deleteAccountMessage"),
+                translate(
+                  companySignIn ? "profileSettings:deleteCompanyAccount" : "profileSettings:deleteAccountTitle",
+                ),
+                translate(
+                  companySignIn
+                    ? "profileSettings:deleteCompanyAccountMessage"
+                    : "profileSettings:deleteAccountMessage",
+                ),
                 [
                   {text: translate("common:cancel"), style: "cancel"},
                   {
@@ -99,14 +111,18 @@ export default function ProfileSettingsPage() {
                       setTimeout(() => {
                         showAlert(
                           translate("profileSettings:deleteAccountWarning2Title"),
-                          translate("profileSettings:deleteAccountWarning2Message") +
+                          translate(
+                            companySignIn
+                              ? "profileSettings:deleteCompanyAccountWarning2Message"
+                              : "profileSettings:deleteAccountWarning2Message",
+                          ) +
                             "\n\n" +
                             "⚠️ THIS IS YOUR FINAL CHANCE TO CANCEL ⚠️",
                           [
                             {text: translate("common:cancel"), style: "cancel"},
                             {
                               text: "DELETE PERMANENTLY",
-                              onPress: proceedWithAccountDeletion,
+                              onPress: companySignIn ? proceedWithCompanyDeletion : proceedWithAccountDeletion,
                             },
                           ],
                           {cancelable: false},
@@ -139,6 +155,72 @@ export default function ProfileSettingsPage() {
       return
     }
     push("/miniapps/settings/confirm-deletion")
+  }
+
+  /**
+   * A company account: no emailed code. Microsoft confirms it's the person (`deleteCompanyAccountData`), then the
+   * phone leaves the miniapp surface and signs out as Sign out does, erasing the account's data here too.
+   */
+  const proceedWithCompanyDeletion = async () => {
+    console.log("Profile: User confirmed the deletion of their Mentra data - proceeding")
+    setIsSigningOut(true)
+    let outcome: Awaited<ReturnType<typeof deleteCompanyAccountData>>
+    try {
+      outcome = await deleteCompanyAccountData()
+    } catch (error) {
+      const refusal = deletionRefusal(error)
+      console.error(`Profile: The company account's Mentra data wasn't deleted (${refusal}):`, error)
+      if (refusal === "sign_in_changed") {
+        // Another Microsoft account replaced the person's on this phone: sign out, keeping their data here.
+        await signOutAfterCompanyDeletion({deleteAccount: false})
+      }
+      setIsSigningOut(false)
+      // Cancelling Microsoft's page is the person's answer: nothing to say.
+      if (refusal === "cancelled") return
+      const message = {
+        sign_in_changed: "profileSettings:deleteCompanyAccountSignInChanged",
+        last_owner: "profileSettings:deleteCompanyAccountLastOwner",
+        failed: "profileSettings:deleteCompanyAccountError",
+      } as const
+      showAlert(translate("common:error"), translate(message[refusal]), [{text: translate("common:ok")}])
+      return
+    }
+    if (outcome === "unknown") {
+      // Core's answer was lost and the phone couldn't find out: say so, and leave the account as it is here.
+      setIsSigningOut(false)
+      showAlert(translate("common:error"), translate("profileSettings:deleteCompanyAccountUnknown"), [
+        {text: translate("common:ok")},
+      ])
+      return
+    }
+    await signOutAfterCompanyDeletion({deleteAccount: true})
+    setIsSigningOut(false)
+    if (outcome === "ended") {
+      // The session is over, so the phone is cleared, but Core's answer didn't prove the data was deleted.
+      showAlert(translate("common:error"), translate("profileSettings:deleteCompanyAccountEnded"), [
+        {text: translate("common:ok")},
+      ])
+      return
+    }
+    showAlert(
+      translate("profileSettings:deleteCompanyAccountSuccessTitle"),
+      translate("profileSettings:deleteCompanyAccountSuccessMessage"),
+      [{text: translate("common:ok")}],
+      {cancelable: false},
+    )
+  }
+
+  /** The same order as Sign out (below): leave the miniapp surface, then tear down. */
+  const signOutAfterCompanyDeletion = async (options: {deleteAccount: boolean}) => {
+    try {
+      await useCapsuleStore.getState().active?.handleRightPress(true)
+      await settleFrame()
+      replaceAll("/auth/start")
+      await settleFrame()
+      await logout(options)
+    } catch (error) {
+      console.error("Profile: Sign-out after the deletion failed:", error)
+    }
   }
 
   const handleSignOut = async () => {
@@ -278,7 +360,9 @@ export default function ProfileSettingsPage() {
               )}
               {accountActions.deleteAccount && (
                 <RouteButton
-                  label={translate("profileSettings:deleteAccount")}
+                  label={translate(
+                    companySignIn ? "profileSettings:deleteCompanyAccount" : "profileSettings:deleteAccount",
+                  )}
                   onPress={handleDeleteAccount}
                   preset="destructive"
                 />

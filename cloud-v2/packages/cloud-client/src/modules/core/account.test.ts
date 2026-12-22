@@ -139,3 +139,23 @@ describe("cloud.core.account", () => {
     expect(requests.map((request) => request.method)).toEqual(["GET", "PUT"])
   })
 })
+
+describe("deleteCompanyAccount", () => {
+  const DELETE_PATH = "https://core.test/api/account/delete/company"
+
+  test("sends the Microsoft token with the Core session, and resolves on 204", async () => {
+    const {account, requests} = setup(() => new Response(null, {status: 204}))
+    await account.deleteCompanyAccount("ms-token")
+    expect(requests).toHaveLength(1)
+    expect(requests[0]).toMatchObject({url: DELETE_PATH, method: "POST", body: {microsoftToken: "ms-token"}})
+    expect(requests[0]!.authorization).toStartWith(`Bearer ${jwt("mu_alice")}`)
+  })
+
+  test("keeps Core's refusal: a stale Microsoft sign-in is invalid_grant, and nothing is sent again", async () => {
+    const {account, requests} = setup(() => json(400, {error: "invalid_grant", error_description: "too old"}))
+    const error = await account.deleteCompanyAccount("old-token").catch((err: unknown) => err)
+    expect(error).toBeInstanceOf(CoreRequestError)
+    expect(error).toMatchObject({status: 400, code: "invalid_grant"})
+    expect(requests).toHaveLength(1)
+  })
+})

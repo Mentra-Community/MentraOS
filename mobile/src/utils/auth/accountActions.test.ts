@@ -38,14 +38,14 @@ describe("profileAccountActions", () => {
     })
   })
 
-  it("offers a company sign-in only the phone's data export", () => {
+  it("offers a company sign-in the phone's data export and the deletion of its Mentra data", () => {
     for (const provider of ["microsoft-entra", null]) {
       expect(profileAccountActions(companySignIn, provider)).toEqual({
         createdAt: false,
         changePassword: false,
         changeEmail: false,
         requestDataExport: true,
-        deleteAccount: false,
+        deleteAccount: true,
       })
     }
   })

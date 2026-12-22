@@ -60,9 +60,11 @@ const DELETED_KEYS = [
 
 describe("pairing copy audit", () => {
   it.each(Object.keys(locales))("%s has no user-facing string that mentions an owner", (code) => {
-    // Workspace roles (the Fleet notice, Settings and last-Owner copy) are not pairing ownership.
+    // Workspace roles (the Fleet notice, Settings and last-Owner copy) are not pairing ownership. Nor is a company
+    // account's refused deletion, which names the workspace's Owner role as Mentra Portal does.
+    const workspaceRoleKeys = new Set(["profileSettings.deleteCompanyAccountLastOwner"])
     const offenders = flatten(locales[code]).filter(
-      ([path, value]) => !path.startsWith("fleet.") && OWNER_WORDS.test(value),
+      ([path, value]) => !path.startsWith("fleet.") && !workspaceRoleKeys.has(path) && OWNER_WORDS.test(value),
     )
     expect(offenders).toEqual([])
   })

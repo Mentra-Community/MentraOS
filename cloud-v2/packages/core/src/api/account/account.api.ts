@@ -225,6 +225,21 @@ app.post(
   },
 );
 
+// A company account deletes its Mentra data with a fresh Microsoft token for the same person, not an emailed code
+// (`deleteCompanyAccount`). Its own route, since every route above is a Mentra account's (`tenantUserIdFor`).
+app.post(
+  "/delete/company",
+  accountRateLimit({ scope: "delcompany", limit: 10, windowSec: 300 }),
+  userAuth,
+  async (c) => {
+    const body = await json(c);
+    const microsoftToken = str(body.microsoftToken);
+    if (!microsoftToken) throw new InvalidRequest("microsoftToken required");
+    await account.deleteCompanyAccount(c.var.user!.mentraUserId, microsoftToken);
+    return c.body(null, 204);
+  },
+);
+
 // === helpers ===
 
 async function json(c: AppContext): Promise<Record<string, unknown>> {

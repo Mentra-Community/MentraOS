@@ -15,11 +15,19 @@ import * as gotrue from "./gotrue.client"
 import {SupportProfileModel} from "../../models/support-profile.model"
 import {SigninIdentityModel} from "../../models/signin-identity.model"
 import {UserModel} from "../../models/user.model"
+import {CompanyConnectionModel} from "../../models/company-connection.model"
+import {WorkspaceMembershipModel} from "../../models/workspace-membership.model"
+import {withTransaction} from "../../connections/mongo.connection"
+import {countActiveOwnersOf, touchWorkspace} from "../workspaces/workspace.service"
 import * as otc from "./one-time-code.service"
 import {AccountError} from "./account-error"
 import {forgetAccountEmail, markAccountEmailChanged} from "./account-email.service"
 import {removeDeletedUserFromWorkspaces} from "../workspaces/account-deletion.service"
 import {MENTRA_TENANT_ID} from "../signin/config"
+import {IdentityProviderUnavailableError} from "../signin/idp-tokens"
+import {directoryOfTenant, verifySessionToken} from "../microsoft/tokens"
+import {ulid} from "ulid"
+import type {ClientSession} from "mongoose"
 import {createLogger} from "@mentra/cloud-shared"
 
 const logger = createLogger("core").child({service: "account.service"})
@@ -27,6 +35,10 @@ const logger = createLogger("core").child({service: "account.service"})
 const RESET_CODE_TTL_SEC = 15 * 60
 const DELETE_CODE_TTL_SEC = 15 * 60
 const EMAIL_CHANGE_CODE_TTL_SEC = 15 * 60
+/** How recent the Microsoft sign-in that confirms a company account's deletion must be. */
+const COMPANY_DELETION_SIGN_IN_MAX_AGE_SEC = 10 * 60
+/** The key a deleted company account is moved to, which no directory's object ID can ever be. */
+const DELETED_COMPANY_KEY_PREFIX = "deleted_"
 
 /** Turn a verified GoTrue identity into a Cloud V2 session (the shared tail of
  * login and oauth). */
@@ -214,8 +226,88 @@ export async function requestAccountDeletion(email: string, tenantUserId: string
  */
 export async function confirmAccountDeletion(mentraUserId: string, tenantUserId: string, code: string): Promise<void> {
   await otc.consumeCode({code, purpose: "account_deletion", expectSubject: tenantUserId})
-  // Only the first confirmation sets the time.
-  await UserModel.updateOne({mentraUserId, supportTelemetryDeletedAt: null}, {$set: {supportTelemetryDeletedAt: new Date()}})
+  await acceptDeletion(mentraUserId)
+}
+
+/**
+ * Delete a company account's Mentra data (an `entra:<tid>` account, which company sign-in made). It is the
+ * deletion of a Mentra account, step for step (`confirmAccountDeletion`), except that there's no email code: a
+ * company person may have no mailbox, and their Microsoft account is their company's, which Mentra never deletes.
+ * Instead the phone confirms with a Microsoft token for the same person, issued in the last ten minutes, which it
+ * asks Microsoft for at that moment: the Core session alone isn't enough, as a code is for a Mentra account.
+ *
+ * Afterwards the person can sign in with Microsoft again, as anyone of a connected directory can, and gets a new,
+ * empty Mentra account (`finishAccountDeletion` moves the deleted one off their key). Their company's workspace
+ * adds them as a member again, unless an Owner or Admin had removed them from it: that removal is the workspace's,
+ * and stays (`reownRemovals`).
+ */
+export async function deleteCompanyAccount(mentraUserId: string, microsoftToken: string): Promise<void> {
+  const user = await UserModel.findOne({mentraUserId}).lean()
+  const tid = user ? directoryOfTenant(user.tenantId) : null
+  if (!user || !tid) throw new AccountError("unauthorized_client", "only a company account deletes its data here", 403)
+  let person: Awaited<ReturnType<typeof verifySessionToken>>
+  try {
+    person = await verifySessionToken(microsoftToken)
+  } catch (err) {
+    if (err instanceof IdentityProviderUnavailableError) throw err
+    throw new AccountError("invalid_grant", "the Microsoft sign-in was refused", 400)
+  }
+  if (person.tid !== tid || person.oid !== user.tenantUserId) {
+    throw new AccountError("invalid_grant", "the Microsoft sign-in is someone else's", 403)
+  }
+  // When the person last actually signed in: `auth_time`, which Mentra's app registration asks Microsoft for and a
+  // silent renewal doesn't change. A token without it proves no new sign-in, so it's refused like an old one.
+  const age = person.authTime === null ? Infinity : Date.now() / 1000 - person.authTime
+  if (age > COMPANY_DELETION_SIGN_IN_MAX_AGE_SEC) {
+    throw new AccountError("invalid_grant", "the Microsoft sign-in is too old; sign in again", 400)
+  }
+  await withTransaction(async session => {
+    await assertNotLastOwnerOfConnectedWorkspace(session, mentraUserId)
+    await setDeletionTombstone(mentraUserId, session)
+  })
+  logger.info({mentraUserId, tenantId: user.tenantId}, "company account deletion confirmed")
+  await finishNowOrFromSweep(mentraUserId)
+}
+
+/**
+ * Refuse when the person is the only live Owner of a workspace with a connected Microsoft directory. Deleting them
+ * would leave the directory's people signing in to a workspace that nobody can manage or disconnect, and the
+ * directory's admin can't connect it anywhere else while it's connected. So a company account is asked to hand over
+ * first. A Mentra account's deletion is never refused for a workspace (`account-deletion.service.ts`), and a
+ * company account's otherwise isn't either.
+ *
+ * Run in the transaction that sets the tombstone, and it writes each of those workspaces (`touchWorkspace`), as every
+ * membership change does: a concurrent demotion, removal or other Owner's deletion conflicts with it, and whichever
+ * retries sees the other and is refused (`assertNotLastOwner` counts a tombstoned account as no Owner).
+ */
+async function assertNotLastOwnerOfConnectedWorkspace(session: ClientSession, mentraUserId: string): Promise<void> {
+  const owned = await WorkspaceMembershipModel.distinct("workspaceId", {mentraUserId, status: "active", role: "owner"}).session(session)
+  if (owned.length === 0) return
+  const connected: string[] = await CompanyConnectionModel.distinct("workspaceId", {workspaceId: {$in: owned}, status: "connected"}).session(session)
+  if (connected.length === 0) return
+  const owners = await countActiveOwnersOf(connected, session)
+  // The person is still a live Owner here: someone else has to be one too.
+  if (connected.some(workspaceId => (owners.get(workspaceId) ?? 0) <= 1)) {
+    throw new AccountError(
+      "last_owner",
+      "you are the only Owner of a workspace a Microsoft directory is connected to: make someone else an Owner, or disconnect the directory, first",
+      409,
+    )
+  }
+  for (const workspaceId of connected) await touchWorkspace(session, workspaceId)
+}
+
+/** Set the tombstone (only the first confirmation sets the time), then finish the deletion now or from the sweep. */
+async function acceptDeletion(mentraUserId: string): Promise<void> {
+  await setDeletionTombstone(mentraUserId)
+  await finishNowOrFromSweep(mentraUserId)
+}
+
+async function setDeletionTombstone(mentraUserId: string, session?: ClientSession): Promise<void> {
+  await UserModel.updateOne({mentraUserId, supportTelemetryDeletedAt: null}, {$set: {supportTelemetryDeletedAt: new Date()}}, {session})
+}
+
+async function finishNowOrFromSweep(mentraUserId: string): Promise<void> {
   try {
     await finishAccountDeletion(mentraUserId)
   } catch (err) {
@@ -236,6 +328,11 @@ export async function confirmAccountDeletion(mentraUserId: string, tenantUserId:
  *     emptied row stays as a fence against a lookup still in flight);
  *  4. on hosted Core, delete the account in the account directory (GoTrue).
  *     Everything else human-identifying (email, password, name) lives there.
+ *     A company account (`entra:<tid>`) has none there: instead its row moves
+ *     off the person's key in their directory (`tenantUserId`, their `oid`) to
+ *     `deleted_<ulid>`, so Core keeps no link to them and their next sign-in
+ *     makes a new account, as a new sign-up does after a Mentra account's
+ *     deletion.
  * Throws when a step fails; the deletion stays pending and the sweep retries it.
  * A users row without a tombstone is no deletion and is left alone.
  */
@@ -251,6 +348,12 @@ export async function finishAccountDeletion(mentraUserId: string): Promise<"comp
   // Core's copy of the account's email: cleared, and fenced against a lookup still in flight.
   await forgetAccountEmail(mentraUserId)
   if (user.tenantId === MENTRA_TENANT_ID) await gotrue.deleteUser(user.tenantUserId)
+  if (directoryOfTenant(user.tenantId) && !user.tenantUserId.startsWith(DELETED_COMPANY_KEY_PREFIX)) {
+    await UserModel.updateOne(
+      {mentraUserId, tenantUserId: user.tenantUserId},
+      {$set: {tenantUserId: `${DELETED_COMPANY_KEY_PREFIX}${ulid()}`}},
+    )
+  }
   // The age the person declared goes with the rest of their account.
   await UserModel.updateOne(
     {mentraUserId, accountDeletionCompletedAt: null},

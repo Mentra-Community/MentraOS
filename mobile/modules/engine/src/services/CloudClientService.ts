@@ -1287,6 +1287,10 @@ export const cloudClientService = {
       setDeclaredAge(...args: Parameters<CloudCore["account"]["setDeclaredAge"]>) {
         return getCoreClient().account.setDeclaredAge(...args)
       },
+      /** Delete the signed-in company account's Mentra data, with a fresh Microsoft token for the same person. */
+      deleteCompanyAccount(...args: Parameters<CloudCore["account"]["deleteCompanyAccount"]>) {
+        return getCoreClient().account.deleteCompanyAccount(...args)
+      },
     },
     /** The signed-in person's workspace calls. Each is made as one account (`SessionChangedError` after a switch). */
     workspaces: {

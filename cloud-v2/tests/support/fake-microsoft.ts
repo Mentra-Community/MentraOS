@@ -170,7 +170,9 @@ export async function installFakeMicrosoft(opts: {clientId?: string} = {}): Prom
       return back
     },
     async sessionToken(person, overrides = {}) {
-      return sign(person, {aud: clientId, azp: clientId, scp: "mentra.session", ver: "2.0", ...overrides})
+      // Mentra's app registration asks for `auth_time`: a fresh sign-in unless set (or `undefined`, for none).
+      const iat = typeof overrides.iat === "number" ? overrides.iat : Math.floor(Date.now() / 1000)
+      return sign(person, {aud: clientId, azp: clientId, scp: "mentra.session", ver: "2.0", auth_time: iat, ...overrides})
     },
     async idToken(person, claims = {}) {
       return sign(person, {aud: clientId, ver: "2.0", ...claims})

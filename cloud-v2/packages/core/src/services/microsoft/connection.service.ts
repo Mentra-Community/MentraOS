@@ -33,7 +33,7 @@ import {findOrCreateUser, isDeletedAccount} from "../user.service"
 import {recordWorkspaceEvent} from "../workspaces/audit.service"
 import {yieldAutomaticWorkspace} from "../workspaces/automatic-workspace.service"
 import {bumpRevision, roleEntry, type Actor} from "../workspaces/workspace.service"
-import {wasRemoved} from "./removal.service"
+import {reownRemovals, wasRemoved} from "./removal.service"
 import {displayAddress, MICROSOFT_SOURCE_ID, microsoftTenantId, type MicrosoftPerson} from "./tokens"
 
 const logger = createLogger("core").child({service: "company-connections"})
@@ -75,6 +75,8 @@ export async function signInFromDirectory(
   const tenantId = microsoftTenantId(person.tid)
   const user = await findOrCreateUser({tenantId, tenantUserId: person.oid})
   if (isDeletedAccount(user)) throw new DeletedAccount("account is deleted")
+  // A person who deleted their Mentra data has a new account now: what kept them out of a workspace still does.
+  await reownRemovals(tenantId, person.oid, user.mentraUserId)
   await recordSignIn({
     mentraUserId: user.mentraUserId,
     tenantId,

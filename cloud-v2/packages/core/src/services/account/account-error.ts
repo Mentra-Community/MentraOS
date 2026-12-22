@@ -14,6 +14,7 @@ export type AccountErrorCode =
   | "code_invalid"
   | "rate_limited"
   | "unauthorized_client"
+  | "last_owner"
   | "server_error";
 
 export class AccountError extends Error {

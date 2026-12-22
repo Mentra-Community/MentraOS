@@ -1160,6 +1160,25 @@ const en = {
     deleteAccountCodeSubtitle: "We emailed you a confirmation code. Enter it below to permanently delete your account.",
     deleteAccountCodePlaceholder: "Confirmation code",
     deleteAccountConfirmButton: "Delete My Account",
+    deleteCompanyAccount: "Delete My Mentra Data",
+    deleteCompanyAccountMessage: "Are you sure you want to delete your data in Mentra? This action cannot be undone.",
+    deleteCompanyAccountSuccessTitle: "Data Deleted",
+    deleteCompanyAccountWarning1Message:
+      "You are about to permanently delete your data in Mentra. This action is IRREVERSIBLE. Your work account is your company's and stays as it is.",
+    deleteCompanyAccountWarning2Message:
+      "This will PERMANENTLY DELETE:\n• All your data in Mentra\n• All your settings\n• All your app configurations\n\nYou can sign in with your work account again later, and start over with nothing from before.",
+    deleteCompanyAccountSuccessMessage:
+      "Your data in Mentra was deleted. Your work account stays as it is, and you can sign in with it again at any time.",
+    deleteCompanyAccountError:
+      "Your data wasn't deleted: Microsoft couldn't confirm it's you, or Mentra couldn't be reached. Try again.",
+    deleteCompanyAccountLastOwner:
+      "Your data wasn't deleted: you're the only Owner of a workspace your company's Microsoft directory is connected to. In Mentra Portal, make someone else an Owner, or disconnect the directory, then try again.",
+    deleteCompanyAccountEnded:
+      "Mentra may have deleted your data, but its answer didn't reach the phone, and you're signed out now. If it was deleted, signing in with your work account again starts over with nothing from before.",
+    deleteCompanyAccountUnknown:
+      "Mentra may have deleted your data, but its answer didn't reach the phone. Check your connection, then sign out and sign in again: if it was deleted, you'll start over with nothing from before.",
+    deleteCompanyAccountSignInChanged:
+      "Your data wasn't deleted: another Microsoft account signed in, so you were signed out. Sign in with your own work account to try again.",
     deleteAccountPendingTitle: "Account Deletion Requested",
     deleteAccountPendingMessage:
       "Your account deletion request has been received and will be processed within 2-3 business days.",

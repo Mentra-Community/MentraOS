@@ -20,8 +20,7 @@
  * history: the email copied onto their membership rows, the creator's email and
  * user id on every credential they created, their address on keys a service
  * issued at their request, and the inviter's email and user id on every
- * invitation they sent, and the records that kept their company sign-in out
- * of workspaces they were removed from. Nothing needs those after the deletion: the
+ * invitation they sent. Nothing needs those after the deletion: the
  * credentials and invitations are revoked, and who did what stays in the audit
  * trail. Membership rows keep the opaque `mentraUserId`, which is what their
  * history is keyed by.
@@ -31,7 +30,10 @@
  * (`recoverOwnership`, which refuses a deleted account).
  *
  * Invitations addressed to the user's email stay: they name an address, not an
- * account. Audit events keep the addresses they recorded, the actor's and the
+ * account. So do a company person's removals from workspaces
+ * (`company_sign_in_removals`): they are the workspace's decision, keyed by the
+ * person's identity in their directory, and the account they get if they sign
+ * in again takes them over (`reownRemovals`). Audit events keep the addresses they recorded, the actor's and the
  * member's or invitee's they name: the audit trail is the record of who did what.
  */
 
@@ -44,7 +46,6 @@ import {WorkspaceAuditEventModel} from "../../models/workspace-audit-event.model
 import {WorkspaceInvitationModel} from "../../models/workspace-invitation.model"
 import {WorkspaceMembershipModel} from "../../models/workspace-membership.model"
 import {WorkspaceModel, type WorkspaceRow} from "../../models/workspace.model"
-import {deleteRemovalsOf} from "../microsoft/removal.service"
 import {
   recordFeedEventWithoutTransaction,
   recordWorkspaceEvent,
@@ -135,8 +136,6 @@ export async function removeDeletedUserFromWorkspaces(mentraUserId: string): Pro
     {$set: {invitedByMentraUserId: null, invitedByEmail: null}},
   )
   await WorkspaceMembershipModel.updateMany({mentraUserId, email: {$ne: null}}, {$set: {email: null}})
-  // A deleted account never signs in again, so nothing is kept from it.
-  await deleteRemovalsOf(mentraUserId)
   return {endedMembershipIds, revokedInvitationIds, revokedOperatorKeyIds: operatorKeys.map(key => key.credentialId)}
 }
 

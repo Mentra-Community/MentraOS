@@ -5,10 +5,12 @@ export interface EntraConfiguration {
   clientId: string
 }
 
-/** Sent with an interactive sign-in only: Microsoft's `login_hint` and `domain_hint`. */
+/** Sent with an interactive sign-in only: Microsoft's `login_hint`, `domain_hint` and `prompt`. */
 export interface EntraSignInHints {
   loginHint?: string
   domainHint?: string
+  /** `login`: Microsoft asks the person to sign in again, even with an account signed in, to confirm it's them. */
+  prompt?: "login"
 }
 
 export interface EntraAccount {

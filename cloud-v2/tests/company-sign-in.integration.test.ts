@@ -68,7 +68,7 @@ import {findOrCreateUser} from "../packages/core/src/services/user.service"
 import {authorize} from "../packages/core/src/services/workspaces/authorization.service"
 import {createOperatorKey, validateCredentialToken} from "../packages/core/src/services/workspaces/credential.service"
 import {acceptInvitationById, createInvitation} from "../packages/core/src/services/workspaces/invitation.service"
-import {createWorkspace, listWorkspacesForUser} from "../packages/core/src/services/workspaces/workspace.service"
+import {changeRole, countActiveOwners, createWorkspace, listWorkspacesForUser} from "../packages/core/src/services/workspaces/workspace.service"
 import {installFakeIdp, type FakeIdp} from "./support/fake-idp"
 import {installFakeMicrosoft, type FakeMicrosoft, type MsPerson} from "./support/fake-microsoft"
 import {resetCoreKeyCaches} from "./support/key-caches"
@@ -1639,3 +1639,182 @@ async function signInAdminToPortal(admin: MsPerson): Promise<string> {
   await browser.request(toPortal.stoppedAt)
   return `${PORTAL_COOKIE}=${browser.cookies(PORTAL_ORIGIN).get(PORTAL_COOKIE)!.value}`
 }
+
+// --- a company person deletes their Mentra data --------------------------------------------
+
+describe("a company person deletes their Mentra data", () => {
+  /** The app's delete: the Core session, and a Microsoft token for the same person, asked for just now. */
+  async function deleteData(accessToken: string, microsoftToken: string | undefined) {
+    return app.request(`${PORTAL_ORIGIN}/api/account/delete/company`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${accessToken}`,
+        "content-type": "application/json",
+        "x-forwarded-for": `10.1.${Math.floor(Math.random() * 250)}.${Math.floor(Math.random() * 250)}`,
+      },
+      body: JSON.stringify(microsoftToken === undefined ? {} : {microsoftToken}),
+    })
+  }
+  const phoneWorkspace = (accessToken: string) =>
+    app.request(`${PORTAL_ORIGIN}/api/client/workspaces/mine`, {headers: {authorization: `Bearer ${accessToken}`}})
+
+  test("their data goes, their Microsoft account stays theirs, and signing in again makes a new account", async () => {
+    const ada = acmeAdmin()
+    const {done} = await connect(ada)
+    const workspaceId = done!.searchParams.get("connected")!
+    const bob: MsPerson = {tid: ACME, oid: randomUUID(), name: "Bob", email: "bob@acme.test"}
+    const phone = await exchange(await ms.sessionToken(bob))
+    expect(phone.status).toBe(200)
+    const before = await UserModel.findOne({tenantId: `entra:${ACME}`, tenantUserId: bob.oid}).lean()
+
+    const deleted = await deleteData(phone.body.access_token!, await ms.sessionToken(bob))
+    expect(deleted.status).toBe(204)
+    // The account is deleted as a Mentra account is, and no longer keyed by Bob's object ID in his directory.
+    const gone = await UserModel.findOne({mentraUserId: before!.mentraUserId}).lean()
+    expect(gone?.supportTelemetryDeletedAt).toBeInstanceOf(Date)
+    expect(gone?.accountDeletionCompletedAt).toBeInstanceOf(Date)
+    expect(gone?.tenantUserId).toMatch(/^deleted_/)
+    expect(await SigninIdentityModel.countDocuments({mentraUserId: before!.mentraUserId})).toBe(0)
+    expect(await WorkspaceMembershipModel.countDocuments({workspaceId, mentraUserId: before!.mentraUserId, status: "active"})).toBe(0)
+    expect(await WorkspaceAuditEventModel.countDocuments({action: "user.deleted", "target.mentraUserId": before!.mentraUserId})).toBe(1)
+    // The session it was asked from is over.
+    expect((await phoneWorkspace(phone.body.access_token!)).status).toBe(401)
+
+    // Bob signs in with Microsoft again: a new, empty account, which his company's workspace adds as anyone.
+    const again = await exchange(await ms.sessionToken(bob))
+    expect(again.status).toBe(200)
+    const after = await UserModel.findOne({tenantId: `entra:${ACME}`, tenantUserId: bob.oid}).lean()
+    expect(after!.mentraUserId).not.toBe(before!.mentraUserId)
+    expect(after!.supportTelemetryDeletedAt ?? null).toBeNull()
+    expect(await WorkspaceMembershipModel.findOne({workspaceId, mentraUserId: after!.mentraUserId, status: "active"}).lean()).toMatchObject({role: "member"})
+  })
+
+  test("someone an admin removed from the workspace stays out after deleting their data and signing in again", async () => {
+    const ada = acmeAdmin()
+    const {done} = await connect(ada)
+    const workspaceId = done!.searchParams.get("connected")!
+    const admin = await signInAdminToPortal(ada)
+    const bob: MsPerson = {tid: ACME, oid: randomUUID(), name: "Bob", email: "bob@acme.test"}
+    const phone = await exchange(await ms.sessionToken(bob))
+    const before = await UserModel.findOne({tenantId: `entra:${ACME}`, tenantUserId: bob.oid}).lean()
+    const membership = await WorkspaceMembershipModel.findOne({workspaceId, mentraUserId: before!.mentraUserId, status: "active"}).lean()
+    const revision = ((await (await portalApi(admin, `/workspaces/${workspaceId}`)).json()) as {authorizationRevision: number}).authorizationRevision
+    const removed = await portalApi(admin, `/workspaces/${workspaceId}/members/${membership!.membershipId}`, {method: "DELETE", body: {expectedRevision: revision}})
+    expect(removed.status).toBe(204)
+
+    expect((await deleteData(phone.body.access_token!, await ms.sessionToken(bob))).status).toBe(204)
+    // The removal is the workspace's: it stays, keyed by Bob in his directory.
+    expect(await CompanySignInRemovalModel.countDocuments({workspaceId, tenantUserId: bob.oid})).toBe(1)
+
+    const again = await exchange(await ms.sessionToken(bob))
+    expect(again.status).toBe(200)
+    const after = await UserModel.findOne({tenantId: `entra:${ACME}`, tenantUserId: bob.oid}).lean()
+    expect(after!.mentraUserId).not.toBe(before!.mentraUserId)
+    expect(await WorkspaceMembershipModel.countDocuments({workspaceId, mentraUserId: after!.mentraUserId})).toBe(0)
+    // The new account is told, as before, and an admin can still let him back.
+    const mine = (await (await phoneWorkspace(again.body.access_token!)).json()) as {workspace: unknown; removedFrom: {workspaceId: string} | null}
+    expect(mine).toMatchObject({workspace: null, removedFrom: {workspaceId}})
+    const listed = ((await (await portalApi(admin, `/workspaces/${workspaceId}/removed-members`)).json()) as {items: Array<{removalId: string; mentraUserId: string}>}).items
+    expect(listed.map(item => item.mentraUserId)).toEqual([after!.mentraUserId])
+    expect((await portalApi(admin, `/workspaces/${workspaceId}/removed-members/${listed[0]!.removalId}`, {method: "DELETE"})).status).toBe(204)
+    expect((await exchange(await ms.sessionToken(bob))).status).toBe(200)
+    expect(await WorkspaceMembershipModel.countDocuments({workspaceId, mentraUserId: after!.mentraUserId, status: "active"})).toBe(1)
+  })
+
+  test("the only Owner of a workspace with a connected directory hands it over first", async () => {
+    const ada = acmeAdmin()
+    const {done} = await connect(ada)
+    const workspaceId = done!.searchParams.get("connected")!
+    const phone = await exchange(await ms.sessionToken(ada))
+    expect(phone.status).toBe(200)
+    const adaUser = await UserModel.findOne({tenantId: `entra:${ACME}`, tenantUserId: ada.oid}).lean()
+
+    // Ada connected the directory and is its workspace's only Owner: deleting her would leave nobody to manage it.
+    const refused = await deleteData(phone.body.access_token!, await ms.sessionToken(ada))
+    expect(refused.status).toBe(409)
+    expect(((await refused.json()) as {error: string}).error).toBe("last_owner")
+    expect((await UserModel.findOne({mentraUserId: adaUser!.mentraUserId}).lean())?.supportTelemetryDeletedAt ?? null).toBeNull()
+    expect(await WorkspaceMembershipModel.countDocuments({workspaceId, mentraUserId: adaUser!.mentraUserId, status: "active", role: "owner"})).toBe(1)
+
+    // Once someone else is an Owner too, she can.
+    const bob: MsPerson = {tid: ACME, oid: randomUUID(), name: "Bob", email: "bob@acme.test"}
+    expect((await exchange(await ms.sessionToken(bob))).status).toBe(200)
+    const bobUser = await UserModel.findOne({tenantId: `entra:${ACME}`, tenantUserId: bob.oid}).lean()
+    await WorkspaceMembershipModel.updateOne({workspaceId, mentraUserId: bobUser!.mentraUserId, status: "active"}, {$set: {role: "owner"}})
+    expect((await deleteData(phone.body.access_token!, await ms.sessionToken(ada))).status).toBe(204)
+    expect(await WorkspaceMembershipModel.countDocuments({workspaceId, status: "active", role: "owner"})).toBe(1)
+  })
+
+  /** A connected workspace whose Owners are Ada, who connected it, and Bob; each with a phone session. */
+  async function twoOwners() {
+    const ada = acmeAdmin()
+    const {done} = await connect(ada)
+    const workspaceId = done!.searchParams.get("connected")!
+    const bob: MsPerson = {tid: ACME, oid: randomUUID(), name: "Bob", email: "bob@acme.test"}
+    const adaPhone = await exchange(await ms.sessionToken(ada))
+    const bobPhone = await exchange(await ms.sessionToken(bob))
+    const adaUser = await UserModel.findOne({tenantId: `entra:${ACME}`, tenantUserId: ada.oid}).lean()
+    const bobUser = await UserModel.findOne({tenantId: `entra:${ACME}`, tenantUserId: bob.oid}).lean()
+    await WorkspaceMembershipModel.updateOne({workspaceId, mentraUserId: bobUser!.mentraUserId, status: "active"}, {$set: {role: "owner"}})
+    return {ada, bob, workspaceId, adaPhone, bobPhone, adaUser: adaUser!, bobUser: bobUser!}
+  }
+
+  test("two last Owners deleting at once: one goes, the other stays the workspace's Owner", async () => {
+    const {ada, bob, workspaceId, adaPhone, bobPhone} = await twoOwners()
+    const statuses = (
+      await Promise.all([
+        deleteData(adaPhone.body.access_token!, await ms.sessionToken(ada)),
+        deleteData(bobPhone.body.access_token!, await ms.sessionToken(bob)),
+      ])
+    ).map(r => r.status)
+    expect(statuses.sort()).toEqual([204, 409])
+    expect(await countActiveOwners(workspaceId)).toBe(1)
+  })
+
+  test("an Owner demoted while the other deletes: the workspace keeps an Owner", async () => {
+    const {ada, workspaceId, adaPhone, adaUser, bobUser} = await twoOwners()
+    const workspace = await WorkspaceModel.findOne({workspaceId}).lean()
+    const bobMembership = await WorkspaceMembershipModel.findOne({workspaceId, mentraUserId: bobUser.mentraUserId, status: "active"}).lean()
+    const adaActor = {kind: "user" as const, mentraUserId: adaUser.mentraUserId, email: "ada@acme.test", emailVerified: true, isOrganizationAdmin: false, directoryId: ACME}
+    await Promise.allSettled([
+      deleteData(adaPhone.body.access_token!, await ms.sessionToken(ada)),
+      changeRole(adaActor, workspaceId, bobMembership!.membershipId, "member", workspace!.authorizationRevision),
+    ])
+    expect(await countActiveOwners(workspaceId)).toBeGreaterThanOrEqual(1)
+  })
+
+  test("refused without a recent Microsoft sign-in of the same person, and for a Mentra account", async () => {
+    await connect(acmeAdmin())
+    const bob: MsPerson = {tid: ACME, oid: randomUUID(), name: "Bob", email: "bob@acme.test"}
+    const carol: MsPerson = {tid: ACME, oid: randomUUID(), name: "Carol", email: "carol@acme.test"}
+    const phone = await exchange(await ms.sessionToken(bob))
+    const token = phone.body.access_token!
+    const now = Math.floor(Date.now() / 1000)
+    const refused = async (microsoftToken: string | undefined, status: number) => {
+      const response = await deleteData(token, microsoftToken)
+      expect(response.status).toBe(status)
+      return ((await response.json()) as {error: string}).error
+    }
+    expect(await refused(undefined, 400)).toBe("invalid_request")
+    expect(await refused("not-a-token", 400)).toBe("invalid_grant")
+    // A token Microsoft issued 20 minutes ago (MSAL's cache) isn't a sign-in just now.
+    expect(await refused(await ms.sessionToken(bob, {iat: now - 20 * 60, exp: now + 40 * 60}), 400)).toBe("invalid_grant")
+    // A token renewed just now, but for a sign-in 20 minutes ago (`auth_time`).
+    expect(await refused(await ms.sessionToken(bob, {auth_time: now - 20 * 60}), 400)).toBe("invalid_grant")
+    // A fresh token that doesn't say when the person signed in proves no new sign-in.
+    expect(await refused(await ms.sessionToken(bob, {auth_time: undefined}), 400)).toBe("invalid_grant")
+    // Someone else's sign-in can't delete Bob.
+    expect(await refused(await ms.sessionToken(carol), 403)).toBe("invalid_grant")
+    const bobUser = await UserModel.findOne({tenantId: `entra:${ACME}`, tenantUserId: bob.oid}).lean()
+    expect(bobUser?.supportTelemetryDeletedAt ?? null).toBeNull()
+    expect((await phoneWorkspace(token)).status).toBe(200)
+
+    // A Mentra account deletes with its emailed code, not here.
+    const {createSession} = await import("../packages/core/src/services/session.service")
+    supabase.registerUser({sub: "supa-dora", email: "dora@example.test", emailConfirmed: true})
+    const mentra = await createSession({subjectToken: await supabase.mint({sub: "supa-dora", aud: "authenticated", role: "authenticated"})})
+    const response = await deleteData(mentra.access_token, await ms.sessionToken(bob))
+    expect(response.status).toBe(403)
+    expect(((await response.json()) as {error: string}).error).toBe("unauthorized_client")
+  })
+})

@@ -17,6 +17,9 @@
  * allows them back from the Members page (`allowBack`), after which their next company sign-in adds them as
  * before. A person with no verified email can't accept an invitation, so for them Allow back is the way back.
  *
+ * Deleting the person's Mentra data keeps their removals: they are the workspace's, and the account the person gets
+ * if they sign in again takes them over (`reownRemovals`).
+ *
  * Keeping someone out of Mentra entirely is the company's: they unassign or disable the person in Microsoft
  * Entra, and Microsoft stops signing them in.
  */
@@ -91,9 +94,13 @@ export async function clearRemoval(session: ClientSession, workspaceId: string, 
   await CompanySignInRemovalModel.deleteMany({workspaceId, mentraUserId}, {session})
 }
 
-/** A deleted account's removals: it never signs in again. */
-export async function deleteRemovalsOf(mentraUserId: string): Promise<void> {
-  await CompanySignInRemovalModel.deleteMany({mentraUserId})
+/**
+ * The person's removals belong to the account they sign in with now. A removal is the workspace's decision about the
+ * person, keyed by their identity in the directory, so it outlives the deletion of their Mentra data: the account
+ * they get when they sign in again (`finishAccountDeletion`) takes the rows over, and stays out of those workspaces.
+ */
+export async function reownRemovals(tenantId: string, tenantUserId: string, mentraUserId: string): Promise<void> {
+  await CompanySignInRemovalModel.updateMany({tenantId, tenantUserId, mentraUserId: {$ne: mentraUserId}}, {$set: {mentraUserId}})
 }
 
 /**

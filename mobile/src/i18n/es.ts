@@ -1217,6 +1217,25 @@ const es: LocaleTranslations = {
       "Te enviamos un código de confirmación por correo electrónico. Ingrésalo abajo para eliminar tu cuenta permanentemente.",
     deleteAccountCodePlaceholder: "Código de confirmación",
     deleteAccountConfirmButton: "Eliminar mi cuenta",
+    deleteCompanyAccount: "Eliminar mis datos en Mentra",
+    deleteCompanyAccountMessage: "¿Seguro que quieres eliminar tus datos en Mentra? Esta acción no se puede deshacer.",
+    deleteCompanyAccountSuccessTitle: "Datos eliminados",
+    deleteCompanyAccountWarning1Message:
+      "Estás a punto de eliminar permanentemente tus datos en Mentra. Esta acción es IRREVERSIBLE. Tu cuenta de trabajo pertenece a tu empresa y no se modificará.",
+    deleteCompanyAccountWarning2Message:
+      "Esto ELIMINARÁ PERMANENTEMENTE:\n• Todos tus datos en Mentra\n• Toda tu configuración\n• Todas las configuraciones de tus apps\n\nPodrás volver a iniciar sesión con tu cuenta de trabajo más adelante y empezar de cero, sin nada de lo anterior.",
+    deleteCompanyAccountSuccessMessage:
+      "Se eliminaron tus datos en Mentra. Tu cuenta de trabajo no se modificó y puedes volver a iniciar sesión con ella en cualquier momento.",
+    deleteCompanyAccountError:
+      "No se eliminaron tus datos: Microsoft no pudo confirmar tu identidad o no se pudo conectar con Mentra. Inténtalo de nuevo.",
+    deleteCompanyAccountLastOwner:
+      "No se eliminaron tus datos: eres el único Propietario de un espacio de trabajo al que está conectado el directorio de Microsoft de tu empresa. En Mentra Portal, nombra Propietario a otra persona o desconecta el directorio y vuelve a intentarlo.",
+    deleteCompanyAccountEnded:
+      "Es posible que Mentra haya eliminado tus datos, pero su respuesta no llegó al teléfono, y ahora tu sesión está cerrada. Si se eliminaron, al volver a iniciar sesión con tu cuenta de trabajo empezarás de cero, sin nada de lo anterior.",
+    deleteCompanyAccountUnknown:
+      "Es posible que Mentra haya eliminado tus datos, pero su respuesta no llegó al teléfono. Revisa tu conexión, cierra sesión y vuelve a iniciarla: si se eliminaron, empezarás de cero, sin nada de lo anterior.",
+    deleteCompanyAccountSignInChanged:
+      "No se eliminaron tus datos: inició sesión otra cuenta de Microsoft, así que se cerró tu sesión. Inicia sesión con tu propia cuenta de trabajo para intentarlo de nuevo.",
     deleteAccountPendingTitle: "Eliminación de cuenta solicitada",
     deleteAccountPendingMessage:
       "Recibimos tu solicitud de eliminación de cuenta y la procesaremos en un plazo de 2 a 3 días hábiles.",

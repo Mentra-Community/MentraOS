@@ -179,6 +179,11 @@ export class Core {
     declaredAge(opts?: AccountCallOptions): Promise<DeclaredAge>;
     /** `PUT /api/account/declared-age`: keep `age` as the person's declared age, dated now. */
     setDeclaredAge(age: number, opts?: AccountCallOptions): Promise<DeclaredAge>;
+    /**
+     * `POST /api/account/delete/company`: delete a company account's Mentra data, confirmed by a Microsoft token for
+     * the same person issued in the last ten minutes.
+     */
+    deleteCompanyAccount(microsoftToken: string, opts?: AccountCallOptions): Promise<void>;
   };
 
   constructor(deps: CoreDeps) {
@@ -221,6 +226,7 @@ export class Core {
     this.account = {
       declaredAge: account.declaredAge.bind(account),
       setDeclaredAge: account.setDeclaredAge.bind(account),
+      deleteCompanyAccount: account.deleteCompanyAccount.bind(account),
     };
   }
 }

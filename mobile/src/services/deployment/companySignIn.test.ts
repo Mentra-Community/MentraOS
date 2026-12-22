@@ -3,7 +3,7 @@ import {
   MicrosoftEntraDeploymentAuthProvider,
   sessionTokenTimeLeft,
 } from "./auth/MicrosoftEntraDeploymentAuthProvider"
-import {microsoftUserId} from "./auth/DeploymentAuthProvider"
+import {microsoftUserId, SignInChangedError} from "./auth/DeploymentAuthProvider"
 import {microsoftSource, offersMentraAccount} from "./authSources"
 import {type CompanyDiscovery, classifySignInAddress, decideCompanySignIn, discoverCompany} from "./companyDiscovery"
 import {
@@ -307,6 +307,49 @@ describe("the Microsoft token Core is given", () => {
     const fresh = token(jwt(0), 75)
     const {provider} = providerWith(token(jwt(20), 3), fresh)
     await expect(provider.getAccessToken({scopes: [SESSION_SCOPE]})).resolves.toBe(fresh.accessToken)
+  })
+})
+
+describe("confirming the signed-in person before a deletion", () => {
+  const account = {
+    accountId: "account-1",
+    subject: "employee-1",
+    tenantId: "company-tenant",
+    username: "person@company.example",
+    displayName: "Person",
+  }
+  const token = (subject: string) => ({...account, subject, accessToken: `token-${subject}`, expiresAt: Date.now() + 60_000, scopes: []})
+  function providerSigningIn(signIn: () => Promise<ReturnType<typeof token>>) {
+    const native = {
+      getAccount: jest.fn(async () => account),
+      signIn: jest.fn(signIn),
+      acquireToken: jest.fn(async () => token("employee-1")),
+      signOut: jest.fn(async () => {}),
+    }
+    return {native, provider: new MicrosoftEntraDeploymentAuthProvider({manifest: createOfficialManifest()}, native)}
+  }
+
+  it("has Microsoft ask the same person to sign in again, and returns the token issued now", async () => {
+    const {native, provider} = providerSigningIn(async () => token("employee-1"))
+    await expect(provider.confirmSignIn()).resolves.toBe("token-employee-1")
+    expect(native.signIn).toHaveBeenCalledWith(
+      expect.any(Object),
+      [`api://${MENTRA_MICROSOFT_APP_CLIENT_ID}/mentra.session`],
+      {loginHint: "person@company.example", prompt: "login"},
+    )
+    // Not MSAL's cached token.
+    expect(native.acquireToken).not.toHaveBeenCalled()
+  })
+
+  it("rejects when the person cancels Microsoft's page", async () => {
+    const cancelled = Object.assign(new Error("Microsoft sign-in was cancelled"), {code: "ENTRA_CANCELLED"})
+    const {provider} = providerSigningIn(async () => Promise.reject(cancelled))
+    await expect(provider.confirmSignIn()).rejects.toBe(cancelled)
+  })
+
+  it("rejects when another account signs in instead", async () => {
+    const {provider} = providerSigningIn(async () => token("employee-2"))
+    await expect(provider.confirmSignIn()).rejects.toBeInstanceOf(SignInChangedError)
   })
 })
 

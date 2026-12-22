@@ -28,6 +28,12 @@ export interface DeploymentAuthProvider {
   getSession(): Promise<DeploymentAuthSession | null>
   signIn(hints?: SignInHints): Promise<DeploymentAuthSession>
   getAccessToken(request: WorkspaceTokenRequest): Promise<string>
+  /**
+   * Confirm it's the signed-in person, for something that can't be undone: Microsoft asks them to sign in again
+   * (`prompt=login`), and the answer is a session token issued now. Rejects when they cancel
+   * (`ENTRA_CANCELLED`), and with `SignInChangedError` when another account signs in instead.
+   */
+  confirmSignIn(): Promise<string>
   signOut(): Promise<void>
   onStateChange(listener: (session: DeploymentAuthSession | null) => void): () => void
 }
@@ -35,4 +41,12 @@ export interface DeploymentAuthProvider {
 /** The app's user id for a Microsoft identity: account settings and Engine's user id both key on it. */
 export function microsoftUserId(identity: WorkspaceIdentity): string {
   return `workspace:${identity.deploymentId}:${encodeURIComponent(identity.issuer)}:${identity.subject}`
+}
+
+/** The account that confirmed a sign-in isn't the one that was signed in: the phone's Microsoft sign-in changed. */
+export class SignInChangedError extends Error {
+  constructor() {
+    super("Another Microsoft account signed in")
+    this.name = "SignInChangedError"
+  }
 }

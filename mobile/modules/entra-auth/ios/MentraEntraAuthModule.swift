@@ -133,6 +133,11 @@ public final class MentraEntraAuthModule: Module {
         if let domainHint = hints?["domainHint"], !domainHint.isEmpty {
             parameters.extraQueryParameters = ["domain_hint": domainHint]
         }
+        // `prompt: login` asks for the password again even when the account is signed in, to confirm it's the
+        // person.
+        if hints?["prompt"] == "login" {
+            parameters.promptType = .login
+        }
         app.acquireToken(with: parameters) { result, error in
             if let account = result?.account {
                 do {

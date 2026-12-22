@@ -5,9 +5,9 @@ const EXTERNAL_PROVIDERS = new Set(["google", "apple", "microsoft-entra"])
 
 /**
  * What Profile shows of the account. A workspace manages its people's accounts itself. A company sign-in on hosted
- * Mentra has no Mentra account behind it: its password and email belong to the company's Microsoft account, it has
- * no Mentra creation date, and the Mentra account's deletion can't reach it. The data export, which reads this phone,
- * stays.
+ * Mentra has no Mentra account behind it: its password and email belong to the company's Microsoft account and it has
+ * no Mentra creation date. Its delete deletes its Mentra data, confirmed by a fresh Microsoft sign-in instead of an
+ * emailed code (`companyAccountDeletion.ts`). The data export, which reads this phone, stays.
  */
 export function profileAccountActions(deployment: ActiveDeployment, provider: string | null | undefined) {
   if (deployment.kind !== "consumer") {
@@ -20,6 +20,6 @@ export function profileAccountActions(deployment: ActiveDeployment, provider: st
     changePassword: mentraCredentials,
     changeEmail: mentraCredentials,
     requestDataExport: true,
-    deleteAccount: mentraAccount,
+    deleteAccount: true,
   }
 }

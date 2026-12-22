@@ -115,6 +115,12 @@ export interface MicrosoftPerson {
   /** `wids`: template IDs of the person's active tenant-wide directory roles (empty when the token has none). */
   directoryRoles: string[]
   issuedAt: number | null
+  /**
+   * `auth_time`: when the person last actually signed in, which a silent renewal doesn't change (`iat` does). In
+   * tokens for Mentra's API because its app registration asks for it as an optional claim (`register.ts`); null when
+   * a token lacks it.
+   */
+  authTime: number | null
   expiresAt: number | null
   jti: string | null
 }
@@ -176,6 +182,7 @@ function person(payload: jose.JWTPayload, tid: string, issuer: string): Microsof
     username,
     directoryRoles: Array.isArray(payload.wids) ? payload.wids.filter((id): id is string => typeof id === "string") : [],
     issuedAt: typeof payload.iat === "number" ? payload.iat : null,
+    authTime: typeof payload.auth_time === "number" ? payload.auth_time : null,
     expiresAt: typeof payload.exp === "number" ? payload.exp : null,
     jti: typeof payload.uti === "string" ? payload.uti : null,
   }

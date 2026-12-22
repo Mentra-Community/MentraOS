@@ -7,12 +7,13 @@ import EntraAuth, {
 
 import {microsoftSource} from "@/services/deployment/authSources"
 import type {DeploymentManifest, MicrosoftEntraAuthConfig} from "@/services/deployment/types"
-import type {
-  DeploymentAuthProvider,
-  DeploymentAuthSession,
-  SignInHints,
-  WorkspaceIdentity,
-  WorkspaceTokenRequest,
+import {
+  SignInChangedError,
+  type DeploymentAuthProvider,
+  type DeploymentAuthSession,
+  type SignInHints,
+  type WorkspaceIdentity,
+  type WorkspaceTokenRequest,
 } from "./DeploymentAuthProvider"
 
 interface NativeEntraAuth {
@@ -150,6 +151,19 @@ export class MicrosoftEntraDeploymentAuthProvider implements DeploymentAuthProvi
       result = await this.native.acquireToken(this.configuration(), scopes, true)
       console.log(`ENTRA: the fresh token has ${minutesLeft(result)} min of Core's session left`)
     }
+    return result.accessToken
+  }
+
+  async confirmSignIn(): Promise<string> {
+    const account = await this.native.getAccount(this.configuration())
+    if (!account) throw new Error("No Microsoft account is signed in")
+    const result = await this.native.signIn(this.configuration(), this.auth.sessionScopes, {
+      ...(account.username ? {loginHint: account.username} : {}),
+      prompt: "login",
+    })
+    // MSAL keeps only the account that signed in, so another one has replaced the person's sign-in on this phone:
+    // the caller signs out.
+    if (result.subject !== account.subject || result.tenantId !== account.tenantId) throw new SignInChangedError()
     return result.accessToken
   }
 
