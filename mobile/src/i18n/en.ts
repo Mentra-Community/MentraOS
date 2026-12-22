@@ -1353,7 +1353,7 @@ const en = {
       "Signing in with a work email isn't available here yet. Ask your IT team for your organization address.",
     notConnectedTitle: "{{domain}} hasn't set up Mentra yet",
     notConnectedDescription:
-      "Your IT team needs to connect {{domain}} to Mentra before you can sign in with {{email}}. They only do it once.",
+      "Your IT team needs to connect {{domain}} to Mentra before you can sign in with {{email}}.",
     notConnectedAskIt: "Ask your IT team to connect {{domain}} to Mentra in the Mentra Portal.",
     sendToItTeam: "Send to your IT team",
     itAdmin: "I'm the IT admin",

@@ -1361,7 +1361,7 @@ const uk: LocaleTranslations = {
       "Вхід із робочою поштою тут поки недоступний. Запитайте адресу організації у свого ІТ-відділу.",
     notConnectedTitle: "Для {{domain}} ще не налаштовано Mentra",
     notConnectedDescription:
-      "Щоб ви могли ввійти з адресою {{email}}, ваш ІТ-відділ має підключити {{domain}} до Mentra. Це потрібно зробити лише раз.",
+      "Щоб ви могли ввійти з адресою {{email}}, ваш ІТ-відділ має підключити {{domain}} до Mentra.",
     notConnectedAskIt: "Попросіть свій ІТ-відділ підключити {{domain}} до Mentra в Mentra Portal.",
     sendToItTeam: "Надіслати ІТ-відділу",
     itAdmin: "Я ІТ-адміністратор",

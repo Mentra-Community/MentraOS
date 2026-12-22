@@ -40,7 +40,7 @@ export const MESSAGES = {
   /** Before the connect link, when there is one: "…, or connect it if you're an IT admin." */
   companyNotConnected: (domain: string | null) => `${domain ?? "Your organization"} isn't connected to Mentra. Use another account`,
   notConnected: (domain: string, email: string) =>
-    `Your IT team needs to connect ${domain} to Mentra before you can sign in with ${email}. They only do it once.`,
+    `Your IT team needs to connect ${domain} to Mentra before you can sign in with ${email}.`,
   notConnectedNoLink: (domain: string) => `Ask your IT team to connect ${domain} to Mentra. Until then, you can use a Mentra account.`,
   connectLinkCopied: "Link copied. Send it to your IT team.",
   connectLinkNotCopied: "Couldn't copy the link. Copy it from here:",

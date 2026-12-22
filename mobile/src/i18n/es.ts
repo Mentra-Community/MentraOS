@@ -1402,7 +1402,7 @@ const es: LocaleTranslations = {
       "Aquí aún no se puede iniciar sesión con un correo de trabajo. Pide a tu equipo de TI la dirección de tu organización.",
     notConnectedTitle: "{{domain}} aún no ha configurado Mentra",
     notConnectedDescription:
-      "Tu equipo de TI debe conectar {{domain}} a Mentra para que puedas iniciar sesión con {{email}}. Solo necesita hacerlo una vez.",
+      "Tu equipo de TI debe conectar {{domain}} a Mentra para que puedas iniciar sesión con {{email}}.",
     notConnectedAskIt: "Pide a tu equipo de TI que conecte {{domain}} a Mentra en Mentra Portal.",
     sendToItTeam: "Enviar a tu equipo de TI",
     itAdmin: "Soy el administrador de TI",

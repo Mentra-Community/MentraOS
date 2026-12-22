@@ -74,7 +74,7 @@ describe("Sign in to your organization", () => {
   test("a company that hasn't connected: its IT team connects it, with the link to send and the admin's own way in", () => {
     const html = company({ kind: "not-connected", domain: "acme.test", email: "bob@acme.test", connectUrl: "https://portal.example/connect?email=bob%40acme.test" });
     expect(html).toContain("Your organization hasn&#x27;t set up Mentra yet");
-    expect(html).toContain("Your IT team needs to connect acme.test to Mentra before you can sign in with bob@acme.test. They only do it once.");
+    expect(html).toContain("Your IT team needs to connect acme.test to Mentra before you can sign in with bob@acme.test.");
     expect(html).toContain(">Send to your IT team<");
     expect(html).toContain('href="https://portal.example/connect?email=bob%40acme.test"');
     expect(html).toContain(">I&#x27;m the IT admin<");
