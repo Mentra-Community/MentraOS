@@ -130,6 +130,19 @@ public class AcsMeetingModule: Module {
             }
         }
 
+        AsyncFunction("addTeamsUser") { (teamsUserId: String, promise: Promise) in
+            guard let session = self.session else {
+                promise.reject(AcsMeetingError("No connected call to add a person to"))
+                return
+            }
+            session.addTeamsUser(teamsUserId) { result in
+                switch result {
+                case let .success(outcome): promise.resolve(outcome)
+                case let .failure(error): promise.reject(error)
+                }
+            }
+        }
+
         // Synchronous on the JavaScript thread, like Android: the BLE LC3 microphone arrives about
         // fifty times a second, and a promise per buffer would cost more than the work. The session
         // never blocks here (no session queue hop); see AcsMeetingSession.pushOutgoingPcm.
@@ -247,6 +260,9 @@ final class AcsMeetingSession {
     /// This call rings one Teams user (startCall) rather than joining a meeting, and whether they answered.
     private var personCall = false
     private var personCallAnswered = false
+    /// People being rung into this call, and the chat ID that makes it a group call.
+    private var addedUsers: [AddedTeamsUser] = []
+    private var groupThreadId: String?
     private var lastError: String?
     private var callEndReason: (code: Int, subcode: Int)?
     private var callClient: CallClient?
@@ -306,7 +322,9 @@ final class AcsMeetingSession {
     private var remoteParticipants: [ObjectIdentifier: RemoteParticipant] = [:]
     private lazy var participantDelegateProxy = AcsParticipantDelegateProxy { [weak self] participant in
         self?.queue.async {
-            guard let self, self.remoteParticipants[ObjectIdentifier(participant)] === participant else { return }
+            guard let self else { return }
+            if let call = self.call { self.refreshAddedUsersLocked(call) }
+            guard self.remoteParticipants[ObjectIdentifier(participant)] === participant else { return }
             self.onState(self.snapshotLocked())
         }
     }
@@ -925,6 +943,51 @@ final class AcsMeetingSession {
         return "hang_up_for_everyone_not_allowed:\(capability.reason)"
     }
 
+    /// Ring one more Teams user into this call to a person. Completes once they join, or with Teams' end code once they
+    /// don't; the call itself goes on either way.
+    func addTeamsUser(_ teamsUserId: String, completion: @escaping (Result<[String: Any], Error>) -> Void) {
+        queue.async { [weak self] in
+            guard let self, self.personCall, let active = self.call as? TeamsCall, active.state == .connected else {
+                completion(.failure(AcsMeetingError("No connected call to add a person to")))
+                return
+            }
+            let threadId = self.groupThreadId ?? groupCallThreadId(existing: active.callInfo.meetingThreadId)
+            self.groupThreadId = threadId
+            do {
+                let participant: RemoteParticipant? = try active.add(
+                    participant: MicrosoftTeamsUserIdentifier(userId: teamsUserId),
+                    options: AddTeamsParticipantOptions(threadId: threadId)
+                )
+                guard let participant else { throw AcsMeetingError("Teams did not ring this person") }
+                // Its own events too: the roster may not list them until they answer.
+                participant.delegate = self.participantDelegateProxy
+                self.addedUsers.append(AddedTeamsUser(participant) { outcome in
+                    MediaLog.log("ACS-SPIKE added person settled \(outcome)")
+                    completion(outcome)
+                })
+                self.refreshAddedUsersLocked(active)
+            } catch {
+                MediaLog.log("ACS-SPIKE adding a person failed \(error)")
+                completion(.failure(error))
+            }
+        }
+    }
+
+    private func refreshAddedUsersLocked(_ active: CommonCall) {
+        dispatchPrecondition(condition: .onQueue(queue))
+        let listed = Set(active.remoteParticipants.map(\.identifier.rawId))
+        addedUsers.forEach { $0.refresh(listed: listed) }
+        addedUsers.removeAll(where: \.settled)
+    }
+
+    /// Nobody is being rung into a call that is over.
+    private func endAddedUsersLocked() {
+        dispatchPrecondition(condition: .onQueue(queue))
+        addedUsers.forEach { $0.callEnded() }
+        addedUsers.removeAll()
+        groupThreadId = nil
+    }
+
     /// Admit only the selected guest from this call. Never changes meeting policy.
     func admitParticipant(_ participantId: String, completion: @escaping (Error?) -> Void) {
         queue.async { [weak self] in
@@ -1189,6 +1252,7 @@ final class AcsMeetingSession {
         audioSource = "glasses"
         lastSafety = .degraded
         meetingUrl = nil
+        endAddedUsersLocked()
         personCall = false
         personCallAnswered = false
         // Clearing lastError is scoped to the clean idle reset. A failed join tears down
@@ -1249,6 +1313,7 @@ final class AcsMeetingSession {
                 }
                 lastError = error.localizedDescription
             }
+            endAddedUsersLocked()
             emit("disconnected")
         // The final reason is only available at disconnected. Reporting disconnecting as
         // terminal makes the host dispose the call before that diagnostic can arrive.
@@ -1295,6 +1360,7 @@ final class AcsMeetingSession {
         for participant in current.values {
             participant.delegate = participantDelegateProxy
         }
+        refreshAddedUsersLocked(changedCall)
     }
 
     private func detachRoster() {

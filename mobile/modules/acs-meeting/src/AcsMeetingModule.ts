@@ -16,7 +16,7 @@ declare class AcsMeetingNativeModule extends NativeModule<AcsMeetingModuleEvents
   /**
    * Ring one more Teams user, by directory object ID, into a connected call to a person (`join` with `callee`), which
    * becomes a group call. Resolves when they join, or with ACS's end code when they don't. Rejects when ACS doesn't
-   * place the ring, or the call ends first. Android only, until iOS ships an ACS SDK that can add a Teams user.
+   * place the ring, or the call ends first.
    */
   addTeamsUser?(teamsUserId: string): Promise<AcsAddedTeamsUser>
   /**

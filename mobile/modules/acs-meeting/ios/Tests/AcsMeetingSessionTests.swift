@@ -55,4 +55,22 @@ final class AcsMeetingSessionTests: XCTestCase {
         }
         wait(for: [final], timeout: 10)
     }
+
+    func testAddingAPersonWithNoConnectedCallIsRefused() {
+        let session = AcsMeetingSession(onState: { _ in }, onIncomingPcm: { _, _, _ in })
+        let refused = expectation(description: "refused")
+        session.addTeamsUser("00000000-0000-4000-8000-000000000001") { result in
+            if case .success = result { XCTFail("nobody can be added without a call") }
+            refused.fulfill()
+        }
+        wait(for: [refused], timeout: 5)
+    }
+
+    func testAGroupCallTakesTheCallsOwnChatOrAnIdOfItsOwn() {
+        XCTAssertEqual(groupCallThreadId(existing: "19:abc@thread.v2"), "19:abc@thread.v2")
+        for existing in [nil, "", "not-a-chat"] {
+            let made = groupCallThreadId(existing: existing)
+            XCTAssertNotNil(made.range(of: "^19:[0-9a-f]{32}@thread\\.v2$", options: .regularExpression), made)
+        }
+    }
 }

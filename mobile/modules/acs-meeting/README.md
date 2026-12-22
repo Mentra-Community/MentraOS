@@ -157,7 +157,7 @@ frameworks to the iOS Podfile. These requirements apply even when the host does 
 or Mapbox.
 
 For iOS, run `expo prebuild --platform ios` and `pod install`. The plugin adds
-`AzureCommunicationCalling` (2.18.4) and `AzureCommunicationCommon` (1.3.8) to the app target
+`AzureCommunicationCalling` (2.18.3-beta.6) and `AzureCommunicationCommon` (1.3.8) to the app target
 from this module's own podspecs (`ios/AzureCommunicationCalling.podspec`,
 `ios/AzureCommunicationCommon.podspec`): Microsoft's prebuilt dynamic XCFrameworks, the same
 artifacts its SwiftPM packages use. Calling's binary loads Common.framework at runtime and
