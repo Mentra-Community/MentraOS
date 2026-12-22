@@ -794,7 +794,7 @@ describe("company sign-in: removing a company person, and the removed list", () 
     await until(() => document.querySelector('[data-slot="removed-members"]') !== null, "the removed list");
     const section = find('[data-slot="removed-members"]');
     expect(find("h3", section).textContent).toBe("Removed or left");
-    expect(section.textContent).toContain("Their company sign-in no longer adds them to this workspace.");
+    expect(section.textContent).toContain("Signing in with Microsoft won't add them back.");
     expect(section.textContent).toContain("Noel Park");
     expect(section.textContent).toContain(`noel@acme.test · Removed ${formatDate(START)}`);
     await click(find('button[aria-label="Allow Noel Park back"]', section));

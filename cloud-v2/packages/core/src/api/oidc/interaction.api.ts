@@ -7,7 +7,9 @@
  *   GET  /interaction/:uid
  *        Login, hosted Core: 303 to the sign-in page's `/login?interaction=<uid>`;
  *        when this browser's session was a company person's whose hour is over,
- *        straight back to Microsoft for them instead (`companySignInAgain`), usually silent.
+ *        straight back to Microsoft for them instead (`companySignInAgain`), usually silent;
+ *        and when a Mentra site names a connected company's work email (`login_hint`),
+ *        straight to Microsoft for that one (`namedCompanyAccount`).
  *        Login, Private Cloud: start the code flow at the customer's identity
  *        provider (rate-limited). A client's `prompt=login` ("Use another
  *        account") asks that provider to let the person choose an account, and so
@@ -78,7 +80,7 @@ import {MicrosoftRefused, microsoftAppConfigured, redeemCode, webSignInUrl} from
 import {DeletedAccount, DirectoryNotConnected, signInFromDirectory} from "../../services/microsoft/connection.service"
 import {isDirectoryConnected} from "../../services/microsoft/directory-access"
 import {emailDomain, isPersonalDomain} from "../../services/microsoft/discovery"
-import {connectUrl} from "../../services/microsoft/find-company.service"
+import {connectUrl, findCompany} from "../../services/microsoft/find-company.service"
 import {
   directoryOfTenant,
   displayAddress,
@@ -186,8 +188,9 @@ async function showInteraction(provider: Provider, ctx: KoaContext, issuer: stri
     if (!source) return notConfiguredPage(ctx)
     const anotherAccount = ctx.query.account === "choose"
     if (source.kind === "supabase") {
-      const again = anotherAccount ? null : await companySignInAgain(ctx, issuer, details)
-      if (again) return startMicrosoft(provider, ctx, issuer, uid, again)
+      // "Use another account" never goes straight to Microsoft, whoever the session or the site names.
+      const account = anotherAccount ? null : ((await companySignInAgain(ctx, issuer, details)) ?? (await namedCompanyAccount(details)))
+      if (account) return startMicrosoft(provider, ctx, issuer, uid, account)
       return redirect(ctx, `${issuer}/login?interaction=${encodeURIComponent(uid)}`)
     }
     return startUpstream(ctx, issuer, source, uid, anotherAccount || asksToChooseAccount(details))
@@ -366,7 +369,22 @@ async function disconnectedCompany(details: Details): Promise<{domain: string | 
   return {domain: emailDomain(company.address), connectUrl: connectUrl(company.address)}
 }
 
-/** Hosted Mentra's company sign-in: start Microsoft's sign-in for this interaction. */
+/**
+ * The work email one of Mentra's own sites asked to sign in with (`login_hint`: the Portal's connect page, for a company
+ * that has connected already), so the person doesn't type it again. Null for an email of no connected company, which
+ * gets the sign-in page as usual, and for anyone else's site: there the person chooses how to sign in.
+ */
+async function namedCompanyAccount(details: Details): Promise<string | null> {
+  const hint = typeof details.params.login_hint === "string" ? details.params.login_hint : ""
+  if (!hint || !microsoftAppConfigured()) return null
+  if (!(await findClient(String(details.params.client_id ?? "")))?.firstParty) return null
+  return (await findCompany(hint)).result === "connected" ? hint : null
+}
+
+/**
+ * Hosted Mentra's company sign-in: start Microsoft's sign-in for this interaction, for `hint` when Core knows the
+ * account already, else for the email typed on the sign-in page.
+ */
 async function startMicrosoft(provider: Provider, ctx: KoaContext, issuer: string, uid: string, hint?: string): Promise<void> {
   if (signInSource()?.kind !== "supabase" || !microsoftAppConfigured()) return notConfiguredPage(ctx)
   const details = await interactionFor(provider, ctx, uid)
@@ -386,7 +404,8 @@ async function startMicrosoft(provider: Provider, ctx: KoaContext, issuer: strin
       codeChallenge: s256(started.tx.pkceVerifier),
       loginHint: domain && !isPersonalDomain(domain) ? email : null,
       domainHint: domain && !isPersonalDomain(domain) ? domain : null,
-      chooseAccount: !domain || asksToChooseAccount(details),
+      // A known account needs no picker, even when the site asked for another one than this browser's.
+      chooseAccount: !domain || (!hint && asksToChooseAccount(details)),
     })
   } catch (err) {
     logger.error({errorName: (err as Error)?.name}, "could not start the Microsoft sign-in")

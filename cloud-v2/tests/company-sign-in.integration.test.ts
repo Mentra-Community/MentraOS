@@ -5,6 +5,9 @@
  *   - finding the company from a work email (personal, not found, US
  *     Government, a directory that hasn't connected, a connected one; the
  *     cache; Microsoft unreachable is not "not found");
+ *   - a company that is connected already, asked to connect again: its
+ *     workspace is named to its members only, the work email goes straight to
+ *     its Microsoft sign-in, and a withdrawn approval is connected again;
  *   - an admin connecting their directory in the Portal: Microsoft sign-in,
  *     the approval, and the `Connect` role check that ignores the redirect's
  *     `tenant`, and the person's own directory role (`wids`); a non-admin,
@@ -98,6 +101,7 @@ setDefaultTimeout(60_000)
 
 const databaseUrl = localTestMongoUrl("company-sign-in")
 const CONNECT_COOKIE = "__Host-mentra_connect"
+const CONNECT_DISCOVER = "/api/portal/connect/discover"
 const ACME = "4a1c2b3d-0000-4000-8000-00000000a001"
 const GLOBEX = "4a1c2b3d-0000-4000-8000-00000000b002"
 const CONSUMER = "9188040d-6c67-4c5b-b112-36a304b66dad"
@@ -298,12 +302,119 @@ describe("finding the company from a work email", () => {
     const after = await discover("bob@acme.test")
     expect(after.body).toEqual({result: "connected", domain: "acme.test", organizationName: "Acme", signIn: "microsoft"})
     expect(ms.lookups.filter(d => d === "acme.test")).toHaveLength(1)
-    // The Portal asks the same question at its own path.
-    expect((await discover("bob@acme.test", "/api/portal/connect/discover")).body.result).toBe("connected")
+    // The connect page, where anyone can type any email, isn't told which workspace it is.
+    expect((await discover("bob@acme.test", CONNECT_DISCOVER)).body).toEqual({result: "connected", domain: "acme.test", workspace: null, portalAccount: null})
   })
 })
 
 // --- connecting ----------------------------------------------------------------------------
+
+describe("connecting a company that is connected already", () => {
+  const ask = async (browser: Browser, email: string) => {
+    const response = await browser.request(`${PORTAL_ORIGIN}${CONNECT_DISCOVER}`, {
+      method: "POST",
+      headers: {"content-type": "application/json"},
+      body: JSON.stringify({email}),
+    })
+    return (await response.json()) as Record<string, unknown>
+  }
+  /** Signs `browser` in to the Portal at `login`, with Microsoft as `person`; the page it lands on. */
+  async function signInWithMicrosoft(browser: Browser, login: string, person: MsPerson): Promise<{microsoft: URL; landed: string}> {
+    const started = await browser.request(`${PORTAL_ORIGIN}${login}`)
+    const step = await browser.follow(started.headers.get("location")!, location => location.host === "login.microsoftonline.com")
+    if (!("stoppedAt" in step)) throw new Error("no Microsoft sign-in")
+    const back = await browser.request(ms.signIn(step.stoppedAt, person))
+    const atPortal = (location: URL) => location.pathname === "/api/portal/auth/callback"
+    let toPortal = await browser.follow(new URL(back.headers.get("location")!, OIDC_ISSUER).href, atPortal)
+    if ("page" in toPortal) {
+      // Another account's session: the sign-in server ends it first, with a form the page submits by itself.
+      const form = await toPortal.page.text()
+      expect(form).toContain("document.forms[0].submit()")
+      const ended = await browser.request(/action="([^"]+)"/.exec(form)![1]!, {
+        method: "POST",
+        headers: {"content-type": "application/x-www-form-urlencoded", origin: OIDC_ISSUER},
+        body: new URLSearchParams([...form.matchAll(/name="(\w+)" value="([^"]*)"/g)].map(([, name, value]) => [name!, value!])),
+      })
+      toPortal = await browser.follow(new URL(ended.headers.get("location")!, OIDC_ISSUER).href, atPortal)
+    }
+    if (!("stoppedAt" in toPortal)) throw new Error("no redirect to the portal")
+    const landed = await browser.request(toPortal.stoppedAt)
+    return {microsoft: step.stoppedAt, landed: landed.headers.get("location")!}
+  }
+  const portalUser = async (browser: Browser) =>
+    ((await (await browser.request(`${PORTAL_ORIGIN}/api/portal/me`)).json()) as {user: {mentraUserId: string; email: string}}).user
+
+  test("signed in to another Mentra account, the work email goes straight to its Microsoft sign-in and into the workspace", async () => {
+    const {done} = await connect(acmeAdmin())
+    const workspaceId = done!.searchParams.get("connected")!
+    const browser = new Browser(app)
+    const casey = await portalSignIn(app, supabase, {portal: "portal", browser, person: {sub: randomUUID(), email: "casey@example.test"}})
+    browser.cookies(PORTAL_ORIGIN).set(PORTAL_COOKIE, {value: casey.sessionCookie!, path: "/", secure: true})
+    // Not a member: the page can say who is signed in, and not which workspace the company has.
+    expect(await ask(browser, "bob@acme.test")).toEqual({
+      result: "connected",
+      domain: "acme.test",
+      workspace: null,
+      portalAccount: {email: "casey@example.test"},
+    })
+
+    const bob: MsPerson = {tid: ACME, oid: randomUUID(), name: "Bob", email: "bob@acme.test"}
+    const {microsoft, landed} = await signInWithMicrosoft(browser, "/api/portal/auth/login?login_hint=bob%40acme.test&return_to=%2Fconnect%3Fopen%3Dbob%2540acme.test", bob)
+    expect(microsoft.searchParams.get("login_hint")).toBe("bob@acme.test")
+    expect(microsoft.searchParams.get("domain_hint")).toBe("acme.test")
+    // The account is known: Microsoft isn't asked for its account picker.
+    expect(microsoft.searchParams.get("prompt")).toBeNull()
+    expect(landed).toBe("/connect?open=bob%40acme.test")
+    // The Portal is theirs now, and the page can open the company's workspace.
+    expect((await portalUser(browser)).email).toBe("bob@acme.test")
+    expect(await ask(browser, "bob@acme.test")).toMatchObject({workspace: {workspaceId, name: "Acme"}, portalAccount: {email: "bob@acme.test"}})
+  })
+
+  test("Use another account on that sign-in gets the sign-in page, not the named account's Microsoft again", async () => {
+    await connect(acmeAdmin())
+    const browser = new Browser(app)
+    const started = await browser.request(`${PORTAL_ORIGIN}/api/portal/auth/login?login_hint=bob%40acme.test`)
+    const step = await browser.follow(started.headers.get("location")!, location => location.pathname.startsWith("/interaction/"))
+    if (!("stoppedAt" in step)) throw new Error("no interaction")
+    const next = async (query: string) => new URL((await browser.request(`${step.stoppedAt.href}${query}`)).headers.get("location")!, OIDC_ISSUER)
+    expect((await next("")).host).toBe("login.microsoftonline.com")
+    expect((await next("?account=choose")).pathname).toBe("/login")
+  })
+
+  test("an email of no connected company, or none, gets the sign-in page as before", async () => {
+    for (const hint of ["bob@acme.test", "someone@gmail.com", "nonsense"]) {
+      const browser = new Browser(app)
+      const started = await browser.request(`${PORTAL_ORIGIN}/api/portal/auth/login?login_hint=${encodeURIComponent(hint)}`)
+      const step = await browser.follow(started.headers.get("location")!, location => location.pathname === "/login" || location.host === "login.microsoftonline.com")
+      expect("stoppedAt" in step && step.stoppedAt.pathname).toBe("/login")
+    }
+  })
+
+  test("after Microsoft's sign-in, the page is told whether the Portal's account is in the workspace", async () => {
+    await connect(acmeAdmin())
+    // Another admin of the directory, who owns nothing in Mentra.
+    const second = acmeAdmin()
+    const {browser, view} = await connect(second, {browser: new Browser(app)})
+    expect(view).toMatchObject({connected: {name: "Acme", yours: false, member: false}, portalAccount: null})
+    await signInWithMicrosoft(browser, "/api/portal/auth/login?login_hint=ada%40acme.test", second)
+    const again = await browser.request(`${PORTAL_ORIGIN}/api/portal/connect/attempt`)
+    expect(await again.json()).toMatchObject({connected: {yours: false, member: true}, portalAccount: {email: "ada@acme.test"}})
+  })
+
+  test("a company that withdrew its approval connects again from here, by an Owner who has no other account", async () => {
+    const admin = acmeAdmin()
+    const {done} = await connect(admin)
+    const workspaceId = done!.searchParams.get("connected")!
+    ms.approved.delete(ACME)
+    expect((await discover("ada@acme.test", CONNECT_DISCOVER)).body).toEqual({result: "not_approved", domain: "acme.test"})
+    // Signing in isn't connecting: the app and the sign-in page are answered as before.
+    expect((await discover("ada@acme.test")).body.result).toBe("connected")
+    const again = await connect(admin, {choice: {workspaceId}})
+    expect(again.view!.connected).toMatchObject({workspaceId, yours: true})
+    expect(again.done!.searchParams.get("connected")).toBe(workspaceId)
+    expect((await discover("ada@acme.test", CONNECT_DISCOVER)).body.result).toBe("connected")
+  })
+})
 
 describe("an admin connects their directory", () => {
   test("a new workspace, with the admin as Owner, checked by the Connect role in Core's app token", async () => {

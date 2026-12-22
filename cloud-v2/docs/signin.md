@@ -362,7 +362,7 @@ Core's sign-in server; Core runs their server side.
 
 | Route (on the portal's origin) | What it does |
 | --- | --- |
-| `GET /api/admin/auth/login?return_to=…`, `GET /api/portal/auth/login?return_to=…` | Starts the code flow: scope `openid email profile`, S256 PKCE, `state` and `nonce`. `return_to` must be a relative path; anything else becomes `/`. `prompt=select_account` (the portal's **Use another account**) asks the sign-in server for `prompt=login`. 20 per minute per IP. |
+| `GET /api/admin/auth/login?return_to=…`, `GET /api/portal/auth/login?return_to=…` | Starts the code flow: scope `openid email profile`, S256 PKCE, `state` and `nonce`. `return_to` must be a relative path; anything else becomes `/`. `prompt=select_account` (the portal's **Use another account**) asks the sign-in server for `prompt=login`. `login_hint=<work email>` does too, and for a connected company goes straight to its Microsoft sign-in. 20 per minute per IP. |
 | `GET /api/admin/auth/callback`, `GET /api/portal/auth/callback` | Redeems the code with `client_secret_post` and verifies the ID token with Core's own key: `kid`, `iss`, `aud` (and `azp`), `nonce`, expiry. Starts a portal session for `sub` and redirects to `return_to`. Any failure shows a fixed page with **Try again** and sets no session cookie. 30 per minute per IP. |
 | `POST /api/admin/auth/logout`, `POST /api/portal/auth/logout` | Same-origin only. Ends the portal session and answers `{signOutUrl}`: the sign-in server's end-session endpoint with the portal's `client_id` and `post_logout_redirect_uri` `<portal origin>/`, from configuration. Null when the portal's sign-in is not configured. |
 

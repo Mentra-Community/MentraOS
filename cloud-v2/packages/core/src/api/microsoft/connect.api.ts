@@ -3,14 +3,17 @@
  * mounted at `/api/portal/connect`, ahead of the Portal's sign-in gate (an
  * admin connecting needs no Mentra account first).
  *
- *   POST /discover   `{email}` → the company to sign in with (`discover.ts`)
+ *   POST /discover   `{email}` → the company to connect, and for one that is
+ *                    connected already, whether this browser's Portal account is
+ *                    in its workspace (`findCompanyToConnect`)
  *   GET  /start      `?email=&workspaceId=` → 302 to Microsoft's sign-in, with
  *                    the attempt's cookie. A Portal person signed in already
  *                    (Settings, Company sign-in) is remembered, so their
  *                    workspaces can be chosen.
  *   GET  /callback   Microsoft's sign-in answer → 302 to `/connect` (or
  *                    `/connect?error=<reason>`)
- *   GET  /attempt    what the page shows (`describeConnect`), or 204 when
+ *   GET  /attempt    what the page shows (`describeConnect`, and the Portal
+ *                    account this browser is signed in to), or 204 when
  *                    this browser has no attempt (never started, used or
  *                    expired): the page's start, not an error
  *   POST /approve    `{workspaceId}` or `{newWorkspaceName}` → `{approvalUrl}`,
@@ -41,6 +44,7 @@ import {
   finishConnectSignIn,
   startConnect,
 } from "../../services/microsoft/connect.service"
+import {findCompanyToConnect, isMember, type PortalPerson} from "../../services/microsoft/find-company.service"
 import {finishIntuneApproval, type IntuneApprovalResult} from "../../services/microsoft/intune-approval.service"
 import {IdentityProviderUnavailableError} from "../../services/signin/idp-tokens"
 import {isSameOrigin, portalSite} from "../../services/signin/portal-signin.service"
@@ -83,22 +87,28 @@ async function withinLimit(c: AppContext, name: string, limit: number): Promise<
   return consumeRateLimit(`company-connect-${name}:ip:${requestIp(c)}`, limit, 60)
 }
 
+/** The Portal account this browser is signed in to, or null. The connect page needs none. */
+async function portalPerson(c: AppContext): Promise<PortalPerson> {
+  const principal = await principalFromBearerOrSession(c, {sessionCookie: "portal"}).catch(() => null)
+  return principal?.kind === "user" ? {mentraUserId: principal.mentraUserId, email: principal.email} : null
+}
+
 export function createConnectApi(): Hono<AppEnv> {
   const app = new Hono<AppEnv>()
 
-  app.post("/discover", c => discoverResponse(c))
+  app.post("/discover", c => discoverResponse(c, async email => findCompanyToConnect(email, await portalPerson(c))))
 
   app.get("/start", async c => {
     const portal = site(c)
     if (!portal) return c.json({error: "not_found"}, 404)
     if (!(await withinLimit(c, "start", START_LIMIT_PER_MINUTE))) return toPage(c, portal.origin, {error: "too_many_requests"})
-    const principal = await principalFromBearerOrSession(c, {sessionCookie: "portal"}).catch(() => null)
+    const person = await portalPerson(c)
     const workspaceId = c.req.query("workspaceId")?.trim() || null
     try {
       const {cookieValue, authorizationUrl} = await startConnect({
         redirects: connectRedirects(portal.origin),
-        startedByMentraUserId: principal?.kind === "user" ? principal.mentraUserId : null,
-        startedFromWorkspaceId: principal?.kind === "user" && workspaceId && /^ws_[0-9A-Z]{26}$/.test(workspaceId) ? workspaceId : null,
+        startedByMentraUserId: person?.mentraUserId ?? null,
+        startedFromWorkspaceId: person && workspaceId && /^ws_[0-9A-Z]{26}$/.test(workspaceId) ? workspaceId : null,
         loginHint: c.req.query("email")?.trim() || null,
       })
       setConnectCookie(c, portal, cookieValue)
@@ -131,7 +141,14 @@ export function createConnectApi(): Hono<AppEnv> {
     if (!portal) return c.json({error: "not_found"}, 404)
     c.header("cache-control", "no-store")
     try {
-      return c.json(await describeConnect(readConnectCookie(c, portal)))
+      const view = await describeConnect(readConnectCookie(c, portal))
+      const person = await portalPerson(c)
+      return c.json({
+        ...view,
+        // Whether the Portal, as this browser is signed in to it, opens the workspace the directory is connected to.
+        connected: view.connected && {...view.connected, member: await isMember(person, view.connected.workspaceId)},
+        portalAccount: person && {email: person.email},
+      })
     } catch (err) {
       if (err instanceof ConnectRefused) return c.body(null, 204)
       throw err

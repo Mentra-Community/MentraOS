@@ -40,6 +40,7 @@ import * as client from "openid-client"
 import * as jose from "jose"
 
 import type {AppEnv} from "../../types/hono.types"
+import {emailDomain} from "../microsoft/discovery"
 import {loadAccount} from "../oidc/account"
 import {clientOfKind, clientSecret} from "../oidc/clients"
 import {allowsInsecureIssuer, endSessionUrl, oidcIssuer} from "../oidc/config"
@@ -223,9 +224,11 @@ function clientIp(c: C): string {
 // --- routes -----------------------------------------------------------------------
 
 /**
- * `GET /api/{admin,portal}/auth/login?return_to[&prompt=select_account]`: start the code flow. `select_account` is
- * the portal's "Use another account": the sign-in server is asked for `prompt=login`, so it signs the person in again
- * instead of reusing its session, and asks the identity provider behind it for its account picker.
+ * `GET /api/{admin,portal}/auth/login?return_to[&prompt=select_account][&login_hint=<work email>]`: start the code
+ * flow. `select_account` is the portal's "Use another account": the sign-in server is asked for `prompt=login`, so it
+ * signs the person in again instead of reusing its session, and asks the identity provider behind it for its account
+ * picker. `login_hint` names the account to sign in to, whoever this browser is signed in as: the same `prompt=login`,
+ * and the sign-in server goes straight to that company's Microsoft sign-in (`api/oidc/interaction.api.ts`).
  */
 export async function startPortalSignIn(c: C, portal: PortalKind): Promise<Response> {
   const pc = portalClientIfConfigured(portal)
@@ -255,6 +258,8 @@ export async function startPortalSignIn(c: C, portal: PortalKind): Promise<Respo
     return unavailable(c, portal)
   }
   const {cookieValue, tx} = started
+  const hint = c.req.query("login_hint")?.trim()
+  const loginHint = emailDomain(hint) ? hint : null
   const authorizationUrl = client.buildAuthorizationUrl(config, {
     redirect_uri: pc.redirectUri,
     scope: PORTAL_SCOPE,
@@ -262,7 +267,8 @@ export async function startPortalSignIn(c: C, portal: PortalKind): Promise<Respo
     nonce: tx.nonce,
     code_challenge: s256(tx.pkceVerifier),
     code_challenge_method: "S256",
-    ...(c.req.query("prompt") === "select_account" ? {prompt: "login"} : {}),
+    ...(loginHint ? {login_hint: loginHint} : {}),
+    ...(loginHint || c.req.query("prompt") === "select_account" ? {prompt: "login"} : {}),
   })
   setCookie(c, txCookieName(pc.secureCookies), cookieValue, cookieOptions(pc.secureCookies, Math.floor(LOGIN_TRANSACTION_TTL_MS / 1000)))
   c.header("cache-control", "no-store")

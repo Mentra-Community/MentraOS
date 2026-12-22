@@ -55,19 +55,19 @@ const ACTION_LABELS: Record<string, string> = {
   "license.ended": "Subscriptions ended",
   "seat.assigned": "Subscription assigned",
   "seat.released": "Subscription released",
-  "company_sign_in.connected": "Company sign-in connected",
-  "company_sign_in.reconnected": "Company sign-in reconnected",
-  "company_sign_in.disconnected": "Company sign-in disconnected",
+  "company_sign_in.connected": "Single sign-on connected",
+  "company_sign_in.reconnected": "Single sign-on reconnected",
+  "company_sign_in.disconnected": "Single sign-on disconnected",
   "company_sign_in.intune_approved": "Intune app protection approved",
   "company_sign_in.require_microsoft_changed": "Microsoft sign-in requirement changed",
-  "company_sign_in.allowed_back": "Allowed back through company sign-in",
+  "company_sign_in.allowed_back": "Allowed back through single sign-on",
 };
 
 /** A membership that company sign-in made, when the organization's admin connected or a person first signed in. */
-const VIA_COMPANY_SIGN_IN = "Through company sign-in with Microsoft.";
+const VIA_COMPANY_SIGN_IN = "Through single sign-on with Microsoft.";
 
 /** A removal that keeps a company person out: their company sign-in no longer adds them back. */
-const KEPT_OUT_OF_COMPANY_SIGN_IN = "Company sign-in won't add them back until they're invited again or allowed back.";
+const KEPT_OUT_OF_COMPANY_SIGN_IN = "Single sign-on won't add them back until they're invited again or allowed back.";
 
 /** A readable name for an audit action; an action this UI does not know shows as its raw name. */
 export function actionLabel(action: string): string {
@@ -202,8 +202,8 @@ export function describeAuditEvent(event: AuditEventView): AuditDescription {
       const domain = text(after.domain);
       return done(
         domain
-          ? [`${again} the Microsoft directory of `, strong(domain), " for company sign-in"]
-          : [`${again} a Microsoft directory for company sign-in`],
+          ? [`${again} the Microsoft directory of `, strong(domain), " for single sign-on"]
+          : [`${again} a Microsoft directory for single sign-on`],
       );
     }
     case "company_sign_in.disconnected": {
@@ -232,7 +232,7 @@ export function describeAuditEvent(event: AuditEventView): AuditDescription {
     }
     case "company_sign_in.allowed_back": {
       const who: AuditText = email ? [strong(email)] : ["a removed member"];
-      return done(["Allowed ", ...who, " back"], ["Their next company sign-in adds them to the workspace again."]);
+      return done(["Allowed ", ...who, " back"], ["Their next Microsoft sign-in adds them to the workspace again."]);
     }
     case "membership.left":
       return done(

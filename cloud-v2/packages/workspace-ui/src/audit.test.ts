@@ -112,7 +112,7 @@ describe("audit events as sentences", () => {
     // Company sign-in places the person themselves, and the note says how.
     const placed = { ...joined, after: { role: "member", via: "company_sign_in" } };
     expect(say(placed)).toBe("Joined the workspace as Member");
-    expect(notes(placed)).toEqual(["Through company sign-in with Microsoft."]);
+    expect(notes(placed)).toEqual(["Through single sign-on with Microsoft."]);
     expect(notes(joined)).toEqual([]);
 
     const removed = event("membership.removed", {
@@ -135,7 +135,7 @@ describe("audit events as sentences", () => {
     expect(say(left)).toBe("Left the workspace (Admin)");
     expect(notes(left)).toEqual(["Their 1 key was revoked with it."]);
     expect(notes({ ...left, after: { endedReason: "left", revokedCredentialIds: [], revokedInvitationIds: [], companySignInBlocked: true } })).toEqual([
-      "Company sign-in won't add them back until they're invited again or allowed back.",
+      "Single sign-on won't add them back until they're invited again or allowed back.",
     ]);
 
     expect(
@@ -309,12 +309,12 @@ describe("company sign-in events", () => {
       before: { status: null },
       after: { status: "connected", domain: "acme.test" },
     });
-    expect(actionLabel("company_sign_in.connected")).toBe("Company sign-in connected");
-    expect(say(connected)).toBe("Connected the Microsoft directory of acme.test for company sign-in");
+    expect(actionLabel("company_sign_in.connected")).toBe("Single sign-on connected");
+    expect(say(connected)).toBe("Connected the Microsoft directory of acme.test for single sign-on");
     expect(say({ ...connected, action: "company_sign_in.reconnected" })).toBe(
-      "Reconnected the Microsoft directory of acme.test for company sign-in",
+      "Reconnected the Microsoft directory of acme.test for single sign-on",
     );
-    expect(say({ ...connected, after: { status: "connected" } })).toBe("Connected a Microsoft directory for company sign-in");
+    expect(say({ ...connected, after: { status: "connected" } })).toBe("Connected a Microsoft directory for single sign-on");
   });
 
   test("disconnecting names the directory's domain and says its people can't sign in", () => {
@@ -323,7 +323,7 @@ describe("company sign-in events", () => {
       before: { status: "connected" },
       after: { status: "disconnected", domain: "acme.test" },
     });
-    expect(actionLabel("company_sign_in.disconnected")).toBe("Company sign-in disconnected");
+    expect(actionLabel("company_sign_in.disconnected")).toBe("Single sign-on disconnected");
     expect(say(disconnected)).toBe("Disconnected the Microsoft directory of acme.test");
     expect(notes(disconnected)).toEqual(["Its people can't sign in with Microsoft until it's connected again."]);
     expect(say({ ...disconnected, after: { status: "disconnected" } })).toBe("Disconnected a Microsoft directory");
@@ -356,16 +356,16 @@ describe("company sign-in events", () => {
       after: { status: "ended", endedReason: "removed", revokedCredentialIds: [], revokedInvitationIds: [], companySignInBlocked: true },
     });
     expect(say(removed)).toBe("Removed bob@acme.test (Member)");
-    expect(notes(removed)).toEqual(["Company sign-in won't add them back until they're invited again or allowed back."]);
+    expect(notes(removed)).toEqual(["Single sign-on won't add them back until they're invited again or allowed back."]);
 
     const back = event("company_sign_in.allowed_back", {
       target: { membershipId: "wm_1", mentraUserId: "u_bob", email: "bob@acme.test" },
       before: { removedAt: "2026-10-12T09:00:00.000Z" },
       after: {},
     });
-    expect(actionLabel("company_sign_in.allowed_back")).toBe("Allowed back through company sign-in");
+    expect(actionLabel("company_sign_in.allowed_back")).toBe("Allowed back through single sign-on");
     expect(say(back)).toBe("Allowed bob@acme.test back");
-    expect(notes(back)).toEqual(["Their next company sign-in adds them to the workspace again."]);
+    expect(notes(back)).toEqual(["Their next Microsoft sign-in adds them to the workspace again."]);
     expect(say({ ...back, target: { membershipId: "wm_1" } })).toBe("Allowed a removed member back");
   });
 });
