@@ -17,6 +17,8 @@ export interface SignInHints {
   loginHint?: string
   /** Its domain, as Microsoft's `domain_hint`: a federated company goes straight to its own sign-in page. */
   domainHint?: string
+  /** `login`: Microsoft asks for the password even when the phone or browser still has a sign-in of theirs. */
+  prompt?: "login"
 }
 
 export interface DeploymentAuthSession {

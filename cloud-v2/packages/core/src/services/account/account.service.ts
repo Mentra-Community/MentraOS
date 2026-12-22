@@ -25,6 +25,7 @@ import {forgetAccountEmail, markAccountEmailChanged} from "./account-email.servi
 import {removeDeletedUserFromWorkspaces} from "../workspaces/account-deletion.service"
 import {MENTRA_TENANT_ID} from "../signin/config"
 import {IdentityProviderUnavailableError} from "../signin/idp-tokens"
+import {recordCompanyAccountDeletion} from "../microsoft/company-account-deletion.service"
 import {directoryOfTenant, verifySessionToken} from "../microsoft/tokens"
 import {ulid} from "ulid"
 import type {ClientSession} from "mongoose"
@@ -236,7 +237,7 @@ export async function confirmAccountDeletion(mentraUserId: string, tenantUserId:
  * Instead the phone confirms with a Microsoft token for the same person, issued in the last ten minutes, which it
  * asks Microsoft for at that moment: the Core session alone isn't enough, as a code is for a Mentra account.
  *
- * Afterwards the person can sign in with Microsoft again, as anyone of a connected directory can, and gets a new,
+ * Afterwards the person can sign in to Microsoft again, as anyone of a connected directory can, and gets a new,
  * empty Mentra account (`finishAccountDeletion` moves the deleted one off their key). Their company's workspace
  * adds them as a member again, unless an Owner or Admin had removed them from it: that removal is the workspace's,
  * and stays (`reownRemovals`).
@@ -332,7 +333,8 @@ async function finishNowOrFromSweep(mentraUserId: string): Promise<void> {
  *     off the person's key in their directory (`tenantUserId`, their `oid`) to
  *     `deleted_<ulid>`, so Core keeps no link to them and their next sign-in
  *     makes a new account, as a new sign-up does after a Mentra account's
- *     deletion.
+ *     deletion. A phone's silent renewal is no sign-in and makes none
+ *     (`recordCompanyAccountDeletion`, a hash of the key, kept 90 days).
  * Throws when a step fails; the deletion stays pending and the sweep retries it.
  * A users row without a tombstone is no deletion and is left alone.
  */
@@ -349,6 +351,8 @@ export async function finishAccountDeletion(mentraUserId: string): Promise<"comp
   await forgetAccountEmail(mentraUserId)
   if (user.tenantId === MENTRA_TENANT_ID) await gotrue.deleteUser(user.tenantUserId)
   if (directoryOfTenant(user.tenantId) && !user.tenantUserId.startsWith(DELETED_COMPANY_KEY_PREFIX)) {
+    // Before the row leaves the key: from then on a silent renewal would look like a first sign-in.
+    await recordCompanyAccountDeletion(user.tenantId, user.tenantUserId, user.supportTelemetryDeletedAt)
     await UserModel.updateOne(
       {mentraUserId, tenantUserId: user.tenantUserId},
       {$set: {tenantUserId: `${DELETED_COMPANY_KEY_PREFIX}${ulid()}`}},

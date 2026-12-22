@@ -107,6 +107,7 @@ export class MicrosoftEntraDeploymentAuthProvider implements DeploymentAuthProvi
     const nativeHints: EntraSignInHints = {
       ...(hints?.loginHint ? {loginHint: hints.loginHint} : {}),
       ...(hints?.domainHint ? {domainHint: hints.domainHint} : {}),
+      ...(hints?.prompt ? {prompt: hints.prompt} : {}),
     }
     const result = await this.native.signIn(this.configuration(), this.auth.sessionScopes, nativeHints)
     const session = this.session(result, result.accessToken)

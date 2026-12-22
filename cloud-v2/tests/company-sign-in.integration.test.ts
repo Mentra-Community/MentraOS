@@ -42,6 +42,7 @@ import {AccessCredentialModel} from "../packages/core/src/models/access-credenti
 import {AuthRateLimitModel} from "../packages/core/src/models/auth-rate-limit.model"
 import {BrowserSessionModel} from "../packages/core/src/models/browser-session.model"
 import {CompanyConnectAttemptModel} from "../packages/core/src/models/company-connect-attempt.model"
+import {CompanyAccountDeletionModel} from "../packages/core/src/models/company-account-deletion.model"
 import {CompanyConnectionModel} from "../packages/core/src/models/company-connection.model"
 import {CompanySignInRemovalModel} from "../packages/core/src/models/company-sign-in-removal.model"
 import {LoginTransactionModel} from "../packages/core/src/models/login-transaction.model"
@@ -55,7 +56,7 @@ import {WorkspaceMembershipModel} from "../packages/core/src/models/workspace-me
 import {WorkspaceModel} from "../packages/core/src/models/workspace.model"
 import {COMPANY_APPROVED_PERMISSIONS} from "../packages/protocol/src/company-sign-in"
 import {resetMicrosoftApp} from "../packages/core/src/services/microsoft/app"
-import {placeInWorkspace} from "../packages/core/src/services/microsoft/connection.service"
+import {placeInWorkspace, signInFromDirectory} from "../packages/core/src/services/microsoft/connection.service"
 import {resetDiscoveryCache} from "../packages/core/src/services/microsoft/discovery"
 import {stopOidcBridge} from "../packages/core/src/services/oidc/bridge"
 import {ensureOidcCollections} from "../packages/core/src/services/oidc/mongo-adapter"
@@ -112,7 +113,7 @@ let restoreRoute: () => void = () => {}
 const MODELS = [
   UserModel, BrowserSessionModel, LoginTransactionModel, AuthRateLimitModel, SigninIdentityModel, RefreshTokenModel,
   WorkspaceModel, WorkspaceMembershipModel, WorkspaceAuditEventModel, WorkspaceAuditCounterModel, WorkspaceInvitationModel,
-  CompanyConnectionModel, CompanyConnectAttemptModel, CompanySignInRemovalModel, AccessCredentialModel,
+  CompanyAccountDeletionModel, CompanyConnectionModel, CompanyConnectAttemptModel, CompanySignInRemovalModel, AccessCredentialModel,
 ]
 
 beforeAll(async () => {
@@ -1658,6 +1659,93 @@ describe("a company person deletes their Mentra data", () => {
   const phoneWorkspace = (accessToken: string) =>
     app.request(`${PORTAL_ORIGIN}/api/client/workspaces/mine`, {headers: {authorization: `Bearer ${accessToken}`}})
 
+  /** A token from a sign-in the person made after deleting. Its `auth_time` is whole seconds, the deletion's time isn't. */
+  const signedInAgain = (person: MsPerson) => ms.sessionToken(person, {auth_time: Math.floor(Date.now() / 1000) + 2})
+  /** A token renewed silently just now, from the sign-in that confirmed the deletion: a phone's background renewal. */
+  const renewed = (person: MsPerson) => ms.sessionToken(person, {auth_time: Math.floor(Date.now() / 1000) - 1})
+  /** The person's accounts that aren't deleted, and those deleted that still hold a workspace. */
+  const liveAccounts = (person: MsPerson) => UserModel.countDocuments({tenantId: `entra:${ACME}`, tenantUserId: person.oid, supportTelemetryDeletedAt: null})
+  const newBob = (): MsPerson => ({tid: ACME, oid: randomUUID(), name: "Bob", email: "bob@acme.test"})
+
+  test("a phone's silent renewal after the deletion makes no new account; signing in to Microsoft again does", async () => {
+    const {done} = await connect(acmeAdmin())
+    const workspaceId = done!.searchParams.get("connected")!
+    const bob = newBob()
+    const phone = await exchange(await ms.sessionToken(bob))
+    const members = () => WorkspaceMembershipModel.countDocuments({workspaceId, status: "active"})
+    const before = await members()
+    expect((await deleteData(phone.body.access_token!, await ms.sessionToken(bob))).status).toBe(204)
+
+    // This phone's renewal, another phone's from a sign-in days ago, and a token that doesn't say when.
+    const now = Math.floor(Date.now() / 1000)
+    for (const token of [await renewed(bob), await ms.sessionToken(bob, {auth_time: now - 5 * 86400}), await ms.sessionToken(bob, {auth_time: undefined})]) {
+      const refused = await exchange(token)
+      expect(refused.status).toBe(400)
+      expect(refused.body.error).toBe("invalid_grant")
+    }
+    expect(await liveAccounts(bob)).toBe(0)
+    expect(await members()).toBe(before - 1)
+    // What Core keeps of it names nobody.
+    const kept = await CompanyAccountDeletionModel.find({}).lean()
+    expect(JSON.stringify(kept)).not.toContain(bob.oid)
+
+    expect((await exchange(await signedInAgain(bob))).status).toBe(200)
+    expect(await liveAccounts(bob)).toBe(1)
+    // The account exists again, so an older sign-in's renewal is that account's session, as before.
+    expect((await exchange(await renewed(bob))).status).toBe(200)
+    expect(await liveAccounts(bob)).toBe(1)
+  })
+
+  test("signing in at a website after the deletion makes the new account: the person made that sign-in", async () => {
+    await connect(acmeAdmin())
+    const bob = newBob()
+    const phone = await exchange(await ms.sessionToken(bob))
+    expect((await deleteData(phone.body.access_token!, await ms.sessionToken(bob))).status).toBe(204)
+    const person = {
+      tid: ACME, oid: bob.oid!, issuer: `https://login.microsoftonline.com/${ACME}/v2.0`, email: bob.email!, emailVerified: true, name: "Bob", username: bob.email!,
+      directoryRoles: [], issuedAt: null, authTime: null, expiresAt: null, jti: null,
+    }
+    await expect(signInFromDirectory(person)).rejects.toThrow("sign in again")
+    expect((await signInFromDirectory(person, {atWebsite: true})).mentraUserId).toStartWith("mu_")
+  })
+
+  test("renewals landing in the same moment as the deletion: no new account, and no seat for the deleted one", async () => {
+    const {done} = await connect(acmeAdmin())
+    const workspaceId = done!.searchParams.get("connected")!
+    for (let round = 0; round < 25; round++) {
+      const bob = newBob()
+      const phone = await exchange(await ms.sessionToken(bob))
+      const user = await UserModel.findOne({tenantId: `entra:${ACME}`, tenantUserId: bob.oid}).lean()
+      // Every other round Bob has no membership, so a renewal in flight would add one.
+      if (round % 2) await WorkspaceMembershipModel.deleteMany({mentraUserId: user!.mentraUserId})
+      const confirm = await ms.sessionToken(bob)
+      const renewals = await Promise.all(Array.from({length: 10}, () => renewed(bob)))
+      const [deleted] = await Promise.all([
+        deleteData(phone.body.access_token!, confirm),
+        ...renewals.map(async (token, i) => {
+          await Bun.sleep(i * i * 2)
+          return exchange(token)
+        }),
+      ])
+      expect(deleted.status).toBe(204)
+      expect(await liveAccounts(bob)).toBe(0)
+      expect(await WorkspaceMembershipModel.countDocuments({workspaceId, mentraUserId: user!.mentraUserId, status: "active"})).toBe(0)
+      expect(await SigninIdentityModel.countDocuments({mentraUserId: user!.mentraUserId})).toBe(0)
+    }
+  }, 60_000)
+
+  test("a sign-in in flight can't give a deleted account a membership", async () => {
+    const {done} = await connect(acmeAdmin())
+    const workspaceId = done!.searchParams.get("connected")!
+    const bob = newBob()
+    await exchange(await ms.sessionToken(bob))
+    const user = await UserModel.findOne({tenantId: `entra:${ACME}`, tenantUserId: bob.oid}).lean()
+    await WorkspaceMembershipModel.deleteMany({mentraUserId: user!.mentraUserId})
+    await UserModel.updateOne({mentraUserId: user!.mentraUserId}, {$set: {supportTelemetryDeletedAt: new Date()}})
+    await expect(placeInWorkspace({workspaceId, mentraUserId: user!.mentraUserId, email: null, role: "member"})).rejects.toThrow("account is deleted")
+    expect(await WorkspaceMembershipModel.countDocuments({mentraUserId: user!.mentraUserId})).toBe(0)
+  })
+
   test("their data goes, their Microsoft account stays theirs, and signing in again makes a new account", async () => {
     const ada = acmeAdmin()
     const {done} = await connect(ada)
@@ -1681,7 +1769,7 @@ describe("a company person deletes their Mentra data", () => {
     expect((await phoneWorkspace(phone.body.access_token!)).status).toBe(401)
 
     // Bob signs in with Microsoft again: a new, empty account, which his company's workspace adds as anyone.
-    const again = await exchange(await ms.sessionToken(bob))
+    const again = await exchange(await signedInAgain(bob))
     expect(again.status).toBe(200)
     const after = await UserModel.findOne({tenantId: `entra:${ACME}`, tenantUserId: bob.oid}).lean()
     expect(after!.mentraUserId).not.toBe(before!.mentraUserId)
@@ -1706,7 +1794,7 @@ describe("a company person deletes their Mentra data", () => {
     // The removal is the workspace's: it stays, keyed by Bob in his directory.
     expect(await CompanySignInRemovalModel.countDocuments({workspaceId, tenantUserId: bob.oid})).toBe(1)
 
-    const again = await exchange(await ms.sessionToken(bob))
+    const again = await exchange(await signedInAgain(bob))
     expect(again.status).toBe(200)
     const after = await UserModel.findOne({tenantId: `entra:${ACME}`, tenantUserId: bob.oid}).lean()
     expect(after!.mentraUserId).not.toBe(before!.mentraUserId)

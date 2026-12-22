@@ -4,7 +4,9 @@
  *
  * A person from directory `tid` signs in (the phone's exchange, or a website
  * through Core's sign-in server) only while `tid` is connected. Core then:
- *   1. finds or creates the account `(entra:<tid>, oid)`;
+ *   1. finds or creates the account `(entra:<tid>, oid)`. After the person
+ *      deleted their Mentra data, only a sign-in they made since creates one,
+ *      never a phone's silent renewal (`company-account-deletion.service.ts`);
  *   2. records the sign-in (`signin_identities`: email, whether it is verified,
  *      name, source), as the sign-in server does for every source;
  *   3. makes them a member of the directory's workspace, if they aren't one
@@ -28,11 +30,14 @@ import {withTransaction} from "../../connections/mongo.connection"
 import {CompanyConnectionModel, type CompanyConnectionRow} from "../../models/company-connection.model"
 import {WorkspaceMembershipModel} from "../../models/workspace-membership.model"
 import {WorkspaceModel} from "../../models/workspace.model"
+import {SigninIdentityModel} from "../../models/signin-identity.model"
+import {UserModel} from "../../models/user.model"
 import {recordSignIn} from "../oidc/interactions"
-import {findOrCreateUser, isDeletedAccount} from "../user.service"
+import {findOrCreateUser, getUserByKey, isDeletedAccount, isDeletedAccountId} from "../user.service"
 import {recordWorkspaceEvent} from "../workspaces/audit.service"
 import {yieldAutomaticWorkspace} from "../workspaces/automatic-workspace.service"
 import {bumpRevision, roleEntry, type Actor} from "../workspaces/workspace.service"
+import {signedInBeforeDeletion} from "./company-account-deletion.service"
 import {reownRemovals, wasRemoved} from "./removal.service"
 import {displayAddress, MICROSOFT_SOURCE_ID, microsoftTenantId, type MicrosoftPerson} from "./tokens"
 
@@ -56,7 +61,7 @@ export class DirectoryNotConnected extends Error {
   }
 }
 
-/** The account is deleted: it never signs in again. */
+/** The account is deleted, or the person deleted it after the sign-in this token is from: it never signs in again. */
 export class DeletedAccount extends Error {
   override name = "DeletedAccount"
 }
@@ -65,15 +70,23 @@ export class DeletedAccount extends Error {
  * A Microsoft sign-in, after its token was checked: refuses a directory that isn't connected, then finds or creates
  * the person, records the sign-in and places them in the directory's workspace, unless they were removed from it.
  * Returns their mentraUserId, and the workspace they are in by it (null for someone removed from it).
+ *
+ * A phone's token may be a silent renewal, which looks the same as a sign-in except for its `auth_time`. A website's
+ * sign-in is always one the person makes, and says so with `atWebsite`.
  */
 export async function signInFromDirectory(
   person: MicrosoftPerson,
-  authTime: Date = new Date(),
+  {authTime = new Date(), atWebsite = false}: {authTime?: Date; atWebsite?: boolean} = {},
 ): Promise<{mentraUserId: string; workspaceId: string | null}> {
   const connection = await connectedDirectory(person.tid)
   if (!connection) throw new DirectoryNotConnected(person.tid)
   const tenantId = microsoftTenantId(person.tid)
-  const user = await findOrCreateUser({tenantId, tenantUserId: person.oid})
+  const existing = await getUserByKey({tenantId, tenantUserId: person.oid})
+  if (!existing && !atWebsite && (await signedInBeforeDeletion(tenantId, person.oid, person.authTime))) {
+    throw new DeletedAccount("the person deleted this account after they signed in: they have to sign in again")
+  }
+  // The account read above, not looked up again: one deleted in between would be made anew without the check.
+  const user = existing ?? (await findOrCreateUser({tenantId, tenantUserId: person.oid}))
   if (isDeletedAccount(user)) throw new DeletedAccount("account is deleted")
   // A person who deleted their Mentra data has a new account now: what kept them out of a workspace still does.
   await reownRemovals(tenantId, person.oid, user.mentraUserId)
@@ -88,6 +101,11 @@ export async function signInFromDirectory(
     signInName: person.username,
     authTime,
   })
+  // A deletion that landed since the account was read cleared this record before it was written: it goes again.
+  if (await isDeletedAccountId(user.mentraUserId)) {
+    await SigninIdentityModel.deleteOne({mentraUserId: user.mentraUserId})
+    throw new DeletedAccount("account is deleted")
+  }
   const placed = await placeInWorkspace({
     workspaceId: connection.workspaceId,
     mentraUserId: user.mentraUserId,
@@ -142,6 +160,14 @@ export async function placeInWorkspace(
       .session(s)
       .lean()
     if (existing) return "member"
+    // A deletion that lands during the sign-in: this writes the account's row, as the deletion's tombstone does, so
+    // the two conflict and whichever is later sees the other. A deleted account never gets a membership.
+    const live = await UserModel.updateOne(
+      {mentraUserId: args.mentraUserId, supportTelemetryDeletedAt: null},
+      {$inc: {__v: 1}},
+      {session: s},
+    )
+    if (live.matchedCount === 0) throw new DeletedAccount("account is deleted")
     const actor: Actor = {kind: "system"}
     await yieldAutomaticWorkspace(s, actor, args.mentraUserId, {except: args.workspaceId})
     const updated = await bumpRevision(s, args.workspaceId, undefined)

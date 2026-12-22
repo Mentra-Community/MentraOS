@@ -1,8 +1,13 @@
-import {AuthExpiredError, CoreRequestError, SessionChangedError} from "@mentra/cloud-client"
+import {AuthExpiredError, AuthUnavailableError, CoreRequestError, SessionChangedError} from "@mentra/cloud-client"
 
 import {SignInChangedError} from "@/services/deployment/auth/DeploymentAuthProvider"
 
-import {deleteCompanyAccountData, deletionRefusal} from "./companyAccountDeletion"
+import {
+  companyDeletionUnderway,
+  deleteCompanyAccountData,
+  deletionRefusal,
+  runCompanyDeletion,
+} from "./companyAccountDeletion"
 
 const mockCore = {
   deleteCompanyAccount: jest.fn(),
@@ -12,7 +17,12 @@ const mockCore = {
 jest.mock("@mentra/engine-host-internal", () => ({
   cloudClientService: {
     getCoreSession: () => ({coreUrl: "https://core.test", mentraUserId: "mu_person"}),
-    core: {account: {deleteCompanyAccount: (...a: unknown[]) => mockCore.deleteCompanyAccount(...a), declaredAge: (...a: unknown[]) => mockCore.declaredAge(...a)}},
+    core: {
+      account: {
+        deleteCompanyAccount: (...a: unknown[]) => mockCore.deleteCompanyAccount(...a),
+        declaredAge: (...a: unknown[]) => mockCore.declaredAge(...a),
+      },
+    },
   },
 }))
 jest.mock("@/services/deployment/auth/createDeploymentAuthProvider", () => ({
@@ -43,10 +53,18 @@ describe("deleteCompanyAccountData", () => {
     const lost = new CoreRequestError(0, "network_error")
     beforeEach(() => mockCore.deleteCompanyAccount.mockRejectedValue(lost))
 
-    it("is deleted when the same sign-in now makes a new account", async () => {
-      mockCore.declaredAge.mockRejectedValueOnce(new SessionChangedError("other_account"))
-      await expect(deleteCompanyAccountData()).resolves.toBe("deleted")
-      expect(mockCore.declaredAge).toHaveBeenCalledWith({expectedAccount: "mu_person"})
+    it("never says it failed when the session changed or ended while the request was out", async () => {
+      for (const reason of [
+        new SessionChangedError("other_account"),
+        new SessionChangedError("signed_out"),
+        new AuthUnavailableError("offline"),
+        new AuthExpiredError("over"),
+      ]) {
+        mockCore.deleteCompanyAccount.mockRejectedValueOnce(reason)
+        mockCore.declaredAge.mockRejectedValueOnce(new AuthExpiredError("over"))
+        await expect(deleteCompanyAccountData()).resolves.toBe("ended")
+      }
+      expect(mockCore.declaredAge).toHaveBeenLastCalledWith({expectedAccount: "mu_person"})
     })
 
     it("only may have been deleted when the session is over, which a disconnect or a removal also does", async () => {
@@ -67,6 +85,22 @@ describe("deleteCompanyAccountData", () => {
       mockCore.declaredAge.mockRejectedValue(new CoreRequestError(0, "network_error"))
       await expect(deleteCompanyAccountData()).resolves.toBe("unknown")
     })
+  })
+})
+
+describe("runCompanyDeletion", () => {
+  it("is under way until the deletion and its sign-out are over, and says whether the person was signed out", async () => {
+    let finish = (_signedOut: boolean) => {}
+    const running = runCompanyDeletion(() => new Promise<boolean>((resolve) => (finish = resolve)))
+    const underway = companyDeletionUnderway()
+    expect(underway).not.toBeNull()
+    finish(true)
+    await running
+    await expect(underway).resolves.toBe(true)
+    expect(companyDeletionUnderway()).toBeNull()
+
+    await expect(runCompanyDeletion(() => Promise.reject(new Error("broke")))).rejects.toThrow("broke")
+    expect(companyDeletionUnderway()).toBeNull()
   })
 })
 

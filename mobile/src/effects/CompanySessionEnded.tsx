@@ -5,6 +5,7 @@ import {useAuth} from "@/contexts/AuthContext"
 import {companySessionEnd, companySignInUnderway, useDeployment} from "@/services/deployment"
 import {useCapsuleStore} from "@/stores/capsule"
 import {useNavigationStore} from "@/stores/navigation"
+import {companyDeletionUnderway} from "@/utils/auth/companyAccountDeletion"
 import {settleFrame} from "@/utils/settleFrame"
 
 /**
@@ -28,8 +29,15 @@ export function CompanySessionEnded() {
       if (companySignInUnderway() || ending.current) return
       ending.current = true
       const reason = companySessionEnd(code)
-      console.warn(`Company sign-in: the session ended (${code ?? "no code"}, ${reason}); signing out`)
       void (async () => {
+        // Deleting the account ends its session too, and signs the person out saying so. Only a session that ended for
+        // another reason meanwhile is still ours to tell.
+        const deletion = companyDeletionUnderway()
+        if (deletion && (await deletion.catch(() => false))) {
+          ending.current = false
+          return
+        }
+        console.warn(`Company sign-in: the session ended (${code ?? "no code"}, ${reason}); signing out`)
         // As Profile's Log Out does: leave any open miniapp and land on the screen first, then tear the session down
         // under it (OS-1834). Those first steps are best-effort: the person is signed out whatever they come to.
         try {

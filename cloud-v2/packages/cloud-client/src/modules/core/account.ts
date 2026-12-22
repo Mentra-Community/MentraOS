@@ -6,13 +6,13 @@
  *   PUT /declared-age   {age}   keep a new answer, dated now
  *   POST /delete/company {microsoftToken}
  *                               delete a company account's Mentra data (an account company sign-in made), confirmed
- *                               by a Microsoft token for the same person issued in the last ten minutes
+ *                               by a Microsoft token of the same person's sign-in in the last ten minutes
  *
  * The engine asks a person's age once, when a miniapp rated above the host app's own App Store rating first installs
  * or opens, and keeps it here (`declared-age.ts` in `@mentra/cloud-protocol`). It is never sent to a miniapp.
  *
  * Each call is made as the account whose Core token it carries (see `account-call.ts`): an answer that comes back after
- * the account changed is discarded as `SessionChangedError`, and a 401 refreshes the token once. A failure keeps
+ * the account changed is discarded as `SessionChangedError` (a deletion's success isn't), and a 401 refreshes the token once. A failure keeps
  * Core's status and error code on a `CoreRequestError` (`invalid_request`, `rate_limited`, `network_error`); an answer
  * of another shape is a `CoreResponseError`.
  */
@@ -74,17 +74,24 @@ export class Account {
    * session token Microsoft issued for the same person just now (ask MSAL with a forced refresh): Core refuses one
    * older than ten minutes, or another person's, as `invalid_grant`, and a Mentra account as `unauthorized_client`.
    * The Core session ends with it. The person can sign in with Microsoft again, as a new account.
+   *
+   * Core's yes is final. Unlike other calls' answers it isn't discarded when the session is another one, or over, by
+   * the time it arrives: the deletion itself ends the session, and a renewal in the background can notice first.
    */
   async deleteCompanyAccount(microsoftToken: string, opts?: AccountCallOptions): Promise<void> {
-    await this.caller.run(
-      (bearer) =>
-        this.http.post<unknown>(
+    let deleted = false
+    try {
+      await this.caller.run(async (bearer) => {
+        await this.http.post<unknown>(
           DELETE_COMPANY_ACCOUNT_PATH,
           {microsoftToken},
           {bearer, ...(opts?.signal ? {signal: opts.signal} : {})},
-        ),
-      opts,
-    )
+        )
+        deleted = true
+      }, opts)
+    } catch (error) {
+      if (!deleted) throw error
+    }
   }
 }
 

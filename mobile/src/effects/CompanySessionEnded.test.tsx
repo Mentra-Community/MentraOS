@@ -18,6 +18,9 @@ jest.mock("@/services/deployment", () => ({
   useDeployment: () => ({activeDeployment: mockDeployment.active}),
 }))
 
+const mockDeletion: {current: Promise<boolean> | null} = {current: null}
+jest.mock("@/utils/auth/companyAccountDeletion", () => ({companyDeletionUnderway: () => mockDeletion.current}))
+
 const mockReplaceAll = jest.fn()
 jest.mock("@/stores/navigation", () => ({useNavigationStore: {getState: () => ({replaceAll: mockReplaceAll})}}))
 const mockCloseMiniapp = jest.fn(() => Promise.resolve())
@@ -52,6 +55,7 @@ function mount() {
 beforeEach(() => {
   jest.clearAllMocks()
   mockUnderway.value = false
+  mockDeletion.current = null
 })
 
 test("a company session Core won't renew signs the person out onto a screen saying their organization disconnected", async () => {
@@ -102,5 +106,28 @@ test("the person is signed out even if closing the open miniapp or showing the s
   })
   const t = mount()
   await t.end("unauthorized_client")
+  expect(mockLogout).toHaveBeenCalledTimes(1)
+})
+
+test("the session a deletion ends is left to the deletion, which signs the person out and says so", async () => {
+  mockDeployment.active = company("person@company.example")
+  mockDeletion.current = Promise.resolve(true)
+  const t = mount()
+  await t.end("invalid_grant")
+  await act(async () => {})
+  expect(mockReplaceAll).not.toHaveBeenCalled()
+  expect(mockLogout).not.toHaveBeenCalled()
+})
+
+test("a session that ended while a deletion was refused or cancelled still signs the person out", async () => {
+  mockDeployment.active = company("person@company.example")
+  mockDeletion.current = Promise.resolve(false)
+  const t = mount()
+  await t.end("unauthorized_client")
+  await act(async () => {})
+  expect(mockReplaceAll).toHaveBeenCalledWith("/auth/session-ended", {
+    reason: "not_connected",
+    email: "person@company.example",
+  })
   expect(mockLogout).toHaveBeenCalledTimes(1)
 })

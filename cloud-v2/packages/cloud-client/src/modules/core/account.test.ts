@@ -2,6 +2,7 @@ import {describe, expect, mock, test} from "bun:test"
 import {createHttpClient} from "../../http"
 import type {CloudClientTimers} from "../../timers"
 import type {HttpTransport} from "../../transports"
+import {AuthExpiredError} from "../../errors"
 import {Account} from "./account"
 import {CoreRequestError, CoreResponseError, SessionChangedError, type CoreTokenSource} from "./account-call"
 import {Core} from "./core"
@@ -149,6 +150,25 @@ describe("deleteCompanyAccount", () => {
     expect(requests).toHaveLength(1)
     expect(requests[0]).toMatchObject({url: DELETE_PATH, method: "POST", body: {microsoftToken: "ms-token"}})
     expect(requests[0]!.authorization).toStartWith(`Bearer ${jwt("mu_alice")}`)
+  })
+
+  test("Core's yes stands when a background renewal changed or ended the session before it arrived", async () => {
+    const renewed = setup(() => {
+      renewed.auth.account = "mu_someone_new"
+      return new Response(null, {status: 204})
+    })
+    await expect(renewed.account.deleteCompanyAccount("ms-token")).resolves.toBeUndefined()
+
+    const over = setup(() => {
+      over.auth.getCoreToken = async () => {
+        throw new AuthExpiredError("over")
+      }
+      return new Response(null, {status: 204})
+    })
+    await expect(over.account.deleteCompanyAccount("ms-token")).resolves.toBeUndefined()
+    // A no is still no.
+    const refused = setup(() => json(409, {error: "last_owner"}))
+    await expect(refused.account.deleteCompanyAccount("ms-token")).rejects.toMatchObject({status: 409, code: "last_owner"})
   })
 
   test("keeps Core's refusal: a stale Microsoft sign-in is invalid_grant, and nothing is sent again", async () => {

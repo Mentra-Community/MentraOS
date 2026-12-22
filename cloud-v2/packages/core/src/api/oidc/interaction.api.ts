@@ -352,7 +352,7 @@ async function microsoftCallback(provider: Provider, ctx: KoaContext, issuer: st
     const interaction = await provider.Interaction.find(tx.interactionUid)
     if (!interaction) return expiredPage(ctx)
     const authTime = new Date()
-    const {mentraUserId} = await signInFromDirectory(person, authTime)
+    const {mentraUserId} = await signInFromDirectory(person, {authTime, atWebsite: true})
     interaction.result = {login: {accountId: mentraUserId, ts: Math.floor(authTime.getTime() / 1000)}}
     await interaction.save(interaction.exp - Math.floor(Date.now() / 1000))
     logger.info({mentraUserId, tid: person.tid}, "signed in with Microsoft")

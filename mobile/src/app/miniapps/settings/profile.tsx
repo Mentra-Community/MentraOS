@@ -19,7 +19,7 @@ import showAlert from "@/utils/AlertUtils"
 import {profileAccountActions} from "@/utils/auth/accountActions"
 import mentraAuth from "@/utils/auth/authClient"
 import {mapAuthError} from "@/utils/auth/authErrors"
-import {deleteCompanyAccountData, deletionRefusal} from "@/utils/auth/companyAccountDeletion"
+import {deleteCompanyAccountData, deletionRefusal, runCompanyDeletion} from "@/utils/auth/companyAccountDeletion"
 import {askToForgetIosPairing} from "@/utils/pairing/iosStaleBond"
 import {settleFrame} from "@/utils/settleFrame"
 
@@ -161,7 +161,10 @@ export default function ProfileSettingsPage() {
    * A company account: no emailed code. Microsoft confirms it's the person (`deleteCompanyAccountData`), then the
    * phone leaves the miniapp surface and signs out as Sign out does, erasing the account's data here too.
    */
-  const proceedWithCompanyDeletion = async () => {
+  const proceedWithCompanyDeletion = () => runCompanyDeletion(deleteCompanyData)
+
+  /** Resolves with whether it signed the person out. */
+  const deleteCompanyData = async (): Promise<boolean> => {
     console.log("Profile: User confirmed the deletion of their Mentra data - proceeding")
     setIsSigningOut(true)
     let outcome: Awaited<ReturnType<typeof deleteCompanyAccountData>>
@@ -176,14 +179,14 @@ export default function ProfileSettingsPage() {
       }
       setIsSigningOut(false)
       // Cancelling Microsoft's page is the person's answer: nothing to say.
-      if (refusal === "cancelled") return
+      if (refusal === "cancelled") return false
       const message = {
         sign_in_changed: "profileSettings:deleteCompanyAccountSignInChanged",
         last_owner: "profileSettings:deleteCompanyAccountLastOwner",
         failed: "profileSettings:deleteCompanyAccountError",
       } as const
       showAlert(translate("common:error"), translate(message[refusal]), [{text: translate("common:ok")}])
-      return
+      return refusal === "sign_in_changed"
     }
     if (outcome === "unknown") {
       // Core's answer was lost and the phone couldn't find out: say so, and leave the account as it is here.
@@ -191,7 +194,7 @@ export default function ProfileSettingsPage() {
       showAlert(translate("common:error"), translate("profileSettings:deleteCompanyAccountUnknown"), [
         {text: translate("common:ok")},
       ])
-      return
+      return false
     }
     await signOutAfterCompanyDeletion({deleteAccount: true})
     setIsSigningOut(false)
@@ -200,7 +203,7 @@ export default function ProfileSettingsPage() {
       showAlert(translate("common:error"), translate("profileSettings:deleteCompanyAccountEnded"), [
         {text: translate("common:ok")},
       ])
-      return
+      return true
     }
     showAlert(
       translate("profileSettings:deleteCompanyAccountSuccessTitle"),
@@ -208,6 +211,7 @@ export default function ProfileSettingsPage() {
       [{text: translate("common:ok")}],
       {cancelable: false},
     )
+    return true
   }
 
   /** The same order as Sign out (below): leave the miniapp surface, then tear down. */

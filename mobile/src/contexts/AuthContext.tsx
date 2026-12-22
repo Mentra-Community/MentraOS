@@ -185,7 +185,11 @@ export const AuthProvider: FC<{children: React.ReactNode}> = ({children}) => {
       // A previous Microsoft account's sign-out must finish before MSAL stores this one.
       await providerCleanupSettled()
       const signedIn = await signInWithCompanyAccount({
-        signInToMicrosoft: () => provider.signIn({loginHint: email, domainHint: domain}),
+        signInToMicrosoft: async (askAgain) => {
+          // Asked again, the refused sign-in's account has to be gone from MSAL first.
+          await providerCleanupSettled()
+          return provider.signIn({loginHint: email, domainHint: domain, ...(askAgain ? {prompt: "login"} : {})})
+        },
         enter: async (session) => {
           // Hosted Mentra, signed in with the company: Engine exchanges this Microsoft sign-in's token at Core, and
           // exchanges a fresh one each time Core refuses to renew the company session.

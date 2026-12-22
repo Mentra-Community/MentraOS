@@ -43,8 +43,11 @@ export function companyRefusalFromMicrosoft(error: unknown): CompanySignInRefusa
 
 /** The steps of a company sign-in, from Microsoft's page to Core's first exchange. */
 export interface CompanySignInSteps<Session> {
-  /** Microsoft's sign-in, with the work email and its domain as hints. */
-  signInToMicrosoft: () => Promise<Session>
+  /**
+   * Microsoft's sign-in, with the work email and its domain as hints. With `askAgain`, Microsoft asks for the
+   * password even when the phone still has a sign-in of theirs.
+   */
+  signInToMicrosoft: (askAgain: boolean) => Promise<Session>
   /** Makes the phone hosted Mentra signed in with the company, and starts Engine with that sign-in. */
   enter: (session: Session) => Promise<void>
   /** Core's first exchange of the Microsoft token, through Engine's Cloud Client. */
@@ -59,11 +62,20 @@ export interface CompanySignInSteps<Session> {
  * Signs in with a company's Microsoft account and has Core exchange its token before the app opens, so a refusal is
  * told on the sign-in screens: a `CompanySignInRefusedError` once nothing of the sign-in is left on the phone. When
  * Core can't be reached (offline, Core unavailable) the person goes in, and the Cloud Client keeps trying.
+ *
+ * Microsoft may answer from a sign-in the phone or browser still has. After the person deleted their Mentra data, Core
+ * makes them an account only for a sign-in they made since, and refuses an older one (`invalid_grant`). So a refused
+ * sign-in is tried once more with Microsoft asking for the password.
  */
 export async function signInWithCompanyAccount<Session>(steps: CompanySignInSteps<Session>): Promise<Session> {
   signInsUnderway += 1
   try {
-    return await signInSteps(steps)
+    try {
+      return await signInSteps(steps, false)
+    } catch (error) {
+      if (!isCompanySignInRefused(error) || error.refusal !== "refused") throw error
+      return await signInSteps(steps, true)
+    }
   } finally {
     signInsUnderway -= 1
   }
@@ -79,10 +91,10 @@ export function companySignInUnderway(): boolean {
   return signInsUnderway > 0
 }
 
-async function signInSteps<Session>(steps: CompanySignInSteps<Session>): Promise<Session> {
+async function signInSteps<Session>(steps: CompanySignInSteps<Session>, askAgain: boolean): Promise<Session> {
   let session: Session
   try {
-    session = await steps.signInToMicrosoft()
+    session = await steps.signInToMicrosoft(askAgain)
   } catch (error) {
     const refusal = companyRefusalFromMicrosoft(error)
     if (!refusal) throw error

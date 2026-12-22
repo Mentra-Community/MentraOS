@@ -73,6 +73,11 @@ export async function isDeletedAccountId(
   return tombstone !== null;
 }
 
+/** Look up a user by their key, `(tenantId, tenantUserId)`. Returns null if unknown. */
+export async function getUserByKey(args: { tenantId: string; tenantUserId: string }): Promise<User | null> {
+  return UserModel.findOne({ tenantId: args.tenantId, tenantUserId: args.tenantUserId }).lean();
+}
+
 /** Look up a user by `mentraUserId`. Returns null if unknown. */
 export async function getUser(mentraUserId: string): Promise<User | null> {
   return UserModel.findOne({ mentraUserId }).lean();

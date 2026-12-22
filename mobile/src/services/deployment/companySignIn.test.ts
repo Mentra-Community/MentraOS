@@ -318,7 +318,13 @@ describe("confirming the signed-in person before a deletion", () => {
     username: "person@company.example",
     displayName: "Person",
   }
-  const token = (subject: string) => ({...account, subject, accessToken: `token-${subject}`, expiresAt: Date.now() + 60_000, scopes: []})
+  const token = (subject: string) => ({
+    ...account,
+    subject,
+    accessToken: `token-${subject}`,
+    expiresAt: Date.now() + 60_000,
+    scopes: [],
+  })
   function providerSigningIn(signIn: () => Promise<ReturnType<typeof token>>) {
     const native = {
       getAccount: jest.fn(async () => account),
@@ -459,10 +465,31 @@ describe("a company sign-in Core or Microsoft turns down", () => {
     expect(t.ran).toEqual(["microsoft", "enter", "core", "undo"])
   })
 
-  test("any other refusal from Core is undone and told as a refusal", async () => {
-    const t = steps({signInToCore: async () => ({kind: "refused", code: "invalid_grant"})})
+  test("any other refusal from Core has Microsoft ask again once, then is told as a refusal", async () => {
+    const asked: boolean[] = []
+    const t = steps({
+      signInToMicrosoft: async (askAgain) => {
+        asked.push(askAgain)
+        return {email: "person@company.example"}
+      },
+      signInToCore: async () => ({kind: "refused", code: "invalid_grant"}),
+    })
     expect(await refusalOf(signInWithCompanyAccount(t.steps))).toBe("refused")
-    expect(t.ran).toEqual(["microsoft", "enter", "undo"])
+    expect(asked).toEqual([false, true])
+    expect(t.ran).toEqual(["enter", "undo", "enter", "undo"])
+  })
+
+  test("after deleting their data, a person Microsoft signed in from before is asked again and gets in", async () => {
+    let askedAgain = false
+    const t = steps({
+      signInToMicrosoft: async (askAgain) => {
+        askedAgain = askAgain
+        return {email: "person@company.example"}
+      },
+      signInToCore: async () => (askedAgain ? {kind: "signed_in"} : {kind: "refused", code: "invalid_grant"}),
+    })
+    await expect(signInWithCompanyAccount(t.steps)).resolves.toEqual({email: "person@company.example"})
+    expect(t.ran).toEqual(["enter", "undo", "enter"])
   })
 
   test("Core out of reach lets the person in: the Cloud Client keeps trying", async () => {
