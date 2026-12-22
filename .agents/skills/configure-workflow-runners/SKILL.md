@@ -124,18 +124,17 @@ installing or upgrading Xcode, its license, and failures of this step.
 ## Clear stale git locks before the checkout on self-hosted Macs
 
 In the monorepo, every job on a self-hosted Mac that checks out the repo runs
-the `clear-stale-git-locks` action just before its `actions/checkout` (after
-the "Stop this runner's stale xcodebuild processes" step where there is one):
-
-```yaml
-      - name: Clear stale git locks
-        uses: Mentra-Community/Mentra/.github/actions/clear-stale-git-locks@<sha>
-```
+`clear-stale-git-locks.sh` in a "Clear stale git locks" step just before its
+`actions/checkout` (after the "Stop this runner's stale xcodebuild processes"
+step where there is one). Copy the step from another Mac job.
 
 A runner keeps its workspace between jobs, and a job cancelled mid-checkout
 leaves git's lock in `.git`: every later job there failed at checkout. The
-action runs before the checkout, so it's referenced by commit, not as a
-`./` action; use the commit the other jobs use, and move them all together.
+step runs before the checkout, so it fetches that one file from GitHub's API,
+at a commit; use the commit the other jobs use, and move them all together.
+Never use one of the monorepo's own actions by commit
+(`uses: Mentra-Community/Mentra/...@<sha>`): the runner downloads the whole
+repository for it, about 470 MB, and gives up after 100 seconds.
 It never fails the job. The `maintain-mac-ci-runners` skill covers the failure.
 
 ## Install Bun with the setup-bun action on self-hosted Macs
