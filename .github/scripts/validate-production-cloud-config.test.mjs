@@ -62,6 +62,26 @@ test("parses a pulled environment file without emitting values", () => {
   })
 })
 
+test("reads a multi-line PEM value, a certificate and its key, and nothing else over several lines", () => {
+  const pem = [
+    "-----BEGIN CERTIFICATE-----",
+    "bWFkZSB1cCBjZXJ0aWZpY2F0ZQ+/",
+    "YWJj=",
+    "-----END CERTIFICATE-----",
+    "-----BEGIN PRIVATE KEY-----",
+    "bWFkZSB1cCBrZXk==",
+    "-----END PRIVATE KEY-----",
+  ].join("\n")
+  assert.deepEqual(parseEnvironmentFile(`BEFORE=1\nCERTIFICATE=${pem}\nAFTER=2\n`), {
+    BEFORE: "1",
+    CERTIFICATE: pem,
+    AFTER: "2",
+  })
+  assert.throws(() => parseEnvironmentFile(`CERTIFICATE=${pem}\nstray line\n`), /unsupported line/)
+  assert.throws(() => parseEnvironmentFile("CERTIFICATE=-----BEGIN CERTIFICATE-----\nYWJj\nNEXT_KEY=1\n"), /PEM block/)
+  assert.throws(() => parseEnvironmentFile("CERTIFICATE=-----BEGIN CERTIFICATE-----\nYWJj\n"), /PEM block/)
+})
+
 test("allows credentials only in database connection URLs", () => {
   assert.doesNotThrow(() => validateProductionCloudConfig({contract, environment: "prod", values: validValues()}))
   const values = validValues()
