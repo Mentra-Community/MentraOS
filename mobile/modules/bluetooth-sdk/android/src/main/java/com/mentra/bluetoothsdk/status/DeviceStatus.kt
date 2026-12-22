@@ -232,14 +232,6 @@ internal fun pairingStateValue(values: Map<String, Any>): Map<String, Any>? {
     return result
 }
 
-/**
- * What Mentra Live 2 kept after forgetting every phone (pairing-spec V10): no owner and 0 bonds is
- * the pairing state it was flashed with.
- */
-data class ForgetAllPhonesResult(val ownerExists: Boolean, val bonds: Int) {
-    fun toMap(): Map<String, Any> = mapOf("ownerExists" to ownerExists, "bonds" to bonds)
-}
-
 data class VersionInfoResult(
     val androidVersion: String,
     val firmwareVersion: String,

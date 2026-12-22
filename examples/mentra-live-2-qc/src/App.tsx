@@ -179,22 +179,12 @@ const AUTO_STEPS: Partial<Record<StepKey, AutoCheck>> = {
 };
 
 /**
- * The unit leaves as it was flashed: the glasses forget every phone, this one and its former-owner keys included, and
- * this phone forgets them (the pairing spec's last QC step). The glasses answer with what they kept, so QC checks it:
- * no owner and no bond, or the customer's first pairing could find this phone in the way.
+ * The unit leaves QC with no owner, so it opens pairing at its next start, and this phone removes its bond. Engine sends
+ * the unpair and doesn't wait for the glasses to confirm it. The bonds they keep go at ship mode, the last factory step.
  */
 async function unpairUnit(): Promise<CheckResult> {
-  // A Mentra Live 1 has no forget-all: the phone unpairs it as an abort does, which clears its owner, this phone, and
-  // removes this phone's bond. On Mentra Live 2 the glasses' answer decides: a BES without forget-all fails Unpair.
-  if (savedModel() === 'live') {
-    await engine.glasses.unpair({removeBond: true});
-    return {pass: true, detail: msg('Unpaired from this phone')};
-  }
-  const kept = await engine.glasses.forgetAllPhones();
-  if (kept.ownerExists || kept.bonds > 0) {
-    return {pass: false, detail: msg('The unit kept an owner or bond: owner {owner}, bonds {bonds}', {owner: String(kept.ownerExists), bonds: String(kept.bonds)})};
-  }
-  return {pass: true, detail: msg('Owner cleared')};
+  await engine.glasses.unpair({removeBond: true});
+  return {pass: true, detail: msg('Unpaired from this phone')};
 }
 
 type Results = Partial<Record<StepKey, CheckResult>>;
@@ -871,8 +861,7 @@ function VerdictMark({verdict}: {verdict?: LastStatus}) {
 
 /**
  * The worker aborted the unit: QC unpairs it, so it leaves with no owner and this phone keeps no bond, then goes back
- * to Start. Not the last step's forget-all: an abort can come before pairing, or before the update brings a BES that
- * has it. A failed unpair stays on screen; the next unit's pairing clears the phone again. An aborted unit is QC'd again.
+ * to Start. A failed unpair stays on screen; the next unit's pairing clears the phone again. An aborted unit is QC'd again.
  */
 function AbortPage({media, unit, onDone}: {media: RunMedia; unit?: string; onDone: () => void}) {
   useLanguage();

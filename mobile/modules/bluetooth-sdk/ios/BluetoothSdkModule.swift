@@ -264,10 +264,6 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
             try await self.bluetoothSdk().unpair()
         }
 
-        AsyncFunction("forgetAllPhones") { () -> [String: Any] in
-            try await self.bluetoothSdk().forgetAllPhones().toMap()
-        }
-
         AsyncFunction("forgetController") {
             await MainActor.run {
                 DeviceManager.shared.forgetController()

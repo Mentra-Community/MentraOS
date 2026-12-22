@@ -660,15 +660,6 @@ class MentraBluetoothSdk private constructor(
         deviceManager.unpair(removeBond)
     }
 
-    /**
-     * Mentra Live 2: the glasses forget every phone, this one included, and this phone forgets them:
-     * the pairing state they were flashed with. Only their owner, connected, may ask.
-     */
-    suspend fun forgetAllPhones(): ForgetAllPhonesResult {
-        analytics.noteDisconnectRequested(BluetoothSdkAnalyticsTracker.DISCONNECT_FORGET)
-        return deviceManager.forgetAllPhones()
-    }
-
     @JvmOverloads
     fun displayText(text: String, x: Int = 0, y: Int = 0, size: Int = 24) {
         displayText(DisplayTextRequest(text = text, x = x, y = y, size = size))

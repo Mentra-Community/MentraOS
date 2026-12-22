@@ -64,7 +64,6 @@ import {
   type VideoRecordingStoppedStatusEvent,
   type VideoRecordingStatusEvent,
   type VersionInfoResult,
-  type ForgetAllPhonesResult,
   type WarmUpCameraParams,
   type SavedWifiNetworksResult,
   type WifiForgetResult,
@@ -127,7 +126,6 @@ declare class BluetoothSdkNativeModule extends NativeModule<BluetoothSdkModuleEv
   /** Explicit Unpair also resets connected NIMO glasses before forgetting. */
   /** removeBond (Android): remove the phone's bond even when the glasses would take this phone back with it. */
   unpair(removeBond?: boolean | null): Promise<void>
-  forgetAllPhones(): Promise<ForgetAllPhonesResult>
   forgetController(): Promise<void>
   showDashboard(): Promise<void>
   setBrightness(level: number, autoMode?: boolean | null): Promise<void>

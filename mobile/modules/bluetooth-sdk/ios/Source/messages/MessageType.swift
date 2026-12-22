@@ -25,6 +25,7 @@ public enum MessageType: String, CaseIterable {
     case cameraWarmUp = "camera_warm_up"
     case cameraWarmUpStop = "camera_warm_up_stop"
     case classicLink = "classic_link"
+    case clearLeftoverMedia = "clear_leftover_media"
     case connectWifi = "connect_wifi"
     case customAudioTx = "custom_audio_tx"
     case debugButton = "debug_button"
@@ -32,12 +33,12 @@ public enum MessageType: String, CaseIterable {
     case disconnectWifi = "disconnect_wifi"
     case download = "download"
     case enableAndroidAudio = "enable_android_audio"
+    case factoryChannel = "factory_channel"
     case factoryReset = "factory_reset"
     case factoryResetStart = "factory_reset_start"
     case fetchPhoto = "fetch_photo"
     case fileResult = "file_result"
     case firmwareUpdate = "firmware_update"
-    case forgetAllPhones = "forget_all_phones"
     case forgetWifi = "forget_wifi"
     case galleryAck = "gallery_ack"
     case galleryFetch = "gallery_fetch"
@@ -172,7 +173,7 @@ public enum MessageType: String, CaseIterable {
 /// The default priority of each type, by the node that sends it (priorities); any other is 1.
 enum MessagePriorities {
     static let byNode: [String: [MessageType: Int]] = [
-        "phone": [.hello: 0, .pair: 0, .unpair: 0, .forgetAllPhones: 0, .takePhoto: 0, .startVideoRecording: 0, .stopVideoRecording: 0, .startStream: 0, .stopStream: 0, .cameraFovSetting: 0, .led: 0, .setVolume: 0, .connectWifi: 1, .requestWifiScan: 1, .queryGalleryStatus: 1, .cameraWarmUp: 1, .install: 1, .uploadIncidentLogs: 2],
+        "phone": [.hello: 0, .pair: 0, .unpair: 0, .takePhoto: 0, .startVideoRecording: 0, .stopVideoRecording: 0, .startStream: 0, .stopStream: 0, .cameraFovSetting: 0, .led: 0, .setVolume: 0, .connectWifi: 1, .requestWifiScan: 1, .queryGalleryStatus: 1, .cameraWarmUp: 1, .install: 1, .uploadIncidentLogs: 2],
         "asg": [.button: 0, .photoStatus: 1, .battery: 1, .wifi: 1, .hotspot: 1, .cameraStatus: 1, .streamStatus: 1, .heat: 2, .imuSample: 2, .micLevel: 2],
         "bes": [.touch: 0, .battery: 2, .phoneLink: 0, .voiceActivity: 1, .log: 2, .pairingLog: 2, .button: 0],
     ]

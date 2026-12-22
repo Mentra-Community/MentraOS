@@ -2646,23 +2646,6 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
         }
     }
 
-    /**
-     * Mentra Live 2: the glasses forget every phone, this one included, then this phone forgets
-     * them: the pairing state they were flashed with, for glasses leaving the factory.
-     */
-    suspend fun forgetAllPhones(): ForgetAllPhonesResult {
-        val live =
-                withContext(Dispatchers.Main) { sgc as? MentraLive2 }
-                        ?: throw BluetoothSdkException("unsupported", "Only connected Mentra Live 2 glasses forget all phones.")
-        val result = live.forgetAllPhones()
-        withContext(Dispatchers.Main) {
-            // The glasses kept none of this phone's keys, so its bond is stale and goes too.
-            if (!result.ownerExists && result.bonds == 0) clearFormerOwnerKeys()
-            forget()
-        }
-        return result
-    }
-
     /** [removeBonds]: remove the phone's Mentra Live bonds even when the glasses would take it back with them. */
     fun forget(removeBonds: Boolean = false) {
         synchronized(recoveryLock) {

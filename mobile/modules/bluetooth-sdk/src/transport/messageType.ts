@@ -25,6 +25,7 @@ export type MessageType =
   | "camera_warm_up"
   | "camera_warm_up_stop"
   | "classic_link"
+  | "clear_leftover_media"
   | "connect_wifi"
   | "custom_audio_tx"
   | "debug_button"
@@ -32,12 +33,12 @@ export type MessageType =
   | "disconnect_wifi"
   | "download"
   | "enable_android_audio"
+  | "factory_channel"
   | "factory_reset"
   | "factory_reset_start"
   | "fetch_photo"
   | "file_result"
   | "firmware_update"
-  | "forget_all_phones"
   | "forget_wifi"
   | "gallery_ack"
   | "gallery_fetch"
@@ -192,6 +193,7 @@ export const MESSAGE_TYPES: readonly MessageType[] = [
   "camera_warm_up",
   "camera_warm_up_stop",
   "classic_link",
+  "clear_leftover_media",
   "connect_wifi",
   "custom_audio_tx",
   "debug_button",
@@ -199,12 +201,12 @@ export const MESSAGE_TYPES: readonly MessageType[] = [
   "disconnect_wifi",
   "download",
   "enable_android_audio",
+  "factory_channel",
   "factory_reset",
   "factory_reset_start",
   "fetch_photo",
   "file_result",
   "firmware_update",
-  "forget_all_phones",
   "forget_wifi",
   "gallery_ack",
   "gallery_fetch",

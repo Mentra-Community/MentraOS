@@ -145,8 +145,6 @@ export const ZH: Record<string, string> = {
   'Privacy light': '隐私灯',
   'Left speaker': '左扬声器',
   'Right speaker': '右扬声器',
-  'Owner cleared': '已清除绑定',
-  'The unit kept an owner or bond: owner {owner}, bonds {bonds}': '眼镜仍保留绑定：主人 {owner}，配对 {bonds}',
   'Could not unpair this phone: {error}': '无法解除这台手机的配对：{error}',
   '{unit} verified': '{unit} 已验证',
   'Pairing {unit}': '正在配对 {unit}',
