@@ -47,7 +47,7 @@ describe("the consent route (third-party clients only)", () => {
         scopes: ["openid"],
         redirectUri: "https://notes.example/auth/callback?x=1",
         packageName: "com.example.notes",
-        clientKind: "website", companySignIn: false,
+        clientKind: "website", companySignIn: false, companyNotConnected: null,
       },
     });
     const navigate = mock((_url: string) => undefined);
@@ -71,7 +71,7 @@ describe("the consent route (third-party clients only)", () => {
         scopes: [],
         redirectUri: "https://claude.ai/api/mcp/auth_callback",
         packageName: null,
-        clientKind: "mcp", companySignIn: false,
+        clientKind: "mcp", companySignIn: false, companyNotConnected: null,
       },
     });
     const navigate = mock((_url: string) => undefined);

@@ -312,6 +312,12 @@ a:hover,
   color: var(--error);
 }
 
+.notice a {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
 .scopes {
   margin: 0 0 16px;
   padding: 14px 18px 14px 38px;

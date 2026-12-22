@@ -37,6 +37,8 @@ export const MESSAGES = {
   microsoftUnavailable: "We couldn't reach Microsoft. Try again in a minute.",
   workEmailInvalid: "Enter your work email, like name@company.com.",
   companySignInNotOffered: "Company sign-in isn't available here. Use a Mentra account.",
+  /** Before the connect link, when there is one: "…, or connect it if you're an IT admin." */
+  companyNotConnected: (domain: string | null) => `${domain ?? "Your organization"} isn't connected to Mentra. Use another account`,
   notConnected: (domain: string, email: string) =>
     `Your IT team needs to connect ${domain} to Mentra before you can sign in with ${email}. They only do it once.`,
   notConnectedNoLink: (domain: string) => `Ask your IT team to connect ${domain} to Mentra. Until then, you can use a Mentra account.`,

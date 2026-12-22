@@ -196,6 +196,30 @@ describe("a Private Cloud admin portal on Core's host", () => {
     expect(session).not.toBeNull()
   })
 
+  test("a sign-in Entra ends without a code offers another account, for the same sign-in, and Entra shows its account picker", async () => {
+    const browser = browserOnCore()
+    const login = await browser.request(`${CORE_HOST}/api/admin/auth/login`)
+    const atEntra = (location: URL) => location.origin === new URL(ENTRA_ISSUER).origin
+    const step = await browser.follow(login.headers.get("location")!, atEntra)
+    if (!("stoppedAt" in step)) throw new Error("no redirect to Entra")
+    const cancelled = new URL(step.stoppedAt.searchParams.get("redirect_uri")!)
+    cancelled.searchParams.set("state", step.stoppedAt.searchParams.get("state")!)
+    cancelled.searchParams.set("error", "access_denied")
+    const refused = await browser.request(cancelled)
+    expect(refused.status).toBe(400)
+    const href = />Use another account</.test(await refused.clone().text()) ? /<a class="button[^"]*" href="([^"]+)">/.exec(await refused.text())![1]! : ""
+    const again = await browser.follow(new URL(href, CORE_HOST).href, atEntra)
+    if (!("stoppedAt" in again)) throw new Error("no redirect to Entra")
+    expect(again.stoppedAt.searchParams.get("prompt")).toBe("select_account")
+    const back = await entra.approve(again.stoppedAt, {sub: "pairwise-3", email: "it-admin@contoso.com", claims: {oid: "entra-oid-admin", tid: ENTRA_TENANT}})
+    const toPortal = await browser.follow(back.href, location => location.pathname === "/api/admin/auth/callback")
+    expect("stoppedAt" in toPortal).toBe(true)
+
+    // Once the sign-in is gone, the way on is this deployment's portal.
+    const expired = await (await browser.request(cancelled)).text()
+    expect(expired).toContain(`href="${CORE_HOST}/">Go to Mentra Admin</a>`)
+  })
+
   test("neither the admin session cookie nor the sign-in server's cookies authenticate another route group (Review Focus 4)", async () => {
     const {session, browser} = await signIn({sub: "pairwise-2", email: "it-admin@contoso.com", claims: {oid: "entra-oid-admin", tid: ENTRA_TENANT}})
     expect((await coreRequest("/api/portal/me", {headers: {cookie: `${ADMIN_COOKIE}=${session}`}})).status).toBe(401)

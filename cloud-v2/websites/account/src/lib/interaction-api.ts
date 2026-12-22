@@ -1,3 +1,4 @@
+import { notConnectedCompany, type NotConnectedCompany } from "./company-signin";
 import { isProviderContinuation } from "./links";
 
 /**
@@ -20,6 +21,8 @@ export type DetailsResult =
       clientKind: "mcp" | "website" | "first_party";
       /** On a login: the page offers company sign-in with a work email (hosted Mentra with Mentra's Microsoft app). */
       companySignIn: boolean;
+      /** On a login: this browser was signed in with a company that isn't connected any more, so the page says why it asks. */
+      companyNotConnected: NotConnectedCompany | null;
     }
   | { kind: "expired" }
   | { kind: "error" };
@@ -84,6 +87,7 @@ export function createInteractionApi(origin: string, fetchImpl: Fetch = (input, 
         redirectUri?: unknown;
         scopes?: unknown;
         companySignIn?: unknown;
+        companyNotConnected?: unknown;
       } | null;
       if (!body || typeof body.prompt !== "string") return { kind: "error" };
       return {
@@ -95,6 +99,7 @@ export function createInteractionApi(origin: string, fetchImpl: Fetch = (input, 
         packageName: typeof body.client?.packageName === "string" && body.client.packageName ? body.client.packageName : null,
         clientKind: body.client?.kind === "mcp" || body.client?.kind === "website" ? body.client.kind : "first_party",
         companySignIn: body.companySignIn === true,
+        companyNotConnected: notConnectedCompany(body.companyNotConnected),
       };
     },
     handOff(interactionId, accessToken) {

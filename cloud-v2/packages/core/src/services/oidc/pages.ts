@@ -24,7 +24,7 @@ const STYLES = `@font-face{font-family:"Red Hat Display";src:url("/fonts/RedHatD
 .page{min-height:100vh;display:flex;align-items:flex-start;justify-content:center;padding:10vh 24px 48px}
 .card{width:100%;max-width:420px;border:1px solid var(--border);border-radius:24px;padding:40px 32px 36px}
 .logo{display:block;height:24px;width:auto;margin:0 auto 28px}.logo-mark{fill:var(--brand)}.logo-wordmark{fill:var(--text)}
-h1{margin-bottom:24px;font-size:24px;font-weight:600;line-height:1.25;text-align:center}
+h1{margin-bottom:24px;font-size:24px;font-weight:600;line-height:1.25;text-align:center;overflow-wrap:anywhere}
 .card>p{margin-bottom:16px;text-align:center;color:var(--muted)}.notice{padding:14px 18px;border-radius:12px;background:var(--error-bg);color:var(--error);font-size:14px;margin-bottom:20px}
 .stack{display:flex;flex-direction:column;gap:12px;margin-top:8px}
 .button{display:inline-flex;align-items:center;justify-content:center;width:100%;min-height:48px;padding:10px 20px;border:1px solid transparent;border-radius:999px;font:inherit;font-weight:600;cursor:pointer;text-decoration:none}
@@ -90,7 +90,7 @@ export function renderPage(opts: {
 <style nonce="${nonce}">${STYLES}</style>
 </head>
 <body>
-<main class="page"><div class="card">${LOGO}<h1>${htmlEscape(opts.title)}</h1>${notice}${paragraphs}${opts.bodyHtml ?? ""}</div></main>
+<main class="page"><div class="card">${LOGO}<h1>${htmlEscape(opts.title).replace(/\.(?=\w)/g, ".<wbr>")}</h1>${notice}${paragraphs}${opts.bodyHtml ?? ""}</div></main>
 ${opts.autoSubmit ? `<script>${AUTO_SUBMIT_SCRIPT}</script>\n` : ""}</body>
 </html>
 `

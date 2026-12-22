@@ -346,6 +346,15 @@ the grant. Signing out of the Console revokes its refresh token at
 `/oidc/token/revocation`; the end-session endpoint is offered for the sign-in
 site itself. See [Store integration](store-integration.md).
 
+### Company sessions
+
+A company person's session lasts an hour. The next site they open then goes back
+to Microsoft for them, usually without a prompt. They get the sign-in page
+instead when that wouldn't sign them in: their company's directory isn't
+connected any more, which the page says, or their last trip to Microsoft never
+came back, as when their company disabled their account. A Mentra account that
+signs in there replaces the old session.
+
 ## The portals
 
 The admin portal and the workspace portal are confidential clients of their
@@ -376,7 +385,9 @@ it on each portal's sign-in page, asks the sign-in server for `prompt=login`;
 the sign-in server then asks the provider to let the person choose: on hosted
 Core its sign-in page offers each way in again (Google with its account
 chooser), and on a Private Cloud Entra gets `prompt=select_account`, any other
-provider `prompt=login`. Without a `signOutUrl` (or when the call
+provider `prompt=login`. A page where the sign-in server ends a sign-in (refused,
+unavailable, a company that isn't connected) has the same button, which goes on
+with that sign-in, for the site the person came from. Without a `signOutUrl` (or when the call
 fails) the portal shows its own signed-out page with **Sign in again**. When the
 client registers other post-logout URIs but not `<portal origin>/`, the URL
 names the client alone and the sign-in server asks to confirm. Other sites the

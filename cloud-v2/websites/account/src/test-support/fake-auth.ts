@@ -60,7 +60,7 @@ export function createFakeInteractions(
         scopes: ["openid", "email"],
         redirectUri: "https://admin.example/api/admin/auth/callback",
         packageName: null,
-        clientKind: "first_party", companySignIn: false,
+        clientKind: "first_party", companySignIn: false, companyNotConnected: null,
       },
     ),
     handOff: mock(async (_interactionId: string, _accessToken: string): Promise<ContinueResult> =>

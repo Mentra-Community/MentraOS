@@ -36,6 +36,19 @@ function domainOf(value: unknown): string | null {
   return typeof value === "string" && DOMAIN_PATTERN.test(value) ? value : null;
 }
 
+/** A company this browser was signed in with, which isn't connected to Mentra any more; Core names neither part it doesn't know. */
+export interface NotConnectedCompany {
+  domain: string | null;
+  connectUrl: string | null;
+}
+
+/** The sign-in's `companyNotConnected`, checked as the lookup's answers are; null when there is none. */
+export function notConnectedCompany(value: unknown): NotConnectedCompany | null {
+  if (typeof value !== "object" || value === null) return null;
+  const { domain, connectUrl } = value as Record<string, unknown>;
+  return { domain: domainOf(domain), connectUrl: connectLink(connectUrl) };
+}
+
 /** The Portal's connect page Core named, followed only as an absolute https (or local http) link. */
 function connectLink(value: unknown): string | null {
   if (typeof value !== "string") return null;

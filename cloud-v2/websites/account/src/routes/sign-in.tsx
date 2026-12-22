@@ -1,7 +1,9 @@
 import { useState, type FormEvent } from "react";
 import { AppleIcon, BuildingIcon, GoogleIcon } from "../brand";
 import { signInWithEmail, startSocialSignIn } from "../lib/account-actions";
+import type { NotConnectedCompany } from "../lib/company-signin";
 import { resetPath, signUpPath } from "../lib/links";
+import { MESSAGES } from "../lib/messages";
 import type { AccountAuthClient, SocialProvider } from "../lib/supabase";
 import { Notice, Page, TextField } from "../ui";
 
@@ -13,6 +15,8 @@ export interface SignInViewProps {
   /** The site the person is signing in to, from Core's client registry. */
   clientName?: string;
   initialError?: string | null;
+  /** The company this browser was signed in with, when it isn't connected any more: why the person is asked to sign in. */
+  companyNotConnected?: NotConnectedCompany | null;
   /** Called after a successful email and password sign-in. */
   onSignedIn: () => void;
   /** Offers "Sign in to your organization" (company sign-in with a work email) and opens it. */
@@ -25,6 +29,7 @@ export function SignInView({
   interactionId,
   clientName = "",
   initialError = null,
+  companyNotConnected = null,
   onSignedIn,
   onCompanySignIn,
 }: SignInViewProps) {
@@ -66,6 +71,17 @@ export function SignInView({
     <Page title="Sign in to your Mentra account">
       {clientName ? <p className="muted">to continue to {clientName}</p> : null}
       {error ? <Notice tone="error">{error}</Notice> : null}
+      {companyNotConnected && !error ? (
+        <Notice tone="error">
+          {MESSAGES.companyNotConnected(companyNotConnected.domain)}
+          {companyNotConnected.connectUrl ? (
+            <>
+              , or <a href={companyNotConnected.connectUrl}>connect it</a> if you're an IT admin
+            </>
+          ) : null}
+          .
+        </Notice>
+      ) : null}
       <form className="form" onSubmit={submit}>
         <TextField id="email" label="Email" type="email" autoComplete="email" value={email} onChange={setEmail} disabled={busy} />
         <TextField
