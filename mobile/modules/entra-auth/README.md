@@ -47,9 +47,10 @@ onto the SDK's, and builds `android/src/intune` instead of the stub in `android/
 The app is single-identity: a work account that signs in with Microsoft is registered for management, and if its
 company targets it with an app protection policy (and Company Portal is installed), the whole app is managed.
 A personal Mentra account never reaches MSAL, so it is never registered and the SDK does nothing. The SDK gets its
-tokens from `EntraClient`, the module's one MSAL client, for the account last signed in; the app registration must
-list Microsoft Mobile Application Management (`DeviceManagementManagedApps.ReadWrite`) for them, and without it the
-account stays unmanaged. On sign-out the account
+tokens from `EntraClient`, the module's one MSAL client, for the account last signed in. The company must have
+approved Microsoft Mobile Application Management (`DeviceManagementManagedApps.ReadWrite`) for them, which an admin
+does on its own in the Mentra Portal's Company sign-in settings; without it the account stays unmanaged. Mentra's app
+registration must not list it: a company without Intune couldn't connect then. On sign-out the account
 is unregistered, and if it was managed a wipe follows; a selective wipe from the company does the same. The wipe
 is the module's own (`WIPE_USER_DATA`, `AppDataWipe`): the SDK's default deletes only files tagged with the managed
 account, so the module deletes all of the app's data but the SDK's own state, then ends the app's process. That state

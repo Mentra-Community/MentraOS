@@ -456,7 +456,8 @@ async function completeConnect(attempt: CompanyConnectAttemptRow, {granted}: {gr
           connectedAt: existing?.status === "connected" ? existing.connectedAt : now,
           approvalCheckedAt: now,
           disconnectedAt: null,
-          // Microsoft's approval page granted everything the registration lists now.
+          // Microsoft's approval page granted everything the registration lists now. A separate Intune approval starts
+          // over: Microsoft says a new tenant-wide approval may revoke earlier ones.
           ...(granted ? {approvedPermissions: [...COMPANY_APPROVED_PERMISSIONS]} : {}),
         },
       },
@@ -544,7 +545,7 @@ async function makeOwner(
 }
 
 /** The AADSTS code in Microsoft's error text, e.g. "AADSTS65004"; null when there is none. */
-function microsoftErrorCode(text: string | undefined): string | null {
+export function microsoftErrorCode(text: string | undefined): string | null {
   if (!text) return null
   const match = /AADSTS\d{5,6}/.exec(text)
   return match ? match[0] : null

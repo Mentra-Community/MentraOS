@@ -16,7 +16,10 @@
  * for when the directory last connected (`COMPANY_APPROVED_PERMISSIONS`), which
  * its admin approved. When Mentra's app asks for more, Settings tells the
  * directory to reconnect. A connection from before Core recorded it has none:
- * what it approved is unknown, and it is asked to reconnect too.
+ * what it approved is unknown, and it is asked to reconnect too. A directory
+ * whose admin approved Intune app protection, which is asked for on its own,
+ * has `mam/<name>` as well, until its next connect: Microsoft says a new
+ * tenant-wide approval may revoke earlier ones, so a connect starts it over.
  */
 
 import {Schema, type InferSchemaType} from "mongoose"
@@ -38,7 +41,7 @@ const CompanyConnectionSchema = new Schema(
     /** When Core last saw the `Connect` role in the directory's app token. */
     approvalCheckedAt: {type: Date, default: null},
     disconnectedAt: {type: Date, default: null},
-    /** The permissions approved at the last connect (`graph/<name>`, `acs/<name>`); absent when unknown. */
+    /** The permissions approved at the last connect (`graph/<name>`, `acs/<name>`) and since (`mam/<name>`); absent when unknown. */
     approvedPermissions: {type: [String], default: undefined},
   },
   {timestamps: true, collection: "company_connections"},

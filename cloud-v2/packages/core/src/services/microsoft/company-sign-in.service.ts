@@ -6,8 +6,9 @@
  * Mentra is still approved there (the `Connect` role in a fresh app token, as
  * at connect), the permissions Mentra's app asks for now that its last connect
  * didn't approve (`newPermissions`: Settings says "Reconnect to approve new
- * permissions"), and how many of the workspace's members sign in with it; and
- * the setting.
+ * permissions"), whether its admin approved Intune app protection, which is
+ * asked for on its own (`intune-approval.service.ts`), and how many of the
+ * workspace's members sign in with it; and the setting.
  *
  * Disconnect (`disconnectDirectory`, an Owner's): the directory's people can't
  * sign in with Microsoft any more, from the moment it's done: the phone's
@@ -29,7 +30,7 @@
  * connected directory, and is an Owner's decision (`workspace.memberPolicy.manage`).
  */
 
-import {newCompanyPermissions} from "@mentra/cloud-protocol/company-sign-in"
+import {COMPANY_INTUNE_APPROVED_PERMISSION, newCompanyPermissions} from "@mentra/cloud-protocol/company-sign-in"
 import {createLogger} from "@mentra/cloud-shared"
 
 import {CompanyConnectionModel} from "../../models/company-connection.model"
@@ -46,6 +47,7 @@ import {microsoftAppConfigured} from "./app"
 import {directoryApproval} from "./connect.service"
 import {connectionsOfWorkspace} from "./connection.service"
 import {forgetDirectoryState} from "./directory-access"
+import {intuneApprovalOffered} from "./intune-approval.service"
 import {microsoftTenantId} from "./tokens"
 
 const logger = createLogger("core").child({service: "company-sign-in"})
@@ -64,12 +66,16 @@ export interface CompanySignInStatus {
      * `acs/<name>`): empty when it approved them all. For a connection from before Core recorded them, all of them.
      */
     newPermissions: string[]
+    /** The directory's admin approved Intune app protection since its last connect. Never needed without Intune. */
+    intuneApproved: boolean
     /** The workspace's active members who sign in with this directory: who loses access if it's disconnected. */
     members: number
     /** The person asking signs in with this directory (and would lose access with the rest). */
     you: boolean
   }>
   requireMicrosoftSignIn: boolean
+  /** Whether this Core offers the Intune approval (`intuneApprovalOffered`); Settings leaves it out when not. */
+  intuneOffered: boolean
 }
 
 /** The status for Settings; `viewer` is the person asking, whose own directory is marked `you`. */
@@ -96,12 +102,13 @@ export async function companySignInStatus(workspaceId: string, viewer?: Actor): 
         connectedAt: connection.connectedAt.toISOString(),
         approved,
         newPermissions: newCompanyPermissions(connection.approvedPermissions?.length ? connection.approvedPermissions : null),
+        intuneApproved: connection.approvedPermissions?.includes(COMPANY_INTUNE_APPROVED_PERMISSION) === true,
         members: await membersFromDirectory(workspaceId, connection.tid),
         you: viewerTenant === microsoftTenantId(connection.tid),
       }
     }),
   )
-  return {offered: microsoftAppConfigured(), directories, requireMicrosoftSignIn: workspace.requireMicrosoftSignIn === true}
+  return {offered: microsoftAppConfigured(), directories, requireMicrosoftSignIn: workspace.requireMicrosoftSignIn === true, intuneOffered: intuneApprovalOffered()}
 }
 
 /** How many of the workspace's active members sign in with directory `tid`. */

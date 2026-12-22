@@ -16,7 +16,9 @@
  *     admin approved the directory) and authorization codes (an ID token with the sign-in's
  *     nonce, after S256 PKCE, and the person's directory roles in `wids`).
  * `signIn` plays the person at Microsoft's sign-in page and `adminConsent` the
- * admin at its approval page; both answer the redirect back. `sessionToken`
+ * admin at its approval pages (`/adminconsent`, for all the registration lists,
+ * and `/v2.0/adminconsent`, for the `scope` asked for, refused with AADSTS650052
+ * in a directory without the service); both answer the redirect back. `sessionToken`
  * mints the phone's access token for `mentra.session`, and `teamsToken` its
  * token for Azure Communication Services' Teams scopes. A person without
  * `email` gets tokens with no `email` claim, as an account with no mailbox does.
@@ -40,6 +42,9 @@ import * as jose from "jose"
 export const LOGIN = "https://login.microsoftonline.com"
 /** Azure Communication Services' resource, the audience of a Teams token for it. */
 export const ACS_RESOURCE = "https://auth.msft.communication.azure.com"
+
+/** Intune's one permission, as `/v2.0/adminconsent` is asked for it. */
+export const INTUNE_SCOPE = "0a5f63c0-b750-4f38-a71c-4fc0d58b89e2/DeviceManagementManagedApps.ReadWrite"
 
 export interface MsPerson {
   tid: string
@@ -76,6 +81,10 @@ export interface FakeMicrosoft {
   approvalLagging: Set<string>
   /** Directories where Mentra's app exists without an admin's approval (someone consented for themselves). */
   userConsented: Set<string>
+  /** Directories with Microsoft Intune: they have its Mobile Application Management service. */
+  intune: Set<string>
+  /** Directories whose admin approved the Intune permission. */
+  intuneApproved: Set<string>
   /** Every lookup Microsoft answered (domains). */
   lookups: string[]
   /** Every token request: its tenant, grant and whether its client assertion was valid. */
@@ -140,6 +149,8 @@ export async function installFakeMicrosoft(opts: {clientId?: string} = {}): Prom
     approved: new Set(),
     approvalLagging: new Set(),
     userConsented: new Set(),
+    intune: new Set(),
+    intuneApproved: new Set(),
     lookups: [],
     tokenRequests: [],
     signIn(authorizeUrl, person) {
@@ -159,6 +170,23 @@ export async function installFakeMicrosoft(opts: {clientId?: string} = {}): Prom
       const tid = url.pathname.split("/")[1]!
       const back = new URL(url.searchParams.get("redirect_uri")!)
       back.searchParams.set("state", url.searchParams.get("state")!)
+      if (url.pathname.endsWith("/v2.0/adminconsent")) {
+        if (url.searchParams.get("scope") !== INTUNE_SCOPE) throw new Error("unknown scope")
+        // Microsoft's v2.0 answers say `admin_consent=True` with an error too.
+        back.searchParams.set("admin_consent", "True")
+        if (!fake.intune.has(tid)) {
+          back.searchParams.set("error", "invalid_client")
+          back.searchParams.set("error_description", "AADSTS650052: The app is trying to access a service that your organization lacks a service principal for.")
+        } else if (!approve) {
+          back.searchParams.set("error", error ?? "access_denied")
+          back.searchParams.set("error_description", "AADSTS65004: User declined to consent to access the app.")
+        } else {
+          fake.intuneApproved.add(tid)
+          back.searchParams.set("tenant", tid)
+          back.searchParams.set("scope", INTUNE_SCOPE)
+        }
+        return back
+      }
       if (approve) {
         fake.approved.add(tid)
         back.searchParams.set("admin_consent", "True")

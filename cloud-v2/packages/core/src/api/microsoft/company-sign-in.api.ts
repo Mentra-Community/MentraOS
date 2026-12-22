@@ -11,6 +11,13 @@
  *                       disconnect the directory (Owners:
  *                       `workspace.memberPolicy.manage`); answers as GET does,
  *                       404 when it isn't connected to the workspace
+ *   POST /:workspaceId/directories/:directoryId/intune
+ *                       approve Intune app protection for the directory
+ *                       (Owners: `workspace.memberPolicy.manage`):
+ *                       `{approvalUrl}`, Microsoft's admin approval page, with
+ *                       the attempt's cookie. Microsoft answers at
+ *                       `/api/portal/connect/approved`. 404 where this Core
+ *                       doesn't offer it (`intuneApprovalOffered`)
  *
  * Connecting and reconnecting go through the connect page
  * (`/api/portal/connect/start?workspaceId=`), after a disconnect too.
@@ -18,10 +25,15 @@
 
 import {Hono} from "hono"
 
+import {microsoftAppConfigured} from "../../services/microsoft/app"
 import {companySignInStatus, disconnectDirectory, setRequireMicrosoftSignIn, type CompanySignInStatus} from "../../services/microsoft/company-sign-in.service"
+import {connectRedirects} from "../../services/microsoft/connect.service"
 import {connectUrl} from "../../services/microsoft/find-company.service"
+import {intuneApprovalOffered, startIntuneApproval} from "../../services/microsoft/intune-approval.service"
+import {portalSite} from "../../services/signin/portal-signin.service"
 import type {AppEnv} from "../../types/hono.types"
 import {requireWorkspaceCapability, userActor} from "../middleware/principal.middleware"
+import {setConnectCookie} from "./connect-cookie"
 
 /** What GET and PUT both answer: the workspace's status with the connect page's links. */
 function settingsAnswer(workspaceId: string, status: CompanySignInStatus) {
@@ -57,6 +69,20 @@ export function createCompanySignInApi(): Hono<AppEnv> {
   app.delete("/:workspaceId/directories/:directoryId", requireWorkspaceCapability("workspace.memberPolicy.manage"), async c => {
     const workspaceId = c.req.param("workspaceId")
     return c.json(settingsAnswer(workspaceId, await disconnectDirectory(userActor(c), workspaceId, c.req.param("directoryId"))))
+  })
+
+  app.post("/:workspaceId/directories/:directoryId/intune", requireWorkspaceCapability("workspace.memberPolicy.manage"), async c => {
+    const portal = portalSite("portal")
+    if (!portal || !microsoftAppConfigured() || !intuneApprovalOffered()) return c.json({error: "not_found"}, 404)
+    const {cookieValue, approvalUrl} = await startIntuneApproval(
+      userActor(c),
+      c.req.param("workspaceId"),
+      c.req.param("directoryId"),
+      connectRedirects(portal.origin).approvalRedirectUri,
+    )
+    setConnectCookie(c, portal, cookieValue)
+    c.header("cache-control", "no-store")
+    return c.json({approvalUrl: approvalUrl.href})
   })
 
   return app

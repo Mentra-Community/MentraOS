@@ -16,25 +16,24 @@
  *   POST /approve    `{workspaceId}` or `{newWorkspaceName}` → `{approvalUrl}`,
  *                    Microsoft's admin approval page. Same origin only.
  *   GET  /approved   Microsoft's approval answer → 302 to
- *                    `/connect?connected=<workspaceId>` (or `?error=<reason>`)
+ *                    `/connect?connected=<workspaceId>` (or `?error=<reason>`).
+ *                    An Intune approval started in Settings
+ *                    (`company-sign-in.api.ts`) comes back here too, and goes
+ *                    to Settings: `?tab=sign-in&intune=<outcome>`
  *   POST /check      after `?error=approval_pending`: checks the approval again
  *                    → `{workspaceId, created}`, or `{error}`. Same origin only.
  *
- * The cookie is `__Host-mentra_connect` (HttpOnly, Secure, SameSite=Lax,
- * Path=/) on the Portal's origin: Microsoft's redirects back are top-level
- * GETs, which Lax cookies follow. Every redirect goes to the Portal's own
- * origin, from configuration.
+ * The attempt's cookie is `connect-cookie.ts`'s. Every redirect goes to the
+ * Portal's own origin, from configuration.
  */
 
 import {createLogger} from "@mentra/cloud-shared"
 import {Hono} from "hono"
-import {deleteCookie, getCookie, setCookie} from "hono/cookie"
 
 import {microsoftAppConfigured} from "../../services/microsoft/app"
 import {
   approveConnect,
   checkConnectApproval,
-  CONNECT_ATTEMPT_TTL_MS,
   connectRedirects,
   ConnectRefused,
   describeConnect,
@@ -42,21 +41,19 @@ import {
   finishConnectSignIn,
   startConnect,
 } from "../../services/microsoft/connect.service"
+import {finishIntuneApproval, type IntuneApprovalResult} from "../../services/microsoft/intune-approval.service"
 import {IdentityProviderUnavailableError} from "../../services/signin/idp-tokens"
 import {isSameOrigin, portalSite} from "../../services/signin/portal-signin.service"
 import {principalFromBearerOrSession} from "../../services/signin/principal.service"
 import {consumeRateLimit} from "../../services/signin/rate-limit.service"
 import {WorkspaceError} from "../../services/workspaces/workspace-error"
 import type {AppContext, AppEnv} from "../../types/hono.types"
+import {clearConnectCookie, readConnectCookie, setConnectCookie} from "./connect-cookie"
 import {discoverResponse, requestIp} from "./discover"
 
 const logger = createLogger("core").child({service: "company-connect-api"})
 const START_LIMIT_PER_MINUTE = 20
 const CALLBACK_LIMIT_PER_MINUTE = 30
-
-function cookieName(secure: boolean): string {
-  return secure ? "__Host-mentra_connect" : "mentra_connect"
-}
 
 function site(c: AppContext) {
   const portal = portalSite("portal")
@@ -67,6 +64,17 @@ function site(c: AppContext) {
 function toPage(c: AppContext, origin: string, params: Record<string, string>): Response {
   const url = new URL("/connect", origin)
   for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value)
+  c.header("cache-control", "no-store")
+  return c.redirect(url.href, 302)
+}
+
+/** The workspace's Company sign-in settings, which say how its Intune approval ended. */
+function toSettings(c: AppContext, origin: string, result: IntuneApprovalResult): Response {
+  const url = new URL("/settings", origin)
+  url.searchParams.set("workspace", result.workspaceId)
+  url.searchParams.set("tab", "sign-in")
+  url.searchParams.set("intune", result.outcome)
+  if (result.microsoftCode) url.searchParams.set("code", result.microsoftCode)
   c.header("cache-control", "no-store")
   return c.redirect(url.href, 302)
 }
@@ -93,13 +101,7 @@ export function createConnectApi(): Hono<AppEnv> {
         startedFromWorkspaceId: principal?.kind === "user" && workspaceId && /^ws_[0-9A-Z]{26}$/.test(workspaceId) ? workspaceId : null,
         loginHint: c.req.query("email")?.trim() || null,
       })
-      setCookie(c, cookieName(portal.secureCookies), cookieValue, {
-        httpOnly: true,
-        secure: portal.secureCookies,
-        sameSite: "Lax",
-        path: "/",
-        maxAge: Math.floor(CONNECT_ATTEMPT_TTL_MS / 1000),
-      })
+      setConnectCookie(c, portal, cookieValue)
       c.header("cache-control", "no-store")
       return c.redirect(authorizationUrl.href, 302)
     } catch (err) {
@@ -114,7 +116,7 @@ export function createConnectApi(): Hono<AppEnv> {
     if (!(await withinLimit(c, "callback", CALLBACK_LIMIT_PER_MINUTE))) return toPage(c, portal.origin, {error: "too_many_requests"})
     try {
       await finishConnectSignIn({
-        cookieValue: getCookie(c, cookieName(portal.secureCookies)),
+        cookieValue: readConnectCookie(c, portal),
         redirects: connectRedirects(portal.origin),
         query: {code: c.req.query("code"), state: c.req.query("state"), error: c.req.query("error")},
       })
@@ -129,7 +131,7 @@ export function createConnectApi(): Hono<AppEnv> {
     if (!portal) return c.json({error: "not_found"}, 404)
     c.header("cache-control", "no-store")
     try {
-      return c.json(await describeConnect(getCookie(c, cookieName(portal.secureCookies))))
+      return c.json(await describeConnect(readConnectCookie(c, portal)))
     } catch (err) {
       if (err instanceof ConnectRefused) return c.body(null, 204)
       throw err
@@ -152,7 +154,7 @@ export function createConnectApi(): Hono<AppEnv> {
     if (!workspaceId === !newWorkspaceName) return c.json({error: "invalid_request", error_description: "send workspaceId or newWorkspaceName"}, 400)
     try {
       const {approvalUrl} = await approveConnect({
-        cookieValue: getCookie(c, cookieName(portal.secureCookies)),
+        cookieValue: readConnectCookie(c, portal),
         redirects: connectRedirects(portal.origin),
         choice: workspaceId ? {workspaceId} : {newWorkspaceName: newWorkspaceName!},
       })
@@ -169,11 +171,15 @@ export function createConnectApi(): Hono<AppEnv> {
     if (!portal) return c.json({error: "not_found"}, 404)
     if (!(await withinLimit(c, "callback", CALLBACK_LIMIT_PER_MINUTE))) return toPage(c, portal.origin, {error: "too_many_requests"})
     try {
-      const done = await finishConnectApproval({
-        cookieValue: getCookie(c, cookieName(portal.secureCookies)),
-        query: {state: c.req.query("state"), error: c.req.query("error"), error_description: c.req.query("error_description")},
-      })
-      deleteCookie(c, cookieName(portal.secureCookies), {path: "/", secure: portal.secureCookies})
+      const cookieValue = readConnectCookie(c, portal)
+      const query = {state: c.req.query("state"), error: c.req.query("error"), error_description: c.req.query("error_description")}
+      const intune = await finishIntuneApproval({cookieValue, query: {...query, admin_consent: c.req.query("admin_consent")}})
+      if (intune) {
+        clearConnectCookie(c, portal)
+        return toSettings(c, portal.origin, intune)
+      }
+      const done = await finishConnectApproval({cookieValue, query})
+      clearConnectCookie(c, portal)
       return toPage(c, portal.origin, {connected: done.workspaceId, ...(done.created ? {created: "1"} : {})})
     } catch (err) {
       return refusedPage(c, portal.origin, err)
@@ -187,8 +193,8 @@ export function createConnectApi(): Hono<AppEnv> {
     c.header("cache-control", "no-store")
     if (!(await withinLimit(c, "callback", CALLBACK_LIMIT_PER_MINUTE))) return c.json({error: "too_many_requests"}, 429)
     try {
-      const done = await checkConnectApproval(getCookie(c, cookieName(portal.secureCookies)))
-      deleteCookie(c, cookieName(portal.secureCookies), {path: "/", secure: portal.secureCookies})
+      const done = await checkConnectApproval(readConnectCookie(c, portal))
+      clearConnectCookie(c, portal)
       return c.json({workspaceId: done.workspaceId, created: done.created})
     } catch (err) {
       if (err instanceof ConnectRefused) {

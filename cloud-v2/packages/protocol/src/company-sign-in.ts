@@ -66,6 +66,21 @@ export const COMPANY_APPROVED_PERMISSIONS: readonly string[] = [
   ...COMPANY_ACS_PERMISSIONS.map(name => `acs/${name}`),
 ];
 
+/** Microsoft Mobile Application Management, the Microsoft service Intune's app protection runs on: its application ID. */
+export const INTUNE_MAM_APP_ID = "0a5f63c0-b750-4f38-a71c-4fc0d58b89e2";
+
+/**
+ * What the Intune App SDK in the Mentra App asks Microsoft for (delegated, on `INTUNE_MAM_APP_ID`). It is on neither
+ * the app registration nor `COMPANY_APPROVED_PERMISSIONS`: `/adminconsent` asks for everything the registration
+ * lists, and Microsoft refuses the whole approval when one of the services isn't in the company's directory, so
+ * listing it would keep companies without Intune from connecting at all. A company that uses Intune approves it on
+ * its own, from the Portal's Company sign-in settings (`core/src/services/microsoft/intune-approval.service.ts`).
+ */
+export const COMPANY_INTUNE_PERMISSION = "DeviceManagementManagedApps.ReadWrite";
+
+/** The Intune permission as Core records it on the connection, beside the ones approved at connect. */
+export const COMPANY_INTUNE_APPROVED_PERMISSION = `mam/${COMPANY_INTUNE_PERMISSION}`;
+
 /** The permissions Mentra asks for now that `approved` lacks; all of them when `approved` is unknown. */
 export function newCompanyPermissions(approved: readonly string[] | null | undefined): string[] {
   if (!approved) return [...COMPANY_APPROVED_PERMISSIONS];

@@ -329,6 +329,17 @@ describe("company sign-in events", () => {
     expect(say({ ...disconnected, after: { status: "disconnected" } })).toBe("Disconnected a Microsoft directory");
   });
 
+  test("approving Intune app protection names the directory's domain", () => {
+    const approved = event("company_sign_in.intune_approved", {
+      target: { workspaceId: "ws_1", directoryId: "4a1c2b3d-0000-4000-8000-00000000a001" },
+      before: {},
+      after: { domain: "acme.test" },
+    });
+    expect(actionLabel("company_sign_in.intune_approved")).toBe("Intune app protection approved");
+    expect(say(approved)).toBe("Approved Intune app protection for acme.test");
+    expect(say({ ...approved, after: {} })).toBe("Approved Intune app protection");
+  });
+
   test("the Microsoft requirement says which way it changed", () => {
     const on = event("company_sign_in.require_microsoft_changed", {
       before: { requireMicrosoftSignIn: false },

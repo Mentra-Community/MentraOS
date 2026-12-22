@@ -20,6 +20,8 @@
  *   - calling as the person's own Teams user: Runtime's ACS exchange for any
  *     connected directory, against a fake ACS (`ms.acs`);
  *   - "Require Microsoft sign-in", by key and never by email;
+ *   - approving Intune app protection on its own, from Settings: only a
+ *     directory with Intune can, and failing it never touches the connection;
  *   - removing a company person: their next sign-in, on the web or the phone,
  *     doesn't add them back, and they are told; an invitation accepted, or
  *     Allow back, lets them in again; removing an invited Mentra account is as
@@ -54,7 +56,7 @@ import {WorkspaceAuditCounterModel} from "../packages/core/src/models/workspace-
 import {WorkspaceInvitationModel} from "../packages/core/src/models/workspace-invitation.model"
 import {WorkspaceMembershipModel} from "../packages/core/src/models/workspace-membership.model"
 import {WorkspaceModel} from "../packages/core/src/models/workspace.model"
-import {COMPANY_APPROVED_PERMISSIONS} from "../packages/protocol/src/company-sign-in"
+import {COMPANY_APPROVED_PERMISSIONS, COMPANY_INTUNE_APPROVED_PERMISSION} from "../packages/protocol/src/company-sign-in"
 import {resetMicrosoftApp} from "../packages/core/src/services/microsoft/app"
 import {placeInWorkspace, signInFromDirectory} from "../packages/core/src/services/microsoft/connection.service"
 import {resetDiscoveryCache} from "../packages/core/src/services/microsoft/discovery"
@@ -71,7 +73,7 @@ import {createOperatorKey, validateCredentialToken} from "../packages/core/src/s
 import {acceptInvitationById, createInvitation} from "../packages/core/src/services/workspaces/invitation.service"
 import {changeRole, countActiveOwners, createWorkspace, listWorkspacesForUser} from "../packages/core/src/services/workspaces/workspace.service"
 import {installFakeIdp, type FakeIdp} from "./support/fake-idp"
-import {installFakeMicrosoft, type FakeMicrosoft, type MsPerson} from "./support/fake-microsoft"
+import {INTUNE_SCOPE, installFakeMicrosoft, type FakeMicrosoft, type MsPerson} from "./support/fake-microsoft"
 import {resetCoreKeyCaches} from "./support/key-caches"
 import {assertConnectedTo, localTestMongoUrl} from "./support/local-mongo"
 import {Browser, CLI_CALLBACK, routeOriginsToApp} from "./support/oidc-harness"
@@ -133,6 +135,8 @@ beforeAll(async () => {
     ACS_CONNECTION_STRING: "endpoint=https://mentra-test.communication.azure.com/;accesskey=not-used-by-the-fake",
     ENTRA_TENANT_ID: "organizations",
     ENTRA_CLIENT_ID: ms.clientId,
+    // The Intune approval is offered on dev (`intuneApprovalOffered`).
+    CLOUD_CORE_ENVIRONMENT: "dev",
   })
   resetRuntimeAuthCache()
   setAcsIdentityClientForTests(ms.acs)
@@ -183,6 +187,8 @@ beforeEach(async () => {
   ms.approved.clear()
   ms.approvalLagging.clear()
   ms.userConsented.clear()
+  ms.intune.clear()
+  ms.intuneApproved.clear()
   ms.lookups.length = 0
   ms.tokenRequests.length = 0
   ms.teamsUnlicensed.clear()
@@ -1396,6 +1402,145 @@ describe("the permissions a directory approved", () => {
     expect((await connect(ada, {choice: {workspaceId}})).error).toBeNull()
     expect(await read()).toMatchObject({approved: true, newPermissions: []})
     expect(await WorkspaceAuditEventModel.countDocuments({workspaceId, action: "company_sign_in.reconnected"})).toBe(2)
+  })
+})
+
+// --- Intune app protection -----------------------------------------------------------------
+
+describe("approving Intune app protection", () => {
+  /** Ada's workspace, connected to Acme, with her Portal session in the browser that goes to Microsoft and back. */
+  async function connected() {
+    const ada = acmeAdmin()
+    const {done, approvalUrl} = await connect(ada)
+    const workspaceId = done!.searchParams.get("connected")!
+    const session = await signInAdminToPortal(ada)
+    return {ada, workspaceId, session, connectApproval: approvalUrl!}
+  }
+
+  const start = (session: string, workspaceId: string, directoryId = ACME) =>
+    portalApi(session, `/company-sign-in/${workspaceId}/directories/${directoryId}/intune`, {method: "POST"})
+
+  /** From Settings to Microsoft's page, and its answer back to the Portal. */
+  async function approveIntune(session: string, workspaceId: string, opts: {approve?: boolean; tamper?: (back: URL) => void} = {}) {
+    const started = await start(session, workspaceId)
+    expect(started.status).toBe(200)
+    const cookie = started.headers.get("set-cookie")!.split(";")[0]!
+    expect(cookie.startsWith(`${CONNECT_COOKIE}=`)).toBe(true)
+    const {approvalUrl} = (await started.json()) as {approvalUrl: string}
+    const back = ms.adminConsent(approvalUrl, {approve: opts.approve !== false})
+    opts.tamper?.(back)
+    const answer = () => app.request(back.href, {headers: {cookie}})
+    const answered = await answer()
+    expect(answered.status).toBe(302)
+    return {approvalUrl: new URL(approvalUrl), to: new URL(answered.headers.get("location")!), answer}
+  }
+
+  const directory = async (session: string, workspaceId: string) =>
+    ((await (await portalApi(session, `/company-sign-in/${workspaceId}`)).json()) as {directories: Array<Record<string, unknown>>}).directories[0]
+
+  test("connecting never asks for it; an Owner whose company has Intune approves it alone, and a reconnect starts it over", async () => {
+    const {ada, workspaceId, session, connectApproval} = await connected()
+    expect(connectApproval.pathname).toBe(`/${ACME}/adminconsent`)
+    expect(connectApproval.searchParams.has("scope")).toBe(false)
+    // Not approved, and nothing asks for it: the connection is complete without it.
+    expect(await directory(session, workspaceId)).toMatchObject({approved: true, newPermissions: [], intuneApproved: false})
+
+    ms.intune.add(ACME)
+    const {approvalUrl, to, answer} = await approveIntune(session, workspaceId)
+    expect(approvalUrl.pathname).toBe(`/${ACME}/v2.0/adminconsent`)
+    expect(approvalUrl.searchParams.get("scope")).toBe(INTUNE_SCOPE)
+    // The redirect URI the app registration has already.
+    expect(approvalUrl.searchParams.get("redirect_uri")).toBe(connectApproval.searchParams.get("redirect_uri"))
+    expect(to.href).toBe(`${PORTAL_ORIGIN}/settings?workspace=${workspaceId}&tab=sign-in&intune=approved`)
+    expect(await directory(session, workspaceId)).toMatchObject({approved: true, newPermissions: [], intuneApproved: true})
+    const event = await WorkspaceAuditEventModel.findOne({workspaceId, action: "company_sign_in.intune_approved"}).lean()
+    expect(event).toMatchObject({target: {workspaceId, directoryId: ACME}, after: {domain: "acme.test"}})
+    // The answer is read once.
+    expect(new URL((await answer()).headers.get("location")!).searchParams.get("error")).toBe("expired")
+    expect(await WorkspaceAuditEventModel.countDocuments({workspaceId, action: "company_sign_in.intune_approved"})).toBe(1)
+
+    // Microsoft may revoke earlier approvals with a new tenant-wide one, so Settings asks for this one again.
+    expect((await connect(ada, {choice: {workspaceId}})).error).toBeNull()
+    expect(await directory(session, workspaceId)).toMatchObject({approved: true, newPermissions: [], intuneApproved: false})
+  })
+
+  test("without Intune, connecting works, and trying the Intune approval says why it can't and changes nothing", async () => {
+    const {workspaceId, session} = await connected()
+    const before = await CompanyConnectionModel.findOne({tid: ACME}).lean()
+    const {to} = await approveIntune(session, workspaceId)
+    expect(to.searchParams.get("intune")).toBe("no_intune")
+    expect(to.searchParams.get("code")).toBe("AADSTS650052")
+    expect(await CompanyConnectionModel.findOne({tid: ACME}).lean()).toEqual(before)
+    const bob: MsPerson = {tid: ACME, oid: randomUUID(), name: "Bob", email: "bob@acme.test"}
+    expect((await exchange(await ms.sessionToken(bob))).status).toBe(200)
+  })
+
+  test("a declined, forged or incomplete answer records nothing", async () => {
+    const {workspaceId, session} = await connected()
+    ms.intune.add(ACME)
+    const outcome = async (opts: Parameters<typeof approveIntune>[2]) => (await approveIntune(session, workspaceId, opts)).to.searchParams.get("intune")
+    expect(await outcome({approve: false})).toBe("declined")
+    expect(await outcome({tamper: back => back.searchParams.set("state", "forged")})).toBe("expired")
+    expect(await outcome({tamper: back => back.searchParams.delete("admin_consent")})).toBe("declined")
+    expect(
+      await outcome({
+        approve: false,
+        tamper: back => back.searchParams.set("error_description", "AADSTS90094: An administrator must approve this."),
+      }),
+    ).toBe("not_admin")
+    // Disconnected while the admin was at Microsoft: the approval isn't this workspace's any more.
+    const started = await start(session, workspaceId)
+    const {approvalUrl} = (await started.json()) as {approvalUrl: string}
+    expect((await portalApi(session, `/company-sign-in/${workspaceId}/directories/${ACME}`, {method: "DELETE"})).status).toBe(200)
+    const back = await app.request(ms.adminConsent(approvalUrl, {approve: true}).href, {headers: {cookie: started.headers.get("set-cookie")!.split(";")[0]!}})
+    expect(new URL(back.headers.get("location")!).searchParams.get("intune")).toBe("expired")
+    expect((await CompanyConnectionModel.findOne({tid: ACME}).lean())?.approvedPermissions).not.toContain(COMPANY_INTUNE_APPROVED_PERMISSION)
+    expect(await WorkspaceAuditEventModel.countDocuments({action: "company_sign_in.intune_approved"})).toBe(0)
+  })
+
+  test("staging, prod, a Private Cloud and a local Core don't offer it, and its route answers 404", async () => {
+    const {workspaceId, session} = await connected()
+    const offered = async () => ((await (await portalApi(session, `/company-sign-in/${workspaceId}`)).json()) as {intuneOffered: boolean}).intuneOffered
+    expect(await offered()).toBe(true)
+    try {
+      for (const environment of ["staging", "prod", "production", "local", undefined]) {
+        if (environment === undefined) delete process.env.CLOUD_CORE_ENVIRONMENT
+        else process.env.CLOUD_CORE_ENVIRONMENT = environment
+        expect(await offered()).toBe(false)
+        expect((await start(session, workspaceId)).status).toBe(404)
+      }
+    } finally {
+      process.env.CLOUD_CORE_ENVIRONMENT = "dev"
+    }
+    expect(await CompanyConnectAttemptModel.countDocuments({step: "approving_intune"})).toBe(0)
+  })
+
+  test("only an Owner starts it, from the Portal, for a directory connected to the workspace; it never finishes a connect", async () => {
+    const {workspaceId, session} = await connected()
+    expect((await start(session, workspaceId, GLOBEX)).status).toBe(404)
+    const crossOrigin = await app.request(`${PORTAL_ORIGIN}/api/portal/company-sign-in/${workspaceId}/directories/${ACME}/intune`, {
+      method: "POST",
+      headers: {cookie: session, origin: "https://evil.test"},
+    })
+    expect(crossOrigin.status).toBe(403)
+
+    const bob: MsPerson = {tid: ACME, oid: randomUUID(), name: "Bob", email: "bob@acme.test"}
+    const admin = await signInAdminToPortal(bob)
+    const bobUser = await UserModel.findOne({tenantUserId: bob.oid}).lean()
+    await WorkspaceMembershipModel.updateOne({workspaceId, mentraUserId: bobUser!.mentraUserId, status: "active"}, {$set: {role: "admin"}})
+    expect((await start(admin, workspaceId)).status).toBe(403)
+
+    // The attempt is no connect's: its cookie shows the connect page nothing, and checks and approves nothing.
+    const cookie = (await start(session, workspaceId)).headers.get("set-cookie")!.split(";")[0]!
+    expect((await app.request(`${PORTAL_ORIGIN}/api/portal/connect/attempt`, {headers: {cookie}})).status).toBe(204)
+    for (const step of ["check", "approve"]) {
+      const refused = await app.request(`${PORTAL_ORIGIN}/api/portal/connect/${step}`, {
+        method: "POST",
+        headers: {cookie, origin: PORTAL_ORIGIN, "content-type": "application/json"},
+        body: JSON.stringify({workspaceId}),
+      })
+      expect(refused.status).toBe(404)
+    }
   })
 })
 

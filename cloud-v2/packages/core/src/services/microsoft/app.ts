@@ -24,6 +24,7 @@
 
 import crypto from "node:crypto"
 
+import {COMPANY_INTUNE_PERMISSION, INTUNE_MAM_APP_ID} from "@mentra/cloud-protocol/company-sign-in"
 import * as jose from "jose"
 
 import {ConfigurationError} from "../signin/config"
@@ -273,6 +274,20 @@ export function webSignInUrl(args: {
 export function adminConsentUrl(args: {tid: string; redirectUri: string; state: string}): URL {
   const url = new URL(`${MICROSOFT_LOGIN_ORIGIN}/${encodeURIComponent(args.tid)}/adminconsent`)
   url.searchParams.set("client_id", microsoftApp().clientId)
+  url.searchParams.set("redirect_uri", args.redirectUri)
+  url.searchParams.set("state", args.state)
+  return url
+}
+
+/**
+ * Microsoft's admin approval page for the Intune permission alone. The v2.0 page asks for the `scope` it is given, not
+ * for what the app registration lists, so only a company that uses Intune is ever asked. The answer comes back to
+ * `redirectUri` as `adminConsentUrl`'s does.
+ */
+export function intuneConsentUrl(args: {tid: string; redirectUri: string; state: string}): URL {
+  const url = new URL(`${MICROSOFT_LOGIN_ORIGIN}/${encodeURIComponent(args.tid)}/v2.0/adminconsent`)
+  url.searchParams.set("client_id", microsoftApp().clientId)
+  url.searchParams.set("scope", `${INTUNE_MAM_APP_ID}/${COMPANY_INTUNE_PERMISSION}`)
   url.searchParams.set("redirect_uri", args.redirectUri)
   url.searchParams.set("state", args.state)
   return url

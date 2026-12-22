@@ -21,7 +21,10 @@
  *     the directory, the people they work with and presence (Microsoft Graph), Teams calling (Azure
  *     Communication Services), the `mentra.session` scope the Mentra App asks
  *     for, and the `Connect` role. So nobody at the company sees a consent
- *     screen after the admin's approval;
+ *     screen after the admin's approval. Never Intune's permission
+ *     (`COMPANY_INTUNE_PERMISSION`): Microsoft refuses the whole approval in a
+ *     directory without the Intune service, so companies that use Intune
+ *     approve it on its own, from the Portal;
  *   - a certificate credential, never a client secret. With `--new-certificate`
  *     it creates one when the app has none, and writes its private key and
  *     certificate to the directory given, for the deployment's secret store.

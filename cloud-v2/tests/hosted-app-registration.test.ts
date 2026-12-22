@@ -15,6 +15,7 @@ import {describe, expect, test} from "bun:test"
 
 import {desiredManifest, type HostedAppConfig} from "../deploy/azure/hosted-app/register"
 import {CONNECT_ROLE, SESSION_SCOPE} from "../packages/core/src/services/microsoft/app"
+import {COMPANY_APPROVED_PERMISSIONS, COMPANY_INTUNE_APPROVED_PERMISSION, INTUNE_MAM_APP_ID} from "../packages/protocol/src/company-sign-in"
 
 const GRAPH_APP_ID = "00000003-0000-0000-c000-000000000000"
 const ACS_APP_ID = "1fd5118e-2576-4263-8130-9503064c837a"
@@ -54,6 +55,11 @@ describe("the hosted app registration", () => {
     expect(access(GRAPH_APP_ID)).toEqual(ids(graphScopes, GRAPH).map(id => ({id, type: "Scope"})))
     expect(access(ACS_APP_ID)).toEqual(ids(acsScopes, ACS).map(id => ({id, type: "Scope"})))
     expect(manifest.requiredResourceAccess.map(entry => entry.resourceAppId).sort()).toEqual([appId, GRAPH_APP_ID, ACS_APP_ID].sort())
+  })
+
+  test("never Intune's permission: a directory without Intune couldn't approve Mentra at all", () => {
+    expect(access(INTUNE_MAM_APP_ID)).toEqual([])
+    expect(COMPANY_APPROVED_PERMISSIONS).not.toContain(COMPANY_INTUNE_APPROVED_PERMISSION)
   })
 
   test("tokens carry the person's directory roles for the connect page's admin check", () => {

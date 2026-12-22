@@ -9,12 +9,17 @@
  * `state` sent to `/adminconsent`, and whether Microsoft answered that it
  * approved. It expires after twenty minutes and is
  * consumed once.
+ *
+ * An Owner's separate Intune approval (`intune-approval.service.ts`) is an
+ * attempt too, in its one step, `approving_intune`: `tid` and `workspaceChoice`
+ * are the connected directory and its workspace, `startedByMentraUserId` the
+ * Owner. No step of a connect accepts it.
  */
 
 import {Schema, type InferSchemaType} from "mongoose"
 import {registerModel} from "./register-model"
 
-export const CONNECT_ATTEMPT_STEPS = ["signing_in", "signed_in", "approving"] as const
+export const CONNECT_ATTEMPT_STEPS = ["signing_in", "signed_in", "approving", "approving_intune"] as const
 export type ConnectAttemptStep = (typeof CONNECT_ATTEMPT_STEPS)[number]
 
 const CompanyConnectAttemptSchema = new Schema(
