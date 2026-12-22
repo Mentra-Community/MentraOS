@@ -1276,7 +1276,13 @@ private class G2ReceiveManager {
 
 // ---------- G2 Reconnection Manager ----------
 
-private class G2ReconnectionManager(
+/**
+ * Retries a lost G2 connection: the first attempt right away, then one every [intervalMs]
+ * until [start]'s callback says the glasses are back. Matches iOS, which tries at once and
+ * only waits between attempts; waiting a full interval before the first try left an arm
+ * that dropped for a moment disconnected for 30 seconds.
+ */
+internal class G2ReconnectionManager(
     private val intervalMs: Long = 30_000L,
     private val maxAttempts: Int = -1 // -1 for unlimited
 ) {
@@ -1313,7 +1319,7 @@ private class G2ReconnectionManager(
                 }
             }
         runnable = r
-        handler.postDelayed(r, intervalMs)
+        handler.post(r)
     }
 
     fun stop() {

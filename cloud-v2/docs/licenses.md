@@ -137,7 +137,12 @@ Billing records a key's grant by the key's ID and name and the person who
 created it. It is also under `/api/portal/organization` for the workspace
 portal's session (and `/api/admin/organization` for the admin portal's): a
 workspace's **Admin tools** page in the workspace portal, which only Organization
-Admins see, offers **Grant licenses** to a caller holding the capability, and
+Admins see, offers **Grant licenses** to a caller holding the capability. Its
+product menu is billing's catalog for the workspace
+(`GET /api/portal/billing/workspaces/:workspaceId/catalog`, which shows an
+Organization Admin each product's offer): every product billing sells now at a
+price per license, by billing's name for it, so a new product needs no portal
+change. The page names the workspace's licenses from the same catalog. It
 sends the request with an idempotency key it keeps while the form asks for the
 same grant, so a retry after a timeout makes nothing new. The page lists what
 the workspace holds, with **End grant** on each active license
