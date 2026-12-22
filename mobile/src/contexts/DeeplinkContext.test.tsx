@@ -875,3 +875,27 @@ describe("miniapp install links", () => {
     })
   })
 })
+
+// The boot screen knows who is signed in: it sends them Home, and anyone else to their deployment's sign-in. The sign-in
+// screen itself doesn't check, and on a managed phone it drops the saved deployment, so no link may open it directly.
+it.each([
+  "com.mentra://asg/gallery-settings",
+  "com.mentra://no-such-screen",
+  "https://apps.mentra.glass/no/such/page",
+  "com.mentra://auth/start",
+])("lets the boot screen route %s, so it can't put a signed-in person on sign-in", async (url) => {
+  mockGetSession.mockResolvedValue({is_error: () => false, value: {token: "signed-in"}})
+  render(
+    <DeeplinkProvider>
+      <Probe />
+    </DeeplinkProvider>,
+  )
+
+  await act(async () => {
+    await processUrl(url)
+    jest.runAllTimers()
+  })
+
+  expect(mockReplaceAll.mock.calls).toEqual([["/"]])
+  expect(mockReplace).not.toHaveBeenCalled()
+})

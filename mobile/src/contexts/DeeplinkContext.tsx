@@ -230,10 +230,10 @@ const deepLinkRoutes: DeepLinkRoute[] = [
 
   // Authentication routes
   {
+    // Through the boot screen, as an unknown link (`fallbackHandler`): a signed-in person stays signed in.
     pattern: "/auth/start",
-    handler: (url: string, params: Record<string, string>) => {
-      const nav = useNavigationStore.getState()
-      nav.replaceAll("/auth/start")
+    handler: () => {
+      useNavigationStore.getState().replaceAll("/")
     },
   },
   {
@@ -558,10 +558,13 @@ export const DeeplinkProvider: FC<{children: ReactNode}> = ({children}) => {
       }
       return true
     },
+    // A link the app doesn't know: the boot screen sends a signed-in person Home, and anyone else to their
+    // deployment's sign-in. Never the sign-in screen itself, which doesn't check who is signed in and, on a phone
+    // whose company configures sign-in, drops the saved deployment to start over.
     fallbackHandler: (url: string) => {
       console.warn("Fallback handler called for URL:", loggableUrl(url))
       setTimeout(() => {
-        nav.replaceAll("/auth/start")
+        nav.replaceAll("/")
       }, 100)
     },
   }
