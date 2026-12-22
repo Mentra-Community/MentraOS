@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import type { CredentialView, WorkspaceToolView } from "@mentra/workspace-contract";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
@@ -13,6 +13,7 @@ import {
   ToolsList,
   type IntegrationsTab,
 } from "./components/integrations-panel";
+import { byText, cleanup, click, find, findAll, render as mount, setupDom, teardownDom } from "./test-dom";
 import { CREDENTIALS, detailFor, offlineApi, renderSeeded, TOKEN, WORKSPACE_ID } from "./test-fixtures";
 
 const URLS = { mcpUrl: "https://mcp.mentra.test/mcp", toolsUrl: "https://mcp.mentra.test/api/tools" };
@@ -81,7 +82,6 @@ describe("integrations panel", () => {
     expect(markup).toContain("https://mcp.mentra.test/mcp");
     expect(markup).toContain('role="tablist"');
     for (const client of ["Claude", "ChatGPT", "Other MCP client"]) expect(markup).toContain(`>${client}</button>`);
-    expect(markup).toContain("Add custom connector");
     expect(markup).toContain(">Add to Claude");
     expect(markup).toContain(
       'href="https://claude.ai/customize/connectors?modal=add-custom-connector&amp;connectorName=Mentra&amp;connectorUrl=https%3A%2F%2Fmcp.mentra.test%2Fmcp"',
@@ -110,7 +110,7 @@ describe("integrations panel", () => {
     expect(chatgpt).toContain("Add custom MCP server");
     expect(chatgpt).toContain('href="https://chatgpt.com/plugins"');
     expect(chatgpt).toContain(">Open ChatGPT Plugins");
-    expect(chatgpt).toContain("Copy server URL");
+    expect(chatgpt).not.toContain("Copy server URL");
     expect(chatgpt).not.toContain("Developer mode");
     expect(renderToStaticMarkup(<ClientSteps mcpUrl={URLS.mcpUrl} initialClient="Other MCP client" />)).toContain(
       "claude mcp add --transport http mentra https://mcp.mentra.test/mcp",
@@ -247,5 +247,48 @@ describe("integrations panel", () => {
     );
     expect(empty).not.toContain("<details");
     expect(empty).not.toContain("Turn on Install automatically");
+  });
+});
+
+describe("the copy icons", () => {
+  beforeAll(setupDom);
+  afterAll(teardownDom);
+  afterEach(cleanup);
+
+  const copyIcons = () => findAll("button[aria-label^='Copy']").map((button) => button.getAttribute("aria-label"));
+  function clipboard(writeText: (value: string) => Promise<void>) {
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  }
+
+  test("the server URL has one on every tab, and the command has its own", async () => {
+    const written: string[] = [];
+    clipboard(async (value) => void written.push(value));
+    await mount(<ClientSteps mcpUrl={URLS.mcpUrl} />);
+    for (const client of ["Claude", "ChatGPT", "Other MCP client"]) {
+      await click(byText(client, "[role=tab]"));
+      expect(copyIcons()).toEqual(client === "Other MCP client" ? ["Copy the server URL", "Copy the command"] : ["Copy the server URL"]);
+      const button = find("button[aria-label='Copy the server URL']");
+      expect(button.textContent).toBe("");
+      await click(button);
+      expect(written.splice(0)).toEqual([URLS.mcpUrl]);
+    }
+    await click(find("button[aria-label='Copy the command']"));
+    expect(written).toEqual(["claude mcp add --transport http mentra https://mcp.mentra.test/mcp"]);
+  });
+
+  test("one says whether the copy worked", async () => {
+    clipboard(async () => {});
+    await mount(<ClientSteps mcpUrl={URLS.mcpUrl} />);
+    const button = find("button[aria-label='Copy the server URL']");
+    expect(find("[role=status]").textContent).toBe("");
+    await click(button);
+    expect(find("[role=status]").textContent).toBe("Copied");
+    expect(find("svg", button).getAttribute("class")).toContain("lucide-check");
+    clipboard(async () => {
+      throw new Error("denied");
+    });
+    await click(button);
+    expect(find("[role=status]").textContent).toContain("Copy failed");
+    expect(button.getAttribute("title")).toContain("Copy failed");
   });
 });

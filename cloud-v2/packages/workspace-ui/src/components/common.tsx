@@ -1,6 +1,6 @@
 /** Small building blocks shared by the workspace panels. */
 
-import { CheckIcon, CopyIcon } from "lucide-react";
+import { CheckIcon, CopyIcon, XIcon } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { errorMessage } from "../errors";
 import { cn } from "../lib/utils";
@@ -236,16 +236,21 @@ export function Badge({ children, tone = "outline", className }: { children: Rea
   );
 }
 
+const COPY_FAILED = "Copy failed: select the text and copy it yourself";
+
 /** Copies `text` to the clipboard and says whether it worked. */
 export function CopyButton({
   text,
   label = "Copy",
   ariaLabel,
   size = "sm",
+  iconOnly = false,
 }: {
   text: string;
   label?: string;
   ariaLabel?: string;
+  /** Only the icon, to sit right beside the text it copies: `ariaLabel` (else `label`) names it. */
+  iconOnly?: boolean;
   /** `default` beside a full-size button (a dialog's Done). */
   size?: "sm" | "default";
 }) {
@@ -265,6 +270,27 @@ export function CopyButton({
     timer.current = setTimeout(() => setState("idle"), 3000);
   }
 
+  if (iconOnly) {
+    const name = ariaLabel ?? label;
+    return (
+      <>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          aria-label={name}
+          title={state === "failed" ? COPY_FAILED : name}
+          className="text-muted-foreground size-7"
+          onClick={copy}
+        >
+          {state === "copied" ? <CheckIcon /> : state === "failed" ? <XIcon /> : <CopyIcon />}
+        </Button>
+        <span role="status" className="sr-only">
+          {state === "copied" ? "Copied" : state === "failed" ? COPY_FAILED : ""}
+        </span>
+      </>
+    );
+  }
   return (
     <Button type="button" variant="secondary" size={size} aria-label={ariaLabel} onClick={copy}>
       {state === "copied" ? (
@@ -272,7 +298,7 @@ export function CopyButton({
           <CheckIcon /> Copied
         </>
       ) : state === "failed" ? (
-        "Copy failed: select the text and copy it yourself"
+        COPY_FAILED
       ) : (
         <>
           <CopyIcon /> {label}
