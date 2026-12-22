@@ -54,6 +54,7 @@ import {
   SUPABASE_SECRET,
   TX_COOKIE,
 } from "./support/signin-harness"
+import {holdRateLimitClock} from "./support/rate-limit-clock"
 
 setDefaultTimeout(60_000)
 
@@ -168,28 +169,38 @@ describe("S01: auth responses are no-store", () => {
   })
 
   test("the portal login and callback limits answer 429", async () => {
-    const ip = {"x-forwarded-for": "192.0.2.44"}
-    let last: Response | undefined
-    for (let i = 0; i < 21; i++) last = await app.request(`${ADMIN_ORIGIN}/api/admin/auth/login`, {headers: ip})
-    expect(last!.status).toBe(429)
-    for (let i = 0; i < 31; i++) last = await app.request(`${ADMIN_ORIGIN}/api/admin/auth/callback?code=c&state=s`, {headers: ip})
-    expect(last!.status).toBe(429)
-    expect(last!.headers.get("cache-control")).toBe("no-store")
+    const clock = holdRateLimitClock()
+    try {
+      const ip = {"x-forwarded-for": "192.0.2.44"}
+      let last: Response | undefined
+      for (let i = 0; i < 21; i++) last = await app.request(`${ADMIN_ORIGIN}/api/admin/auth/login`, {headers: ip})
+      expect(last!.status).toBe(429)
+      for (let i = 0; i < 31; i++) last = await app.request(`${ADMIN_ORIGIN}/api/admin/auth/callback?code=c&state=s`, {headers: ip})
+      expect(last!.status).toBe(429)
+      expect(last!.headers.get("cache-control")).toBe("no-store")
+    } finally {
+      clock.restore()
+    }
   })
 
   test("the sign-in server's token endpoint answers 429 past 120 requests a minute per client and IP", async () => {
-    const send = (ip: string) =>
-      app.request(`${OIDC_ISSUER}/oidc/token`, {
-        method: "POST",
-        headers: {"content-type": "application/x-www-form-urlencoded", "x-forwarded-for": ip},
-        body: "grant_type=authorization_code&code=nope&client_id=admin-portal",
-      })
-    const statuses = []
-    for (let i = 0; i < 121; i++) statuses.push((await send("192.0.2.45")).status)
-    expect(statuses.slice(0, 120).every(status => status !== 429)).toBe(true)
-    expect(statuses[120]).toBe(429)
-    // Another caller is unaffected.
-    expect((await send("192.0.2.46")).status).not.toBe(429)
+    const clock = holdRateLimitClock()
+    try {
+      const send = (ip: string) =>
+        app.request(`${OIDC_ISSUER}/oidc/token`, {
+          method: "POST",
+          headers: {"content-type": "application/x-www-form-urlencoded", "x-forwarded-for": ip},
+          body: "grant_type=authorization_code&code=nope&client_id=admin-portal",
+        })
+      const statuses = []
+      for (let i = 0; i < 121; i++) statuses.push((await send("192.0.2.45")).status)
+      expect(statuses.slice(0, 120).every(status => status !== 429)).toBe(true)
+      expect(statuses[120]).toBe(429)
+      // Another caller is unaffected.
+      expect((await send("192.0.2.46")).status).not.toBe(429)
+    } finally {
+      clock.restore()
+    }
   })
 
   test("the request logger binds the path without its query string", async () => {

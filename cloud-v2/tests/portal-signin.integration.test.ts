@@ -69,6 +69,7 @@ import {
   SUPABASE_SECRET,
   TX_COOKIE,
 } from "./support/signin-harness"
+import {holdRateLimitClock} from "./support/rate-limit-clock"
 
 setDefaultTimeout(30_000)
 
@@ -537,11 +538,16 @@ describe("hosted Core: Supabase behind Core's sign-in server", () => {
   })
 
   test("login and callback answer 429 past their per-IP limits", async () => {
-    const headers = {"x-forwarded-for": "198.51.100.7"}
-    const logins = await Promise.all(Array.from({length: 21}, () => app.request(`${ADMIN_ORIGIN}/api/admin/auth/login`, {headers})))
-    expect(logins.filter(response => response.status === 429)).toHaveLength(1)
-    const callbacks = await Promise.all(Array.from({length: 31}, () => app.request(`${ADMIN_ORIGIN}/api/admin/auth/callback?state=x`, {headers})))
-    expect(callbacks.filter(response => response.status === 429)).toHaveLength(1)
+    const clock = holdRateLimitClock()
+    try {
+      const headers = {"x-forwarded-for": "198.51.100.7"}
+      const logins = await Promise.all(Array.from({length: 21}, () => app.request(`${ADMIN_ORIGIN}/api/admin/auth/login`, {headers})))
+      expect(logins.filter(response => response.status === 429)).toHaveLength(1)
+      const callbacks = await Promise.all(Array.from({length: 31}, () => app.request(`${ADMIN_ORIGIN}/api/admin/auth/callback?state=x`, {headers})))
+      expect(callbacks.filter(response => response.status === 429)).toHaveLength(1)
+    } finally {
+      clock.restore()
+    }
   })
 })
 
