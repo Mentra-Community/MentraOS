@@ -520,6 +520,11 @@ export enum MiniappResponseType {
 export enum MiniappStreamType {
   // Hardware / input events
   BUTTON_PRESS = "button_press",
+  /**
+   * `camera.onButtonPhoto`: `{photoId}` for every short press of the camera button, a capture like PHOTO_CAPTURE's.
+   * Subscribed to with its photo options: `{stream: "button_photo", options: {preview?, ...photo options}}`.
+   */
+  BUTTON_PHOTO = "button_photo",
   TOUCH_EVENT = "touch_event",
   HEAD_POSITION = "head_position",
   /**

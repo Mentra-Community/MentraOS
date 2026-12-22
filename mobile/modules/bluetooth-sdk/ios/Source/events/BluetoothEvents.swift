@@ -4,11 +4,17 @@ public struct ButtonPressEvent: CustomStringConvertible {
     public let buttonId: String
     public let pressType: String
     public let timestamp: Int?
+    /// The request ID of the photo the glasses took for this press, for `MentraBluetoothSDK.onButtonPhoto`.
+    public let photo: String?
+    /// The glasses acted on a short press themselves: a photo for their gallery, or the end of a video.
+    public let local: Bool
 
-    public init(buttonId: String, pressType: String, timestamp: Int? = nil) {
+    public init(buttonId: String, pressType: String, timestamp: Int? = nil, photo: String? = nil, local: Bool = false) {
         self.buttonId = buttonId
         self.pressType = pressType
         self.timestamp = timestamp
+        self.photo = photo
+        self.local = local
     }
 
     public var description: String {

@@ -46,7 +46,7 @@
   "types": [
     "ancs", "auth_token", "battery", "bes_crash_detected",
     "bes_crash_reported", "bluetooth_address", "button",
-    "button_max_recording_time", "button_mode_setting", "button_photo_setting",
+    "button_max_recording_time", "button_mode_setting", "button_photo_setting", "button_photo_subscribe", "button_photo_unsubscribe",
     "button_video_recording_setting", "camera_fov_override", "camera_fov_override_release",
     "camera_fov_setting", "camera_light_hold", "camera_light_release", "camera_status",
     "camera_tuning_config", "camera_warm_up", "camera_warm_up_stop", "classic_link", "connect_wifi",

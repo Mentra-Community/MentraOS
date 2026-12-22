@@ -52,6 +52,7 @@ const Host = new Function(
   "useGlassesStore",
   "isGlassesConnected",
   "miniappWearData",
+  "phonePhotoCoordinator",
   "LOG_TAG",
   `${code}; return Host`,
 )(
@@ -75,6 +76,7 @@ const Host = new Function(
   {getState: () => store},
   isGlassesConnected,
   miniappWearData,
+  {subscribeButtonPhotos: noop},
   "TEST",
 )
 

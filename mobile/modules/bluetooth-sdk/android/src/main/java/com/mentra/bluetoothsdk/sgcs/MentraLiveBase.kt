@@ -4931,7 +4931,12 @@ abstract class MentraLiveBase : SGCManager() {
                                 pressType
                 )
 
-                Bridge.sendButtonPressEvent(buttonId, pressType)
+                Bridge.sendButtonPressEvent(
+                        buttonId,
+                        pressType,
+                        json.optString("photo").ifEmpty { null },
+                        json.optBoolean("local")
+                )
             }
             "gallery_status" -> {
                 // Process gallery status response
@@ -7061,6 +7066,34 @@ abstract class MentraLiveBase : SGCManager() {
      */
     fun capturePhoto(request: PhotoRequest, deferred: Boolean) = sendTakePhoto(request, localFile = !deferred, deferred)
 
+    /**
+     * Short presses of the camera button take a photo with these settings and name it, until
+     * [request] is null. The glasses drop it when the phone goes.
+     */
+    fun subscribeButtonPhotos(request: PhotoRequest?) {
+        val json = JSONObject()
+        if (request == null) {
+            json.put("type", MessageType.BUTTON_PHOTO_UNSUBSCRIBE)
+        } else {
+            json.put("type", MessageType.BUTTON_PHOTO_SUBSCRIBE)
+            putCaptureSettings(json, request)
+            json.put("delivery", if (request.preview) "preview" else "full")
+        }
+        sendJson(json, true)
+    }
+
+    /** The camera's settings, as `take_photo` and `button_photo_subscribe` carry them. */
+    private fun putCaptureSettings(json: JSONObject, request: PhotoRequest) {
+        json.put("size", request.size.value)
+        json.put("mode", request.mode.value)
+        json.put("compress", request.compress.value)
+        json.put("save", request.save)
+        json.put("sound", request.sound)
+        request.exposureTimeNs?.takeIf { it > 0 }?.let { json.put("exposureTimeNs", it) }
+        request.iso?.takeIf { it > 0 }?.let { json.put("iso", it) }
+        PhotoRequest.appendScanFields(json, request)
+    }
+
     /** Ask the glasses for a deferred photo's full size, or ([preview]) its preview again. */
     fun fetchPhoto(request: PhotoRequest, preview: Boolean) {
         val json = JSONObject()
@@ -7130,28 +7163,7 @@ abstract class MentraLiveBase : SGCManager() {
             if (hasAuthToken) {
                 json.put("authToken", authToken)
             }
-            if (size != null && !size.isEmpty()) {
-                json.put("size", size)
-            }
-            json.put("mode", mode)
-            json.put("compress", compress)
-            json.put("save", save)
-            json.put("sound", sound)
-            if (exposureTimeNs != null && exposureTimeNs > 0L) {
-                Bridge.log(
-                        "LIVE: Using manual exposure time for photo request " +
-                                requestId +
-                                ": " +
-                                exposureTimeNs +
-                                " ns"
-                )
-                json.put("exposureTimeNs", exposureTimeNs)
-            }
-            if (iso != null && iso > 0) {
-                Bridge.log("LIVE: Using manual ISO for photo request " + requestId + ": ISO " + iso)
-                json.put("iso", iso)
-            }
-            PhotoRequest.appendScanFields(json, request)
+            putCaptureSettings(json, request)
             if (deferred) {
                 // The glasses keep it and name the files they send (preview if asked, then full photo).
                 json.put("delivery", if (request.preview) "preview" else "full")

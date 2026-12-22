@@ -195,13 +195,16 @@ class BluetoothSdkModule : Module() {
                 }
 
                 override fun onButtonPress(event: ButtonPressEvent) {
+                    event.photo?.let { id -> sdk?.photoCapture(id)?.let { photoCaptures[id] = it } }
                     sendEvent(
                             "button_press",
-                            mapOf(
-                                    "buttonId" to event.buttonId,
-                                    "pressType" to event.pressType,
-                                    "timestamp" to (event.timestamp ?: System.currentTimeMillis())
-                            )
+                            buildMap {
+                                put("buttonId", event.buttonId)
+                                put("pressType", event.pressType)
+                                put("timestamp", event.timestamp ?: System.currentTimeMillis())
+                                event.photo?.let { put("photo", it) }
+                                if (event.local) put("local", true)
+                            }
                     )
                 }
 
@@ -924,6 +927,10 @@ class BluetoothSdkModule : Module() {
             photoCaptures.values.removeIf { it.createdAtMs < cutoff }
             photoCaptures[capture.requestId] = capture
             capture.requestId
+        }
+
+        SdkAsyncFunction("subscribeButtonPhotos") { params: Map<String, Any?>? ->
+            requireSdk().subscribeButtonPhotos(params?.let { PhotoRequest.fromMap(it) })
         }
 
         SdkCoroutineFunction("photoCaptureStage") { requestId: String, stage: String ->

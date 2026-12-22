@@ -354,11 +354,15 @@ export class EventManager {
     }
   }
 
+  /** What {@link MiniappStreamType.BUTTON_PHOTO}'s photos are taken with; set before subscribing to it. */
+  _buttonPhotoOptions: Record<string, unknown> = {}
+
   private sendSubscriptionUpdate(): void {
     const subscriptions: Array<string | Record<string, unknown>> = []
     for (const stream of this.refCounts.keys()) {
       if (stream === MiniappStreamType.LOCATION_UPDATE)
         subscriptions.push({stream: "location_stream", rate: "realtime"})
+      else if (stream === MiniappStreamType.BUTTON_PHOTO) subscriptions.push({stream, options: this._buttonPhotoOptions})
       else if (!stream.startsWith(`${MiniappStreamType.TRANSCRIPTION}:`)) subscriptions.push(stream)
     }
     // One entry per transcription stream and processing its listeners ask for.

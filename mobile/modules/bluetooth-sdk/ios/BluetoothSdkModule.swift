@@ -747,6 +747,11 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
             }
         }
 
+        AsyncFunction("subscribeButtonPhotos") { (params: [String: Any]?) in
+            let request = try params.map { try PhotoRequest.from(params: $0) }
+            await MainActor.run { self.bluetoothSdk().subscribeButtonPhotos(request) }
+        }
+
         AsyncFunction("photoCaptureStage") { (requestId: String, stage: String) -> [String: Any]? in
             guard let capture = await MainActor.run(body: { self.photoCaptures[requestId] }) else {
                 throw BluetoothSdkError(code: "photo_released", message: "No photo capture \(requestId).")
@@ -1219,14 +1224,17 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
     public func mentraBluetoothSDK(_: MentraBluetoothSDK, didReceive event: BluetoothEvent) {
         switch event {
         case let .buttonPress(button):
-            sendEvent(
-                "button_press",
-                [
-                    "buttonId": button.buttonId,
-                    "pressType": button.pressType,
-                    "timestamp": button.timestamp ?? Int(Date().timeIntervalSince1970 * 1000),
-                ]
-            )
+            var press: [String: Any] = [
+                "buttonId": button.buttonId,
+                "pressType": button.pressType,
+                "timestamp": button.timestamp ?? Int(Date().timeIntervalSince1970 * 1000),
+            ]
+            if let photo = button.photo {
+                press["photo"] = photo
+                photoCaptures[photo] = bluetoothSdk().photoCapture(photo)
+            }
+            if button.local { press["local"] = true }
+            sendEvent("button_press", press)
         case let .touch(touch):
             sendEvent("touch_event", touch.values)
         case let .voiceActivityDetectionStatus(status):

@@ -4,6 +4,10 @@ data class ButtonPressEvent(
     val buttonId: String,
     val pressType: String,
     val timestamp: Long? = null,
+    /** The request ID of the photo the glasses took for this press, for [MentraBluetoothSdk.onButtonPhoto]. */
+    val photo: String? = null,
+    /** The glasses acted on a short press themselves: a photo for their gallery, or the end of a video. */
+    val local: Boolean = false,
 )
 
 data class TouchEvent(

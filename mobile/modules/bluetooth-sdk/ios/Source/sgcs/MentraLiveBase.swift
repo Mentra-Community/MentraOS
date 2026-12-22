@@ -2107,6 +2107,33 @@ class MentraLiveBase: NSObject, SGCManager {
         sendTakePhoto(request, localFile: !deferred, deferred: deferred)
     }
 
+    /// Short presses of the camera button take a photo with these settings and name it, until
+    /// `request` is nil. The glasses drop it when the phone goes.
+    func subscribeButtonPhotos(_ request: PhotoRequest?) {
+        guard let request else {
+            sendJson(["type": MessageType.buttonPhotoUnsubscribe.rawValue], wakeUp: true)
+            return
+        }
+        var json: [String: Any] = [
+            "type": MessageType.buttonPhotoSubscribe.rawValue,
+            "delivery": request.preview ? "preview" : "full",
+        ]
+        putCaptureSettings(&json, request)
+        sendJson(json, wakeUp: true)
+    }
+
+    /// The camera's settings, as `take_photo` and `button_photo_subscribe` carry them.
+    private func putCaptureSettings(_ json: inout [String: Any], _ request: PhotoRequest) {
+        json["size"] = request.size.rawValue
+        json["mode"] = request.mode.rawValue
+        json["compress"] = request.compress.rawValue
+        json["save"] = request.save
+        json["sound"] = request.sound
+        if let e = request.exposureTimeNs, e.isFinite, e > 0, e <= Double(Int64.max) { json["exposureTimeNs"] = Int64(e) }
+        if let iso = request.iso, iso > 0 { json["iso"] = iso }
+        request.appendScanFields(to: &json)
+    }
+
     /// Ask the glasses for a deferred photo's full size, or (`preview`) its preview again.
     func fetchPhoto(_ request: PhotoRequest, preview: Bool) {
         var json: [String: Any] = [
@@ -2171,24 +2198,7 @@ class MentraLiveBase: NSObject, SGCManager {
             json["authToken"] = authToken
         }
 
-        let allowedSizes = ["low", "medium", "high", "max"]
-        let size = request.size.rawValue
-        json["size"] = allowedSizes.contains(size) ? size : "medium"
-        json["mode"] = request.mode.rawValue
-
-        json["compress"] = request.compress.rawValue
-        json["save"] = request.save
-        json["sound"] = request.sound
-
-        if let e = request.exposureTimeNs, e.isFinite, e > 0, e <= Double(Int64.max) {
-            Bridge.log("LIVE: Using manual exposure time for photo request \(request.requestId): \(Int64(e)) ns")
-            json["exposureTimeNs"] = Int64(e)
-        }
-        if let iso = request.iso, iso > 0 {
-            Bridge.log("LIVE: Using manual ISO for photo request \(request.requestId): ISO \(iso)")
-            json["iso"] = iso
-        }
-        request.appendScanFields(to: &json)
+        putCaptureSettings(&json, request)
 
         Bridge.log(
             "LIVE: PHOTO PIPELINE [5b/6] take_photo JSON ready bleImgId=\(bleImgId) transferMethod=\(deferred ? "deferred" : localFile ? "ble (local file)" : request.transferMethod)"
@@ -4439,7 +4449,12 @@ class MentraLiveBase: NSObject, SGCManager {
         let pressType = json["pressType"] as? String ?? "short"
 
         Bridge.log("LIVE: Received button press - buttonId: \(buttonId), pressType: \(pressType)")
-        Bridge.sendButtonPress(buttonId: buttonId, pressType: pressType)
+        Bridge.sendButtonPress(
+            buttonId: buttonId,
+            pressType: pressType,
+            photo: json["photo"] as? String,
+            local: json["local"] as? Bool ?? false
+        )
     }
 
     // MARK: - LC3 Audio Processing

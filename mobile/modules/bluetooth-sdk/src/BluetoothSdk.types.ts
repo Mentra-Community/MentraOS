@@ -15,6 +15,10 @@ export type ButtonPressEvent = {
   buttonId: string
   pressType: "long" | "short"
   timestamp: number
+  /** The request ID of the photo the glasses took for this press, for `onButtonPhoto`. */
+  photo?: string
+  /** The glasses acted on a short press themselves: a photo for their gallery, or the end of a video. */
+  local?: boolean
 }
 
 export type TouchEvent = {
@@ -1932,6 +1936,18 @@ export interface BluetoothSdkPublicModule {
   /** A photo kept on the phone, in stages: see {@link PhotoCapture}. `preview: true` also sends its preview. */
   capturePhoto(params: CapturePhotoParams & {preview: true}): PhotoCaptureWithPreview
   capturePhoto(params: CapturePhotoParams): PhotoCapture
+  /**
+   * A photo for every short press of the camera button, taken by the glasses as they are pressed, with
+   * these settings: `handler` gets each one as `capturePhoto` would give it, until `remove()`. Presses
+   * while the camera is busy wait their turn. When the glasses could not take it themselves, the phone
+   * asks for it as the press arrives. One subscription at a time: a new one replaces the last. Long
+   * presses stay videos, and `button_press` still reports every press.
+   */
+  onButtonPhoto(
+    params: CapturePhotoParams & {preview: true},
+    handler: (capture: PhotoCaptureWithPreview) => void,
+  ): BluetoothSdkSubscription
+  onButtonPhoto(params: CapturePhotoParams, handler: (capture: PhotoCapture) => void): BluetoothSdkSubscription
   /** A photo kept on the phone, whole, with no preview: `capturePhoto(params).photo()`, then its release. */
   takePhoto(params: PhotoCaptureParams): Promise<PhotoTaken>
   /**

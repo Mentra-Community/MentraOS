@@ -1467,19 +1467,92 @@ class MentraBluetoothSdk private constructor(
             nonBlankRequestId(request.requestId)
                 ?.let { if (it == request.requestId) request else request.copy(requestId = it) }
                 ?: request.copy(requestId = generatedCameraRequestId("photo"))
-        // The glasses keep a photo 30 minutes; nothing arrives for an older capture.
-        val cutoff = System.currentTimeMillis() - 30 * 60_000L
-        photoCaptures.values.removeIf { it.done || it.createdAtMs < cutoff }
-        val deferred = deferredPhotosVersion() >= PhotoCapture.DEFERRED_PHOTOS_VERSION
-        val capture = PhotoCapture(routed, deferred, captureGlasses)
-        photoCaptures[routed.requestId] = capture
+        return startCapture(routed, deferredPhotosVersion() >= PhotoCapture.DEFERRED_PHOTOS_VERSION)
+    }
+
+    private fun startCapture(request: PhotoRequest, deferred: Boolean): PhotoCapture {
+        val capture = register(PhotoCapture(request, deferred, captureGlasses))
         try {
-            sendCommand(capture::fail) { deviceManager.capturePhoto(routed, deferred) }
+            sendCommand(capture::fail) { deviceManager.capturePhoto(request, deferred) }
         } catch (e: Exception) {
-            photoCaptures.remove(routed.requestId)
+            photoCaptures.remove(request.requestId)
             throw e
         }
         return capture
+    }
+
+    private fun register(capture: PhotoCapture): PhotoCapture {
+        // The glasses keep a photo 30 minutes; nothing arrives for an older capture.
+        val cutoff = System.currentTimeMillis() - 30 * 60_000L
+        photoCaptures.values.removeIf { it.done || it.createdAtMs < cutoff }
+        photoCaptures[capture.requestId] = capture
+        return capture
+    }
+
+    private class ButtonPhotos(val request: PhotoRequest, val handler: ((PhotoCapture) -> Unit)?)
+
+    @Volatile private var buttonPhotos: ButtonPhotos? = null
+
+    /**
+     * A photo for every short press of the camera button, taken by the glasses as they are pressed,
+     * with [request]'s settings: [handler] gets each one as [capturePhoto] would give it, until the
+     * returned subscription is closed. Presses while the camera is busy wait their turn. When the
+     * glasses could not take it themselves, the phone asks for it as the press arrives. One
+     * subscription at a time: a new one replaces the last. Long presses stay videos, and
+     * `onButtonPress` still hears every press.
+     */
+    fun onButtonPhoto(request: PhotoRequest, handler: (PhotoCapture) -> Unit): AutoCloseable {
+        val subscription = ButtonPhotos(request, handler)
+        setButtonPhotos(subscription)
+        return AutoCloseable { if (buttonPhotos === subscription) setButtonPhotos(null) }
+    }
+
+    /** The React Native module's subscription: its JavaScript handles the presses, with [photoCapture]. */
+    internal fun subscribeButtonPhotos(request: PhotoRequest?) = setButtonPhotos(request?.let { ButtonPhotos(it, null) })
+
+    internal fun photoCapture(requestId: String): PhotoCapture? = photoCaptures[requestId]
+
+    private fun setButtonPhotos(subscription: ButtonPhotos?) {
+        buttonPhotos = subscription
+        sendButtonPhotos()
+    }
+
+    /** Glasses that are away get it once they are ready. */
+    private fun sendButtonPhotos() {
+        if (!getRawGlassesStatus().connected) return
+        try {
+            deviceManager.subscribeButtonPhotos(buttonPhotos?.request)
+        } catch (e: BluetoothSdkException) {
+            Bridge.log("Button photos: ${e.message}")
+        }
+    }
+
+    /** The press's photo, registered before anyone hears of the press; the handler to give it to. */
+    private fun onPress(event: ButtonPressEvent): (() -> Unit)? {
+        val subscription = buttonPhotos
+        val requestId = event.photo
+        val capture =
+            when {
+                // Pressed before the glasses heard that nobody wants it any more.
+                requestId != null && subscription == null -> return null.also { captureGlasses.release(requestId) }
+                requestId != null ->
+                    register(
+                        PhotoCapture(
+                            subscription!!.request.copy(requestId = requestId),
+                            deferred = true,
+                            captureGlasses,
+                            answered = true,
+                        ),
+                    )
+                // The glasses took none: the phone asks for it, queued behind the last press's as the glasses queue their own.
+                subscription?.handler != null && event.pressType == "short" && !event.local ->
+                    startCapture(
+                        subscription.request.copy(requestId = generatedCameraRequestId("photo"), queue = true),
+                        (getRawGlassesStatus().deferredPhotosVersion ?: 0) >= PhotoCapture.DEFERRED_PHOTOS_VERSION,
+                    )
+                else -> return null
+            }
+        return subscription?.handler?.let { handler -> { handler(capture) } }
     }
 
     /**
@@ -2261,16 +2334,19 @@ class MentraBluetoothSdk private constructor(
     private fun dispatchBridgeEvent(eventName: String, data: Map<String, Any>) {
         when (eventName) {
             "log" -> dispatchToListeners { it.onLog(data["message"] as? String ?: data.toString()) }
-            "button_press" ->
-                dispatchToListeners {
-                    it.onButtonPress(
-                        ButtonPressEvent(
-                            buttonId = data["buttonId"] as? String ?: "",
-                            pressType = data["pressType"] as? String ?: "",
-                            timestamp = (data["timestamp"] as? Number)?.toLong(),
-                        )
+            "button_press" -> {
+                val event =
+                    ButtonPressEvent(
+                        buttonId = data["buttonId"] as? String ?: "",
+                        pressType = data["pressType"] as? String ?: "",
+                        timestamp = (data["timestamp"] as? Number)?.toLong(),
+                        photo = data["photo"] as? String,
+                        local = data["local"] == true,
                     )
-                }
+                val givePhoto = onPress(event)
+                dispatchToListeners { it.onButtonPress(event) }
+                givePhoto?.let { deliver(it) }
+            }
             "touch_event" -> {
                 val event = TouchEvent(data)
                 dispatchToListeners { it.onTouch(event) }
@@ -2400,7 +2476,10 @@ class MentraBluetoothSdk private constructor(
                     PhotoPreview(url, (data["width"] as? Number)?.toInt(), (data["height"] as? Number)?.toInt()),
                 )
             }
-            "glasses_ready" -> resumeCaptures()
+            "glasses_ready" -> {
+                if (buttonPhotos != null) sendButtonPhotos()
+                resumeCaptures()
+            }
             "camera_status" -> {
                 val event = CameraStatusEvent(data)
                 handleCameraStatusForRequests(event)
@@ -2615,15 +2694,12 @@ class MentraBluetoothSdk private constructor(
 
     private fun dispatchToListeners(callback: (MentraBluetoothSdkListener) -> Unit) {
         val snapshot = synchronized(listeners) { listeners.toList() }
-        val deliver = {
-            snapshot.forEach { listener ->
-                try {
-                    callback(listener)
-                } catch (error: Throwable) {
-                    // Listener exceptions should not crash Bluetooth event delivery.
-                }
-            }
-        }
+        deliver { snapshot.forEach { listener -> runCatching { callback(listener) } } }
+    }
+
+    /** Runs the app's code where it asked for its callbacks. Its exceptions should not crash Bluetooth event delivery. */
+    private fun deliver(callback: () -> Unit) {
+        val deliver = { runCatching(callback); Unit }
         if (config.deliverCallbacksOnMainThread && Looper.myLooper() != Looper.getMainLooper()) {
             mainHandler.post(deliver)
         } else {

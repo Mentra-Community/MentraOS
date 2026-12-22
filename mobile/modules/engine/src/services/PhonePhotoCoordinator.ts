@@ -146,7 +146,42 @@ export interface PhoneCapture {
 }
 
 /** The camera settings a held warm-up keeps the glasses camera configured with. */
-type WarmSettings = Pick<PhotoOpts, "size" | "mode" | "exposureTimeNs" | "zsl" | "mfnr" | "compress">
+type WarmSettings = Pick<
+  PhotoOpts,
+  "size" | "mode" | "exposureTimeNs" | "aeExposureDivisor" | "zsl" | "mfnr" | "compress"
+>
+
+/**
+ * How long after a button press reaches the phone its photo is still the one a miniapp that heard the press gets:
+ * the time the press takes to reach the miniapp and come back as its `takePhoto()`, with room for a busy phone.
+ * Longer, and a photo asked for later, by voice say, would be the press's old one.
+ */
+export const BUTTON_PHOTO_JOIN_MS = 1_000
+
+/** From the smallest to the largest, `auto` being the largest the link carries well. */
+const PHOTO_SIZES: PhotoSize[] = ["low", "medium", "auto", "high", "max"]
+const COMPRESSIONS: PhotoCompression[] = ["none", "low", "medium", "high"]
+
+/** One photo that suits every miniapp: the largest size, the least compression, and whatever any of them wants. */
+function mergePhotoOpts(all: PhotoOpts[]): PhotoOpts {
+  const merged: PhotoOpts = {}
+  for (const opts of all) {
+    for (const [key, value] of Object.entries(opts)) {
+      if (value !== undefined && !(key in merged)) (merged as Record<string, unknown>)[key] = value
+    }
+  }
+  const size = Math.max(...all.map((o) => PHOTO_SIZES.indexOf(normalizePhotoSize(o.size ?? "medium"))))
+  const compress = Math.min(...all.map((o) => COMPRESSIONS.indexOf(parsePhotoCompression(o.compress))))
+  return {
+    ...merged,
+    size: PHOTO_SIZES[size],
+    compress: COMPRESSIONS[compress],
+    mode: all.every((o) => o.mode === "text") ? "text" : "photo",
+    sound: all.some((o) => o.sound !== false),
+    saveToGallery: all.some((o) => o.saveToGallery === true),
+    preview: all.some((o) => o.preview === true),
+  }
+}
 
 /** Pipeline stage a photo request failed at — surfaced to the miniapp so a dev
  *  sees exactly where it broke, not just a flattened message. */
@@ -246,7 +281,8 @@ const cacheFiles: PhotoFiles = {
   copy: (uri) => {
     const {File, Paths} = require("expo-file-system") as typeof import("expo-file-system")
     const copy = new File(Paths.cache, `photo-copy-${Date.now().toString(36)}-${++photoCopyCounter}.jpg`)
-    new File(uri).copy(copy)
+    // The blob store moves this file on receipt, and the last copy releases the source.
+    new File(uri).copySync(copy)
     return copy.uri
   },
   base64: (uri) => {
@@ -274,6 +310,10 @@ interface Shot {
   readonly preview: boolean
   /** Settles once the camera has taken it (or refused it). Until then, another miniapp's request joins it. */
   readonly captured: Promise<void>
+  /** `captured` settled: only what {@link press} allows can still join. */
+  settled: boolean
+  /** A button press's photo: the miniapps sent that press can join it until then, even once it is taken. */
+  press?: {readonly heardBy: ReadonlySet<string>; readonly until: number}
   readonly previewOf: () => Promise<PhotoPreview>
   /** The photo, fetched from the glasses once, whoever asks first. */
   readonly fetch: () => Promise<LocalPhotoTaken>
@@ -385,8 +425,12 @@ export class PhonePhotoCoordinator {
     string,
     {warmUpId: string; hold: Promise<CameraWarmHold | null>; settings: WarmSettings}
   >()
-  /** The capture the glasses are taking, which another miniapp's request joins; none once it is taken. */
-  private shot?: Shot
+  /** The captures another miniapp's request can join, oldest first ({@link joinable}). */
+  private shots: Shot[] = []
+  /** The miniapps that get a photo for every short press of the camera button, with what each asked for. */
+  private readonly buttonPhotos = new Map<string, PhotoOpts>()
+  /** The glasses' subscription as last sent, to send only changes. */
+  private sentButtonPhotos = "null"
 
   constructor(
     private readonly streamFrames: StreamFrameSource = nativeStreamFrames,
@@ -633,7 +677,7 @@ export class PhonePhotoCoordinator {
    * A queued capture (a camera session's back-to-back photos) is its miniapp's alone. One asking for a
    * preview the capture under way has none of joins it too, and its preview is made from its photo.
    * While a miniapp holds the camera warm, the others' photos take its camera settings, so the camera
-   * stays warm for it.
+   * stays warm for it. A button press's photo ({@link buttonPressed}) is shared the same way, a little longer.
    */
   capturePhoto(
     packageName: string,
@@ -642,12 +686,23 @@ export class PhonePhotoCoordinator {
     /** Called once the capture is released, by the miniapp or by its closing. */
     onReleased?: () => void,
   ): PhoneCapture {
+    return this.own(packageName, photoId, onReleased, (forget) =>
+      this.startCapture(packageName, this.withWarmSettings(packageName, opts), photoId, forget),
+    )
+  }
+
+  /** Record a capture as its miniapp's own, until it is released. */
+  private own(
+    packageName: string,
+    photoId: string,
+    onReleased: (() => void) | undefined,
+    start: (forget: () => void) => PhoneCapture,
+  ): PhoneCapture {
     const owned = this.captures.get(packageName) ?? new Map<string, PhoneCapture>()
     this.captures.set(packageName, owned)
-    const forget = () => {
+    const capture = start(() => {
       if (owned.delete(photoId)) onReleased?.()
-    }
-    const capture = this.startCapture(packageName, this.withWarmSettings(packageName, opts), photoId, forget)
+    })
     owned.set(photoId, capture)
     return capture
   }
@@ -729,21 +784,118 @@ export class PhonePhotoCoordinator {
     }
   }
 
+  /**
+   * A miniapp gets a photo for every short press of the camera button, with these settings, or none any more. The
+   * glasses hold one subscription for all of them, so one press is one photo, taken without waiting for the phone.
+   */
+  subscribeButtonPhotos(packageName: string, opts: PhotoOpts | null): void {
+    if (opts) this.buttonPhotos.set(packageName, opts)
+    else if (!this.buttonPhotos.delete(packageName)) return
+    this.sendButtonPhotos()
+  }
+
+  /** The one photo that suits every subscriber. A warm camera keeps its holder's settings, as for any other photo. */
+  private buttonPhotoOpts(): PhotoOpts | null {
+    if (this.buttonPhotos.size === 0) return null
+    const only = this.buttonPhotos.size === 1 ? [...this.buttonPhotos.keys()][0]! : ""
+    return this.withWarmSettings(only, mergePhotoOpts([...this.buttonPhotos.values()]))
+  }
+
+  /** After any change of the subscribers or of the warm camera's holder. */
+  private sendButtonPhotos(): void {
+    const opts = this.buttonPhotoOpts()
+    const params = opts && {
+      ...captureParams(opts, parsePhotoCompression(opts.compress)),
+      preview: opts.preview === true,
+    }
+    const wanted = JSON.stringify(params)
+    if (wanted === this.sentButtonPhotos) return
+    this.sentButtonPhotos = wanted
+    BluetoothSdk.subscribeButtonPhotos(params).catch((err: unknown) =>
+      console.warn("[PhonePhotoCoordinator] The glasses' button photos could not be set:", err),
+    )
+  }
+
+  /**
+   * A short press that is the phone's to act on, before any miniapp hears of it. `photo` names the photo the glasses
+   * took for it; without one they took none, and the phone takes it here (from the stream, during a call). Returns
+   * each subscriber's photo ID. The miniapps sent the press ({@link heardBy}) can ask for the same photo for
+   * {@link BUTTON_PHOTO_JOIN_MS}, or until it is taken.
+   */
+  buttonPressed(press: {photo?: string; heardBy: Iterable<string>; streamFrame: boolean}): Map<string, string> {
+    const photos = new Map<string, string>()
+    const opts = this.buttonPhotoOpts()
+    if (!opts) {
+      // Nobody wants it since: the glasses hadn't heard yet.
+      if (press.photo) void quiet(BluetoothSdk.buttonCapture(press.photo, false).release())
+      return photos
+    }
+    const [first] = this.buttonPhotos.keys()
+    const shot = this.shoot(
+      first!,
+      // Behind the photo being taken, as the glasses' own: every press gives one.
+      {...opts, streamFrame: press.streamFrame, queue: true},
+      press.photo ?? mintLocalRequestId(),
+      press.photo ? BluetoothSdk.buttonCapture(press.photo, opts.preview === true) : undefined,
+    )
+    shot.press = {heardBy: new Set(press.heardBy), until: Date.now() + BUTTON_PHOTO_JOIN_MS}
+    this.shots.push(shot)
+    // Kept for those who may still join, whatever the subscribers do with theirs.
+    const kept = this.hold(shot, "", {}, () => undefined)
+    const wait = new Promise<void>((resolve) => BgTimer.setTimeout(resolve, BUTTON_PHOTO_JOIN_MS))
+    void Promise.all([wait, shot.captured.catch(() => undefined)]).then(() => kept.release())
+    for (const [packageName, own] of this.buttonPhotos) {
+      const photoId = mintLocalRequestId()
+      this.own(packageName, photoId, undefined, (forget) => this.join(packageName, shot, own, photoId, forget))
+      photos.set(packageName, photoId)
+    }
+    return photos
+  }
+
+  /** The oldest capture this miniapp can join and hasn't: one being taken, or a press's it heard, for a moment more. */
+  private joinable(packageName: string): Shot | undefined {
+    const now = Date.now()
+    this.shots = this.shots.filter((shot) => !shot.settled || (shot.press && now < shot.press.until))
+    return this.shots.find(
+      (shot) => !shot.packages.has(packageName) && (!shot.settled || shot.press!.heardBy.has(packageName)),
+    )
+  }
+
   private startCapture(packageName: string, opts: PhotoOpts, photoId: string, forget: () => void): PhoneCapture {
-    const joinable = this.shot && !opts.queue && !this.shot.packages.has(packageName)
-    const shot = joinable ? this.shot! : this.shoot(packageName, opts, photoId)
-    if (joinable) console.log(`[PhonePhotoCoordinator] ${packageName}'s photo ${photoId} joins the capture under way`)
+    // A queued capture is its session's own.
+    const joined = opts.queue ? undefined : this.joinable(packageName)
+    if (joined) {
+      const after = joined.press && `${Date.now() - (joined.press.until - BUTTON_PHOTO_JOIN_MS)} ms after the press`
+      console.log(
+        `[PhonePhotoCoordinator] ${packageName}'s photo ${photoId} joins ${after ? `the button's, ${after}` : "the capture under way"}`,
+      )
+    }
+    const shot = joined ?? this.shoot(packageName, opts, photoId)
+    if (!joined && !opts.queue) this.shots.push(shot)
+    return this.join(packageName, shot, opts, photoId, forget)
+  }
+
+  /** A miniapp's own share of a capture, counted by the fleet. */
+  private join(packageName: string, shot: Shot, opts: PhotoOpts, photoId: string, forget: () => void): PhoneCapture {
+    fleetEvents.photo({operationId: photoId, stage: "requested"})
+    shot.captured.then(
+      () => fleetEvents.photo({operationId: photoId, stage: "captured"}),
+      () => fleetEvents.photo({operationId: photoId, stage: "failed", failedStage: "requested"}),
+    )
+    return this.hold(shot, packageName, opts, forget, photoId)
+  }
+
+  /** One holder's share of a capture: its own ID, file and release. */
+  private hold(
+    shot: Shot,
+    packageName: string,
+    opts: PhotoOpts,
+    forget: () => void,
+    photoId = mintLocalRequestId(),
+  ): PhoneCapture {
     shot.packages.add(packageName)
     shot.holders++
     shot.fileUsers++
-    fleetEvents.photo({operationId: photoId, stage: "requested"})
-    const captured = shot.captured.then(
-      () => fleetEvents.photo({operationId: photoId, stage: "captured"}),
-      (err: unknown) => {
-        fleetEvents.photo({operationId: photoId, stage: "failed", failedStage: "requested"})
-        throw err
-      },
-    )
     let fileDone = false
     const doneWithFile = (fetched?: LocalPhotoTaken) => {
       if (fileDone) return
@@ -791,7 +943,7 @@ export class PhonePhotoCoordinator {
       ))
     return {
       photoId,
-      captured: quiet(captured),
+      captured: shot.captured,
       get preview() {
         if (!previewFromOwnPhoto) return shot.previewOf()
         // Made with the photo, while its files are still the coordinator's.
@@ -834,8 +986,15 @@ export class PhonePhotoCoordinator {
   }
 
   /** Start one capture on the glasses (or from the stream this phone relays), open to other miniapps until it is taken. */
-  private shoot(packageName: string, opts: PhotoOpts, photoId: string): Shot {
+  private shoot(
+    packageName: string,
+    opts: PhotoOpts,
+    photoId: string,
+    /** The capture the glasses started themselves, for a press. */
+    taken?: BluetoothPhotoCapture,
+  ): Shot {
     const started = (async () => {
+      if (taken) return null
       if (!isGlassesConnected(useGlassesStore.getState().connection)) {
         throw new PhotoError("GLASSES_NOT_CONNECTED", "Glasses are not connected", "command", "ble")
       }
@@ -845,13 +1004,14 @@ export class PhonePhotoCoordinator {
     const glasses = started.then((frame) =>
       frame
         ? null
-        : BluetoothSdk.capturePhoto({
+        : (taken ??
+          BluetoothSdk.capturePhoto({
             requestId: photoId,
             appId: packageName,
             ...captureParams(opts, parsePhotoCompression(opts.compress)),
             preview: opts.preview === true,
             ...(opts.queue ? {queue: true} : {}),
-          }),
+          })),
     )
     const stage = <T>(
       fromGlasses: (c: BluetoothPhotoCapture) => Promise<T>,
@@ -869,6 +1029,7 @@ export class PhonePhotoCoordinator {
       packages: new Set(),
       preview: opts.preview === true,
       captured: quiet(captured),
+      settled: false,
       previewOf: () => {
         if (!opts.preview) {
           return (preview ??= quiet(
@@ -902,14 +1063,10 @@ export class PhonePhotoCoordinator {
         await (await glasses.catch(() => null))?.release()
       },
     }
-    // A queued capture is its session's own; any other is open to other miniapps until the camera has taken it.
-    if (!opts.queue) {
-      this.shot = shot
-      const close = () => {
-        if (this.shot === shot) this.shot = undefined
-      }
-      captured.then(close, close)
+    const settle = () => {
+      shot.settled = true
     }
+    captured.then(settle, settle)
     return shot
   }
 
@@ -1024,6 +1181,8 @@ export class PhonePhotoCoordinator {
       exposureTimeNs?: number
       zsl?: boolean
       mfnr?: boolean
+      /** An open camera's exposure: another miniapp's photo taken while it's open gets it too. */
+      aeExposureDivisor?: number
       /** An open camera's compression: another miniapp's photo taken while it's open gets it too. */
       compress?: PhotoOpts["compress"]
       /** False when the caller paused the stream to give the camera to its photo. Default true. */
@@ -1041,6 +1200,7 @@ export class PhonePhotoCoordinator {
         size: opts.size,
         mode: opts.mode,
         exposureTimeNs: opts.exposureTimeNs,
+        aeExposureDivisor: opts.aeExposureDivisor,
         zsl: opts.zsl,
         mfnr: opts.mfnr,
         compress: opts.compress,
@@ -1048,6 +1208,7 @@ export class PhonePhotoCoordinator {
     }
     // Registered before any wait: a warm-up asked for meanwhile replaces this one instead of missing it.
     this.heldWarmUps.set(packageName, entry)
+    this.sendButtonPhotos()
     const current = () => this.heldWarmUps.get(packageName) === entry
     entry.hold = (async () => {
       if (previous) await (await previous.hold.catch(() => null))?.release()
@@ -1076,7 +1237,10 @@ export class PhonePhotoCoordinator {
     try {
       await entry.hold
     } catch (err) {
-      if (current()) this.heldWarmUps.delete(packageName)
+      if (current()) {
+        this.heldWarmUps.delete(packageName)
+        this.sendButtonPhotos()
+      }
       throw this.toPhotoError(err, "WARM_UP_FAILED", "command", "ble")
     }
   }
@@ -1086,6 +1250,7 @@ export class PhonePhotoCoordinator {
     const entry = this.heldWarmUps.get(packageName)
     if (!entry || entry.warmUpId !== warmUpId) return
     this.heldWarmUps.delete(packageName)
+    this.sendButtonPhotos()
     await (await entry.hold.catch(() => null))?.release()
   }
 

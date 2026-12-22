@@ -725,6 +725,18 @@ await capture.release() // the full photo isn't needed (any more): the glasses d
 
 `takePhoto(options)` is `capturePhoto(options).photo()` followed by `release()`: the whole photo, with no preview, and the glasses' copy deleted.
 
+`onButtonPhoto(options, handler)` gives a photo for every short press of the camera button. The glasses take it as the button is pressed, without waiting for the phone, and `handler` gets a capture as `capturePhoto` returns it:
+
+```ts
+const subscription = BluetoothSdk.onButtonPhoto({sound: true, size: "high"}, async (capture) => {
+  const photo = await capture.photo()
+  await capture.release()
+})
+subscription.remove() // once a press no longer means a photo
+```
+
+Presses while the camera is busy wait their turn, so two quick presses are two photos. When the glasses can't take it themselves (a stream holds their camera), the SDK asks for it as the press arrives. There is one subscription at a time: a new one replaces the last. Long presses stay videos, and `button_press` still reports every press, with the photo's request ID in `photo`, or `local: true` when the glasses acted on a short press themselves (a gallery photo without a subscription, or the end of a video). In Kotlin, `sdk.onButtonPhoto(PhotoRequest(...)) { capture -> }` returns an `AutoCloseable`; in Swift, `sdk.onButtonPhoto(PhotoRequest(...)) { capture in }` returns the closure that ends it.
+
 `size` defaults to `"auto"`: a size for the link the photo is sent over, which the glasses decide when they send it. Over Bluetooth that is 1280x960 at JPEG quality 60, whatever `compress` says, the largest that arrives in about 2 seconds; over the glasses Wi-Fi link, 2560x1920 (5 MP) as captured. For the full sensor, ask for `"max"`. `"low"` is 640x480, `"medium"` 1280x960, `"high"` 2560x1920 and `"max"` the full sensor, 4032x3024, except that over Bluetooth `"high"` arrives at 1600x1200 and `"max"` at 1920x1440. Glasses from before `auto` take it as `"medium"`.
 
 `preview: true` asks the glasses for a small preview (at most 500 px), sent over Bluetooth right after the capture and before any full photo; the capture then has `preview`. Without it the glasses send none and the capture has no `preview` (Kotlin's `preview()` and Swift's `preview()` fail with `preview_not_requested`), which leaves Bluetooth to the full photos: ask for a preview only when you show it before the full photo. For a preview only, await it and `release()` without calling `photo()`. Without a preview, the glasses send the full photo as soon as it is taken. With one, it waits on the glasses until the first `photo()` call asks for it, for 30 minutes at most: to keep only some photos, ask for previews and `release()` the others. Later `photo()` calls return the same photo. The file is in the app's cache folder and is yours to move or delete. It needs no internet connection. Any number of captures can be in flight: the glasses refuse one (`CAMERA_BUSY`) only while another is being taken, never because photos are being sent. With `queue: true`, a capture waits in the camera's queue instead, up to 10: for photos back to back, as a camera session takes them with `ready()`, not for presses. After the glasses restart or reconnect, the SDK asks again for the previews and photos it still waits for. A preview that didn't arrive rejects `preview` with `PREVIEW_FAILED`; the full photo can still be asked for. Glasses whose `deferredPhotosVersion` is below 3 in the glasses status send the whole photo at once: `photo()` resolves with it, and it is also the preview when one was asked for.

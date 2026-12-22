@@ -1543,12 +1543,25 @@ public final class MentraBluetoothSDK {
     public func capturePhoto(_ request: PhotoRequest) async throws -> PhotoCapture {
         let routed = nonBlankRequestId(request.requestId).map { request.withRequestId($0) }
             ?? request.withRequestId(generatedCameraRequestId("photo"))
+        let deferred = try await deferredPhotosVersion() >= PhotoCapture.deferredPhotosVersion
+        let capture = register(routed, deferred: deferred, answered: false)
+        do {
+            try await sendAccepted {
+                try DeviceManager.shared.capturePhoto(routed, deferred: deferred)
+            }
+        } catch {
+            photoCaptures.removeValue(forKey: routed.requestId)
+            throw error
+        }
+        return capture
+    }
+
+    private func register(_ request: PhotoRequest, deferred: Bool, answered: Bool) -> PhotoCapture {
         // The glasses keep a photo 30 minutes; nothing arrives for an older capture.
         let cutoff = Date().addingTimeInterval(-30 * 60)
         photoCaptures = photoCaptures.filter { !$0.value.done && $0.value.createdAt > cutoff }
-        let deferred = try await deferredPhotosVersion() >= PhotoCapture.deferredPhotosVersion
         let capture = PhotoCapture(
-            request: routed,
+            request: request,
             deferred: deferred,
             glasses: PhotoCapture.Glasses(
                 fetch: { [weak self] request, preview in
@@ -1571,16 +1584,96 @@ public final class MentraBluetoothSDK {
                 },
                 release: { requestId in try? DeviceManager.shared.releasePhotos(requestIds: [requestId]) },
                 forget: { [weak self] requestId in self?.photoCaptures.removeValue(forKey: requestId) }
-            )
+            ),
+            answered: answered
         )
-        photoCaptures[routed.requestId] = capture
+        photoCaptures[request.requestId] = capture
+        return capture
+    }
+
+    private final class ButtonPhotos {
+        let request: PhotoRequest
+        let handler: ((PhotoCapture) -> Void)?
+
+        init(request: PhotoRequest, handler: ((PhotoCapture) -> Void)?) {
+            self.request = request
+            self.handler = handler
+        }
+    }
+
+    private var buttonPhotos: ButtonPhotos?
+
+    /// A photo for every short press of the camera button, taken by the glasses as they are pressed,
+    /// with `request`'s settings: `handler` gets each one as `capturePhoto` would give it, until the
+    /// returned closure is called. Presses while the camera is busy wait their turn. When the glasses
+    /// could not take it themselves, the phone asks for it as the press arrives. One subscription at
+    /// a time: a new one replaces the last. Long presses stay videos, and `buttonPress` events still
+    /// report every press.
+    public func onButtonPhoto(
+        _ request: PhotoRequest,
+        handler: @escaping (PhotoCapture) -> Void
+    ) -> @MainActor () -> Void {
+        let subscription = ButtonPhotos(request: request, handler: handler)
+        setButtonPhotos(subscription)
+        return { [weak self] in
+            if let self, self.buttonPhotos === subscription { self.setButtonPhotos(nil) }
+        }
+    }
+
+    /// The React Native module's subscription: its JavaScript handles the presses, with `photoCapture`.
+    func subscribeButtonPhotos(_ request: PhotoRequest?) {
+        setButtonPhotos(request.map { ButtonPhotos(request: $0, handler: nil) })
+    }
+
+    func photoCapture(_ requestId: String) -> PhotoCapture? { photoCaptures[requestId] }
+
+    private func setButtonPhotos(_ subscription: ButtonPhotos?) {
+        buttonPhotos = subscription
+        sendButtonPhotos()
+    }
+
+    /// Glasses that are away get it once they are ready.
+    private func sendButtonPhotos() {
+        guard glassesStatus.connected else { return }
         do {
-            try await sendAccepted {
-                try DeviceManager.shared.capturePhoto(routed, deferred: deferred)
+            try DeviceManager.shared.subscribeButtonPhotos(buttonPhotos?.request)
+        } catch {
+            Bridge.log("Button photos: \(error)")
+        }
+    }
+
+    /// The press's photo, registered before anyone hears of the press.
+    private func onPress(_ event: ButtonPressEvent) -> PhotoCapture? {
+        if let requestId = event.photo {
+            guard let buttonPhotos else {
+                // Pressed before the glasses heard that nobody wants it any more.
+                try? DeviceManager.shared.releasePhotos(requestIds: [requestId])
+                return nil
+            }
+            return register(buttonPhotos.request.withRequestId(requestId), deferred: true, answered: true)
+        }
+        // The glasses took none: the phone asks for it, queued behind the last press's as the glasses queue their own.
+        guard let buttonPhotos, buttonPhotos.handler != nil, event.pressType == "short", !event.local else { return nil }
+        let request = buttonPhotos.request.withRequestId(generatedCameraRequestId("photo")).queued()
+        let deferred = (glassesStatus.deferredPhotosVersion ?? 0) >= PhotoCapture.deferredPhotosVersion
+        let capture = register(request, deferred: deferred, answered: false)
+        // Enqueue before notifying the handler so a release cannot overtake the request.
+        do {
+            let send = { try DeviceManager.shared.capturePhoto(request, deferred: deferred) }
+            if let live = DeviceManager.shared.sgc as? MentraLive2 {
+                let replies = try live.queueRequests(send)
+                Task {
+                    do {
+                        for reply in replies { try await reply.wait(timeoutMs: nil) }
+                    } catch {
+                        capture.fail(error)
+                    }
+                }
+            } else {
+                try send()
             }
         } catch {
-            photoCaptures.removeValue(forKey: routed.requestId)
-            throw error
+            capture.fail(error)
         }
         return capture
     }
@@ -3111,9 +3204,13 @@ public final class MentraBluetoothSDK {
             let event = ButtonPressEvent(
                 buttonId: data["buttonId"] as? String ?? "",
                 pressType: data["pressType"] as? String ?? "",
-                timestamp: intValue(data["timestamp"])
+                timestamp: intValue(data["timestamp"]),
+                photo: data["photo"] as? String,
+                local: data["local"] as? Bool ?? false
             )
+            let photo = onPress(event)
             delegate?.mentraBluetoothSDK(self, didReceive: .buttonPress(event))
+            if let photo { buttonPhotos?.handler?(photo) }
         case "touch_event":
             delegate?.mentraBluetoothSDK(self, didReceive: .touch(TouchEvent(values: data)))
         case "mic_pcm":
@@ -3222,6 +3319,7 @@ public final class MentraBluetoothSDK {
                 )
             )
         case "glasses_ready":
+            if buttonPhotos != nil { sendButtonPhotos() }
             photoCaptures.values.forEach { $0.resume() }
         case "camera_status":
             let event = CameraStatusEvent(values: data)

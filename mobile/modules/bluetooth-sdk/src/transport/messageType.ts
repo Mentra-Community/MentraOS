@@ -12,6 +12,8 @@ export type MessageType =
   | "button_max_recording_time"
   | "button_mode_setting"
   | "button_photo_setting"
+  | "button_photo_subscribe"
+  | "button_photo_unsubscribe"
   | "button_video_recording_setting"
   | "camera_fov_override"
   | "camera_fov_override_release"
@@ -177,6 +179,8 @@ export const MESSAGE_TYPES: readonly MessageType[] = [
   "button_max_recording_time",
   "button_mode_setting",
   "button_photo_setting",
+  "button_photo_subscribe",
+  "button_photo_unsubscribe",
   "button_video_recording_setting",
   "camera_fov_override",
   "camera_fov_override_release",

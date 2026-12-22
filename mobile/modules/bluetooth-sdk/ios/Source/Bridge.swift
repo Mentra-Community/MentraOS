@@ -305,14 +305,16 @@ class Bridge {
 
     // MARK: - Hardware Events
 
-    static func sendButtonPress(buttonId: String, pressType: String) {
+    static func sendButtonPress(buttonId: String, pressType: String, photo: String? = nil, local: Bool = false) {
         // Send as typed message so it gets handled locally by MantleBridge.tsx
         // This allows the React Native layer to process it before forwarding to server
-        let body: [String: Any] = [
+        var body: [String: Any] = [
             "buttonId": buttonId,
             "pressType": pressType,
             "timestamp": Int(Date().timeIntervalSince1970 * 1000),
         ]
+        body["photo"] = photo
+        if local { body["local"] = true }
         Bridge.sendTypedMessage("button_press", body: body)
     }
 

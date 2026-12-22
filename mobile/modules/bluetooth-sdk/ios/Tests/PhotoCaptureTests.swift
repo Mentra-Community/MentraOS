@@ -28,6 +28,19 @@ final class PhotoCaptureTests: XCTestCase {
         XCTAssertEqual(calls, ["fetch", "forget", "release"])
     }
 
+    func testAPressTakenWithTheLastSubscriptionsSettingsStillGivesWhatThisOneAskedFor() async throws {
+        let whole = capture(preview: false)
+        whole.onPreview(PhotoPreview(url: "data:image/jpeg;base64,AA==", width: 500, height: 375))
+        XCTAssertEqual(calls, ["fetch"])
+
+        let withPreview = capture()
+        withPreview.onResponse(PhotoResponseEvent(values: [
+            "requestId": "p1", "state": "success", "photoUrl": "file:///cache/photo.jpg", "timestamp": 1,
+        ]))
+        let preview = try await withPreview.preview()
+        XCTAssertEqual(preview.url, "file:///cache/photo.jpg")
+    }
+
     func testAfterAReconnectOnlyWhatIsStillAwaitedIsAskedAgain() {
         let capture = capture()
         capture.onStatus(PhotoStatusEvent(values: ["requestId": "p1", "status": "captured"]))

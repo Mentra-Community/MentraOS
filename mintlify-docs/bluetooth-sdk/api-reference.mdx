@@ -587,6 +587,20 @@ Important defaults:
 - `startStream` optional `video` and `audio` configs are omitted unless supplied, so the connected glasses use their model defaults. Stream video input fields are `width`, `height`, `bitrate`, and `fps`; stream status reports the resolved effective frame rate as `resolvedConfig.video.fps`. The SDK sends stream keep-alives automatically and reports timeout/error state through `stream_status`.
 - Photo capture, video recording, and streaming always enable the camera light as a privacy indicator.
 
+### A photo for every button press
+
+`onButtonPhoto(options, handler)` gives a photo for every short press of the camera button. The glasses take it as the button is pressed, without waiting for the phone, and `handler` gets a capture as `capturePhoto` returns it:
+
+```ts
+const subscription = BluetoothSdk.onButtonPhoto({sound: true, size: "high"}, async (capture) => {
+  const photo = await capture.photo()
+  await capture.release()
+})
+subscription.remove() // once a press no longer means a photo
+```
+
+Presses while the camera is busy wait their turn, so two quick presses are two photos. When the glasses can't take it themselves (a stream holds their camera), the SDK asks for it as the press arrives. There is one subscription at a time: a new one replaces the last. Long presses stay videos, and `button_press` still reports every press, with the photo's request ID in `photo`, or `local: true` when the glasses acted on a short press themselves (a gallery photo without a subscription, or the end of a video). In Kotlin, `sdk.onButtonPhoto(PhotoRequest(...)) { capture -> }` returns an `AutoCloseable`; in Swift, `sdk.onButtonPhoto(PhotoRequest(...)) { capture in }` returns the closure that ends it.
+
 ### Photos over Wi-Fi
 
 `capturePhoto(options)` returns at once; with `preview: true` its preview comes first, and its full photo stays on the glasses until `photo()` asks for it. `photo()` and `takePhoto(options)` bring the full photo over the fast link (the glasses Wi-Fi) while it is up, whoever holds it, and over Bluetooth otherwise. `BluetoothSdk.link` shows both links, and an app that takes photos its own way can hold the fast link for as long as it needs it:

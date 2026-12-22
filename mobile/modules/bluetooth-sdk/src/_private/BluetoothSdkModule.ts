@@ -38,6 +38,7 @@ import {
   type ObservableStoreCategory,
   type OtaQueryResult,
   type OtaStartAckEvent,
+  type BluetoothSdkSubscription,
   type CapturePhotoParams,
   type PhotoCapture,
   type PhotoCaptureParams,
@@ -261,6 +262,15 @@ declare class BluetoothSdkNativeModule extends NativeModule<BluetoothSdkModuleEv
   uploadPhoto(params: PhotoUploadParams): Promise<PhotoSuccessResponseEvent>
   capturePhoto(params: CapturePhotoParams & {preview: true}): PhotoCaptureWithPreview
   capturePhoto(params: CapturePhotoParams): PhotoCapture
+  onButtonPhoto(
+    params: CapturePhotoParams & {preview: true},
+    handler: (capture: PhotoCaptureWithPreview) => void,
+  ): BluetoothSdkSubscription
+  onButtonPhoto(params: CapturePhotoParams, handler: (capture: PhotoCapture) => void): BluetoothSdkSubscription
+  /** {@link onButtonPhoto}'s subscription alone: the caller hears the presses and takes each one's {@link buttonCapture}. */
+  subscribeButtonPhotos(params: CapturePhotoParams | null): Promise<void>
+  /** The photo the glasses took for a press (`button_press`'s `photo`). */
+  buttonCapture(requestId: string, preview: boolean): PhotoCapture
   takePhoto(params: PhotoCaptureParams): Promise<PhotoTaken>
   makePhotoThumbnail(fileUri: string): Promise<PhotoThumbnail | null>
   warmUpCamera(params: WarmUpCameraParams): Promise<CameraStatusEvent>
@@ -830,6 +840,10 @@ const nativeCapturePhoto = bindNativeMethod<(params: Record<string, unknown>) =>
   nativeModule,
   "capturePhoto",
 )
+const nativeSubscribeButtonPhotos = bindNativeMethod<(params: Record<string, unknown> | null) => Promise<void>>(
+  nativeModule,
+  "subscribeButtonPhotos",
+)
 const nativePhotoCaptureStage = bindNativeMethod<(requestId: string, stage: string) => Promise<unknown>>(
   nativeModule,
   "photoCaptureStage",
@@ -878,17 +892,55 @@ NativeBluetoothSdkModule.takePhoto = async function (params: PhotoCaptureParams)
   }
 }
 
+/** The settings of one capture, as the native module takes them. */
+function captureParamsForNative(params: CapturePhotoParams): Record<string, string | number | boolean> {
+  return {
+    ...photoCaptureParamsForNative(params),
+    ...(params.preview ? {preview: true} : {}),
+    ...(params.queue ? {queue: true} : {}),
+  }
+}
+
 NativeBluetoothSdkModule.capturePhoto = function (params: CapturePhotoParams): PhotoCapture {
   const requestId =
     params.requestId?.trim() || `photo-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
-  const started = quiet(
-    nativeCapturePhoto({
-      ...photoCaptureParamsForNative(params),
-      requestId,
-      ...(params.preview ? {preview: true} : {}),
-      ...(params.queue ? {queue: true} : {}),
-    }),
-  )
+  const started = quiet(nativeCapturePhoto({...captureParamsForNative(params), requestId}))
+  return captureHandle(requestId, started, params.preview === true)
+} as BluetoothSdkInternalModule["capturePhoto"]
+
+NativeBluetoothSdkModule.buttonCapture = (requestId: string, preview: boolean) =>
+  captureHandle(requestId, Promise.resolve(), preview)
+
+NativeBluetoothSdkModule.subscribeButtonPhotos = (params: CapturePhotoParams | null) =>
+  nativeSubscribeButtonPhotos(params && captureParamsForNative(params))
+
+let buttonPhotoSubscription: object | null = null
+NativeBluetoothSdkModule.onButtonPhoto = function (
+  params: CapturePhotoParams,
+  handler: (capture: PhotoCapture) => void,
+) {
+  const mine = {}
+  buttonPhotoSubscription = mine
+  const presses = NativeBluetoothSdkModule.addListener("button_press", (press) => {
+    if (buttonPhotoSubscription !== mine) return
+    if (press.photo) handler(NativeBluetoothSdkModule.buttonCapture(press.photo, params.preview === true))
+    // The glasses took none: the phone asks for it, queued behind the last press's as the glasses queue their own.
+    else if (press.pressType === "short" && !press.local)
+      handler(NativeBluetoothSdkModule.capturePhoto({...params, queue: true, requestId: undefined}))
+  })
+  quiet(NativeBluetoothSdkModule.subscribeButtonPhotos(params))
+  return {
+    remove() {
+      presses.remove()
+      if (buttonPhotoSubscription !== mine) return
+      buttonPhotoSubscription = null
+      quiet(NativeBluetoothSdkModule.subscribeButtonPhotos(null))
+    },
+  }
+} as BluetoothSdkInternalModule["onButtonPhoto"]
+
+/** A native capture's stages. */
+function captureHandle(requestId: string, started: Promise<unknown>, withPreview: boolean): PhotoCapture {
   const stage = (name: "captured" | "preview" | "photo") =>
     quiet(started.then(() => nativePhotoCaptureStage(requestId, name)))
   // The native capture's photo: the transport's file, on its file route (Wi-Fi, then Bluetooth).
@@ -918,12 +970,12 @@ NativeBluetoothSdkModule.capturePhoto = function (params: CapturePhotoParams): P
     release: () => started.then(() => nativeReleasePhotoCapture(requestId)),
   }
   // Without `preview: true` the glasses send none, and the capture has no preview.
-  if (!params.preview) return capture
+  if (!withPreview) return capture
   return Object.defineProperty(capture, "preview", {
     enumerable: true,
     get: () => (preview ??= stage("preview") as Promise<PhotoPreview>),
   }) as PhotoCaptureWithPreview
-} as BluetoothSdkInternalModule["capturePhoto"]
+}
 
 const nativeWarmUpCamera = NativeBluetoothSdkModule.warmUpCamera.bind(NativeBluetoothSdkModule)
 NativeBluetoothSdkModule.warmUpCamera = function (params: WarmUpCameraParams) {

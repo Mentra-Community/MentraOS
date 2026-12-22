@@ -43,6 +43,10 @@ Each `ButtonPressData` has:
 | `buttonId` | `string` | Which button fired. |
 | `pressType` | `"short" \| "long"` | Press duration. |
 
+To take a photo on every short press, use
+[`session.camera.onButtonPhoto`](/app-devs/core-concepts/camera/photos#a-photo-for-every-button-press):
+the glasses take it as the button is pressed.
+
 ## Touch gestures
 
 `onTouch` subscribes to touchpad gestures. Pass a handler for every gesture, a

@@ -202,7 +202,7 @@ export function startDeviceEventRouter(): void {
 
   subs.push(
     BluetoothSdk.addListener("button_press", (event) => {
-      localMiniappRuntime.forwardEvent("button_press", event)
+      localMiniappRuntime.handleButtonPress(event)
     }),
   )
   subs.push(

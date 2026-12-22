@@ -159,6 +159,7 @@ export interface FakeSession<TChannels extends object = any> {
   show(...names: string[]): void
   /** The glasses connect (or disconnect): the connection event, and the capabilities with it. */
   connect(connected?: boolean, modelName?: string): void
+  /** The camera button: a short press also gives `camera.onButtonPhoto` handlers the next photo. */
   press(pressType?: ButtonPressData["pressType"]): void
   /** A configuration value changes (`configuration.onChange` hears it). */
   configure(key: string, value: unknown): void
@@ -422,6 +423,7 @@ export function fakeSession<TChannels extends object = any>(options: FakeSession
         timestamp: Date.now(),
       }),
       onTransport: listener,
+      onButtonPhoto: listener,
       takePhoto: async (options = {}) => photo(options),
       capture: ((options = {}) => capture(options)) as Surface<MiniappSession>["camera"]["capture"],
       open: ((opened = {}) => {
@@ -833,7 +835,12 @@ export function fakeSession<TChannels extends object = any>(options: FakeSession
       fireEvent("capabilities", capabilities)
       fire(session.glasses.onConnection, {connected, ...(modelName ? {modelName} : {})})
     },
-    press: (pressType = "short") => fire(session.input.onButtonPress, {buttonId: "camera", pressType}),
+    press: (pressType = "short") => {
+      fire(session.input.onButtonPress, {buttonId: "camera", pressType})
+      if (pressType === "short" && handlers.get(session.camera.onButtonPhoto)?.size) {
+        fire(session.camera.onButtonPhoto, capture({}))
+      }
+    },
     configure: (key, value) => {
       configuration[key] = value
       fire(session.configuration.onChange, [key])

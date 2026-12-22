@@ -2194,6 +2194,9 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
 
     fun capturePhoto(request: PhotoRequest, deferred: Boolean) = liveForPhotos().capturePhoto(routedForCapture(request), deferred)
 
+    fun subscribeButtonPhotos(request: PhotoRequest?) =
+        liveForPhotos().subscribeButtonPhotos(request?.let(::routedForCapture))
+
     fun fetchPhoto(request: PhotoRequest, preview: Boolean) = liveForPhotos().fetchPhoto(request, preview)
 
     fun releasePhotos(requestIds: List<String>?) = liveForPhotos().releasePhotos(requestIds)

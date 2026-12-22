@@ -193,6 +193,7 @@ export const BluetoothSdk: BluetoothSdkPublicModule = Object.freeze({
   queryGalleryStatus: bindPublicMethod("queryGalleryStatus"),
   uploadPhoto: bindPublicMethod("uploadPhoto"),
   capturePhoto: bindPublicMethod("capturePhoto"),
+  onButtonPhoto: bindPublicMethod("onButtonPhoto"),
   takePhoto: bindPublicMethod("takePhoto"),
   makePhotoThumbnail: bindPublicMethod("makePhotoThumbnail"),
   link,

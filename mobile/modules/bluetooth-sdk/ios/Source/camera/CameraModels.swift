@@ -467,6 +467,11 @@ public struct PhotoRequest {
         copy(requestId: requestId, exposureTimeNs: exposureTimeNs, iso: iso, preview: preview)
     }
 
+    /// The same request, waiting its turn while the camera is busy.
+    func queued() -> PhotoRequest {
+        copy(requestId: requestId, exposureTimeNs: exposureTimeNs, iso: iso, queue: true)
+    }
+
     /// The request as the glasses get it: a manual exposure must be finite and positive, and a
     /// manual ISO only applies with one. Every other field is kept.
     func routedForCapture() -> PhotoRequest {
@@ -476,7 +481,7 @@ public struct PhotoRequest {
     }
 
     /// The one place a request is copied field by field, so a new field can't be dropped on the way.
-    private func copy(requestId: String, exposureTimeNs: Double?, iso: Int?, preview: Bool? = nil) -> PhotoRequest {
+    private func copy(requestId: String, exposureTimeNs: Double?, iso: Int?, preview: Bool? = nil, queue: Bool? = nil) -> PhotoRequest {
         PhotoRequest(
             requestId: requestId,
             size: size,
@@ -498,7 +503,7 @@ public struct PhotoRequest {
             mode: mode,
             transferMethod: transferMethod,
             preview: preview ?? self.preview,
-            queue: queue
+            queue: queue ?? self.queue
         )
     }
 }

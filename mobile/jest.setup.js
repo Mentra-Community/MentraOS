@@ -343,7 +343,7 @@ jest.mock("@dr.pogodin/react-native-fs", () => ({
 // only need its forwardEvent side-effect, so stub it light here.
 jest.mock("./modules/engine/src/services/LocalMiniappRuntime", () => ({
   __esModule: true,
-  default: {forwardEvent: jest.fn()},
+  default: {forwardEvent: jest.fn(), handleButtonPress: jest.fn()},
 }))
 
 // Mock the three @mentra/engine entry points (main, /internal, /devtools) —
@@ -1060,6 +1060,7 @@ const mockIslandEntries = () => {
       cleanup: jest.fn(),
       forwardEvent: jest.fn(),
       getAppStatus: jest.fn(() => null),
+      handleButtonPress: jest.fn(),
       handleRawMessage: jest.fn(),
       initialize: jest.fn(),
       wireStreamingStatusFanout: jest.fn(),

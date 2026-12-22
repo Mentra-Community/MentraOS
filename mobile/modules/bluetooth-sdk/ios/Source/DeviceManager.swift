@@ -1834,6 +1834,10 @@ struct ViewState {
         try liveSgc().capturePhoto(request.routedForCapture(), deferred: deferred)
     }
 
+    func subscribeButtonPhotos(_ request: PhotoRequest?) throws {
+        try liveSgc().subscribeButtonPhotos(request?.routedForCapture())
+    }
+
     func fetchPhoto(_ request: PhotoRequest, preview: Bool) throws {
         try liveSgc().fetchPhoto(request, preview: preview)
     }

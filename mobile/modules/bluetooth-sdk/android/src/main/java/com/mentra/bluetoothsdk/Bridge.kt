@@ -399,10 +399,12 @@ public class Bridge private constructor() {
 
         /** Send button press event to React Native - matches iOS implementation */
         @JvmStatic
-        fun sendButtonPressEvent(buttonId: String, pressType: String) {
+        fun sendButtonPressEvent(buttonId: String, pressType: String, photo: String? = null, local: Boolean = false) {
             val buttonData = HashMap<String, Any>()
             buttonData["buttonId"] = buttonId
             buttonData["pressType"] = pressType
+            photo?.let { buttonData["photo"] = it }
+            if (local) buttonData["local"] = true
             buttonData["timestamp"] = System.currentTimeMillis()
 
             sendTypedMessage("button_press", buttonData as Map<String, Any>)

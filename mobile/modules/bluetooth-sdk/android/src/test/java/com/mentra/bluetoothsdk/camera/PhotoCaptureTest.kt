@@ -214,4 +214,11 @@ class PhotoCaptureTest {
         assertThat(capture.photo().thumbnail).isNull()
         assertThat(capture.photo().values).doesNotContainKey("thumbnail")
     }
+
+    @Test
+    fun `a press taken with the last subscription's preview is still asked for its photo`(): Unit = runBlocking {
+        val capture = capture(preview = false)
+        capture.onPreview(PhotoPreview("data:image/jpeg;base64,AA==", 500, 375))
+        assertThat(calls).containsExactly("fetch")
+    }
 }

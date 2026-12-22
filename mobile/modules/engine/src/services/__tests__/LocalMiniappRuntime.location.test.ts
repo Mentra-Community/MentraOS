@@ -36,6 +36,7 @@ const Host = new Function(
   "speechProcessingDisabled",
   "logPermissionNotDeclared",
   "cloudClientService",
+  "phonePhotoCoordinator",
   "LOG_TAG",
   `${code}; return Host`,
 )(
@@ -54,6 +55,7 @@ const Host = new Function(
   () => null,
   noop,
   {getAudioPosition: () => null},
+  {subscribeButtonPhotos: noop},
   "TEST",
 )
 

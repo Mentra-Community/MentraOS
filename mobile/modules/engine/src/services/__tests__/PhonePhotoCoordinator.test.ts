@@ -2,7 +2,13 @@
 
 import {afterEach, beforeEach, describe, expect, mock, spyOn, test} from "bun:test"
 
+import {mkdtempSync, rmSync} from "node:fs"
+import {tmpdir} from "node:os"
+import {join} from "node:path"
+import {FakeFile, FakePaths, fakeExpoFileSystem, useFakeRoots} from "./fakeExpoFileSystem"
+
 // Mock module dependencies BEFORE importing the coordinator.
+mock.module("expo-file-system", () => fakeExpoFileSystem)
 
 // --- BLE native bridge (@mentra/bluetooth-sdk/internal) -------------------
 const requestPhotoNative = mock(async (_req: unknown): Promise<unknown> => undefined)
@@ -81,7 +87,9 @@ mock.module("../GlassesReadiness", () => ({
   isGlassesConnected: (connection: {state?: string} | undefined) => connection?.state === "connected",
 }))
 
-const {CAPTURE_PIPELINE_TIMEOUT_MS, PhonePhotoCoordinator, PhotoError} = await import("../PhonePhotoCoordinator")
+const {BUTTON_PHOTO_JOIN_MS, CAPTURE_PIPELINE_TIMEOUT_MS, PhonePhotoCoordinator, PhotoError} = await import(
+  "../PhonePhotoCoordinator"
+)
 const {fleetEvents} = await import("../fleet/fleetEvents")
 
 beforeEach(() => {
@@ -1390,5 +1398,143 @@ describe("a photo published to every miniapp that asks", () => {
       {size: "medium", zsl: undefined, save: false, compress: "medium"},
     ])
     await coord.releaseWarmUp("com.docs", "w1")
+  })
+
+  describe("a button press's photo", () => {
+    const subscribed: unknown[] = []
+    beforeEach(() => {
+      subscribed.length = 0
+      Object.assign(bluetoothSdk, {
+        subscribeButtonPhotos: async (params: unknown) => void subscribed.push(params),
+        buttonCapture: (requestId: string) => goodCapture({requestId}),
+      })
+    })
+    const press = (
+      coord: InstanceType<typeof PhonePhotoCoordinator>,
+      photo?: string,
+      heardBy = ["com.docs", "com.notes"],
+    ) => coord.buttonPressed({photo, heardBy, streamFrame: true})
+
+    test("the button photo and thumbnail exist as soon as the miniapp can move them", async () => {
+      const root = mkdtempSync(join(tmpdir(), "button-photo-"))
+      try {
+        useFakeRoots(root)
+        const photo = new FakeFile(FakePaths.cache, "original.jpg")
+        const thumb = new FakeFile(FakePaths.cache, "thumb.jpg")
+        photo.writeSync("full")
+        thumb.writeSync("small")
+        Object.assign(bluetoothSdk, {
+          buttonCapture: (requestId: string) => ({
+            ...goodCapture({requestId}),
+            photo: async () => ({
+              requestId,
+              fileUri: photo.uri,
+              size: 4,
+              mimeType: "image/jpeg",
+              thumbnail: {fileUri: thumb.uri, width: 1, height: 1, size: 5, mimeType: "image/jpeg"},
+            }),
+          }),
+        })
+        const coord = new PhonePhotoCoordinator()
+        coord.subscribeButtonPhotos("com.notes", {})
+        const capture = coord.capture("com.notes", press(coord, "b1").get("com.notes")!)
+        const result = await capture.photo()
+        expect(result.fileUri).not.toBe(photo.uri)
+        expect(new FakeFile(result.fileUri).textSync()).toBe("full")
+        expect(new FakeFile(result.thumbnail!.fileUri).textSync()).toBe("small")
+        await capture.release()
+        await Bun.sleep(BUTTON_PHOTO_JOIN_MS + 50)
+        expect(photo.exists).toBe(false)
+        expect(thumb.exists).toBe(false)
+        expect(new FakeFile(result.fileUri).textSync()).toBe("full")
+      } finally {
+        rmSync(root, {recursive: true, force: true})
+      }
+    })
+
+    test("one subscription suits every miniapp, and ends with the last of them", () => {
+      const coord = coordinator(files().files)
+      coord.subscribeButtonPhotos("com.notes", {size: "high", compress: "medium", sound: false, saveToGallery: true})
+      coord.subscribeButtonPhotos("com.docs", {size: "medium", preview: true})
+      coord.subscribeButtonPhotos("com.docs", {size: "medium", preview: true})
+      expect(subscribed).toHaveLength(2)
+      expect(subscribed[1]).toMatchObject({size: "high", compress: "none", sound: true, save: true, preview: true})
+      coord.subscribeButtonPhotos("com.docs", null)
+      expect(subscribed[2]).toMatchObject({size: "high", compress: "medium", sound: false, preview: false})
+      coord.subscribeButtonPhotos("com.notes", null)
+      expect(subscribed[3]).toBeNull()
+    })
+
+    test("while Documentation holds the camera, the press's photo has its size and compression, not the subscriber's", async () => {
+      const coord = coordinator(files().files)
+      coord.subscribeButtonPhotos("com.notes", {size: "low", compress: "high", sound: false, saveToGallery: true})
+      expect(subscribed.at(-1)).toMatchObject({size: "low", compress: "high"})
+      await coord.holdWarmUp("com.docs", "w1", {size: "high", zsl: true, compress: "none"})
+      expect(subscribed.at(-1)).toMatchObject({size: "high", compress: "none", zsl: true, sound: false, save: true})
+      await coord.releaseWarmUp("com.docs", "w1")
+      expect(subscribed.at(-1)).toMatchObject({size: "low", compress: "high"})
+    })
+
+    test("two subscribers get the glasses' one photo, each its own; one leaving first takes nothing from the other", async () => {
+      const {discarded, files: photoFiles} = files()
+      const coord = coordinator(photoFiles)
+      coord.subscribeButtonPhotos("com.docs", {})
+      coord.subscribeButtonPhotos("com.notes", {preview: true})
+      const photos = press(coord, "b1")
+      // Its miniapp closed between the press and the photo.
+      coord.subscribeButtonPhotos("com.docs", null)
+      await coord.releaseCaptures("com.docs")
+      const notes = coord.capture("com.notes", photos.get("com.notes")!)
+      expect((await notes.photo()).fileUri).toContain("#copy")
+      await notes.release()
+      expect(capturePhotoNative).not.toHaveBeenCalled()
+      expect(nativeReleases).toEqual([])
+      await Bun.sleep(BUTTON_PHOTO_JOIN_MS + 50)
+      expect(nativeReleases).toEqual(["b1"])
+      expect(discarded).toEqual(["file:///cache/ble.jpg"])
+    })
+
+    test("takePhoto() from a miniapp that heard the press is that photo, for a moment; from any other, a new one", async () => {
+      const coord = coordinator(files().files)
+      coord.subscribeButtonPhotos("com.notes", {})
+      const photos = press(coord, "b1")
+      await coord.capture("com.notes", photos.get("com.notes")!).captured
+      await coord.capturePhoto("com.docs", {}, "docs-1").photo()
+      expect(capturePhotoNative).not.toHaveBeenCalled()
+      // Its second photo, and one asked for by voice in a miniapp the press was never sent to.
+      await coord.capturePhoto("com.docs", {}, "docs-2").captured
+      await coord.capturePhoto("com.ai", {}, "ai-1").captured
+      expect(capturePhotoNative).toHaveBeenCalledTimes(2)
+      await Bun.sleep(BUTTON_PHOTO_JOIN_MS + 50)
+      press(coord, "b2")
+      await Bun.sleep(BUTTON_PHOTO_JOIN_MS + 50)
+      await coord.capturePhoto("com.docs", {}, "docs-3").captured
+      expect(capturePhotoNative).toHaveBeenCalledTimes(3)
+    })
+
+    test("two quick presses are two photos, for the subscriber and for a miniapp answering each press", async () => {
+      const coord = coordinator(files().files)
+      coord.subscribeButtonPhotos("com.notes", {})
+      const ids = [press(coord, "b1"), press(coord, "b2")].map((photos) => photos.get("com.notes")!)
+      expect(new Set(ids).size).toBe(2)
+      await Promise.all(ids.map((id) => coord.capture("com.notes", id).photo()))
+      await coord.capturePhoto("com.docs", {}, "docs-1").photo()
+      await coord.capturePhoto("com.docs", {}, "docs-2").photo()
+      expect(capturePhotoNative).not.toHaveBeenCalled()
+    })
+
+    test("when the glasses took none, the phone takes one for everybody", async () => {
+      const coord = coordinator(files().files)
+      coord.subscribeButtonPhotos("com.notes", {})
+      const photos = press(coord)
+      await coord.capture("com.notes", photos.get("com.notes")!).photo()
+      await coord.capturePhoto("com.docs", {}, "docs-1").photo()
+      expect(capturePhotoNative).toHaveBeenCalledTimes(1)
+    })
+
+    test("a photo nobody wants any more is deleted from the glasses", () => {
+      expect(press(coordinator(files().files), "b1").size).toBe(0)
+      expect(nativeReleases).toEqual(["b1"])
+    })
   })
 })

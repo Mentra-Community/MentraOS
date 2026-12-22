@@ -380,6 +380,8 @@ export class CameraModule {
   /** The camera light: hold it on as a recording indicator ({@link CameraLight.hold}). */
   readonly light: CameraLight
 
+  private stopButtonPhotos?: UnsubscribeFn
+
   constructor(private readonly session: MiniappSession) {
     this.light = new CameraLight(session)
   }
@@ -462,6 +464,33 @@ export class CameraModule {
       ),
     )
     return this.captureOf(photoId, started, options.preview === true, timeout)
+  }
+
+  /**
+   * A photo for every short press of the camera button, taken by the glasses as it is pressed rather than after a
+   * round trip through the phone: `handler` gets each one, a capture like {@link capture}'s, until the returned
+   * function is called. Subscribe only while a press means a photo. One press is one photo, shared by every miniapp
+   * that asks: the largest size and the least compression among theirs, a preview if any wants one (yours then has
+   * one if you asked), with the sound, and a copy in the gallery, if any asks. Presses while the camera is busy wait
+   * their turn. Long presses stay videos, and `session.input.onButtonPress` still reports every press. A miniapp has
+   * one subscription: a new one replaces it. Requires CAMERA permission declared in miniapp.json.
+   */
+  onButtonPhoto(
+    handler: (capture: PhotoCaptureWithPreview) => void,
+    options: CaptureOptions & {preview: true},
+  ): UnsubscribeFn
+  onButtonPhoto(handler: (capture: PhotoCapture) => void, options?: CaptureOptions): UnsubscribeFn
+  onButtonPhoto(handler: (capture: PhotoCaptureWithPreview) => void, options: CaptureOptions = {}): UnsubscribeFn {
+    this.stopButtonPhotos?.()
+    const {type: _type, ...photo} = this.photoRequest(options, "auto")
+    this.session.events._buttonPhotoOptions = photo
+    const timeout = options.timeoutMs != null ? {timeoutMs: options.timeoutMs} : undefined
+    const unsubscribe = this.session._subscribe(MiniappStreamType.BUTTON_PHOTO, (data) => {
+      const {photoId} = data as {photoId: string}
+      handler(this.captureOf(photoId, Promise.resolve(), options.preview === true, timeout) as PhotoCaptureWithPreview)
+    })
+    this.stopButtonPhotos = unsubscribe
+    return unsubscribe
   }
 
   /**

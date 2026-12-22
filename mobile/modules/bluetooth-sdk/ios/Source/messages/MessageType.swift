@@ -12,6 +12,8 @@ public enum MessageType: String, CaseIterable {
     case buttonMaxRecordingTime = "button_max_recording_time"
     case buttonModeSetting = "button_mode_setting"
     case buttonPhotoSetting = "button_photo_setting"
+    case buttonPhotoSubscribe = "button_photo_subscribe"
+    case buttonPhotoUnsubscribe = "button_photo_unsubscribe"
     case buttonVideoRecordingSetting = "button_video_recording_setting"
     case cameraFovOverride = "camera_fov_override"
     case cameraFovOverrideRelease = "camera_fov_override_release"

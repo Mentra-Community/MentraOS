@@ -15,7 +15,7 @@ import {AppState, PermissionsAndroid, Platform, type Permission} from "react-nat
 import * as Battery from "expo-battery"
 import * as Clipboard from "expo-clipboard"
 import * as Location from "expo-location"
-import BluetoothSdk, {type RgbLedAction, type RgbLedColor} from "@mentra/bluetooth-sdk"
+import BluetoothSdk, {type ButtonPressEvent, type RgbLedAction, type RgbLedColor} from "@mentra/bluetooth-sdk"
 import BluetoothSdkInternal from "@mentra/bluetooth-sdk/internal"
 import CrustModule from "@mentra/crust"
 
@@ -801,9 +801,34 @@ class LocalMiniappRuntime {
     stopContext: (packageName) => miniappLauncher.stop(packageName),
   })
 
-  /** Snapshot of miniapps actively subscribed to hardware button events. */
+  /** Snapshot of miniapps actively subscribed to hardware button events, or to the photos of its presses. */
   public getButtonPressSubscribers(): string[] {
-    return [...(this.streamSubscribers.get(MiniappStreamType.BUTTON_PRESS) ?? [])].sort()
+    return [
+      ...new Set([
+        ...(this.streamSubscribers.get(MiniappStreamType.BUTTON_PRESS) ?? []),
+        ...(this.streamSubscribers.get(MiniappStreamType.BUTTON_PHOTO) ?? []),
+      ]),
+    ].sort()
+  }
+
+  /**
+   * The camera button was pressed. Its photo, if any miniapp subscribed to them, exists before a miniapp hears of the
+   * press, so one that answers it with `takePhoto()` gets that photo. A press the glasses acted on themselves (a
+   * gallery photo, the end of a video) has none.
+   */
+  public handleButtonPress({photo, local, ...press}: ButtonPressEvent): void {
+    const photos =
+      press.pressType === "short" && !local
+        ? phonePhotoCoordinator.buttonPressed({
+            photo,
+            heardBy: this.getButtonPressSubscribers(),
+            streamFrame: !acsMeetingService.photoPauseHeld(),
+          })
+        : new Map<string, string>()
+    this.forwardEvent(MiniappStreamType.BUTTON_PRESS, press)
+    for (const [packageName, photoId] of photos) {
+      this.forwardEventTo(MiniappStreamType.BUTTON_PHOTO, {photoId}, (appId) => appId === packageName)
+    }
   }
 
   /** Observe active hardware-button subscriptions. */
@@ -1308,6 +1333,7 @@ class LocalMiniappRuntime {
     // below (via replaceStreamSubscribers) re-derives the hint union without it.
     this.transcriptionHintsByApp.delete(packageName)
 
+    phonePhotoCoordinator.subscribeButtonPhotos(packageName, null)
     // Warm-up is a request-owned camera lease. Cancel it even if the app record was already
     // removed so a close racing the camera-open promise cannot leave the sensor running.
     // Close all camera consumers before restoring FOV. A shared publisher may
@@ -2353,7 +2379,8 @@ class LocalMiniappRuntime {
     if (!app) return
 
     const rawStreams = (payload.subscriptions ?? payload.streams) as
-      (string | ({rate?: string} & TranscriptionStreamEntry))[] | undefined
+      | (string | ({rate?: string; options?: Record<string, unknown>} & TranscriptionStreamEntry))[]
+      | undefined
     // Normalize: objects like {stream: "location_stream", rate: "realtime"} → extract stream name
     // "location_stream" is the rate-bearing alias for "location_update".
     // The strictest rate wins when multiple `location_stream` entries appear
@@ -2362,8 +2389,10 @@ class LocalMiniappRuntime {
     // What each transcription stream's entries ask for: `{stream, processing}`,
     // or `{stream, forceLocal, includeCloud}` from SDKs before `processing`.
     const streamProcessing = new Map<string, Set<SpeechProcessing>>()
+    let buttonPhoto: PhotoOpts | null = null
     const streams = rawStreams?.map((s) => {
       if (typeof s === "object" && s !== null) {
+        if (s.stream === MiniappStreamType.BUTTON_PHOTO) buttonPhoto = this.photoOpts(s.options ?? {})
         if (s.stream === "location_stream") {
           if (s.rate && locationRateRank(s.rate) > locationRateRank(requestedLocationRate)) {
             requestedLocationRate = s.rate
@@ -2423,6 +2452,7 @@ class LocalMiniappRuntime {
       if (s === "audio_chunk" || s === "vad" || s === "wake_word") return "MICROPHONE"
       if (s.startsWith("transcription") || s.startsWith("translation")) return "MICROPHONE"
       if (s === "location_update") return "LOCATION"
+      if (s === MiniappStreamType.BUTTON_PHOTO) return "CAMERA"
       if (s === "phone_notification") return "READ_NOTIFICATIONS"
       if (s === "phone_notification_dismissed") return "READ_NOTIFICATIONS"
       return null
@@ -2451,6 +2481,7 @@ class LocalMiniappRuntime {
     if (!app.subscriptions.has(MiniappStreamType.TRANSCRIPTION_MODEL_STATUS))
       app.lastTranscriptionModelStatus = undefined
     this.replaceStreamSubscribers(packageName, previousSubscriptions, app.subscriptions)
+    phonePhotoCoordinator.subscribeButtonPhotos(packageName, buttonPhoto)
     app.transcriptionListeners.replace(transcriptionListeners, cloudClientService.getAudioPosition())
 
     this.recomputeMicRequirements()
@@ -4604,6 +4635,7 @@ class LocalMiniappRuntime {
               size: defaults.size,
               mode: defaults.mode,
               exposureTimeNs: defaults.exposureTimeNs,
+              aeExposureDivisor: defaults.aeExposureDivisor,
               zsl: defaults.zsl,
               mfnr: defaults.mfnr,
               compress: defaults.compress,
@@ -7848,12 +7880,7 @@ class LocalMiniappRuntime {
       this.auditInterop({caller: packageName, op: "open_screen", target: route, ok: true})
       return
     }
-    await this.handleMiniappsStart(
-      packageName,
-      {packageName: how.hosted, foreground: true},
-      requestId,
-      {route},
-    )
+    await this.handleMiniappsStart(packageName, {packageName: how.hosted, foreground: true}, requestId, {route})
   }
 
   private async handleMiniappsStop(

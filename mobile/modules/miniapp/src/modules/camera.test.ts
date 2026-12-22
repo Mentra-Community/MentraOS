@@ -4,6 +4,7 @@ import {describe, expect, test} from "bun:test"
 
 import {MiniappRequestType} from "../protocol"
 import type {MiniappSession} from "../session"
+import {EventManager} from "./events"
 import {CameraModule, type CameraFovResult, type CloudPhotoTaken, type PhotoTaken} from "./camera"
 
 function mockSession<T>(result: T) {
@@ -339,5 +340,36 @@ describe("CameraModule camera session", () => {
       queue: true,
     })
     await camera.close()
+  })
+})
+
+describe("CameraModule.onButtonPhoto", () => {
+  test("subscribes with its options, gives each press's photo, and a new one replaces it", async () => {
+    const subscriptions: unknown[] = []
+    const requests: Array<Record<string, unknown>> = []
+    const session = {
+      sendOneShot: (payload: {subscriptions: unknown[]}) => void subscriptions.push(payload.subscriptions),
+      sendRequest: async (payload: Record<string, unknown>) => void requests.push(payload),
+      _subscribe: (stream: string, handler: (data: unknown) => void) => events.subscribe(stream, handler),
+    } as unknown as MiniappSession
+    const events = new EventManager(session)
+    Object.assign(session, {events})
+    const camera = new CameraModule(session)
+    const ids: string[] = []
+
+    camera.onButtonPhoto(() => ids.push("replaced"), {size: "low"})
+    const stop = camera.onButtonPhoto((capture) => {
+      ids.push(capture.photoId)
+      void capture.photo()
+    }, {size: "high", sound: false})
+    expect(subscriptions.at(-1)).toEqual([
+      {stream: "button_photo", options: expect.objectContaining({size: "high", sound: false})},
+    ])
+    events._forwardEvent("button_photo", {photoId: "p1"})
+    await Bun.sleep(0)
+    expect(ids).toEqual(["p1"])
+    expect(requests).toEqual([{type: MiniappRequestType.PHOTO_CAPTURE_STAGE, photoId: "p1", stage: "photo"}])
+    stop()
+    expect(subscriptions.at(-1)).toEqual([])
   })
 })

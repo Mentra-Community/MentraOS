@@ -164,6 +164,38 @@ returns the same photo after that. For a preview only, await `preview` and `rele
 `photo()`. `takePhoto(options)` is `capture(options).photo()` with no preview,
 releasing the glasses' copy once the photo is on the phone.
 
+### A photo for every button press
+
+When a press of the camera button means a photo, subscribe to the photos instead
+of taking one on each press. The glasses then take it as the button is pressed,
+without waiting for the phone:
+
+```typescript
+const stop = session.camera.onButtonPhoto(
+  async (capture) => {
+    const photo = await capture.photo(); // a capture, as capture() gives it
+    await capture.release();
+  },
+  { size: "high" },
+);
+
+stop(); // once a press no longer means a photo
+```
+
+- Subscribe only while a press means a photo. If your code decides on each press
+  whether to take one, use [`onButtonPress`](/app-devs/core-concepts/input) and
+  `takePhoto()`.
+- One press is one photo, shared by every miniapp that wants it, each with its
+  own copy. It suits them all: the largest size and the least compression asked
+  for, a preview if any asked for one, the shutter sound unless all turned it
+  off, and a copy in the glasses gallery if any asked for one.
+- Presses while the camera is busy wait their turn, so two quick presses are two
+  photos.
+- `onButtonPress` still reports every press. A miniapp that answers one with
+  `takePhoto()` or `capture()` within a second gets that same photo.
+- Long presses stay videos.
+- During a call, the photo comes from the call's video, as any other photo does.
+
 ### Camera sessions
 
 A miniapp that takes many photos, like documenting a site, opens the camera for

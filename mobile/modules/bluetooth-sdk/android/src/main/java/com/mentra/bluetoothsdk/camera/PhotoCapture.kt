@@ -26,6 +26,8 @@ class PhotoCapture internal constructor(
     val request: PhotoRequest,
     private val deferred: Boolean,
     private val glasses: Glasses,
+    /** The glasses answered for it (a status, its preview or a response), or took it themselves (a press): they have it. */
+    @Volatile private var answered: Boolean = false,
     private val makeThumbnail: (String) -> PhotoThumbnail? = PhotoThumbnails::make,
 ) {
     internal interface Glasses {
@@ -50,8 +52,6 @@ class PhotoCapture internal constructor(
     /** The photo that arrived, until [photo] hands it out. */
     private val arrived = AtomicReference<PhotoResponseEvent>()
 
-    /** The glasses answered for it (a status, its preview or a response): they have its take_photo. */
-    @Volatile private var answered = false
     private val thumbnailLock = Mutex()
     private var withThumbnail: PhotoResponseEvent? = null
 
@@ -111,6 +111,8 @@ class PhotoCapture internal constructor(
         // A preview is made from the written capture.
         capturedStage.complete(Unit)
         previewStage.complete(preview)
+        // A press whose photo still had the last subscription's settings: this one wants the photo itself.
+        if (!request.preview && !photoStage.isCompleted) glasses.fetch(request, preview = false)
     }
 
     internal fun onResponse(event: PhotoResponseEvent) {
@@ -118,7 +120,8 @@ class PhotoCapture internal constructor(
         when (val response = event.response) {
             is PhotoResponse.Success -> {
                 capturedStage.complete(Unit)
-                if (!deferred) previewStage.complete(previewOf(response))
+                // Before its preview: from older glasses, or a press with the last subscription's settings.
+                if (!previewStage.isCompleted) previewStage.complete(previewOf(response))
                 arrived.set(event)
                 photoStage.complete(event)
             }

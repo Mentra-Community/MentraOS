@@ -246,10 +246,10 @@ describe("DeviceEventRouter", () => {
     expect(errorSpy).toHaveBeenCalledWith("owned", "GLASSES_ERROR", "boom")
   })
 
-  it("forwards button_press to local miniapps", () => {
-    const fwdSpy = jest.spyOn(localMiniappRuntime, "forwardEvent")
+  it("hands button_press to the local miniapps", () => {
+    const fwdSpy = jest.spyOn(localMiniappRuntime, "handleButtonPress")
     emitBluetoothSdkEvent("button_press", {type: "button_press", buttonId: "main", pressType: "short"})
-    expect(fwdSpy).toHaveBeenCalledWith("button_press", expect.objectContaining({buttonId: "main"}))
+    expect(fwdSpy).toHaveBeenCalledWith(expect.objectContaining({buttonId: "main"}))
   })
 
   it("forwards local_transcription to local miniapps (transcription:<lang>) when STT fallback is active", () => {

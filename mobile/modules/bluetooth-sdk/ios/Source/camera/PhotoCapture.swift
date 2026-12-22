@@ -32,8 +32,8 @@ public final class PhotoCapture {
     private var mayRefetch: Bool
     /// The file of the photo that arrived, until `photo()` hands it out.
     private var arrived: String?
-    /// The glasses answered for it (a status, its preview or a response): they have its take_photo.
-    private var answered = false
+    /// The glasses answered for it (a status, its preview or a response), or took it themselves (a press): they have it.
+    private var answered: Bool
 
     /// Glasses from this `deferred_photos` version on keep each photo and send what `delivery` asks for once it is taken.
     static let deferredPhotosVersion = 3
@@ -47,11 +47,13 @@ public final class PhotoCapture {
         request: PhotoRequest,
         deferred: Bool,
         glasses: Glasses,
+        answered: Bool = false,
         makeThumbnail: @escaping @Sendable (String) -> PhotoThumbnail? = PhotoThumbnails.make
     ) {
         self.request = request
         self.deferred = deferred
         self.glasses = glasses
+        self.answered = answered
         self.makeThumbnail = makeThumbnail
         photoAsked = !deferred || !request.preview
         mayRefetch = deferred && !request.preview
@@ -116,6 +118,8 @@ public final class PhotoCapture {
         // A preview is made from the written capture.
         capturedStage.resolve(())
         previewStage.resolve(preview)
+        // A press whose photo still had the last subscription's settings: this one wants the photo itself.
+        if !request.preview, !photoStage.isCompleted { glasses.fetch(request, false) }
     }
 
     func onResponse(_ event: PhotoResponseEvent) {
@@ -123,7 +127,8 @@ public final class PhotoCapture {
         switch event.response {
         case let .success(_, _, photoUrl, _, _, _, _):
             capturedStage.resolve(())
-            if !deferred { previewStage.resolve(Self.previewOf(photoUrl ?? "")) }
+            // Before its preview: from older glasses, or a press with the last subscription's settings.
+            if !previewStage.isCompleted { previewStage.resolve(Self.previewOf(photoUrl ?? "")) }
             arrived = photoUrl
             photoStage.resolve(event)
         case let .error(_, errorCode, errorMessage, _):
