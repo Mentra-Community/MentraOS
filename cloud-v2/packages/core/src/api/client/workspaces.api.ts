@@ -13,10 +13,12 @@
  *                                            `leave_not_allowed` while the workspace's Owners don't let
  *                                            members leave
  *
- * The gate is the phone's access token (`userAuth`), which carries no email. The person's verified email
- * comes from Core's copy of the account directory's answer (`accountEmail`), so the invitation checks (a
- * verified email equal to the invited address) are exactly those of the web flow; an account with no
- * verified email sees no invitations. A missing or invalid token is 401, as on Fleet's phone routes, so
+ * The gate is the phone's access token (`userAuth`), which carries no email. The person's verified email is
+ * the one the web flow uses for them, so the invitation checks (a verified email equal to the invited
+ * address) are exactly the web's: for a Mentra account, Core's copy of the account directory's answer
+ * (`accountEmail`); for a company account (`entra:<tid>`), the email their last Microsoft sign-in gave, when
+ * the directory verified it (`signin_identities`), and their directory vouches for them as on the web
+ * (`directoryId`). An account with no verified email sees no invitations. A missing or invalid token is 401, as on Fleet's phone routes, so
  * the phone refreshes its session instead of treating it as a bad request.
  *
  * A person may belong to several workspaces; the phone sees the one that manages it
@@ -39,9 +41,11 @@ import type {
 } from "@mentra/workspace-contract"
 import {Hono} from "hono"
 import type {MiddlewareHandler} from "hono"
+import {SigninIdentityModel} from "../../models/signin-identity.model"
 import {accountEmail} from "../../services/account/account-email.service"
 import {isOrganizationAdminEmail} from "../../services/admin-email-policy"
 import {removalsOf} from "../../services/microsoft/removal.service"
+import {directoryOfTenant} from "../../services/microsoft/tokens"
 import {isDeletedAccountId} from "../../services/user.service"
 import {claimLegacyIdentitiesOnce} from "../../services/workspaces/membership-claim.service"
 import {
@@ -90,11 +94,16 @@ async function requireActor(c: AppContext): Promise<UserActor | Response> {
   if (!user || (await isDeletedAccountId(user.mentraUserId))) {
     return c.json({error: "unauthorized", error_description: "sign-in required"}, 401)
   }
+  const directoryId = directoryOfTenant(user.tenantId)
   let email: string | null
-  try {
-    email = await accountEmail(user.mentraUserId)
-  } catch {
-    return c.json({error: "unavailable", error_description: "could not confirm your email; try again"}, 503)
+  if (directoryId) {
+    email = await companySignInEmail(user.mentraUserId, user.tenantId)
+  } else {
+    try {
+      email = await accountEmail(user.mentraUserId)
+    } catch {
+      return c.json({error: "unavailable", error_description: "could not confirm your email; try again"}, 503)
+    }
   }
   const emailVerified = email !== null
   await claimLegacyIdentitiesOnce({mentraUserId: user.mentraUserId, email, emailVerified})
@@ -104,7 +113,18 @@ async function requireActor(c: AppContext): Promise<UserActor | Response> {
     email,
     emailVerified,
     isOrganizationAdmin: isOrganizationAdminEmail({tenantId: user.tenantId, email, verified: emailVerified}),
+    ...(directoryId ? {directoryId} : {}),
   }
+}
+
+/**
+ * A company account's verified email: what its last Microsoft sign-in recorded, only when its directory verified
+ * the address's domain (`emailVerified`), as the web's session has it. Null otherwise, never the sign-in name.
+ */
+async function companySignInEmail(mentraUserId: string, tenantId: string): Promise<string | null> {
+  const identity = await SigninIdentityModel.findOne({mentraUserId}, {tenantId: 1, email: 1, emailVerified: 1}).lean()
+  if (!identity || identity.tenantId !== tenantId || identity.emailVerified !== true) return null
+  return identity.email?.trim().toLowerCase() || null
 }
 
 /**

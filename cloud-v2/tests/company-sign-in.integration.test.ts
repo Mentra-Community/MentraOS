@@ -1112,6 +1112,42 @@ describe("company accounts without a verified email", () => {
     const onPhone = await app.request(`${PORTAL_ORIGIN}/api/client/workspaces/invitations/mine`, {headers: {authorization: `Bearer ${phone.body.access_token}`}})
     expect(onPhone.status).toBe(200)
     expect(await onPhone.json()).toEqual({invitations: []})
+    // Nor does an address the directory hasn't verified count there: Eve sees none and can accept none.
+    const evePhone = await exchange(await ms.sessionToken(eve))
+    expect(evePhone.status).toBe(200)
+    const asEve = {authorization: `Bearer ${evePhone.body.access_token}`}
+    expect(await (await app.request(`${PORTAL_ORIGIN}/api/client/workspaces/invitations/mine`, {headers: asEve})).json()).toEqual({invitations: []})
+    const eveInvitation = await WorkspaceInvitationModel.findOne({workspaceId: side.workspaceId, email: "ceo@globex.test"}).lean()
+    const eveAccept = await app.request(`${PORTAL_ORIGIN}/api/client/workspaces/invitations/${eveInvitation!.invitationId}/accept`, {method: "POST", headers: asEve})
+    expect(eveAccept.status).toBe(403)
+  })
+
+  test("a company person's invitations show on the phone, by the email their directory verified, and they accept there", async () => {
+    const ada = acmeAdmin()
+    const {done} = await connect(ada)
+    const workspaceId = done!.searchParams.get("connected")!
+    const adaUser = await UserModel.findOne({tenantId: `entra:${ACME}`, tenantUserId: ada.oid}).lean()
+    const adaActor = {kind: "user" as const, mentraUserId: adaUser!.mentraUserId, email: "ada@acme.test", emailVerified: true, isOrganizationAdmin: false}
+    const side = await createWorkspace(adaActor, {name: "Side project"})
+
+    const bob: MsPerson = {tid: ACME, oid: randomUUID(), name: "Bob", email: "Bob@acme.test"}
+    const invitation = await createInvitation(adaActor, side.workspaceId, {email: "bob@acme.test", role: "member"})
+    const phone = await exchange(await ms.sessionToken(bob))
+    expect(phone.status).toBe(200)
+    const asBob = {authorization: `Bearer ${phone.body.access_token}`}
+    const mine = await app.request(`${PORTAL_ORIGIN}/api/client/workspaces/invitations/mine`, {headers: asBob})
+    expect(mine.status).toBe(200)
+    const listed = ((await mine.json()) as {invitations: Array<{invitationId: string}>}).invitations
+    expect(listed.map(i => i.invitationId)).toEqual([invitation.invitationId])
+
+    const accepted = await app.request(`${PORTAL_ORIGIN}/api/client/workspaces/invitations/${invitation.invitationId}/accept`, {method: "POST", headers: asBob})
+    expect(accepted.status).toBe(200)
+    const bobUser = await UserModel.findOne({tenantId: `entra:${ACME}`, tenantUserId: bob.oid}).lean()
+    expect(await WorkspaceMembershipModel.countDocuments({workspaceId: side.workspaceId, mentraUserId: bobUser!.mentraUserId, status: "active"})).toBe(1)
+    // Still in the company's workspace by their directory; the invitation is used.
+    expect(await WorkspaceMembershipModel.countDocuments({workspaceId, mentraUserId: bobUser!.mentraUserId, status: "active"})).toBe(1)
+    expect((await WorkspaceInvitationModel.findOne({invitationId: invitation.invitationId}).lean())?.status).toBe("accepted")
+    expect(await (await app.request(`${PORTAL_ORIGIN}/api/client/workspaces/invitations/mine`, {headers: asBob})).json()).toEqual({invitations: []})
   })
 })
 
