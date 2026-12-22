@@ -1889,11 +1889,11 @@ struct ViewState {
         sgc?.queryVideoRecordingStatus(requestId: requestId)
     }
 
-    func stopVideoRecording(_ requestId: String, _ webhookUrl: String?, _ authToken: String?) {
+    func stopVideoRecording(_ requestId: String, _ webhookUrl: String?, _ authToken: String?, _ sendToPhone: Bool) {
         Bridge.log(
             "MAN: onStopVideoRecording: requestId=\(requestId), webhook=\((webhookUrl?.isEmpty ?? true) ? "none" : "set")"
         )
-        sgc?.stopVideoRecording(requestId: requestId, webhookUrl: webhookUrl, authToken: authToken)
+        sgc?.stopVideoRecording(requestId: requestId, webhookUrl: webhookUrl, authToken: authToken, sendToPhone: sendToPhone)
     }
 
     func setMicState() {

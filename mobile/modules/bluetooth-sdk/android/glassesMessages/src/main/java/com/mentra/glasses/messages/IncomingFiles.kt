@@ -29,7 +29,7 @@ class IncomingFiles(
     @Volatile var accept: (link: String, name: String, size: Long) -> Boolean = { _, _, _ -> true }
     @Volatile var onStart: (name: String) -> Unit = {}
 
-    /** Bytes received of a file, at most once a percent. */
+    /** Report each percent, or continued progress on a slow file before an observer times out. */
     @Volatile var onProgress: (name: String, received: Long, size: Long) -> Unit = { _, _, _ -> }
 
     private class Incoming(
@@ -44,6 +44,7 @@ class IncomingFiles(
         val digest: MessageDigest = MessageDigest.getInstance("SHA-256")
         var received = 0L
         var percent = 0L
+        var lastProgress = 0L
         var cancelStall: (() -> Unit)? = null
     }
 
@@ -136,7 +137,9 @@ class IncomingFiles(
                 incoming.received += length
                 armStall(incoming)
                 val percent = if (incoming.size > 0) incoming.received * 100 / incoming.size else 100
-                if (percent != incoming.percent) {
+                val now = clock.now()
+                if (percent != incoming.percent || now - incoming.lastProgress >= STALL_MS) {
+                    incoming.lastProgress = now
                     incoming.percent = percent
                     progress = incoming
                 }

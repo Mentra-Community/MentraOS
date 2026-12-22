@@ -42,7 +42,7 @@ export interface CameraFovResult {
 export type PhotoSize = "auto" | "low" | "medium" | "high" | "max"
 
 export interface TakePhotoOptions {
-  /** Default `auto` (`medium` for {@link CameraModule.takeCloudPhoto}). */
+  /** Default `auto`. */
   size?: PhotoSize
   /** Capture at maximum source quality and optimize BLE delivery for readable text. */
   mode?: "photo" | "text"
@@ -244,24 +244,6 @@ export interface CameraSession<C extends PhotoCapture = PhotoCapture> {
   close(): Promise<void>
 }
 
-/** What {@link CameraModule.takeCloudPhoto} resolves to: a photo uploaded to Mentra's cloud. */
-export interface CloudPhotoTaken {
-  /** Request id that correlates glasses status, upload, and phone/cloud logs. */
-  requestId: string
-  /** A short-lived (~30 minute) signed download URL. */
-  photoUrl: string
-  mimeType: string
-  size: number
-}
-
-export interface TakeCloudPhotoOptions extends TakePhotoOptions {
-  /**
-   * Image delivery path. `auto` tries direct Wi-Fi upload from the glasses and falls back to
-   * BLE; `direct` disables BLE fallback; `ble` always relays through the phone.
-   */
-  transferMethod?: "auto" | "direct" | "ble"
-}
-
 export interface WarmUpCameraOptions {
   /** Default `auto`, as a photo's. */
   size?: PhotoSize
@@ -334,9 +316,10 @@ export interface VideoRecordingStarted {
 
 export interface StopVideoRecordingOptions {
   /**
-   * Upload the finished recording to this URL with a multipart POST (the file is
-   * the `video` part). The glasses upload it directly. Omit to keep the recording
-   * on the glasses instead.
+   * Upload the finished recording to this URL with a multipart POST (the file is the `video` part).
+   * The glasses send the recording to the phone. The phone uploads it over its own internet
+   * connection and `stopVideoRecording` resolves once the upload is done. Omit to keep the
+   * recording on the glasses instead.
    */
   uploadUrl?: string
   /** Bearer token sent as the `Authorization` header on the upload, if your endpoint needs one. */
@@ -437,7 +420,7 @@ export class CameraModule {
       (options.source === "phone" ? 0 : options.source === undefined ? PHOTO_ANY_SOURCE_TIMEOUT_MS : undefined)
     return this.session.sendRequest<PhotoTaken>(
       {
-        ...this.photoRequest(options, "auto"),
+        ...this.photoRequest(options),
         type: MiniappRequestType.PHOTO_V2,
         ...(options.source !== undefined ? {source: options.source} : {}),
       },
@@ -460,7 +443,7 @@ export class CameraModule {
     const timeout = options.timeoutMs != null ? {timeoutMs: options.timeoutMs} : undefined
     const started = quiet(
       this.session.sendRequest<void>(
-        {...this.photoRequest(options, "auto"), type: MiniappRequestType.PHOTO_CAPTURE, photoId},
+        {...this.photoRequest(options), type: MiniappRequestType.PHOTO_CAPTURE, photoId},
         timeout,
       ),
     )
@@ -483,7 +466,7 @@ export class CameraModule {
   onButtonPhoto(handler: (capture: PhotoCapture) => void, options?: CaptureOptions): UnsubscribeFn
   onButtonPhoto(handler: (capture: PhotoCaptureWithPreview) => void, options: CaptureOptions = {}): UnsubscribeFn {
     this.stopButtonPhotos?.()
-    const {type: _type, ...photo} = this.photoRequest(options, "auto")
+    const {type: _type, ...photo} = this.photoRequest(options)
     this.session.events._buttonPhotoOptions = photo
     const timeout = options.timeoutMs != null ? {timeoutMs: options.timeoutMs} : undefined
     const unsubscribe = this.session._subscribe(MiniappStreamType.BUTTON_PHOTO, (data) => {
@@ -511,7 +494,7 @@ export class CameraModule {
     const timeout = options.timeoutMs != null ? {timeoutMs: options.timeoutMs} : undefined
     const opened = quiet(
       this.session.sendRequest<void>({
-        ...this.photoRequest(options, "auto"),
+        ...this.photoRequest(options),
         type: MiniappRequestType.CAMERA_OPEN,
         cameraId,
       }),
@@ -583,30 +566,12 @@ export class CameraModule {
     }) as PhotoCaptureWithPreview
   }
 
-  /**
-   * Take a photo and upload it to Mentra's cloud, resolving to a short-lived signed URL.
-   *
-   * @deprecated Use {@link takePhoto}, which keeps the photo on the phone. This remains for one
-   * case: a full-size photo that must reach a server quickly. The glasses can upload it over their
-   * own Wi-Fi, which is much faster than sending it to the phone over Bluetooth. It needs an
-   * internet connection, and it goes away once the glasses can send large photos to the phone.
-   */
-  async takeCloudPhoto(options: TakeCloudPhotoOptions = {}): Promise<CloudPhotoTaken> {
-    return this.session.sendRequest<CloudPhotoTaken>(
-      {
-        ...this.photoRequest(options, "medium"),
-        ...(options.transferMethod !== undefined ? {transferMethod: options.transferMethod} : {}),
-      },
-      options.timeoutMs != null ? {timeoutMs: options.timeoutMs} : undefined,
-    )
-  }
-
-  /** The capture settings of a photo request, shared by both delivery paths. */
-  private photoRequest(options: CaptureOptions, size: PhotoSize) {
+  /** The capture settings of a photo request. */
+  private photoRequest(options: CaptureOptions) {
     return {
       ...(options.preview === true ? {preview: true} : {}),
       type: MiniappRequestType.PHOTO,
-      size: options.size ?? size,
+      size: options.size ?? "auto",
       mode: options.mode ?? "photo",
       compress: parsePhotoCompression(options.compress),
       sound: options.sound ?? true,
@@ -676,19 +641,25 @@ export class CameraModule {
   /**
    * Stop an in-progress video recording started with {@link startVideoRecording}.
    *
-   * By default the recording stays on the glasses. Pass `uploadUrl` to have the
-   * glasses upload the finished clip to your own endpoint.
+   * By default the recording stays on the glasses. Pass `uploadUrl` to have the phone upload the
+   * finished clip to your own endpoint. For faster delivery open the fast link before recording
+   * with `session.link.openFast()`.
    *
    * @param recordingId The id returned from `startVideoRecording`.
    * @param options     Optional upload destination for the finished recording.
    */
   async stopVideoRecording(recordingId: string, options: StopVideoRecordingOptions = {}): Promise<void> {
-    await this.session.sendRequest<void>({
-      type: MiniappRequestType.VIDEO_RECORDING_STOP,
-      recordingId,
-      uploadUrl: options.uploadUrl,
-      uploadAuthToken: options.uploadAuthToken,
-    })
+    await this.session.sendRequest<void>(
+      {
+        type: MiniappRequestType.VIDEO_RECORDING_STOP,
+        recordingId,
+        uploadUrl: options.uploadUrl,
+        uploadAuthToken: options.uploadAuthToken,
+      },
+      // An upload takes as long as the clip's size and the network make it: no deadline, the phone's
+      // transfer settles it.
+      options.uploadUrl ? {timeoutMs: 0} : undefined,
+    )
   }
 }
 

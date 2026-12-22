@@ -12,7 +12,7 @@ export type Body = Record<string, unknown>
 export type GlassesEvent = {from: Node; type: MessageType; body: Body}
 
 /**
- * Gallery media the glasses send the phone, named `gallery/<their gallery name>`: progress first,
+ * Gallery media (`gallery/<name>`) and finished recordings (`recording/<id>`): progress first,
  * then, with `path` and `sha256` set, the whole file, checked, at `path`; the listener moves it.
  */
 export type IncomingFile = {
@@ -89,7 +89,7 @@ export interface Transport {
    * Rejects with `GlassesError`.
    */
   sendFile(to: Node, file: OutgoingFile, onProgress?: (sent: number, total: number) => void): Promise<Reply>
-  /** Hears the gallery media the glasses send, until the returned function is called. */
+  /** Hears gallery media and recordings the glasses send, until the returned function is called. */
   onFile(listener: (file: IncomingFile) => void): () => void
   /** The links up now to `to`, for status only. */
   routes(to: Node): {messages: Link[]; files: Link[]}

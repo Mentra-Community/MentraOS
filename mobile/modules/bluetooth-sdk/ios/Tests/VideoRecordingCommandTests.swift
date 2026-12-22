@@ -81,5 +81,10 @@ final class VideoRecordingCommandTests: XCTestCase {
         XCTAssertEqual(transport.commands.compactMap { $0["type"] as? String }, [
             "start_video_recording", "get_video_recording_status", "stop_video_recording",
         ])
+        XCTAssertNil(transport.commands.last?["sendToPhone"])
+        _ = try await sdk.stopVideoRecording(requestId: requestId, webhookUrl: nil, authToken: nil, sendToPhone: true)
+        XCTAssertEqual(transport.commands.last?["sendToPhone"] as? Bool, true)
+        XCTAssertNil(transport.commands.last?["webhookUrl"])
+        XCTAssertNil(transport.commands.last?["authToken"])
     }
 }

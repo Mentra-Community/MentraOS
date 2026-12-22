@@ -14,8 +14,6 @@ export const cloudClientService: Record<string, unknown> = {
   getSpeechGate: () => null,
   onAudioSubscriptionsChange: () => () => {},
   onConnectionChange: () => () => {},
-  startManagedPhoto: mock(async () => ({})),
-  awaitManagedPhotoReady: mock(async () => ({})),
   getCoreSession: () => null,
   getDeploymentUserId: () => null,
   resolveCoreSession: async () => null,

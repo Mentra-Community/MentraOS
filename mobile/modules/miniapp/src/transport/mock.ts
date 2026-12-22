@@ -236,10 +236,6 @@ function syntheticDataFor(requestId: string, requestType: string, requestPayload
     case MiniappRequestType.PHOTO_V2:
     case MiniappRequestType.PHOTO: {
       const dataUrl = `data:image/png;base64,${MOCK_PHOTO_BASE64}`
-      // `takePhoto()` asks for the photo on the phone; `takeCloudPhoto()` still expects a download URL.
-      if (requestType === MiniappRequestType.PHOTO && requestPayload.delivery !== "local") {
-        return {photoUrl: dataUrl, requestId: "mock-photo"}
-      }
       return {
         requestId: "mock-photo",
         key: MOCK_PHOTO_KEY,

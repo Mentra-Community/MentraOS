@@ -198,8 +198,13 @@ class MentraLiveReachabilityTest {
         try {
             // Mentra Live 2, with Bluetooth down and only Wi-Fi to reach them.
             transport.setLinks(Nodes.ASG, listOf(wifi))
-            live.stopVideoRecording("stop-1", null, null)
+            live.stopVideoRecording("stop-1", null, null, sendToPhone = true)
             shadowOf(Looper.getMainLooper()).idle()
+            if (wifiUp) {
+                val frame = wifi.sent.single()
+                assertTrue(frame.contains("\"sendToPhone\":true"))
+                assertTrue(!frame.contains("webhookUrl") && !frame.contains("authToken"))
+            }
             return wifi.sent.map { Regex("\"type\":\"([a-z_]+)\"").findAll(it).last().groupValues[1] }
         } finally {
             live.destroy()

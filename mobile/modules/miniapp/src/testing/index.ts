@@ -14,7 +14,7 @@
  *   arguments. Shortcuts: `spoken`, `sent` and `last` (the screen), `taken` (photos), `storage`, `blobs`.
  * - **Sensible defaults.** Storage and blob storage are kept in memory; `auth.fetch`, `blob.upload` and
  *   `blob.setFromUrl` go to the `fetch` given (often a backend in the same process); permissions are granted; the
- *   glasses take the photos shown; lists are empty; what can only be made up (a route, a meeting, a cloud photo)
+ *   glasses take the photos shown; lists are empty; what can only be made up (a route, a meeting)
  *   rejects until the script answers it: `answer(session.location.getOnce, async () => ({lat: 1, lng: 2}))`.
  *
  * It isn't a simulator: no timing, no Bluetooth, no glasses behavior. Handlers get every event emitted to them (no
@@ -445,7 +445,6 @@ export function fakeSession<TChannels extends object = any>(options: FakeSession
         }
         return camera
       }) as Surface<MiniappSession>["camera"]["open"],
-      takeCloudPhoto: unscripted("camera.takeCloudPhoto"),
       warmUp: async () => ({release: ok}),
       light: {hold: async () => ({release: ok})} as Surface<MiniappSession>["camera"]["light"],
       startVideoRecording: async () => ({recordingId: "recording-1"}),

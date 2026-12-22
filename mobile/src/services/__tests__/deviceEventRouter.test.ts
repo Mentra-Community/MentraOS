@@ -7,7 +7,6 @@ import {startDeviceEventRouter, stopDeviceEventRouter} from "../../../modules/en
 import {useGlassesStore} from "../../../modules/engine/src/stores/glasses"
 import {useSettingsStore} from "../../../modules/engine/src/stores/settings"
 import GlobalEventEmitter from "../../../modules/engine/src/utils/GlobalEventEmitter"
-import {phonePhotoCoordinator} from "../../../modules/engine/src/services/PhonePhotoCoordinator"
 import localMiniappRuntime from "../../../modules/engine/src/services/LocalMiniappRuntime"
 import localSttFallbackCoordinator from "../../../modules/engine/src/services/LocalSttFallbackCoordinator"
 import {emitBluetoothSdkEvent, resetBluetoothSdkMock} from "@/test-utils/mockBluetoothSdk"
@@ -219,31 +218,6 @@ describe("DeviceEventRouter", () => {
       useGlassesStore.getState().setGlassesInfo({connection: {state: "connected"} as never})
       expect(setSpy).not.toHaveBeenCalled()
     })
-  })
-
-  it("routes an owned photo_response error to the photo coordinator and drops non-owned ones", () => {
-    const errorSpy = jest.spyOn(phonePhotoCoordinator, "handlePhotoError").mockImplementation(() => {})
-    jest.spyOn(phonePhotoCoordinator, "owns").mockImplementation((requestId: string) => requestId === "owned")
-
-    // Non-owned responses used to relay to the Cloud V1 photo pipeline; they now drop.
-    emitBluetoothSdkEvent("photo_response", {
-      type: "photo_response",
-      state: "success",
-      requestId: "not-owned",
-      uploadUrl: "https://example.com/p.jpg",
-      timestamp: 1,
-    })
-    expect(errorSpy).not.toHaveBeenCalled()
-
-    emitBluetoothSdkEvent("photo_response", {
-      type: "photo_response",
-      state: "error",
-      requestId: "owned",
-      errorCode: "GLASSES_ERROR",
-      errorMessage: "boom",
-      timestamp: 2,
-    })
-    expect(errorSpy).toHaveBeenCalledWith("owned", "GLASSES_ERROR", "boom")
   })
 
   it("hands button_press to the local miniapps", () => {

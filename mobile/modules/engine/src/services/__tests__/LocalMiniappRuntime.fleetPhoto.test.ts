@@ -19,9 +19,11 @@ if (end < 0) throw new Error("Missing runtime method sendPhotoError")
 const compiled = new Bun.Transpiler({loader: "ts"}).transformSync(`class Host { ${rest.slice(0, end + 3)} }`)
 
 const PACKAGE = "com.mentra.camera"
+/** SDK 3.4's takePhoto, the one request handlePhoto still answers. */
+const LOCAL = {delivery: "local"}
 
 interface Taken {
-  photoUrl: string
+  key: string
   mimeType: string
   size: number
   requestId: string
@@ -32,8 +34,7 @@ const log: string[] = []
 
 function fixture(opts: {camera?: boolean; takePhoto?: () => Promise<Taken>; photoPauseHeld?: boolean} = {}) {
   const takePhoto = mock(
-    opts.takePhoto ??
-      (async () => ({photoUrl: "https://r2.test/p.jpg", mimeType: "image/jpeg", size: -1, requestId: "rq-77"})),
+    opts.takePhoto ?? (async () => ({key: "photo/rq-77", mimeType: "image/jpeg", size: 61234, requestId: "rq-77"})),
   )
   const Host = new Function(
     "phonePhotoCoordinator",
@@ -45,15 +46,17 @@ function fixture(opts: {camera?: boolean; takePhoto?: () => Promise<Taken>; phot
     "MiniappErrorCode",
     `${compiled}; return Host`,
   )(
-    {takePhoto},
+    {},
     {photoPauseHeld: () => opts.photoPauseHeld === true},
     fleetEvents,
     (value: unknown) => value ?? "none",
     () => {},
     {PHOTO: "photo"},
-    {PERMISSION_NOT_DECLARED: "PERMISSION_NOT_DECLARED", INTERNAL: "INTERNAL"},
+    {PERMISSION_NOT_DECLARED: "PERMISSION_NOT_DECLARED", INTERNAL: "INTERNAL", INVALID_ARGUMENT: "INVALID_ARGUMENT"},
   )
   const host = new Host()
+  // The photo kept for the miniapp (takeLocalPhoto, outside the methods run here).
+  host.takeLocalPhoto = takePhoto
   const results: Array<{requestId: string | undefined; ok: boolean; data?: unknown; error?: unknown}> = []
   host.connectedApps = new Map([
     [PACKAGE, {installedManifest: {permissions: opts.camera === false ? [] : [{type: "CAMERA"}]}}],
@@ -82,9 +85,9 @@ beforeEach(() => {
 afterEach(() => stopListening())
 
 describe("handlePhoto and Fleet", () => {
-  test("a photo handed to the miniapp is delivered, under the managed request ID, after the result is sent", async () => {
+  test("a photo handed to the miniapp is delivered, under its request ID, after the result is sent", async () => {
     const f = fixture()
-    await f.host.handlePhoto(PACKAGE, {}, "req-1")
+    await f.host.handlePhoto(PACKAGE, LOCAL, "req-1")
     expect(f.results).toEqual([expect.objectContaining({requestId: "req-1", ok: true})])
     expect(events).toEqual([{operationId: "rq-77", stage: "delivered"}])
     // sendResult first, then the report: "delivered" only after the miniapp has been sent the photo.
@@ -97,21 +100,21 @@ describe("handlePhoto and Fleet", () => {
         throw Object.assign(new Error("Battery too low"), {code: "BATTERY_LOW", stage: "capture"})
       },
     })
-    await f.host.handlePhoto(PACKAGE, {}, "req-1")
+    await f.host.handlePhoto(PACKAGE, LOCAL, "req-1")
     expect(f.results).toEqual([expect.objectContaining({ok: false})])
     expect(events).toEqual([])
   })
 
   test("a miniapp without the camera permission gets no photo and nothing is reported", async () => {
     const f = fixture({camera: false})
-    await f.host.handlePhoto(PACKAGE, {}, "req-1")
+    await f.host.handlePhoto(PACKAGE, LOCAL, "req-1")
     expect(f.takePhoto).not.toHaveBeenCalled()
     expect(events).toEqual([])
   })
 
   test("a request with no ID has nobody to deliver to, so nothing is delivered", async () => {
     const f = fixture()
-    await f.host.handlePhoto(PACKAGE, {}, undefined)
+    await f.host.handlePhoto(PACKAGE, LOCAL, undefined)
     expect(events).toEqual([])
   })
 
@@ -126,7 +129,7 @@ describe("handlePhoto and Fleet", () => {
     console.warn = () => {}
     try {
       const f = fixture()
-      await f.host.handlePhoto(PACKAGE, {}, "req-1")
+      await f.host.handlePhoto(PACKAGE, LOCAL, "req-1")
       expect(f.results.map((result) => result.ok)).toEqual([true])
     } finally {
       console.warn = warn
@@ -135,11 +138,11 @@ describe("handlePhoto and Fleet", () => {
 
   test("a photo during a stream may be a frame of it, unless the caller paused the stream for the camera", async () => {
     const live = fixture()
-    await live.host.handlePhoto(PACKAGE, {}, "req-1")
+    await live.host.handlePhoto(PACKAGE, LOCAL, "req-1")
     expect(live.takePhoto.mock.calls[0]?.[1]).toMatchObject({streamFrame: true})
 
     const paused = fixture({photoPauseHeld: true})
-    await paused.host.handlePhoto(PACKAGE, {}, "req-2")
+    await paused.host.handlePhoto(PACKAGE, LOCAL, "req-2")
     expect(paused.takePhoto.mock.calls[0]?.[1]).toMatchObject({streamFrame: false})
   })
 })

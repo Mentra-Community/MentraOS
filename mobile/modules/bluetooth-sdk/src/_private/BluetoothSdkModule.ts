@@ -311,6 +311,7 @@ declare class BluetoothSdkNativeModule extends NativeModule<BluetoothSdkModuleEv
     requestId: string,
     webhookUrl?: string,
     authToken?: string,
+    sendToPhone?: boolean,
   ): Promise<VideoRecordingStoppedStatusEvent>
   queryVideoRecordingStatus(requestId: string): Promise<VideoRecordingStatusEvent>
 

@@ -29,6 +29,7 @@ final class IncomingFiles: @unchecked Sendable {
         var hasher = SHA256()
         var received: Int64 = 0
         var percent: Int64 = 0
+        var lastProgress: Int64 = 0
         var cancelStall: (() -> Void)?
 
         init(link: String, id: String, name: String, size: Int64, sha256: String, file: URL, out: FileHandle) {
@@ -58,7 +59,7 @@ final class IncomingFiles: @unchecked Sendable {
         set { lock.withLock { startHandler = newValue } }
     }
 
-    /// Bytes received of a file, at most once a percent.
+    /// Report each percent, or continued progress on a slow file before an observer times out.
     var onProgress: (_ name: String, _ received: Int64, _ size: Int64) -> Void {
         get { lock.withLock { progressHandler } }
         set { lock.withLock { progressHandler = newValue } }
@@ -157,7 +158,9 @@ final class IncomingFiles: @unchecked Sendable {
             incoming.received += Int64(data.count)
             armStall(incoming)
             let percent = incoming.size > 0 ? incoming.received * 100 / incoming.size : 100
-            if percent != incoming.percent {
+            let now = clock.now()
+            if percent != incoming.percent || now - incoming.lastProgress >= Self.stallMs {
+                incoming.lastProgress = now
                 incoming.percent = percent
                 progress = incoming
             }

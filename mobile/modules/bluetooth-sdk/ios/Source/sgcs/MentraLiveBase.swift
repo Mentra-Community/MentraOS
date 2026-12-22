@@ -7477,7 +7477,7 @@ extension MentraLiveBase {
     }
 
     func stopVideoRecording(requestId: String) {
-        stopVideoRecording(requestId: requestId, webhookUrl: nil, authToken: nil)
+        stopVideoRecording(requestId: requestId, webhookUrl: nil, authToken: nil, sendToPhone: false)
     }
 
     func queryVideoRecordingStatus(requestId: String) {
@@ -7491,7 +7491,7 @@ extension MentraLiveBase {
         ], wakeUp: true)
     }
 
-    func stopVideoRecording(requestId: String, webhookUrl: String?, authToken: String?) {
+    func stopVideoRecording(requestId: String, webhookUrl: String?, authToken: String?, sendToPhone: Bool) {
         Bridge.log(
             "Stopping video recording on glasses: requestId=\(requestId), webhook=\((webhookUrl?.isEmpty ?? true) ? "none" : "set")"
         )
@@ -7505,6 +7505,7 @@ extension MentraLiveBase {
             "type": "stop_video_recording",
             "requestId": requestId,
         ]
+        if sendToPhone { json["sendToPhone"] = true }
         // Webhook upload target, supplied at stop so the token is fresh.
         // Only sent when present; empty webhook = keep video on device.
         if let webhookUrl, !webhookUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {

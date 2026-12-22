@@ -472,7 +472,7 @@ class BluetoothSdkModule : Module() {
                             transport.messages.addSessionListener { node -> sendEvent("transport_session", mapOf("node" to node)) },
                             { transport.appFiles = null },
                     )
-            // Gallery media from the glasses: progress, then the whole file, which JavaScript moves.
+            // Gallery media and recordings from the glasses: progress, then the whole file, which JavaScript moves.
             transport.appFiles = { file ->
                 sendEvent(
                     "transport_file",
@@ -1028,8 +1028,9 @@ class BluetoothSdkModule : Module() {
         SdkCoroutineFunction("stopVideoRecording") {
                 requestId: String,
                 webhookUrl: String?,
-                authToken: String? ->
-            requireSdk().stopVideoRecording(requestId, webhookUrl, authToken).values
+                authToken: String?,
+                sendToPhone: Boolean? ->
+            requireSdk().stopVideoRecording(requestId, webhookUrl, authToken, sendToPhone == true).values
         }
 
         SdkCoroutineFunction("queryVideoRecordingStatus") { requestId: String ->

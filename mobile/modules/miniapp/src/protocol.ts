@@ -272,8 +272,8 @@ export enum MiniappRequestType {
 
   // ----- Photos, streaming -----
   /**
-   * A photo for `takeCloudPhoto`, or (`delivery: "local"`) the glasses photo of SDK 3.4's `takePhoto`.
-   * The SDK's `takePhoto` sends PHOTO_V2.
+   * The glasses photo of SDK 3.4's `takePhoto` (`delivery: "local"`), kept on the phone. The SDK's
+   * `takePhoto` sends PHOTO_V2. Cloud photos (no `delivery`, from `takeCloudPhoto`) are refused.
    */
   PHOTO = "miniapp_photo",
   /**

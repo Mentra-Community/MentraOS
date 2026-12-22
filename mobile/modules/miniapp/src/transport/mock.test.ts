@@ -90,19 +90,6 @@ describe("MockTransport", () => {
     expect(await reply({type: MiniappRequestType.BLOB_OPEN_READ, key: "other"}, "rid-4")).toBeNull()
   })
 
-  test("a cloud photo request still gets a placeholder data: URL", async () => {
-    const t = new MockTransport({silent: true})
-    const received: string[] = []
-    t.onMessage((raw) => received.push(raw))
-    await t.open()
-
-    t.send(envelope({type: MiniappRequestType.PHOTO}, "rid-1"))
-    await new Promise((r) => queueMicrotask(() => r(null)))
-
-    const payload = parseEnvelope(received[0])!.payload as {data: {photoUrl: string}}
-    expect(payload.data.photoUrl.startsWith("data:image/png;base64,")).toBe(true)
-  })
-
   test("CALENDAR_LIST_EVENTS returns an empty snapshot", async () => {
     const t = new MockTransport({silent: true})
     const received: string[] = []

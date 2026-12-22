@@ -18,6 +18,7 @@
 import BluetoothSdk from "@mentra/bluetooth-sdk/internal"
 import {useGlassesStore} from "../stores/glasses"
 import {isGlassesConnected} from "./GlassesReadiness"
+import {expectRecording, uploadGlassesRecording} from "./glassesVideoUpload"
 
 export interface VideoRecordingOpts {
   width?: number
@@ -44,6 +45,7 @@ export class VideoError extends Error {
 interface ActiveRecording {
   packageName: string
   recordingId: string
+  stopping?: boolean
 }
 
 export class PhoneVideoCoordinator {
@@ -119,6 +121,10 @@ export class PhoneVideoCoordinator {
     }
   }
 
+  /**
+   * Stop first. When an upload is requested the glasses send the clip directly to the phone
+   * and the miniapp gets its result once the upload has finished.
+   */
   async stopRecording(
     packageName: string,
     recordingId?: string,
@@ -135,24 +141,46 @@ export class PhoneVideoCoordinator {
       throw new VideoError("RECORDING_NOT_OWNED", "recordingId is not an active recording owned by this app")
     }
 
+    if (active.stopping) throw new VideoError("request_in_flight", "This recording is already stopping")
+    active.stopping = true
+    let receiver: ReturnType<typeof expectRecording> | undefined
+    let receiveError: unknown
+    if (opts?.uploadUrl) {
+      try {
+        receiver = expectRecording(recordingId)
+      } catch (error) {
+        // Even if the receiver isn't available the camera must still stop.
+        receiveError = error
+      }
+    }
     try {
-      // When uploadUrl is set the glasses upload the finished clip there (multipart
-      // POST); otherwise the recording stays on the glasses (local save).
-      const status = await BluetoothSdk.stopVideoRecording(recordingId, opts?.uploadUrl, opts?.uploadAuthToken)
+      const status = receiver
+        ? await BluetoothSdk.stopVideoRecording(recordingId, undefined, undefined, true)
+        : await BluetoothSdk.stopVideoRecording(recordingId)
       if (status.status !== "recording_stopped") {
         throw new VideoError(status.status || "VIDEO_STOP_FAILED", status.details || "Glasses did not stop recording")
       }
     } catch (err) {
-      const videoError = this.toVideoError(err, "BLE_SEND_FAILED")
-      if (this.isAlreadyStopped(videoError)) {
-        this.activeRecordings.delete(recordingId)
-        return
-      }
-      // Leave the recording tracked so a retry (or unregister cleanup) can stop
-      // it — only drop it once the glasses report a successful stop.
-      throw videoError
+      receiver?.close()
+      active.stopping = false
+      const error = this.toVideoError(err, "BLE_SEND_FAILED")
+      if (!this.isAlreadyStopped(error)) throw error
+      this.activeRecordings.delete(recordingId)
+      if (opts?.uploadUrl) throw new VideoError("VIDEO_UPLOAD_FAILED", "The recording already ended without an upload")
+      return
     }
     this.activeRecordings.delete(recordingId)
+    if (!opts?.uploadUrl) return
+    try {
+      if (!receiver) throw receiveError
+      const uri = await receiver.take().finally(receiver.close)
+      await uploadGlassesRecording(recordingId, uri, opts.uploadUrl, opts.uploadAuthToken)
+    } catch (err) {
+      throw new VideoError(
+        "VIDEO_UPLOAD_FAILED",
+        `The recording stopped but wasn't uploaded: ${err instanceof Error ? err.message : String(err)}`,
+      )
+    }
   }
 
   /**
@@ -179,7 +207,10 @@ export class PhoneVideoCoordinator {
           this.activeRecordings.delete(rec.recordingId)
           continue
         }
-        console.warn(`[PhoneVideoCoordinator] failed to stop ${rec.recordingId} for ${packageName} on cleanup`, videoError)
+        console.warn(
+          `[PhoneVideoCoordinator] failed to stop ${rec.recordingId} for ${packageName} on cleanup`,
+          videoError,
+        )
       }
     }
   }

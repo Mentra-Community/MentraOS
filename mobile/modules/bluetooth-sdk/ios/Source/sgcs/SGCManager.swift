@@ -86,7 +86,7 @@ protocol SGCManager {
     /// runs. Defaulted in an extension to ignore the upload target and just stop;
     /// devices that support webhook upload (e.g. Mentra Live) override this. An
     /// empty/nil `webhookUrl` means "keep the video on device".
-    func stopVideoRecording(requestId: String, webhookUrl: String?, authToken: String?)
+    func stopVideoRecording(requestId: String, webhookUrl: String?, authToken: String?, sendToPhone: Bool)
 
     // MARK: - Button Settings
 
@@ -425,7 +425,7 @@ extension SGCManager {
         Bridge.log("SGC: queryVideoRecordingStatus operation not supported")
     }
 
-    func stopVideoRecording(requestId: String, webhookUrl _: String?, authToken _: String?) {
+    func stopVideoRecording(requestId: String, webhookUrl _: String?, authToken _: String?, sendToPhone _: Bool) {
         stopVideoRecording(requestId: requestId)
     }
 

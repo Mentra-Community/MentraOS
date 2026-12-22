@@ -29,7 +29,6 @@ import {
 } from "./wakeWordDevelopment"
 import localMiniappRuntime from "./LocalMiniappRuntime"
 import localSttFallbackCoordinator from "./LocalSttFallbackCoordinator"
-import {phonePhotoCoordinator} from "./PhonePhotoCoordinator"
 import {phoneStreamCoordinator} from "./PhoneStreamCoordinator"
 import {isGlassesConnected} from "./GlassesReadiness"
 import {miniappWearData} from "./MiniappWear"
@@ -162,26 +161,6 @@ export function startDeviceEventRouter(): void {
   startPairingProjection()
 
   // --- coordinators (owns()-gated) ---
-
-  // Phone-owned photo errors settle the in-flight long-poll fast (vs. timeout).
-  // Non-owned photo responses used to forward to the Cloud V1 photo pipeline via
-  // restComms; that relay was removed with Cloud V1 app end-of-life, so they drop.
-  // Wire v2 sends a short 4-hex BLE requestId; the coordinator maps it back to
-  // the cloud requestId (resolveCloudRequestId) before ownership checks.
-  subs.push(
-    BluetoothSdk.addListener("photo_response", (event) => {
-      const cloudRequestId = event.requestId ? phonePhotoCoordinator.resolveCloudRequestId(event.requestId) : ""
-      if (cloudRequestId && phonePhotoCoordinator.owns(cloudRequestId)) {
-        if (event.state === "error") {
-          phonePhotoCoordinator.handlePhotoError(
-            event.requestId ?? cloudRequestId,
-            event.errorCode ?? "GLASSES_ERROR",
-            event.errorMessage ?? "Glasses reported an error",
-          )
-        }
-      }
-    }),
-  )
 
   // Phone-owned stream status → the stream coordinator. The Cloud V1 relay
   // for non-owned streams was removed with Cloud V1 app end-of-life.

@@ -2316,12 +2316,12 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
         sgc?.queryVideoRecordingStatus(requestId)
     }
 
-    fun stopVideoRecording(requestId: String, webhookUrl: String?, authToken: String?) {
+    fun stopVideoRecording(requestId: String, webhookUrl: String?, authToken: String?, sendToPhone: Boolean) {
         Bridge.log(
             "MAN: onStopVideoRecording: requestId=$requestId, webhook=" +
                 if (webhookUrl.isNullOrEmpty()) "none" else "set"
         )
-        sgc?.stopVideoRecording(requestId, webhookUrl, authToken)
+        sgc?.stopVideoRecording(requestId, webhookUrl, authToken, sendToPhone)
     }
 
     fun setMicState() {

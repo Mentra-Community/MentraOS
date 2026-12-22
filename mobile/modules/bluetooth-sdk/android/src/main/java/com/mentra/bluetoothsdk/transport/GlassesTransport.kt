@@ -60,7 +60,7 @@ internal class GlassesTransport(
     data class AppFile(val name: String, val received: Long, val size: Long, val path: String?, val sha256: String?)
 
     /**
-     * Gallery media (files named [GALLERY_FILES]…), which the app's gallery sync takes: their
+     * Gallery media and finished recordings go to the app on disk. The app receives their
      * progress, then the whole file, which is then the listener's. Without a listener they're refused.
      */
     @Volatile var appFiles: ((AppFile) -> Unit)? = null
@@ -77,14 +77,14 @@ internal class GlassesTransport(
             }
         }
         incomingFiles.onProgress = { name, received, size ->
-            if (name.startsWith(GALLERY_FILES)) appFiles?.invoke(AppFile(name, received, size, null, null))
+            if (isAppFile(name)) appFiles?.invoke(AppFile(name, received, size, null, null))
         }
         incomingFiles.onFile = { name, file, sha256 ->
             if (name.startsWith("rtc-offer-")) {
                 LocalRtcSignaling.receive(name, file, this)
             } else if (name.startsWith(StillPhotoInbox.PREFIX)) {
                 StillPhotoInbox.receive(name, file)
-            } else if (name.startsWith(GALLERY_FILES)) {
+            } else if (isAppFile(name)) {
                 val listener = appFiles
                 listener?.invoke(AppFile(name, file.length(), file.length(), file.path, sha256))
                 listener != null
@@ -326,6 +326,8 @@ internal class GlassesTransport(
 
         /** The name prefix of gallery media from the glasses: `gallery/<their gallery name>`. */
         const val GALLERY_FILES = "gallery/"
+
+        private fun isAppFile(name: String) = name.startsWith(GALLERY_FILES) || name.startsWith("recording/")
 
         /** Messages' route by priority: Bluetooth, then Wi-Fi while Bluetooth is down. */
         val MESSAGE_ROUTE = listOf(BLUETOOTH, WIFI)

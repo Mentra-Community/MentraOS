@@ -1763,6 +1763,13 @@ class MentraBluetoothSdk private constructor(
             requestId: String,
             webhookUrl: String? = null,
             authToken: String? = null,
+    ): VideoRecordingStatusEvent = stopVideoRecording(requestId, webhookUrl, authToken, false)
+
+    internal suspend fun stopVideoRecording(
+            requestId: String,
+            webhookUrl: String?,
+            authToken: String?,
+            sendToPhone: Boolean,
     ): VideoRecordingStatusEvent {
         require(requestId.isNotBlank()) { "requestId is required to stop video recording." }
         requireGlassesConnected("stop video recording")
@@ -1782,7 +1789,7 @@ class MentraBluetoothSdk private constructor(
         }
         analytics.updateUsage { videoStopRequested(requestId) }
         try {
-            sendCommand(pending::reject) { deviceManager.stopVideoRecording(requestId, webhookUrl, authToken) }
+            sendCommand(pending::reject) { deviceManager.stopVideoRecording(requestId, webhookUrl, authToken, sendToPhone) }
             val timeoutMs =
                 if (waitForUpload) VIDEO_UPLOAD_STOP_TIMEOUT_MS else DEFAULT_REQUEST_TIMEOUT_MS
             return pending.await(timeoutMs)

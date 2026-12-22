@@ -91,7 +91,7 @@ abstract class SGCManager {
      * just stops; devices that support webhook upload (e.g. Mentra Live)
      * override this. An empty/null [webhookUrl] means "keep the video on device".
      */
-    open fun stopVideoRecording(requestId: String, webhookUrl: String?, authToken: String?) {
+    open fun stopVideoRecording(requestId: String, webhookUrl: String?, authToken: String?, sendToPhone: Boolean = false) {
         stopVideoRecording(requestId)
     }
 

@@ -124,7 +124,7 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
                 },
                 { transport.appFiles = nil },
             ]
-            // Gallery media from the glasses: progress, then the whole file, which JavaScript moves.
+            // Gallery media and recordings from the glasses: progress, then the whole file, which JavaScript moves.
             transport.appFiles = { [weak self] file in
                 var event: [String: Any] = ["name": file.name, "received": file.received, "size": file.size]
                 if let path = file.path { event["path"] = path }
@@ -878,10 +878,10 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
         // webhookUrl/authToken are supplied at stop (not start) so the token is
         // fresh when the upload runs. Empty/nil webhook = keep on device.
         AsyncFunction("stopVideoRecording") {
-            (requestId: String, webhookUrl: String?, authToken: String?) in
+            (requestId: String, webhookUrl: String?, authToken: String?, sendToPhone: Bool?) in
             let sdk = await MainActor.run { self.bluetoothSdk() }
             return try await sdk.stopVideoRecording(
-                requestId: requestId, webhookUrl: webhookUrl, authToken: authToken
+                requestId: requestId, webhookUrl: webhookUrl, authToken: authToken, sendToPhone: sendToPhone == true
             ).values
         }
 

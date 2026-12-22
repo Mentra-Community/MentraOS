@@ -141,8 +141,6 @@ export const cloudClient = {
   },
   getMiniappAuthToken: (packageName: string, opts?: {minTtlMs?: number; fresh?: boolean}) =>
     cloudClientService.getMiniappAuthToken(packageName, opts),
-  startManagedPhoto: () => cloudClientService.startManagedPhoto(),
-  awaitManagedPhotoReady: (requestId: string) => cloudClientService.awaitManagedPhotoReady(requestId),
   startManagedStream: (opts: Record<string, unknown> = {}) => cloudClientService.startManagedStream(opts),
   getManagedStreamStatus: (streamId: string) => cloudClientService.getManagedStreamStatus(streamId),
   stopManagedStream: (streamId: string) => cloudClientService.stopManagedStream(streamId),

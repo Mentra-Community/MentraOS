@@ -5,7 +5,7 @@ import {describe, expect, test} from "bun:test"
 import {MiniappRequestType} from "../protocol"
 import type {MiniappSession} from "../session"
 import {EventManager} from "./events"
-import {CameraModule, type CameraFovResult, type CloudPhotoTaken, type PhotoTaken} from "./camera"
+import {CameraModule, type CameraFovResult, type PhotoTaken} from "./camera"
 
 function mockSession<T>(result: T) {
   const requestCalls: object[] = []
@@ -102,26 +102,6 @@ describe("CameraModule", () => {
     expect(requestOptions).toEqual([{timeoutMs: 0}, undefined, {timeoutMs: 5_000}])
   })
 
-  test("takeCloudPhoto keeps the cloud upload: no local delivery, and the transfer method it names", async () => {
-    const result: CloudPhotoTaken = {
-      requestId: "rq-1",
-      photoUrl: "https://example.com/photo.jpg",
-      mimeType: "image/jpeg",
-      size: -1,
-    }
-    const {session, requestCalls, requestOptions} = mockSession(result)
-    const camera = new CameraModule(session)
-
-    await expect(camera.takeCloudPhoto({size: "max", sound: false, timeoutMs: 60_000})).resolves.toEqual(result)
-    expect("delivery" in requestCalls[0]!).toBe(false)
-    expect("transferMethod" in requestCalls[0]!).toBe(false)
-    expect(requestCalls[0]).toMatchObject({type: MiniappRequestType.PHOTO, size: "max", sound: false})
-    expect(requestOptions).toEqual([{timeoutMs: 60_000}])
-
-    await camera.takeCloudPhoto({transferMethod: "ble"})
-    expect(requestCalls[1]).toMatchObject({transferMethod: "ble"})
-  })
-
   test("takePhoto forwards text mode", async () => {
     const {session, requestCalls} = mockSession(PHOTO)
     const camera = new CameraModule(session)
@@ -147,6 +127,16 @@ describe("CameraModule", () => {
     await camera.takePhoto({zsl: true, mfnr: false})
 
     expect(requestCalls[0]).toMatchObject({zsl: true, mfnr: false})
+  })
+
+  test("stopVideoRecording with an upload has no deadline: it ends when the upload does", async () => {
+    const {session, requestOptions} = mockSession(undefined)
+    const camera = new CameraModule(session)
+
+    await camera.stopVideoRecording("rec-1")
+    await camera.stopVideoRecording("rec-1", {uploadUrl: "https://x.test/v"})
+
+    expect(requestOptions).toEqual([undefined, {timeoutMs: 0}])
   })
 
   test("takePhoto forwards timeoutMs as the sendRequest options argument", async () => {
@@ -260,7 +250,12 @@ describe("CameraModule.capture", () => {
   test("starts the capture, then asks for each stage by the photo's ID, and releases it", async () => {
     const {session, requestCalls} = mockSession(PHOTO)
     const capture = new CameraModule(session).capture({size: "high", preview: true})
-    expect(requestCalls[0]).toMatchObject({type: MiniappRequestType.PHOTO_CAPTURE, photoId: capture.photoId, size: "high", preview: true})
+    expect(requestCalls[0]).toMatchObject({
+      type: MiniappRequestType.PHOTO_CAPTURE,
+      photoId: capture.photoId,
+      size: "high",
+      preview: true,
+    })
     await capture.captured
     await capture.preview
     await expect(capture.photo()).resolves.toEqual(PHOTO)
@@ -318,9 +313,18 @@ describe("CameraModule camera session", () => {
     const cameraId = open.cameraId as string
     expect(cameraId).toBeTruthy()
     const tap = await camera.capture({sound: true})
-    expect(requests.at(-1)).toEqual({type: MiniappRequestType.CAMERA_SESSION_CAPTURE, cameraId, photoId: tap.photoId, sound: true})
+    expect(requests.at(-1)).toEqual({
+      type: MiniappRequestType.CAMERA_SESSION_CAPTURE,
+      cameraId,
+      photoId: tap.photoId,
+      sound: true,
+    })
     await tap.preview
-    expect(requests.at(-1)).toEqual({type: MiniappRequestType.PHOTO_CAPTURE_STAGE, photoId: tap.photoId, stage: "preview"})
+    expect(requests.at(-1)).toEqual({
+      type: MiniappRequestType.PHOTO_CAPTURE_STAGE,
+      photoId: tap.photoId,
+      stage: "preview",
+    })
     await camera.close()
     expect(requests.at(-1)).toEqual({type: MiniappRequestType.CAMERA_CLOSE, cameraId})
   })

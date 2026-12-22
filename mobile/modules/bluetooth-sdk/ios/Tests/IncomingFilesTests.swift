@@ -93,6 +93,19 @@ final class IncomingFilesTests: XCTestCase {
         XCTAssertEqual(answers, [IncomingFiles.fileTimeout, IncomingFiles.fileTimeout])
     }
 
+    func testSlowRecordingReportsProgressBetweenPercentages() {
+        var progress: [Int64] = []
+        receiver.onProgress = { _, received, _ in progress.append(received) }
+        let parts = records(Data(count: 100000), name: "recording/r")
+        receiver.add("bluetooth", parts[0])
+        for part in parts[1 ... 8] {
+            clock.advance(5000)
+            receiver.add("bluetooth", part)
+        }
+        XCTAssertEqual(progress, [200, 400, 600, 800])
+        receiver.linkClosed("bluetooth")
+    }
+
     func testGalleryMediaGoToTheAppAsAFileAndTheRestToTheDevice() throws {
         let transport = GlassesTransport(clock: clock)
         var app: [GlassesTransport.AppFile] = []
@@ -100,14 +113,18 @@ final class IncomingFilesTests: XCTestCase {
         transport.appFiles = { app.append($0) }
         transport.deviceFiles = { name, _ in device.append(name) }
         let video = Data((0 ..< 200).map { UInt8($0) })
-        records(video, name: "gallery/VID_1/base.mp4").forEach { transport.incomingFiles.add("wifi", $0) }
+        for name in ["gallery/VID_1/base.mp4", "recording/r1"] {
+            app.removeAll()
+            records(video, name: name).forEach { transport.incomingFiles.add("wifi", $0) }
+            let whole = try XCTUnwrap(app.last)
+            XCTAssertEqual(whole.name, name)
+            let file = URL(fileURLWithPath: try XCTUnwrap(whole.path))
+            XCTAssertEqual(try Data(contentsOf: file), video)
+            try FileManager.default.removeItem(at: file)
+            XCTAssertEqual(whole.sha256, IncomingFiles.sha256Hex(video))
+            XCTAssertEqual(app.dropLast().map(\.received), [100, 200])
+        }
         records(video).forEach { transport.incomingFiles.add("wifi", $0) }
-
-        let whole = try XCTUnwrap(app.last)
-        XCTAssertEqual(whole.name, "gallery/VID_1/base.mp4")
-        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: XCTUnwrap(whole.path))), video)
-        XCTAssertEqual(whole.sha256, IncomingFiles.sha256Hex(video))
-        XCTAssertEqual(app.dropLast().map(\.received), [100, 200]) // progress before it
         XCTAssertEqual(device, ["photo/r1"])
     }
 }

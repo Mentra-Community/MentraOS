@@ -4505,7 +4505,6 @@ class LocalMiniappRuntime {
     return {
       size: payload.size as PhotoOpts["size"],
       mode: payload.mode as "photo" | "text" | undefined,
-      transferMethod: payload.transferMethod as "auto" | "direct" | "ble" | undefined,
       compress: parsePhotoCompression(payload.compress),
       sound: payload.sound as boolean | undefined,
       saveToGallery: payload.saveToGallery as boolean | undefined,
@@ -4525,16 +4524,19 @@ class LocalMiniappRuntime {
     }
   }
 
+  /** SDK 3.4's `takePhoto`: the glasses photo kept on the phone, as `camera.takePhoto()` gives it. */
   private async handlePhoto(packageName: string, payload: Record<string, unknown>, requestId?: string): Promise<void> {
     if (!this.cameraPermitted(packageName, requestId, MiniappRequestType.PHOTO)) return
+    // Cloud photos (`takeCloudPhoto`) are gone: a photo reaches the phone over the fast link the miniapp opens.
+    if (payload.delivery !== "local") {
+      this.sendResult(packageName, requestId, false, undefined, {
+        code: MiniappErrorCode.INVALID_ARGUMENT,
+        message: "takeCloudPhoto() was removed. Open the fast link (session.link.openFast()) and use takePhoto().",
+      })
+      return
+    }
     try {
-      const opts = this.photoOpts(payload)
-      // A request for local delivery gets the photo as one of the miniapp's own files and never
-      // touches the cloud. Miniapps built before local delivery don't ask, and keep the cloud URL.
-      const result =
-        payload.delivery === "local"
-          ? await this.takeLocalPhoto(packageName, opts)
-          : await phonePhotoCoordinator.takePhoto(packageName, opts)
+      const result = await this.takeLocalPhoto(packageName, this.photoOpts(payload))
       this.sendResult(packageName, requestId, true, result)
       // The photo reached the miniapp. A call with no request ID has nobody to answer, so nothing was delivered.
       if (requestId) fleetEvents.photo({operationId: result.requestId, stage: "delivered"})
@@ -4980,6 +4982,7 @@ class LocalMiniappRuntime {
     requestId?: string,
   ): Promise<void> {
     try {
+      // With an upload URL, the phone uploads the recording and this answers once it's done.
       await phoneVideoCoordinator.stopRecording(packageName, payload.recordingId as string | undefined, {
         uploadUrl: payload.uploadUrl as string | undefined,
         uploadAuthToken: payload.uploadAuthToken as string | undefined,

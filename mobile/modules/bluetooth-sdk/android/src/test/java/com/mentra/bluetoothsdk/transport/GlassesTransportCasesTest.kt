@@ -177,18 +177,37 @@ class GlassesTransportCasesTest {
         transport.deviceFiles = { name, _ -> device += name }
         val video = ByteArray(3000) { it.toByte() }
         val sha256 = MessageDigest.getInstance("SHA-256").digest(video).joinToString("") { "%02x".format(it) }
-        for (name in listOf("gallery/VID_1/base.mp4", "photo/r1")) {
+        for (name in listOf("gallery/VID_1/base.mp4", "recording/r1", "photo/r1")) {
             transport.incomingFiles.add("wifi", FileRecords.header("f", name, video.size.toLong(), sha256))
             video.toList().chunked(1000).map { it.toByteArray() }
                 .forEach { transport.incomingFiles.add("wifi", FileRecords.data(it, it.size)) }
         }
 
-        val whole = app.last()
-        assertEquals("gallery/VID_1/base.mp4", whole.name)
-        assertEquals(sha256, whole.sha256)
-        assertEquals(video.toList(), File(whole.path!!).readBytes().toList())
-        assertEquals(listOf(1000L, 2000L, 3000L), app.filter { it.path == null }.map { it.received }) // progress before it
+        for (name in listOf("gallery/VID_1/base.mp4", "recording/r1")) {
+            val events = app.filter { it.name == name }
+            val whole = events.last()
+            assertEquals(sha256, whole.sha256)
+            val file = File(whole.path!!)
+            assertEquals(video.toList(), file.readBytes().toList())
+            file.delete()
+            assertEquals(listOf(1000L, 2000L, 3000L), events.dropLast(1).map { it.received })
+        }
         assertEquals(listOf("photo/r1"), device)
+    }
+
+    @Test
+    fun `a slow recording still reports progress between percentages`() {
+        val clock = ManualClock()
+        val transport = GlassesTransport(clock)
+        val progress = mutableListOf<Long>()
+        transport.appFiles = { progress += it.received }
+        transport.incomingFiles.add("bluetooth", FileRecords.header("f", "recording/r", 100_000L, "00".repeat(32)))
+        repeat(8) {
+            clock.advance(5000)
+            transport.incomingFiles.add("bluetooth", FileRecords.data(byteArrayOf(1), 1))
+        }
+        assertEquals(listOf(2L, 4L, 6L, 8L), progress)
+        transport.incomingFiles.linkClosed("bluetooth")
     }
 
     private fun strings(array: JSONArray) = (0 until array.length()).map { array.getString(it) }

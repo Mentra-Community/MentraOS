@@ -359,8 +359,9 @@ It now needs Mentra App 3.5.0 or later, so set `"minHostVersion": "3.5.0"` in
 your [manifest](/app-devs/core-concepts/miniapp-manifest). On an older Mentra
 App the call rejects and asks the user to update. Replace reads of `photoUrl`
 with `photo.url` on screen, or the bytes from `session.blob` everywhere else.
-The `transferMethod` option is gone: a photo for the phone always comes over
-Bluetooth.
+The `transferMethod` option is gone, and so is `takeCloudPhoto()`: a photo
+comes to the phone over [the fast link](#the-fast-link) while it is open, else
+over Bluetooth.
 
 ## Photos during a stream
 

@@ -48,12 +48,6 @@ function fixture(
     glassesCamera?: boolean
   } = {},
 ) {
-  const takePhoto = mock(async () => ({
-    photoUrl: "https://r2.test/p.jpg",
-    mimeType: "image/jpeg",
-    size: -1,
-    requestId: "rq-77",
-  }))
   const takeLocalPhoto = mock(async () => ({
     fileUri: "file:///cache/mentra_local_photos/photo_1.jpg",
     mimeType: "image/jpeg",
@@ -110,7 +104,7 @@ function fixture(
     "LOG_TAG",
     `${compiled}; return Host`,
   )(
-    {takePhoto, takeLocalPhoto, takePhonePhoto, capturePhoto, capture},
+    {takeLocalPhoto, takePhonePhoto, capturePhoto, capture},
     {photo: () => {}},
     (value: unknown) => value ?? "none",
     () => {},
@@ -144,7 +138,6 @@ function fixture(
   return {
     host,
     results,
-    takePhoto,
     takeLocalPhoto,
     takePhonePhoto,
     capturePhoto,
@@ -166,10 +159,9 @@ describe("handlePhoto with local delivery", () => {
     expect(paused.takeLocalPhoto).toHaveBeenCalledWith(PACKAGE, expect.objectContaining({streamFrame: false}))
   })
 
-  test("a request for local delivery gets a cached blob, and no cloud photo is requested", async () => {
+  test("a request for local delivery gets a cached blob", async () => {
     const f = fixture()
     await f.host.handlePhoto(PACKAGE, {delivery: "local", size: "low", saveToGallery: true}, "req-1")
-    expect(f.takePhoto).not.toHaveBeenCalled()
     expect(f.takeLocalPhoto).toHaveBeenCalledWith(PACKAGE, expect.objectContaining({size: "low", saveToGallery: true}))
     expect(f.storeCachedFile).toHaveBeenCalledWith(
       PACKAGE,
@@ -252,11 +244,11 @@ describe("handlePhoto with local delivery", () => {
     expect("thumbnail" in (f.results[0]!.data as Record<string, unknown>)).toBe(false)
   })
 
-  test("a request that doesn't ask keeps the managed cloud photo", async () => {
+  test("a cloud photo request (takeCloudPhoto from an older SDK) is refused, and no photo is taken", async () => {
     const f = fixture()
     await f.host.handlePhoto(PACKAGE, {size: "low"}, "req-1")
     expect(f.takeLocalPhoto).not.toHaveBeenCalled()
-    expect(f.results[0]).toMatchObject({ok: true, data: {photoUrl: "https://r2.test/p.jpg", requestId: "rq-77"}})
+    expect(f.results[0]).toMatchObject({ok: false, error: {code: "INVALID_ARGUMENT"}})
   })
 
   test("a photo that can't be stored fails the request and doesn't stay in the cache folder", async () => {

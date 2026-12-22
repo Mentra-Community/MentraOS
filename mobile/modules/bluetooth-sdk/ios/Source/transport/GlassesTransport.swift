@@ -103,6 +103,10 @@ final class GlassesTransport: @unchecked Sendable {
     /// The name prefix of gallery media from the glasses: `gallery/<their gallery name>`.
     static let galleryFiles = "gallery/"
 
+    private static func isAppFile(_ name: String) -> Bool {
+        name.hasPrefix(galleryFiles) || name.hasPrefix("recording/")
+    }
+
     /// An incoming file as `appFiles` hears it: `path` is set once it arrived whole and checked.
     struct AppFile {
         let name: String
@@ -112,7 +116,7 @@ final class GlassesTransport: @unchecked Sendable {
         let sha256: String?
     }
 
-    /// Gallery media (files named `galleryFiles`…), which the app's gallery sync takes: their
+    /// Gallery media and finished recordings go to the app on disk. The app receives their
     /// progress, then the whole file, which is then the listener's. Without a listener they're refused.
     var appFiles: ((AppFile) -> Void)? {
         get { lock.withLock { appFileListener } }
@@ -142,7 +146,7 @@ final class GlassesTransport: @unchecked Sendable {
             node.send(Nodes.asg, MessageType.fileResult.rawValue, body, options: MessageNode.Options(link: link)) { _ in }
         }
         incomingFiles.onProgress = { [weak self] name, received, size in
-            guard name.hasPrefix(Self.galleryFiles) else { return }
+            guard Self.isAppFile(name) else { return }
             self?.appFiles?(AppFile(name: name, received: received, size: size, path: nil, sha256: nil))
         }
         incomingFiles.onFile = { [weak self] name, file, sha256 in
@@ -150,7 +154,7 @@ final class GlassesTransport: @unchecked Sendable {
             if name.hasPrefix("rtc-offer-") {
                 return LocalRtcSignaling.receive(name, file: file, transport: self)
             }
-            if name.hasPrefix(Self.galleryFiles) {
+            if Self.isAppFile(name) {
                 guard let listener = appFiles else { return false }
                 let size = (try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? NSNumber)?.int64Value ?? 0
                 listener(AppFile(name: name, received: size, size: size, path: file.path, sha256: sha256))

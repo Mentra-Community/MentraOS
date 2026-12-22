@@ -47,8 +47,9 @@ It resolves with a `VideoRecordingStarted`:
 ## Upload the recording
 
 `stopVideoRecording(recordingId)` resolves to `void`. By default the clip stays on
-the glasses. To send it somewhere, pass an `uploadUrl` and the glasses upload the
-finished recording there with a multipart POST (the file is the `video` part):
+the glasses. To send it somewhere, pass an `uploadUrl`: the finished recording
+comes to the phone as a file, and the phone uploads it there with a
+multipart POST (the file is the `video` part):
 
 ```typescript
 await session.camera.stopVideoRecording(recordingId, {
@@ -62,9 +63,10 @@ await session.camera.stopVideoRecording(recordingId, {
 | `uploadUrl` | `string` | Endpoint the finished recording is POSTed to. Omit to keep it on the glasses. |
 | `uploadAuthToken` | `string` | Bearer token for the upload's `Authorization` header, if your endpoint needs one. |
 
-Unlike a photo, the recording bytes don't come back over the bridge: with an
-`uploadUrl` they go straight from the glasses to your endpoint, otherwise they
-stay on the device.
+With an `uploadUrl`, `stopVideoRecording` resolves once the upload is done. The URL
+and token stay on the phone. The transport prefers Wi-Fi and falls back to Bluetooth,
+which can take much longer. For faster delivery, open the fast link with
+`session.link.openFast()` before you start recording.
 
 ## Errors
 
@@ -74,6 +76,7 @@ Wrap calls in `try`/`catch` and read `code`.
 | Code | When |
 |---|---|
 | `PERMISSION_NOT_DECLARED` | The miniapp didn't declare the `CAMERA` permission. |
+| `VIDEO_UPLOAD_FAILED` | The recording stopped but the transfer or upload failed. |
 | `REQUEST_ABORTED` | The request timed out, or the session was torn down before it completed. |
 | `too_hot` | The glasses are too hot for camera work. They refuse to record until they cool down; try again later. |
 | `INTERNAL` | The phone-side handler threw. The glasses have no camera, or another device error occurred. Read `message`. |

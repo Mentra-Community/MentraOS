@@ -11801,7 +11801,7 @@ abstract class MentraLiveBase : SGCManager() {
         }
     }
 
-    override fun stopVideoRecording(requestId: String, webhookUrl: String?, authToken: String?) {
+    override fun stopVideoRecording(requestId: String, webhookUrl: String?, authToken: String?, sendToPhone: Boolean) {
         Bridge.log(
                 "LIVE: Stopping video recording: requestId=" +
                         requestId +
@@ -11817,6 +11817,7 @@ abstract class MentraLiveBase : SGCManager() {
         try {
             val json = JSONObject()
             json.put("type", "stop_video_recording")
+            if (sendToPhone) json.put("sendToPhone", true)
             json.put("requestId", requestId)
             // Webhook upload target, supplied at stop so the token is fresh.
             // Only sent when present; empty webhook = keep video on device.

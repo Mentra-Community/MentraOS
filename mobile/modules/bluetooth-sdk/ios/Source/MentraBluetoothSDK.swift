@@ -1934,6 +1934,12 @@ public final class MentraBluetoothSDK {
     public func stopVideoRecording(
         requestId: String, webhookUrl: String? = nil, authToken: String? = nil
     ) async throws -> VideoRecordingStatusEvent {
+        try await stopVideoRecording(requestId: requestId, webhookUrl: webhookUrl, authToken: authToken, sendToPhone: false)
+    }
+
+    func stopVideoRecording(
+        requestId: String, webhookUrl: String?, authToken: String?, sendToPhone: Bool
+    ) async throws -> VideoRecordingStatusEvent {
         guard !requestId.isEmpty else {
             throw BluetoothSdkError(code: "missing_request_id", message: "requestId is required to stop video recording.")
         }
@@ -1954,7 +1960,7 @@ public final class MentraBluetoothSDK {
         analytics.updateUsage { $0.videoStopRequested(requestId: requestId) }
         do {
             try await sendAccepted {
-                DeviceManager.shared.stopVideoRecording(requestId, webhookUrl, authToken)
+                DeviceManager.shared.stopVideoRecording(requestId, webhookUrl, authToken, sendToPhone)
             }
             let timeoutMs = waitForUpload ? videoUploadStopTimeoutMs : 15000
             let event = try await pending.wait(timeoutMs: timeoutMs)

@@ -157,17 +157,6 @@ interface PhotoTaken {
 
 ---
 
-### `takeCloudPhoto(options?)` — `Promise<CloudPhotoTaken>` (deprecated)
-
-What `takePhoto()` did before photos stayed on the phone: uploads the photo to
-Mentra's cloud and resolves to `{requestId, photoUrl, mimeType, size}`, where
-`photoUrl` is a signed download URL that lasts about 30 minutes. It takes the
-same options plus `transferMethod` (`"auto"`, `"direct"` or `"ble"`). It exists
-for full-size photos that are too slow over Bluetooth, and goes away once
-photos can reach the phone over Wi-Fi. Use `takePhoto()` for everything else.
-
----
-
 ### `startVideoRecording(options?)` — `Promise<VideoRecordingStarted>`
 
 Start recording video on the glasses camera. Returns a `recordingId` to pass to
@@ -225,8 +214,11 @@ await session.camera.stopVideoRecording(recordingId)
 ### `stopVideoRecording(recordingId)` — `Promise<void>`
 
 Stop an in-progress recording started with `startVideoRecording()`. Pass the
-`recordingId` returned from that call. Resolves once the stop command has been
-dispatched to the glasses.
+`recordingId` returned from that call. Without options it resolves when the
+glasses confirm the stop. With `{uploadUrl, uploadAuthToken?}` the glasses send
+the finished file to the phone. The phone posts it to the URL as a multipart
+`video` field with the optional bearer token. The call resolves after upload
+and rejects with `VIDEO_UPLOAD_FAILED` if delivery fails.
 
 ---
 
@@ -247,9 +239,8 @@ For host implementors — request/response message types this module emits:
 | --- | --- | --- |
 | `setFov` | `CAMERA_FOV` (`{horizontal, vertical}`, one-shot) | — |
 | `takePhoto` | `PHOTO` (`{size, mode, compress, sound, saveToGallery, delivery: "local"}`) | `REQUEST_RESULT` with `data: PhotoTaken` |
-| `takeCloudPhoto` | `PHOTO` (`{size, mode, compress, sound, saveToGallery, transferMethod?}`) | `REQUEST_RESULT` with `data: CloudPhotoTaken` |
 | `startVideoRecording` | `VIDEO_RECORDING_START` (`{width, height, fps, sound, save}`) | `REQUEST_RESULT` with `data: VideoRecordingStarted` |
-| `stopVideoRecording` | `VIDEO_RECORDING_STOP` (`{recordingId}`) | `REQUEST_RESULT` |
+| `stopVideoRecording` | `VIDEO_RECORDING_STOP` (`{recordingId, uploadUrl?, uploadAuthToken?}`) | `REQUEST_RESULT` |
 
 This module subscribes to no streams. The `PHOTO_TAKEN` stream is
 not surfaced through `CameraModule` in v1.
@@ -268,8 +259,7 @@ The default is `none` everywhere. Glasses encode these as JPEG Q95, Q88, Q78,
 and Q60 respectively; `size` controls dimensions separately. `none` still uses
 lossy JPEG encoding. Unknown values are rejected.
 
-Cloud only allocates upload/download URLs: it takes no photo options and ignores
-any request body. Photo compression is handled by the phone and glasses.
+Photo compression is handled by the phone and glasses.
 
 The former `heavy` spelling is removed; callers must use `high`. Android's native
 default changes from `medium` to `none`. Existing miniapps may therefore produce
