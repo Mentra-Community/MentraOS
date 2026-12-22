@@ -52,7 +52,7 @@ object Intune {
     context = application.applicationContext
     // A wipe that ended the last run: what was written after it goes before anything opens the app's stores, so the
     // app starts fresh at sign-in.
-    if (AppDataWipe.finishPending(application.dataDir, externalFolders(application))) Log.i(TAG, "finished a selective wipe")
+    AppDataWipe.finishPending(application.dataDir, externalFolders(application))?.let { logWipe("finished a selective wipe", it) }
     // Required by Microsoft in development builds: it raises the SDK's integration mistakes as errors.
     if ((application.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0) MAMStrictMode.enable()
     enrollment()?.registerAuthenticationCallback(TokenCallback)
@@ -67,17 +67,22 @@ object Intune {
     // Never on the main thread; the SDK waits for the answer before it reports the wipe.
     notifications()?.registerReceiver(
       MAMNotificationReceiver {
-        val failed = AppDataWipe.wipe(application.dataDir, externalFolders(application))
-        Log.i(TAG, "selective wipe: ${if (failed.isEmpty()) "all data removed" else "${failed.size} entries left"}")
+        val left = AppDataWipe.wipe(application.dataDir, externalFolders(application))
+        logWipe("selective wipe", left)
         // Ends the app once the SDK has its answer, so nothing it held in memory outlives the wipe.
         Thread {
           Thread.sleep(200)
           android.os.Process.killProcess(android.os.Process.myPid())
         }.start()
-        failed.isEmpty()
+        left.isEmpty()
       },
       MAMNotificationType.WIPE_USER_DATA,
     )
+  }
+
+  /** How many entries are left, not their names: a name can say whose data it was. */
+  private fun logWipe(what: String, left: List<String>) {
+    if (left.isEmpty()) Log.i(TAG, "$what: all data removed") else Log.e(TAG, "$what: ${left.size} entries left")
   }
 
   private fun externalFolders(application: Application) =

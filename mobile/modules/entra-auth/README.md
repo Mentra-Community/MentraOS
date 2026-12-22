@@ -52,8 +52,10 @@ list Microsoft Mobile Application Management (`DeviceManagementManagedApps.ReadW
 account stays unmanaged. On sign-out the account
 is unregistered, and if it was managed a wipe follows; a selective wipe from the company does the same. The wipe
 is the module's own (`WIPE_USER_DATA`, `AppDataWipe`): the SDK's default deletes only files tagged with the managed
-account, so the module deletes all of the app's data but the SDK's own state, then ends the app's process. The
-wipe leaves a marker, and the next start deletes whatever the ending process wrote back before any store opens, so
+account, so the module deletes all of the app's data but the SDK's own state, then ends the app's process. That state
+is kept by its exact place (its database, its preference files, its log and telemetry caches: `isSdkState`), never by a
+name found elsewhere, since a miniapp or a person's file can have any name. What a wipe reports as left is read from
+disk after it. The wipe leaves a marker, and the next start deletes whatever the ending process wrote back before any store opens, so
 the app opens fresh at sign-in and the glasses pair again. An account no policy manages is never wiped: the SDK
 sends the wipe only for an enrolled account. SDK builds
 declare MSAL's `protapp` capability, so Conditional Access that requires app protection asks for remediation.
