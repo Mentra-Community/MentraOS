@@ -214,7 +214,6 @@ function stepsFor(client: AiClient, mcpUrl: string) {
               <span className="sr-only"> (opens in a new tab)</span>
             </a>
           </p>
-          <p className="text-muted-foreground">Needs a Business, Enterprise or Edu workspace.</p>
           <ol className="list-decimal space-y-1.5 pl-5">
             <li>Choose +, then Add custom MCP server.</li>
             <li>Name it {connectorName(mcpUrl)}, paste the server URL and choose OAuth.</li>
@@ -301,9 +300,6 @@ export function ClientSteps({ mcpUrl, initialClient = "Claude" }: { mcpUrl: stri
       <div id={panelId} role="tabpanel">
         {stepsFor(client, mcpUrl)}
       </div>
-      <p className="text-muted-foreground">
-        Your client can use all your miniapps until you disconnect it from Connected apps in your Mentra account.
-      </p>
     </div>
   );
 }

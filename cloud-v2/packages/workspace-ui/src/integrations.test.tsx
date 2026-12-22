@@ -88,7 +88,7 @@ describe("integrations panel", () => {
     );
     expect(markup).not.toContain("Add custom MCP server");
     expect(markup).not.toContain("pick the miniapps");
-    expect(markup).toContain("Connected apps");
+    expect(markup).not.toContain("Connected apps");
     expect(markup).not.toContain("notes");
     expect(requests).toEqual([]);
     expect(render("member", "keys").markup).toContain("Developers, admins and owners can create workspace keys.");
@@ -111,6 +111,7 @@ describe("integrations panel", () => {
     expect(chatgpt).toContain('href="https://chatgpt.com/plugins"');
     expect(chatgpt).toContain(">Open ChatGPT Plugins");
     expect(chatgpt).not.toContain("Copy server URL");
+    expect(chatgpt).not.toContain("Enterprise");
     expect(chatgpt).not.toContain("Developer mode");
     expect(renderToStaticMarkup(<ClientSteps mcpUrl={URLS.mcpUrl} initialClient="Other MCP client" />)).toContain(
       "claude mcp add --transport http mentra https://mcp.mentra.test/mcp",
