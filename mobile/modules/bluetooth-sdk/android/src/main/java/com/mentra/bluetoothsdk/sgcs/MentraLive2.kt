@@ -113,18 +113,6 @@ private val ASG_COMMANDS = setOf(
 
 /** Mentra Live 2: glasses messages on the message channel. */
 open class MentraLive2 : MentraLiveBase() {
-    /** Route a refusal to the operation already waiting for its lifecycle event. */
-    internal fun sendCommand(rejected: (Throwable) -> Unit, send: () -> Unit) {
-        val capture = DeliveryCapture(rejected)
-        deliveryCapture.set(capture)
-        try {
-            send()
-        } finally {
-            deliveryCapture.remove()
-        }
-        if (capture.transported == null) rejected(BluetoothSdkException("not_delivered", "Command was not sent"))
-    }
-
     /** Mentra Live 2's phone sends no hello: the BES greets the phone. */
     override fun sendPhoneHello(reason: String) {}
 

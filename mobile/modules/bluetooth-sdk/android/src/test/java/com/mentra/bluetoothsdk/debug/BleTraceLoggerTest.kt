@@ -47,6 +47,30 @@ class BleTraceLoggerTest {
     }
 
     @Test
+    fun redactsCredentialsInsideTransportEnvelopes() {
+        val secret = UUID.randomUUID().toString()
+        val payload =
+            JSONObject()
+                .put("type", "glasses_message")
+                .put(
+                    "envelope",
+                    JSONObject()
+                        .put("type", "take_photo")
+                        .put("body", JSONObject().put("authToken", secret).put("requestId", "photo-1")),
+                )
+
+        val redacted = BleTraceLogger.redactSecrets(payload)
+        assertFalse(redacted.contains(secret))
+        assertEquals(
+            "<redacted>",
+            JSONObject(redacted)
+                .getJSONObject("envelope")
+                .getJSONObject("body")
+                .getString("authToken"),
+        )
+    }
+
+    @Test
     fun exceptionDoesNotExposeNonBooleanOrOtherPasswordFields() {
         val secret = UUID.randomUUID().toString()
         ShadowLog.clear()

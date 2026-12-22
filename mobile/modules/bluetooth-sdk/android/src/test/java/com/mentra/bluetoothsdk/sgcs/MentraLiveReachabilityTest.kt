@@ -2,6 +2,7 @@ package com.mentra.bluetoothsdk.sgcs
 
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
+import com.mentra.bluetoothsdk.BluetoothSdkException
 import com.mentra.bluetoothsdk.Bridge
 import com.mentra.bluetoothsdk.DeviceManager
 import com.mentra.bluetoothsdk.DeviceStore
@@ -9,7 +10,11 @@ import com.mentra.bluetoothsdk.GlassesStatus
 import com.mentra.bluetoothsdk.utils.ConnTypes
 import com.mentra.bluetoothsdk.utils.DeviceTypes
 import com.mentra.bluetoothsdk.transport.GlassesTransport
+import com.mentra.glasses.messages.Envelope
 import com.mentra.glasses.messages.MessageLink
+import com.mentra.glasses.messages.MessageNode
+import com.mentra.glasses.messages.MessageType
+import org.json.JSONObject
 import com.mentra.glasses.messages.Nodes
 import java.time.Duration
 import org.junit.Assert.assertEquals
@@ -41,6 +46,54 @@ class MentraLiveReachabilityTest {
         override fun send(frame: String): Boolean {
             sent += frame
             return true
+        }
+    }
+
+    @Test fun `Live 1 camera requests use Bluetooth then Wi-Fi and a refusal never resends the shot`() {
+        Bridge.initialize(ApplicationProvider.getApplicationContext())
+        val live = MentraLive()
+        val transport = GlassesTransport.shared
+        val asg = MessageNode(Nodes.ASG, transport.clock)
+        val received = mutableListOf<String>()
+        val rejected = mutableListOf<String>()
+        var bluetoothUp = true
+        fun route(name: String) = object : MessageLink {
+            override val name = name
+            override fun isUp() = name != GlassesTransport.BLUETOOTH || bluetoothUp
+            override fun send(frame: String): Boolean {
+                val envelope = Envelope.parse(frame)
+                if (envelope.to == Nodes.ASG && envelope.type != null) received += "$name:${envelope.type}"
+                return (if (envelope.to == Nodes.ASG) asg else transport.messages).receive(frame, this)
+            }
+        }
+        try {
+            val links = listOf(route(GlassesTransport.BLUETOOTH), route(GlassesTransport.WIFI))
+            transport.setLinks(Nodes.ASG, links)
+            asg.setRoutes(Nodes.PHONE, links)
+            val photo = JSONObject().put("type", MessageType.TAKE_PHOTO).put("requestId", "shot")
+            // Service apps from before the endpoint still receive their bare K900 commands.
+            assertEquals(null, live.sendAsMessage(photo.toString(), live.bleSessionGeneration.get(), false))
+            live.cameraCommandsVersion = 1
+            asg.handle(MessageType.TAKE_PHOTO) {
+                assertEquals("shot", it.body.getString("requestId"))
+                assertFalse(it.body.has("type"))
+                if (bluetoothUp) it.ok() else it.fail("busy", "Camera busy")
+            }
+            fun shoot() = live.sendCommand({ rejected += (it as BluetoothSdkException).code }) {
+                live.sendJson(photo, true)
+            }
+            shoot()
+            bluetoothUp = false
+            live.updateConnectionState(ConnTypes.DISCONNECTED)
+            transport.linkChanged()
+            shoot()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(listOf("bluetooth:take_photo", "wifi:take_photo"), received)
+            assertEquals(listOf("busy"), rejected)
+        } finally {
+            live.destroy()
+            transport.setLinks(Nodes.ASG, emptyList())
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2))
         }
     }
 

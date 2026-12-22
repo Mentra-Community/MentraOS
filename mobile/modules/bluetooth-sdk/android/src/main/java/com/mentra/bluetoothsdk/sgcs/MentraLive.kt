@@ -96,6 +96,13 @@ import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 
+private val CAMERA_COMMANDS = setOf(
+    MessageType.TAKE_PHOTO, MessageType.FETCH_PHOTO, MessageType.RELEASE_PHOTOS,
+    MessageType.CAMERA_WARM_UP, MessageType.CAMERA_WARM_UP_STOP,
+    MessageType.CAMERA_LIGHT_HOLD, MessageType.CAMERA_LIGHT_RELEASE,
+    MessageType.BUTTON_PHOTO_SUBSCRIBE, MessageType.BUTTON_PHOTO_UNSUBSCRIBE,
+)
+
 /** Mentra Live: JSON and K900 frames on GATT. */
 open class MentraLive : MentraLiveBase() {
     override fun sendPhoneHello(reason: String) {
@@ -123,7 +130,27 @@ open class MentraLive : MentraLiveBase() {
             sessionGeneration: Long,
             bridgeLogging: Boolean,
             onSent: (() -> Unit)?,
-    ): Boolean? = null
+    ): Boolean? {
+        // Older service apps only take bare K900 commands. Once a request is sent it must
+        // never be retried as a bare command: that could take the same photo twice.
+        if (cameraCommandsVersion < 1) return null
+        val body = try { JSONObject(json) } catch (_: JSONException) { return null }
+        val type = body.optString("type")
+        if (type !in CAMERA_COMMANDS || body.has("mId")) return null
+        if (sessionGeneration != bleSessionGeneration.get()) return false
+        body.remove("type")
+        val capture = deliveryCapture.get()
+        val delivery = TransportDelivery()
+        capture?.transported = delivery
+        GlassesTransport.shared.messages.request(Nodes.ASG, type, body) { answer ->
+            delivery.finish(answer.ok)
+            if (!answer.ok) gattLifecycleHandler.post {
+                capture?.rejected?.invoke(BluetoothSdkException(answer.code ?: Codes.FAILED, answer.message ?: "$type failed"))
+            }
+        }
+        onSent?.invoke()
+        return true
+    }
 
     override fun newFileChannel(): MentraLiveL2capChannel {
         // The ##…$$ K900 file frame is Mentra Live 1's, frozen in the field: same code

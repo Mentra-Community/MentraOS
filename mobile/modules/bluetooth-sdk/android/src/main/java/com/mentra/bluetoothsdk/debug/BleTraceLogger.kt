@@ -27,6 +27,11 @@ object BleTraceLogger {
         Log.i(TAG, format(direction, layer, caller(), type, bytes, sanitized.toString()))
     }
 
+    /** Returns a copy of [payload] with credential-looking fields redacted for logs. */
+    @JvmStatic
+    fun redactSecrets(payload: JSONObject?): String =
+        if (payload == null) "null" else sanitize(payload).toString()
+
     @JvmStatic
     fun logMap(direction: String, layer: String, type: String?, payload: Map<String, Any>) {
         try {

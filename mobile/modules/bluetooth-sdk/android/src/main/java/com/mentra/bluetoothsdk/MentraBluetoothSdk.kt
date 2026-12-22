@@ -1346,9 +1346,9 @@ class MentraBluetoothSdk private constructor(
      * For a command the glasses never answer: returns once they acknowledged receiving it
      * (`msg_ack`), not when it was queued, and throws if it was never delivered.
      */
-    /** A Live 2 refusal ends the wait immediately. The normal status/file completes an accepted operation. */
+    /** A command refusal ends the wait immediately. The normal status/file completes an accepted operation. */
     private fun sendCommand(rejected: (Throwable) -> Unit, send: () -> Unit) {
-        val live = deviceManager.sgc as? MentraLive2
+        val live = deviceManager.sgc as? MentraLiveBase
         if (live != null) live.sendCommand(rejected, send) else send()
     }
 
@@ -1473,7 +1473,7 @@ class MentraBluetoothSdk private constructor(
     private fun startCapture(request: PhotoRequest, deferred: Boolean): PhotoCapture {
         val capture = register(PhotoCapture(request, deferred, captureGlasses))
         try {
-            sendCommand(capture::fail) { deviceManager.capturePhoto(request, deferred) }
+            sendCommand(capture::onCaptureRejected) { deviceManager.capturePhoto(request, deferred) }
         } catch (e: Exception) {
             photoCaptures.remove(request.requestId)
             throw e

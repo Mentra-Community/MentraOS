@@ -1091,6 +1091,19 @@ abstract class MentraLiveBase : SGCManager() {
     }
     internal val deliveryCapture = ThreadLocal<DeliveryCapture?>()
 
+    /** Route a refusal to the operation already waiting for its lifecycle event. */
+    internal fun sendCommand(rejected: (Throwable) -> Unit, send: () -> Unit) {
+        val capture = DeliveryCapture(rejected)
+        deliveryCapture.set(capture)
+        try {
+            send()
+        } finally {
+            deliveryCapture.remove()
+        }
+        // Legacy K900 commands have no transport reply. Their existing status completes the operation.
+        if (!ownLinkCarriesAsgMessages && capture.transported == null) rejected(BluetoothSdkException("not_delivered", "Command was not sent"))
+    }
+
     /**
      * Runs [send], then [delivered] with true once the glasses acknowledged the message it sent
      * (`msg_ack` for its mId), or false once it was given up on: no ACK after the retries, the BLE
@@ -1278,6 +1291,7 @@ abstract class MentraLiveBase : SGCManager() {
             // them: Bluetooth dropping alone leaves Wi-Fi, and its photos, working.
             if (!reachableWithoutBluetooth()) {
                 DeviceStore.apply("glasses", "hotspotOtaVersion", 0)
+                cameraCommandsVersion = 0
                 DeviceStore.remove("glasses", "deferredPhotosVersion")
             }
             GlassesWifiDirect.onGlassesDisconnected()
@@ -3630,7 +3644,7 @@ abstract class MentraLiveBase : SGCManager() {
             sessionGeneration: Long = bleSessionGeneration.get(),
     ): Boolean {
         if (json != null) {
-            // Mentra Live 2: a glasses message, with no mId and no wake flag.
+            // A glasses message carries its own correlation and acknowledgement.
             sendAsMessage(json.toString(), sessionGeneration, bridgeLogging)?.let { return it }
             val wakeup = wakeRequested && GlassesWakeRule.wakes(json)
             try {
@@ -5146,6 +5160,7 @@ abstract class MentraLiveBase : SGCManager() {
                 )
                 DeviceStore.apply("glasses", "firmwareVersion", firmwareVersionLegacy)
                 // A service app this old keeps no photos for the phone to fetch.
+                cameraCommandsVersion = 0
                 DeviceStore.apply("glasses", "deferredPhotosVersion", 0)
                 btMacAddressLegacy.trim().takeIf { it.isNotEmpty() }?.let {
                     wifiAdbPeerIdentity = bleSessionGeneration.get() to it
@@ -5383,8 +5398,11 @@ abstract class MentraLiveBase : SGCManager() {
     }
 
     /** What the glasses' service app supports, from the version_info that speaks for it. */
+    @Volatile internal var cameraCommandsVersion = 0
+
     private fun applyAppCapabilities(fields: Map<String, Any?>) {
         GlassesAppCapabilities.from(fields)?.let {
+            cameraCommandsVersion = it.cameraCommands
             DeviceStore.apply("glasses", "deferredPhotosVersion", it.deferredPhotos)
             GlassesWifiDirect.live1(
                 it.wifiDirect,
@@ -10266,9 +10284,9 @@ abstract class MentraLiveBase : SGCManager() {
             try {
                 val json = JSONObject(payload)
                 if (json.has("password") || json.has("coreToken")) "<$commandType with credentials omitted>"
-                else payload
+                else BleTraceLogger.redactSecrets(json)
             } catch (_: JSONException) {
-                payload
+                "<unparseable payload omitted>"
             }
 
     internal fun summarizeOutgoingMessage(payload: String?): String {
@@ -10484,7 +10502,10 @@ abstract class MentraLiveBase : SGCManager() {
     internal fun sendJsonWithoutAck(json: JSONObject?, wakeRequested: Boolean) {
         if (json != null) {
             val jsonStr = json.toString()
-            Bridge.log("LIVE: 📤 Sending JSON without ACK tracking: " + jsonStr)
+            Bridge.log(
+                    "LIVE: 📤 Sending JSON without ACK tracking: " +
+                            BleTraceLogger.redactSecrets(json)
+            )
             sendDataToGlasses(jsonStr, wakeRequested && GlassesWakeRule.wakes(json))
         } else {
             Bridge.log("LIVE: Cannot send JSON to ASG, JSON is null")

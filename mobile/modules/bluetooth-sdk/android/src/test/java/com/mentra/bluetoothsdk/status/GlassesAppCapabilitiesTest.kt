@@ -12,8 +12,9 @@ class GlassesAppCapabilitiesTest {
             "deferred_photos" to 1,
             "wifi_direct_version" to 1,
             "hotspot_ota_version" to 2,
+            "camera_commands_version" to 1,
         )
-        assertEquals(GlassesAppCapabilities(deferredPhotos = 1, wifiDirect = 1, hotspotOta = 2), GlassesAppCapabilities.from(fields))
+        assertEquals(GlassesAppCapabilities(deferredPhotos = 1, wifiDirect = 1, hotspotOta = 2, cameraCommands = 1), GlassesAppCapabilities.from(fields))
     }
 
     @Test

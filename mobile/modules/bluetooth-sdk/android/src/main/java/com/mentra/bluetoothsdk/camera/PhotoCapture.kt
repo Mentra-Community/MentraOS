@@ -158,6 +158,14 @@ class PhotoCapture internal constructor(
         if (photoAsked.get() && !photoStage.isCompleted) glasses.fetch(request, preview = false)
     }
 
+    internal fun onCaptureRejected(error: Throwable) {
+        // A captured status or preview already proves admission, even if the command answer was lost.
+        if (capturedStage.completeExceptionally(error)) {
+            previewStage.completeExceptionally(error)
+            photoStage.completeExceptionally(error)
+        }
+    }
+
     internal fun onFetchRejected(error: Throwable) {
         // A new ASG session resumes outstanding fetches. Keep the original stage deadline.
         if (error is BluetoothSdkException && (error.code == Codes.PEER_RESTARTED || error.code == Codes.UNREACHABLE)) return

@@ -44,6 +44,24 @@ class PhotoCaptureTest {
     }
 
     @Test
+    fun `a preview proves admission even when the command answer times out`(): Unit = runBlocking {
+        val capture = capture()
+        capture.onPreview(PhotoPreview("data:image/jpeg;base64,AA==", 500, 375))
+        capture.onCaptureRejected(BluetoothSdkException("timeout", "-"))
+        capture.onResponse(saved("p1"))
+        assertThat(capture.photo().requestId).isEqualTo("p1")
+    }
+
+    @Test
+    fun `a rejection before admission fails every capture stage`(): Unit = runBlocking {
+        val capture = capture()
+        capture.onCaptureRejected(BluetoothSdkException("timeout", "-"))
+        assertThat(errorCode { capture.captured() }).isEqualTo("timeout")
+        assertThat(errorCode { capture.preview() }).isEqualTo("timeout")
+        assertThat(errorCode { capture.photo() }).isEqualTo("timeout")
+    }
+
+    @Test
     fun `fetch survives a peer restart and an unavailable link until the next session`(): Unit = runBlocking {
         val capture = capture()
         capture.onPreview(PhotoPreview("data:image/jpeg;base64,AA==", 500, 375))
