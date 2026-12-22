@@ -1106,7 +1106,7 @@ describe("who holds the licenses", () => {
     await mountCard(rig(), joined(coreLicense(5, [KEVIN]), {}));
     const row = rosterRows()[0]!;
     expect(text(row)).toContain("kevin.osei@acme.test");
-    expect(findAll("span.block", row).map((span) => span.textContent)).toEqual(["kevin.osei@acme.test"]);
+    expect(findAll("span.truncate", row).map((span) => span.textContent)).toEqual(["kevin.osei@acme.test"]);
   });
 
   test("a holder who isn't in the member list is shown by their user id", async () => {
@@ -1410,6 +1410,17 @@ describe("the people picker", () => {
     expect(dialog).toContain("0 of 3 available subscriptions chosen");
     expect(assignButton().hasAttribute("disabled")).toBe(true);
     expect(nameOf(assignButton())).toBe("Assign");
+  });
+
+  test("tells a Microsoft account from another with the same email, here and among who holds a license", async () => {
+    const people: MemberView[] = [{ ...DANA, signInProvider: null }, { ...DANA, membershipId: "wm_dana_ms", signInProvider: "microsoft" }];
+    const marked = (rows: Element[]) => rows.map((row) => row.querySelector('[role="img"][aria-label="Signs in with Microsoft"]') !== null);
+    await mount(<PeoplePickerDialog open onClose={() => {}} api={rig().api} workspaceId={WS} license={coreLicense(5, [])} productName="x" members={people} addSeats={null} />);
+    expect(marked(findAll("dialog li"))).toEqual([false, true]);
+    await cleanup();
+    const roster = { locale: "en-US", productName: "x", canAssign: true, full: false, addSeats: null, onAssign: () => {}, onUnassign: async () => null };
+    await mount(<SeatRoster {...roster} holders={seatHolders({ seats: seatsOf(people) }, people)} />);
+    expect(marked(findAll("li"))).toEqual([false, true]);
   });
 
   test("searches by name and by email", async () => {

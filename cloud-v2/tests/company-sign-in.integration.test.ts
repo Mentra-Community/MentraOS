@@ -2147,6 +2147,37 @@ describe("removing a company person", () => {
     expect(await activeIn(workspaceId, noelUser!.mentraUserId)).toBe(1)
   })
 
+  test("Members tells a Microsoft account from a Mentra account with the same email", async () => {
+    const ada = acmeAdmin()
+    const {done} = await connect(ada)
+    const workspaceId = done!.searchParams.get("connected")!
+    const admin = await signInAdminToPortal(ada)
+    const adaUser = await UserModel.findOne({tenantId: `entra:${ACME}`, tenantUserId: ada.oid}).lean()
+    const adaActor = {kind: "user" as const, mentraUserId: adaUser!.mentraUserId, email: "ada@acme.test", emailVerified: true, isOrganizationAdmin: false}
+    // Bob joins by invitation with his Mentra account, then signs in with Microsoft: two accounts, one email.
+    const mentraBob = await findOrCreateUser({tenantId: "mentra", tenantUserId: "supa-bob"})
+    const invited = await createInvitation(adaActor, workspaceId, {email: "bob@acme.test", role: "member"})
+    await acceptInvitationById(
+      {kind: "user", mentraUserId: mentraBob.mentraUserId, email: "bob@acme.test", emailVerified: true, isOrganizationAdmin: false},
+      invited.invitationId,
+    )
+    const bob: MsPerson = {tid: ACME, oid: randomUUID(), name: "Bob", email: "bob@acme.test"}
+    expect((await exchange(await ms.sessionToken(bob))).status).toBe(200)
+    const microsoftBob = await UserModel.findOne({tenantId: `entra:${ACME}`, tenantUserId: bob.oid}).lean()
+
+    const {items} = (await (await portalApi(admin, `/workspaces/${workspaceId}/members`)).json()) as {
+      items: Array<{mentraUserId: string; email: string | null; signInProvider?: string | null}>
+    }
+    const bobs = items.filter(member => member.email === "bob@acme.test").map(member => [member.mentraUserId, member.signInProvider])
+    expect(new Map(bobs as Array<[string, string | null]>)).toEqual(
+      new Map([
+        [mentraBob.mentraUserId, null],
+        [microsoftBob!.mentraUserId, "microsoft"],
+      ]),
+    )
+    expect(items.find(member => member.mentraUserId === adaUser!.mentraUserId)?.signInProvider).toBe("microsoft")
+  })
+
   test("removing a member who joined by invitation with a Mentra account is as before", async () => {
     const ada = acmeAdmin()
     const {done} = await connect(ada)

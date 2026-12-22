@@ -15,6 +15,7 @@ import { Button } from "../../ui/button";
 import { Input } from "../../ui/input";
 import { Avatar, Count } from "../common";
 import { ConfirmDialog } from "../confirm-dialog";
+import { SignInProviderMark } from "../sign-in-provider";
 import { HostedPageButton, memberLabel } from "./parts";
 
 /** Someone who holds a seat: who they are as far as Core knows, and since when. */
@@ -24,6 +25,8 @@ export interface SeatHolder {
   email: string | null;
   /** What to call them: `memberLabel`, from what Core knows of the member, else the user id on the seat. */
   label: string;
+  /** Whose sign-in their account is (`MemberView.signInProvider`). */
+  signInProvider: MemberView["signInProvider"];
   /** ISO 8601. */
   assignedAt: string;
 }
@@ -39,7 +42,7 @@ export function seatHolders(license: Pick<LicenseView, "seats">, members: readon
     const name = member?.name?.trim() || null;
     const email = member?.email ?? null;
     const label = memberLabel({ name, email, mentraUserId: member?.mentraUserId ?? seat.mentraUserId });
-    return { membershipId: seat.membershipId, name, email, label, assignedAt: seat.assignedAt };
+    return { membershipId: seat.membershipId, name, email, label, signInProvider: member?.signInProvider ?? null, assignedAt: seat.assignedAt };
   });
 }
 
@@ -86,11 +89,25 @@ function SeatActions({ canAssign, full, addSeats, onAssign, primary }: Pick<Seat
   );
 }
 
-/** A name over an email, or the email alone where there is no name. `secondary` replaces the email line. */
-export function PersonLabel({ primary, secondary }: { primary: string; secondary?: ReactNode }) {
+/**
+ * A name over an email, or the email alone where there is no name. `secondary` replaces the email line, and
+ * `signInProvider` puts that provider's logo beside the name.
+ */
+export function PersonLabel({
+  primary,
+  secondary,
+  signInProvider,
+}: {
+  primary: string;
+  secondary?: ReactNode;
+  signInProvider?: MemberView["signInProvider"];
+}) {
   return (
     <div className="min-w-0 flex-1">
-      <span className="block truncate text-[15px] font-semibold">{primary}</span>
+      <span className="flex items-center gap-1.5">
+        <span className="truncate text-[15px] font-semibold">{primary}</span>
+        <SignInProviderMark provider={signInProvider} />
+      </span>
       {secondary ? <span className="text-muted-foreground block truncate text-[13px] leading-5">{secondary}</span> : null}
     </div>
   );
@@ -263,7 +280,7 @@ export function SeatRoster({
           {shown.map((holder) => (
             <li key={holder.membershipId} className="flex items-center gap-3 px-4 py-3">
               <Avatar label={holder.label} />
-              <PersonLabel primary={holder.label} secondary={holder.name ? holder.email : undefined} />
+              <PersonLabel primary={holder.label} secondary={holder.name ? holder.email : undefined} signInProvider={holder.signInProvider} />
               <span className="text-muted-foreground hidden text-sm whitespace-nowrap sm:block">
                 {t.seats.since(formatDate(holder.assignedAt, locale))}
               </span>

@@ -25,6 +25,8 @@
  * blocking them from Mentra entirely is done in Microsoft Entra. Under the list, those who manage members see the
  * people removed that way, each with Allow back.
  *
+ * A member whose account is a company's sign-in (`signInProvider`) has that provider's logo beside their name.
+ *
  * A member imported from the Store who has not signed in yet is marked "Pending first sign-in". They hold their
  * role and are managed like anyone else, but have no Mentra user id and can hold no license until they sign in.
  */
@@ -48,6 +50,7 @@ import { Avatar, Badge, CopyButton, ErrorNotice, Panel, QueryGate, Restricted, R
 import { ConfirmDialog } from "./confirm-dialog";
 import { isHeldLicense, memberLabel, type HeldLicense } from "./licenses/parts";
 import { ProductChip } from "./licenses/product";
+import { SignInProviderMark } from "./sign-in-provider";
 
 /**
  * What the host knows about licenses, for the Members list. The workspace portal passes it; the admin portal doesn't.
@@ -406,8 +409,11 @@ function MembersTable({
                     <Avatar label={label} />
                     <span className="min-w-0">
                       <span className="flex flex-wrap items-center gap-2">
-                        <span data-slot="member-name" className="text-[15px] font-semibold [overflow-wrap:anywhere]">
-                          {label}
+                        {/* The logo takes no room in the line, which leaves some at its end: it stays by the last word of a
+                            name that wraps, and never drops to a line of its own. */}
+                        <span className={cn("relative text-[15px] font-semibold [overflow-wrap:anywhere]", member.signInProvider && "pr-5")}>
+                          <span data-slot="member-name">{label}</span>
+                          <SignInProviderMark provider={member.signInProvider} className="absolute mt-[3px] ml-1.5" />
                         </span>
                         {isSelf ? <Badge>{t.members.you}</Badge> : null}
                         {member.pending ? <Badge>{t.members.pendingFirstSignIn}</Badge> : null}

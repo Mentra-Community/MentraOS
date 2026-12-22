@@ -429,6 +429,8 @@ export const licenseStrings = {
     joined: "Joined",
     /** The badge on the viewer's own row. */
     you: "You",
+    /** The provider's logo beside a member's name: its tooltip, and its name for a screen reader. */
+    signsInWith: (provider: string) => `Signs in with ${provider}`,
     pendingFirstSignIn: "Pending first sign-in",
     importedMember: "Imported member",
     /** The Subscriptions column. */

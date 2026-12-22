@@ -171,7 +171,7 @@ function PickerBody({
                   <Checkbox checked={on} disabled={off} onChange={(event) => toggle(member.membershipId, event.target.checked)} />
                   <span className={cn("flex min-w-0 flex-1 items-center gap-3", why !== null && "opacity-50")}>
                     <Avatar label={label} />
-                    <PersonLabel primary={label} secondary={member.name?.trim() ? member.email : undefined} />
+                    <PersonLabel primary={label} secondary={member.name?.trim() ? member.email : undefined} signInProvider={member.signInProvider} />
                   </span>
                   {why !== null ? (
                     <span className="text-muted-foreground shrink-0 text-xs font-semibold">

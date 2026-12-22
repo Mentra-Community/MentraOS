@@ -642,6 +642,7 @@ const SAMPLES: Record<string, unknown[][]> = {
   "picker.assign": [[0], [1], [3]],
   "members.moreChips": [[2]],
   "members.copyIdFor": [["Dana Reyes"]],
+  "members.signsInWith": [["Microsoft"]],
   "members.moreFor": [["Dana Reyes"]],
   "members.changeRoleTo": [["Admin"]],
   "members.removePrompt": [["Dana Reyes"]],

@@ -760,6 +760,34 @@ describe("the admin portal's Members list", () => {
   });
 });
 
+describe("who signs in with Microsoft", () => {
+  const marks = (root: Element) => findAll('[data-slot="sign-in-provider"]', root).map((mark) => [mark.getAttribute("role"), mark.getAttribute("aria-label"), mark.getAttribute("title")]);
+  const MICROSOFT = [["img", "Signs in with Microsoft", "Signs in with Microsoft"]];
+
+  test("Microsoft's logo is beside the name of a member with a Microsoft account, and beside nobody else's", async () => {
+    const BOB = member("wm_bob", "bob@acme.test", "Bob Lee", "member", { signInProvider: "microsoft" });
+    // `companySignIn` is about being added back, not about the account; an older Core sends no `signInProvider`.
+    const NOEL = member("wm_noel", "noel@acme.test", "Noel Park", "member", { signInProvider: null });
+    await mount({ members: [SAM, BOB, NOEL, MAX, GRACE] });
+    expect(marks(rowOf("Bob Lee"))).toEqual(MICROSOFT);
+    for (const other of ["Sam Carter", "Noel Park", "max@acme.test", "grace@acme.test"]) expect(marks(rowOf(other))).toEqual([]);
+  });
+
+  test("one email on two accounts: only the Microsoft one has it", async () => {
+    const google = member("wm_bob1", "bob@acme.test", "Bob Lee", "member", { signInProvider: null });
+    const microsoft = member("wm_bob2", "bob@acme.test", "Bob Lee", "member", { signInProvider: "microsoft" });
+    await mount({ members: [SAM, google, microsoft] });
+    const rows = findAll("tbody tr").filter((row) => row.textContent?.includes("bob@acme.test"));
+    expect(rows.map(marks)).toEqual([[], MICROSOFT]);
+  });
+
+  test("a provider this portal doesn't know shows nothing", async () => {
+    const BOB = member("wm_bob", "bob@acme.test", "Bob Lee", "member", { signInProvider: "other" as "microsoft" });
+    await mount({ members: [SAM, BOB] });
+    expect(marks(rowOf("Bob Lee"))).toEqual([]);
+  });
+});
+
 describe("company sign-in: removing a company person, and the removed list", () => {
   const BOB = member("wm_bob", "bob@acme.test", "Bob Lee", "member", { companySignIn: true });
   const COMPANY_LINES = [

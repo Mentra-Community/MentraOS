@@ -435,7 +435,16 @@ export interface MemberView {
    * removing them keeps them from being added back at their next sign-in. Optional for an older Core.
    */
   companySignIn?: boolean
+  /**
+   * Whose sign-in the person's account is, where it isn't Mentra's own (email, Google or Apple): a Microsoft work
+   * account, whichever directory it's from. It comes from the account, never from the email, so two accounts with one
+   * email can be told apart. Null for a Mentra account and before the first sign-in. Optional for an older Core.
+   */
+  signInProvider?: SignInProvider | null
 }
+
+/** A company's sign-in that an account can be from. */
+export type SignInProvider = "microsoft"
 
 /**
  * A company person who was removed from the workspace or left it (`GET /:workspaceId/removed-members`): their company sign-in no

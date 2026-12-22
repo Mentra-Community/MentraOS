@@ -57,7 +57,9 @@ Roles are cumulative: each holds everything the one before it holds.
   query; a sign-in that carries no name keeps the one Core has. It is `null`
   when no sign-in has carried a name, when the person has not signed in through
   the provider, and for a pending imported membership; the `email` stays the
-  one the membership was made for.
+  one the membership was made for. `signInProvider` is `"microsoft"` for an
+  account from a Microsoft directory and `null` for a Mentra account, read from
+  the account and never from its email.
 - Every member sees the licenses they hold; Admins and Owners see every product and
   assign its licenses ([Licenses](licenses.md)). Ending a membership frees
   its licenses, and deleting a workspace ends its products.
