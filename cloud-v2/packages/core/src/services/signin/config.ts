@@ -18,6 +18,8 @@
  * would let one source vouch for another's people.
  */
 
+import {ClientCertificateError, loadClientCertificate} from "@mentra/cloud-shared/client-certificate"
+
 import {EnterpriseOrgModel} from "../../models/enterprise-org.model"
 import {OemModel} from "../../models/oem.model"
 import {configuredOidcProviders, type ConfiguredOidcProvider} from "../oem.service"
@@ -37,7 +39,8 @@ const DEPLOYED_ENVIRONMENTS: ReadonlySet<string> = new Set(["dev", "staging", "p
 
 export interface BrowserSourceSettings {
   clientId: string
-  clientSecretEnv: string
+  /** Names the env var holding the certificate credential (private key and certificate, PEM) Core signs in with. */
+  clientCertificateEnv: string
   scopes: string[]
   emailClaim: string
   displayName: string
@@ -251,9 +254,16 @@ export async function assertSigninConfiguration(opts: {skipDatabase?: boolean} =
     browserProviders++
     if (!browser.clientId) throw new ConfigurationError(`${label} browser.clientId is required`)
     if (!browser.displayName) throw new ConfigurationError(`${label} browser.displayName is required`)
-    if (!browser.clientSecretEnv) throw new ConfigurationError(`${label} browser.clientSecretEnv is required`)
-    if (!clean(process.env[browser.clientSecretEnv])) {
-      throw new ConfigurationError(`${label} browser.clientSecretEnv names ${browser.clientSecretEnv}, which is not set`)
+    if (!browser.clientCertificateEnv) throw new ConfigurationError(`${label} browser.clientCertificateEnv is required`)
+    const certificate = clean(process.env[browser.clientCertificateEnv])
+    if (!certificate) {
+      throw new ConfigurationError(`${label} browser.clientCertificateEnv names ${browser.clientCertificateEnv}, which is not set`)
+    }
+    try {
+      loadClientCertificate({bundle: certificate}, browser.clientCertificateEnv)
+    } catch (err) {
+      if (err instanceof ClientCertificateError) throw new ConfigurationError(`${label} ${err.message}`)
+      throw err
     }
     if (!browser.scopes.includes("openid")) throw new ConfigurationError(`${label} browser.scopes must include "openid"`)
     if (!browser.emailClaim) throw new ConfigurationError(`${label} browser.emailClaim is required`)

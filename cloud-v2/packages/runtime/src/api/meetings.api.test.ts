@@ -5,6 +5,7 @@ import {resetRuntimeAuthCache, signRuntimeToken} from "@mentra/cloud-shared"
 
 import {meetingsApi} from "./meetings.api"
 import {resetTeamsMeetingStateForTests} from "../services/meetings/teams-meetings.service"
+import {makeTestCertificate} from "@mentra/cloud-shared/test-certificate"
 import {
   resetAcsTeamsAuthCache,
   setAcsIdentityClientForTests,
@@ -98,7 +99,8 @@ describe("Runtime ACS credential API", () => {
   test("creates using the fallback organizer and binds retirement to the authenticated caller", async () => {
     setEnv("TEAMS_GRAPH_TENANT_ID", "tenant")
     setEnv("TEAMS_GRAPH_CLIENT_ID", "graph-app")
-    setEnv("TEAMS_GRAPH_CLIENT_SECRET", "graph-secret")
+    setEnv("TEAMS_GRAPH_CLIENT_CERTIFICATE", makeTestCertificate("Mentra Meetings test").bundlePem)
+    setEnv("TEAMS_MEETING_RECEIPT_KEY", "r".repeat(48))
     setEnv("TEAMS_GRAPH_ORGANIZER_ID", "fallback-organizer")
     resetTeamsMeetingStateForTests()
     const savedFetch = globalThis.fetch

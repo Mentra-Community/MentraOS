@@ -16,6 +16,7 @@ import {SigninIdentityModel} from "../../packages/core/src/models/signin-identit
 import {findOrCreateUser} from "../../packages/core/src/services/user.service"
 import type {FakeIdp, FakePerson} from "./fake-idp"
 import {Browser, CLIENTS, CLIENT_SECRETS, coreKeyEnv, OIDC_ISSUER} from "./oidc-harness"
+import {makeTestCertificate} from "../../packages/shared/src/test-certificate"
 
 export {OIDC_ISSUER} from "./oidc-harness"
 
@@ -31,7 +32,8 @@ export const ENTRA_TENANT = "contoso-directory"
 export const ENTRA_ISSUER = `https://login.microsoftonline.com/${ENTRA_TENANT}/v2.0`
 export const ENTRA_JWKS = `https://login.microsoftonline.com/${ENTRA_TENANT}/discovery/v2.0/keys`
 export const CORE_API_CLIENT = "core-api-client"
-export const CORE_API_SECRET = "core-api-browser-secret"
+/** The Core API app's certificate credential at the (fake) Entra, as a Private Cloud's installer makes it. */
+export const CORE_API_CERTIFICATE = makeTestCertificate("Contoso Mentra Core")
 
 /** Core's signing keys for the sign-in suites: one pair per test process. */
 export const SIGNIN_KEYS = coreKeyEnv()
@@ -49,7 +51,7 @@ export const HOSTED_ENV: Record<string, string | undefined> = {
   CLOUD_CORE_ENTERPRISE_PORTAL_URL: PORTAL_ORIGIN,
   CLOUD_CORE_ADMIN_EMAILS: ADMIN_EMAIL,
   CLOUD_CORE_OIDC_PROVIDERS: undefined,
-  ENTRA_BROWSER_CLIENT_SECRET: undefined,
+  ENTRA_BROWSER_CLIENT_CERTIFICATE: undefined,
   CLOUD_CORE_ISSUER: "cloud-core",
   CLOUD_CORE_OIDC_ISSUER: OIDC_ISSUER,
   CLOUD_CORE_OIDC_COOKIE_KEYS: COOKIE_KEYS,
@@ -75,7 +77,7 @@ export const PRIVATE_CLOUD_ENV: Record<string, string | undefined> = {
     },
   ]),
   CLOUD_CORE_OIDC_ADMIN_PORTAL_CLIENT_SECRET: CLIENT_SECRETS.CLOUD_CORE_OIDC_ADMIN_PORTAL_CLIENT_SECRET,
-  ENTRA_BROWSER_CLIENT_SECRET: CORE_API_SECRET,
+  ENTRA_BROWSER_CLIENT_CERTIFICATE: CORE_API_CERTIFICATE.bundlePem,
   CLOUD_CORE_OIDC_PROVIDERS: JSON.stringify([
     {
       id: "workforce",
@@ -93,7 +95,7 @@ export const PRIVATE_CLOUD_ENV: Record<string, string | undefined> = {
       verifiedEmailDomains: ["contoso.com"],
       browser: {
         clientId: CORE_API_CLIENT,
-        clientSecretEnv: "ENTRA_BROWSER_CLIENT_SECRET",
+        clientCertificateEnv: "ENTRA_BROWSER_CLIENT_CERTIFICATE",
         scopes: ["openid", "email", "profile"],
         emailClaim: "email",
         displayName: "Contoso",

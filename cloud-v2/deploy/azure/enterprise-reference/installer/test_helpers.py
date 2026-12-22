@@ -239,9 +239,9 @@ else:sys.exit(9)
         template = (ROOT / 'main.bicep').read_text()
         self.assertNotIn('@secure()', template)
         # Core's database and 5 more Core secrets, the admin portal's 3 sign-in secrets, Core's 3 Fleet secrets, the
-        # Graph secret, the demo's 2 speech keys and MFM's 3. The template creates no database: Core and MFM read the
-        # company's from Key Vault.
-        self.assertEqual(template.count("keyVaultUrl: '${vaultUri}secrets/"), 18)
+        # Graph app's certificate and the meeting receipt key, the demo's 2 speech keys and MFM's 3. The template creates
+        # no database: Core and MFM read the company's from Key Vault.
+        self.assertEqual(template.count("keyVaultUrl: '${vaultUri}secrets/"), 19)
         self.assertIn("{ name: 'mongo-url', keyVaultUrl: '${vaultUri}secrets/mongo-url', identity: coreIdentity.id }", template)
         self.assertIn("'mongo-url'", (ROOT / 'access.bicep').read_text())
         self.assertNotIn('Microsoft.DocumentDB', template)
@@ -250,9 +250,12 @@ else:sys.exit(9)
         runtime = template[template.index("resource runtime '"):template.index("resource portal '")]
         self.assertNotIn('runtimeIdentity.id', core)
         self.assertNotIn('coreIdentity.id', runtime)
-        # Each Graph app has its own secret, so a new app ID and its secret switch together.
-        self.assertIn("secrets/teams-graph-client-secret-${teamsGraphClientId}'", runtime)
-        self.assertIn("'teams-graph-client-secret-${teamsGraphClientId}'", (ROOT / 'access.bicep').read_text())
+        # Each Graph app has its own certificate, so a new app ID and its certificate switch together. The meeting
+        # receipt key is Runtime's own, so a new certificate leaves issued receipts valid.
+        self.assertIn("secrets/teams-graph-certificate-${teamsGraphClientId}'", runtime)
+        self.assertIn("'teams-graph-certificate-${teamsGraphClientId}', 'teams-meeting-receipt-key'", (ROOT / 'access.bicep').read_text())
+        self.assertIn("secrets/teams-meeting-receipt-key'", runtime)
+        self.assertNotIn('teams-meeting-receipt-key', core)
         # Only Runtime reads the demo's speech keys, and access.bicep grants them with the same switch.
         for secret in ('soniox-api-key', 'elevenlabs-api-key'):
             self.assertIn(f"secrets/{secret}'", runtime)
@@ -302,22 +305,22 @@ else:sys.exit(9)
                      "jwksUrl: '${loginEndpoint}${tenantId}/discovery/v2.0/keys'", "tenantId: deploymentId",
                      'verifiedEmailDomains: verifiedEmailDomains'):
             self.assertIn(line, provider)
-        # With sign-in on, Core reads its secret from Key Vault and signs in as the Core API app itself.
+        # With sign-in on, Core reads its certificate from Key Vault and signs in as the Core API app itself.
         # With it off, each of these is an empty array or object. Fleet's settings follow them.
         gated = [
-            (core, r"\], adminPortalSignIn \? \[\s*\{ name: 'entra-browser-client-secret', "
-                   r"keyVaultUrl: '\$\{vaultUri\}secrets/entra-browser-client-secret', identity: coreIdentity\.id \}\s*"
+            (core, r"\], adminPortalSignIn \? \[\s*\{ name: 'entra-core-certificate', "
+                   r"keyVaultUrl: '\$\{vaultUri\}secrets/entra-core-certificate', identity: coreIdentity\.id \}\s*"
                    r"\{ name: 'oidc-cookie-keys', keyVaultUrl: '\$\{vaultUri\}secrets/oidc-cookie-keys', identity: coreIdentity\.id \}\s*"
                    r"\{ name: 'oidc-admin-portal-client-secret', keyVaultUrl: '\$\{vaultUri\}secrets/oidc-admin-portal-client-secret', "
                    r"identity: coreIdentity\.id \}\s*\] : \[\](?:\)|, fleet \?)"),
-            (core, r"\], adminPortalSignIn \? \[\s*(?://[^\n]*\s*)*\{ name: 'ENTRA_BROWSER_CLIENT_SECRET', "
-                   r"secretRef: 'entra-browser-client-secret' \}\s*"
+            (core, r"\], adminPortalSignIn \? \[\s*(?://[^\n]*\s*)*\{ name: 'ENTRA_BROWSER_CLIENT_CERTIFICATE', "
+                   r"secretRef: 'entra-core-certificate' \}\s*"
                    r"\{ name: 'CLOUD_CORE_OIDC_ISSUER', value: coreOrigin \}\s*"
                    r"\{ name: 'CLOUD_CORE_OIDC_COOKIE_KEYS', secretRef: 'oidc-cookie-keys' \}\s*"
                    r"\{ name: 'CLOUD_CORE_OIDC_CLIENTS', value: string\(oidcClients\) \}\s*"
                    r"\{ name: 'CLOUD_CORE_OIDC_ADMIN_PORTAL_CLIENT_SECRET', secretRef: 'oidc-admin-portal-client-secret' \}\s*\] : \[\](?:\)|, fleet \?)"),
             (provider, r"\}, adminPortalSignIn \? \{\s*browser: \{\s*clientId: coreApiClientId\s*"
-                       r"clientSecretEnv: 'ENTRA_BROWSER_CLIENT_SECRET'\s*scopes: \['openid', 'email', 'profile'\]\s*"
+                       r"clientCertificateEnv: 'ENTRA_BROWSER_CLIENT_CERTIFICATE'\s*scopes: \['openid', 'email', 'profile'\]\s*"
                        r"emailClaim: 'email'\s*displayName: displayName\s*\}\s*\} : \{\}\)"),
         ]
         ungated = core + provider
@@ -326,16 +329,21 @@ else:sys.exit(9)
             self.assertIsNotNone(match, pattern)
             ungated = ungated.replace(match.group(0), '')
         # Off renders no secret reference, no secretRef and no browser settings.
-        for name in ('entra-browser-client-secret', 'ENTRA_BROWSER_CLIENT_SECRET', 'browser', 'oidc-cookie-keys',
+        for name in ('entra-core-certificate', 'ENTRA_BROWSER_CLIENT_CERTIFICATE', 'browser', 'oidc-cookie-keys',
                      'oidc-admin-portal-client-secret', 'CLOUD_CORE_OIDC_ISSUER', 'CLOUD_CORE_OIDC_CLIENTS'):
             self.assertNotIn(name, ungated)
-        self.assertNotIn('entra-browser-client-secret', template[template.index("resource runtime '"):])
-        # Only Core is granted the secret, under the same setting, once it exists.
+        self.assertNotIn('entra-core-certificate', template[template.index("resource runtime '"):])
+        # No app signs in to Microsoft with a client secret any more.
+        for name in ('entra-browser-client-secret', 'ENTRA_BROWSER_CLIENT_SECRET', 'clientSecretEnv', 'teams-graph-client-secret',
+                     'TEAMS_GRAPH_CLIENT_SECRET'):
+            self.assertNotIn(name, template)
+        # Only Core is granted the certificate, under the same setting, once it exists.
         access = (ROOT / 'access.bicep').read_text()
         self.assertIn('param adminPortalSignIn bool = false', access)
-        self.assertRegex(access, r"var coreSecrets = concat\(\[[^\]]*\], adminPortalSignIn \? \['entra-browser-client-secret', "
+        self.assertRegex(access, r"var coreSecrets = concat\(\[[^\]]*\], adminPortalSignIn \? \['entra-core-certificate', "
                                  r"'oidc-cookie-keys', 'oidc-admin-portal-client-secret'\] : \[\],")
-        self.assertEqual(access.count("'entra-browser-client-secret'"), 1)
+        self.assertEqual(access.count("'entra-core-certificate'"), 1)
+        self.assertNotIn('client-secret-', access)
 
     def test_configuration_requires_canonical_email_domains(self):
         source = (ROOT / 'scripts/deploy.sh').read_text()
@@ -363,9 +371,9 @@ else:sys.exit(9)
                 result = subprocess.run(['jq', '-e', expression], input=json.dumps(config), capture_output=True, text=True)
                 self.assertEqual(result.returncode == 0, expected, result.stderr)
 
-    def test_deploy_stops_before_granting_access_without_the_portal_secret(self):
+    def test_deploy_stops_before_granting_access_without_the_portal_certificate(self):
         source = (ROOT / 'scripts/deploy.sh').read_text()
-        start, end = '# Admin portal sign-in: Core reads', '# End of the admin portal secret check.'
+        start, end = '# Admin portal sign-in: Core reads', '# End of the admin portal certificate check.'
         # Checked after the signing keys and before access.bicep grants Core the secret.
         self.assertLess(source.index('ensure-vault-secrets.sh" "$KEY_VAULT"'), source.index(start))
         self.assertLess(source.index(end), source.index('# Grant each app read access to exactly its own secrets.'))
@@ -373,13 +381,13 @@ else:sys.exit(9)
         for signin, exists, code, looked_up in (('true', False, 1, 1), ('true', True, 0, 1), ('false', False, 0, 0)):
             with self.subTest(signin=signin, exists=exists):
                 (self.path / 'calls').unlink(missing_ok=True)
-                fake = ('if a[:3]==["keyvault","secret","show"] and a[a.index("--name")+1]=="entra-browser-client-secret":'
+                fake = ('if a[:3]==["keyvault","secret","show"] and a[a.index("--name")+1]=="entra-core-certificate":'
                         f'sys.exit({0 if exists else 3})\nelse:sys.exit(9)\n')
                 result, calls = self.deploy_block(start, end, fake, prelude=f'ADMIN_PORTAL_SIGN_IN={signin}\n')
                 self.assertEqual(result.returncode, code, result.stderr)
                 self.assertEqual(len(calls), looked_up)
                 if code:
-                    self.assertIn('has no entra-browser-client-secret', result.stderr)
+                    self.assertIn('has no entra-core-certificate', result.stderr)
 
     def test_configuration_requires_a_valid_key_vault_name(self):
         source = (ROOT / 'scripts/deploy.sh').read_text()
@@ -440,7 +448,8 @@ else:sys.exit(9)
         result = self.ensure()
         self.assertEqual(result.returncode, 0, result.stderr)
         names = {'refresh-token-pepper', 'mentra-jwt-private-key', 'mentra-jwt-public-key',
-                 'miniapp-jwt-private-key', 'miniapp-jwt-public-key', 'oidc-cookie-keys', 'oidc-admin-portal-client-secret'}
+                 'miniapp-jwt-private-key', 'miniapp-jwt-public-key', 'oidc-cookie-keys', 'oidc-admin-portal-client-secret',
+                 'teams-meeting-receipt-key'}
         self.assertEqual({x.name for x in store.iterdir()}, names)
         original = {x.name: x.read_bytes() for x in store.iterdir()}
         calls = (self.path / 'calls').read_text()
@@ -489,7 +498,7 @@ print('ERROR: (Forbidden) Client address is not authorized. Inner error: {"code"
         (store / 'mentra-jwt-public-key').write_text('from-an-interrupted-run')
         self.assertEqual(self.ensure().returncode, 0)
         self.assertNotEqual((store / 'mentra-jwt-public-key').read_text(), 'from-an-interrupted-run')
-        self.assertEqual(len(list(store.iterdir())), 7)
+        self.assertEqual(len(list(store.iterdir())), 8)
 
     def import_with(self, fake):
         self.env.update(HELPER_TEST_DIRECTORY=str(self.path), MENTRA_ACR_DNS_RETRY_SECONDS='0', TMPDIR=str(self.path))
@@ -638,40 +647,46 @@ else: sys.exit(9)
             self.assertEqual(r.returncode,0,r.stderr)
             self.assertEqual((self.path/'added').exists(),expected)
 
-    def test_switching_graph_apps_revokes_runtime_access_to_the_previous_secret(self):
+    def test_grants_on_credentials_no_longer_used_are_revoked(self):
         source = (ROOT / 'scripts/deploy.sh').read_text()
-        block = source[source.index('# Revoke earlier Graph apps'):source.index('# End of Graph grant cleanup.')]
+        block = source[source.index('# Revoke grants on credentials'):source.index('# End of Graph grant cleanup.')]
         self.assertGreater(source.index(block), source.index('did not become ready'))
         vault = '/subscriptions/s/resourceGroups/rg/providers/Microsoft.KeyVault/vaults/kv'
-        grants = [dict(id='old', principalId='runtime', scope=vault + '/secrets/teams-graph-client-secret-aaaa'),
-                  dict(id='current', principalId='runtime', scope=vault.lower() + '/secrets/teams-graph-client-secret-BBBB'),
-                  dict(id='core', principalId='core', scope=vault + '/secrets/teams-graph-client-secret-aaaa'),
+        grants = [dict(id='old', principalId='runtime', scope=vault + '/secrets/teams-graph-certificate-aaaa'),
+                  dict(id='current', principalId='runtime', scope=vault.lower() + '/secrets/teams-graph-certificate-BBBB'),
+                  dict(id='old-secret', principalId='runtime', scope=vault + '/secrets/teams-graph-client-secret-bbbb'),
+                  dict(id='receipts', principalId='runtime', scope=vault + '/secrets/teams-meeting-receipt-key'),
+                  dict(id='portal-secret', principalId='core', scope=vault + '/secrets/entra-browser-client-secret'),
+                  dict(id='portal-certificate', principalId='core', scope=vault + '/secrets/entra-core-certificate'),
+                  dict(id='someone', principalId='operator', scope=vault + '/secrets/teams-graph-certificate-aaaa'),
                   dict(id='pepper', principalId='runtime', scope=vault + '/secrets/refresh-token-pepper')]
         (self.path / 'grants.json').write_text(json.dumps(grants))
         self.env.update(HELPER_TEST_DIRECTORY=str(self.path), FAKE_VAULT_ID=vault)
         self.executable('az', '''import json,os,sys
 from pathlib import Path
 p=Path(os.environ['HELPER_TEST_DIRECTORY']);a=sys.argv[1:]
-if a[:2]==['identity','show']:print('runtime')
+if a[:2]==['identity','show']:print({'id-rt':'runtime','id-core':'core'}[a[a.index('--name')+1]])
 elif a[:2]==['keyvault','show']:print(os.environ['FAKE_VAULT_ID'])
-elif a[:3]==['role','assignment','list']:print((p/'grants.json').read_text())
+elif a[:3]==['role','assignment','list']:
+ who=a[a.index('--assignee-object-id')+1]
+ print(json.dumps([g for g in json.loads((p/'grants.json').read_text()) if g['principalId']==who]))
 elif a[:3]==['role','assignment','delete']:
  if os.environ.get('DELETE_FAILS'):print('ERROR: (AuthorizationFailed) no',file=sys.stderr);sys.exit(1)
  (p/'deleted').write_text(json.dumps(a[a.index('--ids')+1:a.index('--output')]))
 else:sys.exit(9)
 ''')
-        # A deletion that fails stops the rollout: Runtime must not keep the old access.
+        prelude = 'set -euo pipefail\nRUNTIME_IDENTITY=id-rt\nCORE_IDENTITY=id-core\nRESOURCE_GROUP=rg\nKEY_VAULT=kv\n'
+        # A deletion that fails stops the rollout: no app may keep the old access.
         self.env['DELETE_FAILS'] = '1'
-        script = ('set -euo pipefail\nRUNTIME_IDENTITY=id-rt\nRESOURCE_GROUP=rg\nKEY_VAULT=kv\n'
-                  f'ERRORS={self.path / "errors"}\nTEAMS_CLIENT_ID=bbbb\n' + block)
+        script = prelude + f'ERRORS={self.path / "errors"}\nTEAMS_CLIENT_ID=bbbb\n' + block
         result = subprocess.run(['bash', '-c', script], env=self.env, text=True, capture_output=True)
         self.assertEqual(result.returncode, 1)
-        self.assertIn('still has access to the previous app secret', result.stderr)
+        self.assertIn('still has access to a credential it no longer uses', result.stderr)
         del self.env['DELETE_FAILS']
-        for current, expected in (('bbbb', ['old']), ('', ['old', 'current'])):
+        for current, expected in (('bbbb', ['old', 'old-secret', 'portal-secret']),
+                                  ('', ['old', 'current', 'old-secret', 'portal-secret'])):
             (self.path / 'deleted').unlink(missing_ok=True)
-            script = ('set -euo pipefail\nRUNTIME_IDENTITY=id-rt\nRESOURCE_GROUP=rg\nKEY_VAULT=kv\n'
-                      f'ERRORS={self.path / "errors"}\nTEAMS_CLIENT_ID={current}\n' + block)
+            script = prelude + f'ERRORS={self.path / "errors"}\nTEAMS_CLIENT_ID={current}\n' + block
             result = subprocess.run(['bash', '-c', script], env=self.env, text=True, capture_output=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(json.loads((self.path / 'deleted').read_text()), expected)
@@ -797,7 +812,7 @@ else:sys.exit(9)
                         ' n=a[a.index("--name")+1];(p/"set").mkdir(exist_ok=True);(p/"set"/n).write_text(Path(a[a.index("--file")+1]).read_text())\n'
                         'else:sys.exit(9)\n')
         present = ['refresh-token-pepper', 'mentra-jwt-public-key', 'miniapp-jwt-public-key', 'mentra-jwt-private-key',
-                   'miniapp-jwt-private-key', 'oidc-cookie-keys', 'oidc-admin-portal-client-secret']
+                   'miniapp-jwt-private-key', 'oidc-cookie-keys', 'oidc-admin-portal-client-secret', 'teams-meeting-receipt-key']
         self.env['PRESENT'] = json.dumps(present)
         result = subprocess.run(['bash', '-c', script, 'ensure', '--fleet', 'kvacme', 'rg', 'ca-core'], env=self.env, text=True,
                                 capture_output=True)

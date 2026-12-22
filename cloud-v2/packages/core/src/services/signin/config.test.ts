@@ -1,5 +1,6 @@
 import {afterEach, beforeEach, describe, expect, test} from "bun:test"
 
+import {makeTestCertificate} from "@mentra/cloud-shared/test-certificate"
 import {
   assertSigninConfiguration,
   ConfigurationError,
@@ -18,9 +19,10 @@ const ENV_KEYS = [
   "CLOUD_CORE_ENVIRONMENT",
   "NODE_ENV",
   "SUPABASE_URL",
-  "ENTRA_BROWSER_CLIENT_SECRET",
+  "ENTRA_BROWSER_CLIENT_CERTIFICATE",
   "CLOUD_CORE_MICROSOFT_APP_CLIENT_ID",
 ] as const
+const CERTIFICATE = makeTestCertificate("Contoso Mentra Core")
 const saved = Object.fromEntries(ENV_KEYS.map(key => [key, process.env[key]]))
 
 beforeEach(() => {
@@ -48,7 +50,7 @@ function entra(overrides: Record<string, unknown> = {}) {
     verifiedEmailDomains: ["contoso.com"],
     browser: {
       clientId: "core-api",
-      clientSecretEnv: "ENTRA_BROWSER_CLIENT_SECRET",
+      clientCertificateEnv: "ENTRA_BROWSER_CLIENT_CERTIFICATE",
       scopes: ["openid", "email", "profile"],
       emailClaim: "email",
       displayName: "Contoso",
@@ -98,7 +100,7 @@ describe("valid configurations", () => {
   })
 
   test("a valid Private Cloud configuration", async () => {
-    process.env.ENTRA_BROWSER_CLIENT_SECRET = "secret"
+    process.env.ENTRA_BROWSER_CLIENT_CERTIFICATE = CERTIFICATE.bundlePem
     providers(entra())
     await assertSigninConfiguration({skipDatabase: true})
     const provider = signInSource()
@@ -112,7 +114,7 @@ describe("valid configurations", () => {
   })
 
   test("a Private Cloud provider named \"microsoft\" is checked like any other when Mentra's Microsoft app is off", async () => {
-    process.env.ENTRA_BROWSER_CLIENT_SECRET = "secret"
+    process.env.ENTRA_BROWSER_CLIENT_CERTIFICATE = CERTIFICATE.bundlePem
     providers(entra({id: "microsoft"}))
     await assertSigninConfiguration({skipDatabase: true})
     expect(isSourceEnabled("contoso", "microsoft")).toBe(true)
@@ -124,7 +126,7 @@ describe("valid configurations", () => {
     expect(isSourceEnabled("contoso", "microsoft")).toBe(false)
   })
 
-  test("a provider without browser settings needs no secret", async () => {
+  test("a provider without browser settings needs no certificate", async () => {
     providers(entra({browser: undefined}))
     await assertSigninConfiguration({skipDatabase: true})
     expect(() => signInSource()).toThrow(ConfigurationError)
@@ -133,7 +135,7 @@ describe("valid configurations", () => {
 
 describe("refusals name the field", () => {
   beforeEach(() => {
-    process.env.ENTRA_BROWSER_CLIENT_SECRET = "secret"
+    process.env.ENTRA_BROWSER_CLIENT_CERTIFICATE = CERTIFICATE.bundlePem
   })
 
   test("browser without clientId", async () => {
@@ -146,10 +148,24 @@ describe("refusals name the field", () => {
     expect(await refusal()).toContain("browser.displayName")
   })
 
-  test("browser secret env unset", async () => {
-    delete process.env.ENTRA_BROWSER_CLIENT_SECRET
+  test("browser certificate env unset", async () => {
+    delete process.env.ENTRA_BROWSER_CLIENT_CERTIFICATE
     providers(entra())
-    expect(await refusal()).toContain("ENTRA_BROWSER_CLIENT_SECRET")
+    expect(await refusal()).toContain("ENTRA_BROWSER_CLIENT_CERTIFICATE")
+  })
+
+  test("a certificate without its private key, or a key of another certificate", async () => {
+    providers(entra())
+    process.env.ENTRA_BROWSER_CLIENT_CERTIFICATE = CERTIFICATE.certificatePem
+    expect(await refusal()).toContain("ENTRA_BROWSER_CLIENT_CERTIFICATE has no PEM private key")
+    process.env.ENTRA_BROWSER_CLIENT_CERTIFICATE = `${makeTestCertificate("other").privateKeyPem}\n${CERTIFICATE.certificatePem}`
+    expect(await refusal()).toContain("does not belong to the certificate")
+  })
+
+  test("a client secret is refused: Core signs in with a certificate only", async () => {
+    const {clientCertificateEnv: _, ...browser} = entra().browser
+    providers(entra({browser: {...browser, clientSecretEnv: "ENTRA_BROWSER_CLIENT_SECRET"}}))
+    expect(await refusal()).toContain("browser.clientSecretEnv is no longer supported")
   })
 
   test("scopes without openid", async () => {

@@ -216,8 +216,9 @@ allowlist, version policy, and telemetry. The reference logo and same-origin
 legal files are image assets; replace them in a customer-derived image or place
 equivalent routes behind the customer workspace ingress.
 
-Signing keys, the refresh pepper, the admin portal client secret, the
-administrator key and the optional Graph client secret live in the deployment's
+Signing keys, the refresh pepper, the admin portal certificate, the
+administrator key and, with meeting creation, the Graph app's certificate and
+the meeting receipt key live in the deployment's
 purge-protected Key Vault. Setup creates the keys there once; nothing secret is
 stored in the setup folder. Deleted
 secrets stay recoverable for 90 days and cannot be purged.
@@ -227,32 +228,48 @@ secrets stay recoverable for 90 days and cannot be purged.
 - The administrator key is rotated with Mentra support (see
   [reports](#reports-and-durable-attachments)); never store a new
   `mentra-admin-key` value by hand.
-- The admin portal client secret, `entra-browser-client-secret`, is a client
-  secret of the Core API app, used when `adminPortalSignIn` is on. Setup creates
-  it when Key Vault has none and then turns that setting on. It
-  expires after 2 years, and the setup summary prints the date. Before then,
-  add a new one to the Core app and store it as a new version, without printing
-  it:
+- Core and Runtime sign in to Entra with certificates, never client secrets.
+  `entra-core-certificate` is the Core API app's (admin portal sign-in, used
+  when `adminPortalSignIn` is on) and `teams-graph-certificate-<client ID>` the
+  meetings app's; each holds an RSA private key and its self-signed
+  certificate, in PEM, and the app holds the certificate. Setup creates them,
+  valid for 2 years, and the setup summary prints their expiry. Before then,
+  renew both with:
 
   ```bash
-  az ad app credential reset --id <core-api-client-id> --append --display-name "Mentra admin portal" \
-    --years 2 --query password --output tsv | tr -d '\r\n' |
-    az keyvault secret set --vault-name <key-vault> --name entra-browser-client-secret \
-      --file /dev/stdin --encoding utf-8 --output none
+  ~/mentra-install/mentra-private-cloud/setup.sh renew-certificates
   ```
 
-  Container Apps picks up the new version within about 30 minutes. Then
-  restart Core's revision (`az containerapp revision restart --name <core-app>
-  --resource-group <rg> --revision <latest revision>`), check that admin portal
-  sign-in works, and delete the old client secret from the Core app in Entra
-  (**Certificates & secrets**). Never delete the Key Vault secret itself: purge
+  It uploads a new certificate to each app, keeps the one the running apps
+  hold valid, stores the new one as a new version of the Key
+  Vault secret and checks it with a Microsoft sign-in. Container Apps reads it
+  at the next restart or within about 30 minutes; to switch at once, restart
+  the app's latest revision (`az containerapp revision restart --name <app>
+  --resource-group <rg> --revision <latest revision>`) and check admin portal
+  sign-in. Deployments that share an app registration (a test and a production
+  one, say) are set up, upgraded and renewed one at a time: Entra replaces an
+  app's whole certificate list on each change, so two at once can drop one
+  another's. If a renewal fails halfway, run it again. A renewal removes the
+  certificates earlier ones replaced, except within a day of the last one, when
+  an app could still hold any of them.
+  It needs owner rights on both apps, like the install. Without setup, make a
+  certificate as [entra-setup.md](./entra-setup.md#admin-portal-sign-in)
+  shows and store it as a new version of the same Key Vault secret, never
+  printing the key. Never delete the Key Vault secret itself: purge
   protection keeps its name reserved for 90 days.
-- The Graph client secret that setup creates expires after 2 years; setup
-  prints the date. Add a new client secret to the meetings app in Entra and run
-  `setup.sh configure-teams`, which asks for it (hidden), or pipe it in with
-  `setup.sh configure-teams --teams-secret-stdin`. Setup checks the secret with
-  a Microsoft sign-in before storing it as a new version of
-  `teams-graph-client-secret-<client ID>`.
+- `teams-meeting-receipt-key` signs the meeting receipts Runtime gives callers.
+  `ensure-vault-secrets.sh` creates it once; a new value only invalidates
+  receipts already issued.
+- A deployment installed before certificates used client secrets
+  (`entra-browser-client-secret`, `teams-graph-client-secret-<client ID>`). Its
+  upgrade creates both certificates before deploying; once the upgrade is
+  verified, setup removes the client secret it had made for this deployment from
+  each app (named `Mentra admin portal` or `Mentra Private Cloud` and 8 hex
+  digits, and the one its Key Vault holds) and deletes the Key Vault entries,
+  and `deploy.sh` revokes the apps' grants on them. Any other client secret on
+  an app is left alone, another deployment's included. Rolling back to
+  a release from before certificates needs a client secret again: add one to
+  the app and store it under its old name before deploying the old release.
 
 ## Customer-managed userland miniapps
 

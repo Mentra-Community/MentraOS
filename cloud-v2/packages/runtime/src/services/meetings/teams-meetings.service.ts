@@ -1,10 +1,29 @@
+/**
+ * @fileoverview Teams meeting creation and retirement on a Private Cloud, as
+ * Runtime's Graph application in the company's directory.
+ *
+ * Configuration:
+ *   TEAMS_GRAPH_TENANT_ID, TEAMS_GRAPH_CLIENT_ID  the Graph app (OnlineMeetings.ReadWrite.All)
+ *   TEAMS_GRAPH_CLIENT_CERTIFICATE  its certificate credential: the private key and the certificate, PEM
+ *   TEAMS_MEETING_RECEIPT_KEY       signs meeting ownership receipts (at least 32 characters)
+ *   TEAMS_GRAPH_ORGANIZER_ID        the fallback organizer
+ *
+ * Runtime authenticates to Microsoft with the certificate alone
+ * (`private_key_jwt`, `@mentra/cloud-shared/client-certificate`, as Core does);
+ * no client secret exists. Receipts have their own key, so rotating the
+ * certificate leaves them valid.
+ */
+
 import {createHash, createHmac, timingSafeEqual} from "node:crypto"
+
+import {ClientCertificateError, clientAssertionFields, loadClientCertificate, type ClientCertificate} from "@mentra/cloud-shared/client-certificate"
 
 import {exchangeAcsTeamsUserToken, isTeamsLicenseUnavailable, type TeamsSubject} from "./acs-teams.service"
 
 const GRAPH = "https://graph.microsoft.com/v1.0"
 const TIMEOUT_MS = 15_000
 const CREATE_WINDOW_MS = 10 * 60 * 1000
+const MIN_RECEIPT_KEY_LENGTH = 32
 const createWindows = new Map<string, {started: number; count: number}>()
 let cachedToken: {key: string; token: string; expiresAt: number} | undefined
 
@@ -20,7 +39,8 @@ export class TeamsMeetingError extends Error {
 interface GraphConfiguration {
   tenantId: string
   clientId: string
-  clientSecret: string
+  credential: ClientCertificate
+  receiptKey: string
   organizerId: string
 }
 
@@ -35,11 +55,19 @@ export interface CreatedTeamsMeeting {
 function configuration(): GraphConfiguration {
   const tenantId = process.env.TEAMS_GRAPH_TENANT_ID?.trim()
   const clientId = process.env.TEAMS_GRAPH_CLIENT_ID?.trim()
-  const clientSecret = process.env.TEAMS_GRAPH_CLIENT_SECRET?.trim()
-  if (!tenantId || !clientId || !clientSecret) {
+  const bundle = process.env.TEAMS_GRAPH_CLIENT_CERTIFICATE?.trim()
+  const receiptKey = process.env.TEAMS_MEETING_RECEIPT_KEY?.trim() ?? ""
+  if (!tenantId || !clientId || !bundle || receiptKey.length < MIN_RECEIPT_KEY_LENGTH) {
     throw new TeamsMeetingError("Teams meeting creation is not configured on this Runtime", 503)
   }
-  return {tenantId, clientId, clientSecret, organizerId: process.env.TEAMS_GRAPH_ORGANIZER_ID?.trim() ?? ""}
+  let credential: ClientCertificate
+  try {
+    credential = loadClientCertificate({bundle}, "TEAMS_GRAPH_CLIENT_CERTIFICATE")
+  } catch (error) {
+    if (error instanceof ClientCertificateError) throw new TeamsMeetingError(`Teams meeting creation is misconfigured: ${error.message}`, 503)
+    throw error
+  }
+  return {tenantId, clientId, credential, receiptKey, organizerId: process.env.TEAMS_GRAPH_ORGANIZER_ID?.trim() ?? ""}
 }
 
 export async function createTeamsMeeting(input: {
@@ -154,7 +182,7 @@ export async function retireTeamsMeeting(actor: string, meetingRef: string): Pro
 }
 
 function signReference(config: GraphConfiguration, payload: string): string {
-  return createHmac("sha256", config.clientSecret).update(`mentra-teams-meeting-v1:${payload}`).digest("base64url")
+  return createHmac("sha256", config.receiptKey).update(`mentra-teams-meeting-v1:${payload}`).digest("base64url")
 }
 
 async function graphRequest(config: GraphConfiguration, path: string, init: RequestInit): Promise<Response> {
@@ -181,16 +209,16 @@ async function graphRequest(config: GraphConfiguration, path: string, init: Requ
 }
 
 async function graphToken(config: GraphConfiguration): Promise<string> {
-  const key = createHash("sha256").update(JSON.stringify(config)).digest("hex")
+  const key = createHash("sha256").update(`${config.tenantId}|${config.clientId}|${config.credential.x5tS256}`).digest("hex")
   if (cachedToken?.key === key && cachedToken.expiresAt > Date.now() + 60_000) return cachedToken.token
+  const tokenEndpoint = `https://login.microsoftonline.com/${encodeURIComponent(config.tenantId)}/oauth2/v2.0/token`
   try {
     const response = await fetch(
-      `https://login.microsoftonline.com/${encodeURIComponent(config.tenantId)}/oauth2/v2.0/token`,
+      tokenEndpoint,
       {
         method: "POST",
         body: new URLSearchParams({
-          client_id: config.clientId,
-          client_secret: config.clientSecret,
+          ...(await clientAssertionFields({clientId: config.clientId, tokenEndpoint, credential: config.credential})),
           grant_type: "client_credentials",
           scope: "https://graph.microsoft.com/.default",
         }),

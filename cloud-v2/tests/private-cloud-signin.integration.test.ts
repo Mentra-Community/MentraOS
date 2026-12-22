@@ -29,6 +29,7 @@ import {resetIdpTokenCaches} from "../packages/core/src/services/signin/idp-toke
 import {resetPortalSigninCaches} from "../packages/core/src/services/signin/portal-signin.service"
 import {findOrCreateUser} from "../packages/core/src/services/user.service"
 import {installFakeIdp, type FakeIdp} from "./support/fake-idp"
+import {makeTestCertificate} from "../packages/shared/src/test-certificate"
 import {resetCoreKeyCaches} from "./support/key-caches"
 import {assertConnectedTo, localTestMongoUrl} from "./support/local-mongo"
 import {Browser, CLIENT_SECRETS} from "./support/oidc-harness"
@@ -36,7 +37,7 @@ import {
   ADMIN_COOKIE,
   applyEnv,
   CORE_API_CLIENT,
-  CORE_API_SECRET,
+  CORE_API_CERTIFICATE,
   ENTRA_ISSUER,
   ENTRA_JWKS,
   ENTRA_TENANT,
@@ -87,7 +88,7 @@ beforeAll(async () => {
     issuer: ENTRA_ISSUER,
     jwksUrl: ENTRA_JWKS,
     kind: "oidc",
-    clients: [{id: CORE_API_CLIENT, secret: CORE_API_SECRET, redirectUris: [`${CORE_HOST}/interaction/callback/workforce`]}],
+    clients: [{id: CORE_API_CLIENT, certificatePem: CORE_API_CERTIFICATE.certificatePem, redirectUris: [`${CORE_HOST}/interaction/callback/workforce`]}],
   })
   core = await startCore({port: 0, mongoUrl: databaseUrl})
   assertConnectedTo(databaseUrl, UserModel.db.name)
@@ -158,6 +159,32 @@ describe("a Private Cloud admin portal on Core's host", () => {
     expect(body.user).toMatchObject({mentraUserId: phoneUser.mentraUserId, email: "it-admin@contoso.com", emailVerified: true, isOrganizationAdmin: true})
     expect(body.organization.capabilities).toContain("organization.workspaces.administer")
     expect((await coreRequest("/api/admin/reports", {headers: {cookie: `${ADMIN_COOKIE}=${session}`}})).status).toBe(200)
+  })
+
+  test("Core authenticates to Entra with its certificate only (private_key_jwt, no client secret)", async () => {
+    const before = entra.tokenRequests.length
+    const {done} = await signIn({sub: "pairwise-cert", email: "it-admin@contoso.com", claims: {oid: "entra-oid-admin", tid: ENTRA_TENANT}})
+    expect(done.status).toBe(302)
+    expect(entra.tokenRequests.slice(before)).toEqual([{grantType: "authorization_code", auth: "private_key_jwt", clientId: CORE_API_CLIENT, status: 200}])
+  })
+
+  test("a certificate Entra doesn't have for the app is refused: the sign-in fails and nothing falls back", async () => {
+    const restore = applyEnv({ENTRA_BROWSER_CLIENT_CERTIFICATE: makeTestCertificate("not uploaded to Entra").bundlePem})
+    resetUpstreamCaches()
+    try {
+      const browser = browserOnCore()
+      const login = await browser.request(`${CORE_HOST}/api/admin/auth/login`)
+      const step = await browser.follow(new URL(login.headers.get("location")!).href, location => location.origin === new URL(ENTRA_ISSUER).origin)
+      if (!("stoppedAt" in step)) throw new Error("no redirect to Entra")
+      const back = await entra.approve(step.stoppedAt, {sub: "pairwise-bad", email: "it-admin@contoso.com", claims: {oid: "entra-oid-admin", tid: ENTRA_TENANT}})
+      const answer = await browser.request(back)
+      expect(answer.status).toBeGreaterThanOrEqual(400)
+      expect(entra.tokenRequests.at(-1)).toMatchObject({auth: "private_key_jwt", status: 401})
+      expect(browser.cookies(CORE_HOST).get(ADMIN_COOKIE)).toBeUndefined()
+    } finally {
+      restore()
+      resetUpstreamCaches()
+    }
   })
 
   test("Use another account asks Entra for its account picker and signs in the account chosen there", async () => {

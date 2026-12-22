@@ -10,9 +10,9 @@
  *
  * Core is a confidential client of the app with the certificate alone
  * (`private_key_jwt`, RFC 7523): no client secret exists. Every request to
- * Microsoft's token endpoint carries a fresh client assertion, an RS256 JWT
- * whose `x5t` header names the certificate by its SHA-1 thumbprint, as
- * Microsoft requires.
+ * Microsoft's token endpoint carries a fresh client assertion
+ * (`@mentra/cloud-shared/client-certificate`, which a Private Cloud's sign-in
+ * and Runtime's Graph app use too).
  *
  * Core gets two kinds of token here:
  *   - an app token (client credentials) for the app in one directory, whose
@@ -22,14 +22,11 @@
  *     (`redeemCode`), verified by `tokens.ts`.
  */
 
-import crypto from "node:crypto"
-
 import {COMPANY_INTUNE_PERMISSION, INTUNE_MAM_APP_ID} from "@mentra/cloud-protocol/company-sign-in"
-import * as jose from "jose"
+import {ClientCertificateError, clientAssertionFields, loadClientCertificate, resetClientCertificates, type ClientCertificate} from "@mentra/cloud-shared/client-certificate"
 
 import {ConfigurationError} from "../signin/config"
 import {IdentityProviderUnavailableError} from "../signin/idp-tokens"
-import {randomToken} from "../signin/random"
 
 /** Microsoft's sign-in host for the commercial cloud; the only one Mentra's app is registered in. */
 export const MICROSOFT_LOGIN_ORIGIN = "https://login.microsoftonline.com"
@@ -42,27 +39,15 @@ export const CONNECT_ROLE = "Connect"
 /** The website sign-in's scopes: the person's identity only. */
 export const WEB_SIGNIN_SCOPES = "openid profile email"
 
-const ASSERTION_LIFETIME_SEC = 5 * 60
 const REQUEST_TIMEOUT_MS = 10_000
 
 export interface MicrosoftApp {
   clientId: string
-  /** SHA-1 and SHA-256 thumbprints of the certificate, base64url, for the assertion's header. */
-  x5t: string
-  x5tS256: string
-  /** The private key as PKCS#8 PEM, for jose (`signingKey`). */
-  privateKeyPkcs8: string
+  credential: ClientCertificate
 }
-
-let cached: {key: string; app: MicrosoftApp} | null = null
 
 function clean(value: string | undefined): string {
   return (value ?? "").trim()
-}
-
-/** PEM values stored on one line with literal `\n` are accepted too. */
-function pem(value: string): string {
-  return value.includes("\\n") && !value.includes("\n") ? value.replace(/\\n/g, "\n") : value
 }
 
 /** Whether Mentra's Microsoft app is configured on this Core (hosted Mentra). */
@@ -78,50 +63,22 @@ export function microsoftClientId(): string | null {
 /** The configured app. Throws ConfigurationError when it is incomplete. */
 export function microsoftApp(): MicrosoftApp {
   const clientId = clean(process.env.CLOUD_CORE_MICROSOFT_APP_CLIENT_ID)
-  const certificate = pem(clean(process.env.CLOUD_CORE_MICROSOFT_APP_CERTIFICATE))
-  const privateKeyPem = pem(clean(process.env.CLOUD_CORE_MICROSOFT_APP_PRIVATE_KEY))
+  const certificate = clean(process.env.CLOUD_CORE_MICROSOFT_APP_CERTIFICATE)
+  const privateKey = clean(process.env.CLOUD_CORE_MICROSOFT_APP_PRIVATE_KEY)
   if (!clientId) throw new ConfigurationError("CLOUD_CORE_MICROSOFT_APP_CLIENT_ID is not set")
-  const key = `${clientId}|${certificate}|${privateKeyPem}`
-  if (cached?.key === key) return cached.app
   if (!certificate) throw new ConfigurationError("CLOUD_CORE_MICROSOFT_APP_CERTIFICATE is not set")
-  if (!privateKeyPem) throw new ConfigurationError("CLOUD_CORE_MICROSOFT_APP_PRIVATE_KEY is not set")
-  let x509: crypto.X509Certificate
-  let privateKey: crypto.KeyObject
+  if (!privateKey) throw new ConfigurationError("CLOUD_CORE_MICROSOFT_APP_PRIVATE_KEY is not set")
   try {
-    x509 = new crypto.X509Certificate(certificate)
-  } catch {
-    throw new ConfigurationError("CLOUD_CORE_MICROSOFT_APP_CERTIFICATE is not a PEM certificate")
+    return {clientId, credential: loadClientCertificate({certificate, privateKey}, "CLOUD_CORE_MICROSOFT_APP_CERTIFICATE and _PRIVATE_KEY")}
+  } catch (err) {
+    if (err instanceof ClientCertificateError) throw new ConfigurationError(err.message)
+    throw err
   }
-  try {
-    privateKey = crypto.createPrivateKey(privateKeyPem)
-  } catch {
-    throw new ConfigurationError("CLOUD_CORE_MICROSOFT_APP_PRIVATE_KEY is not a PEM private key")
-  }
-  if (!x509.checkPrivateKey(privateKey)) {
-    throw new ConfigurationError("CLOUD_CORE_MICROSOFT_APP_PRIVATE_KEY does not belong to CLOUD_CORE_MICROSOFT_APP_CERTIFICATE")
-  }
-  const app: MicrosoftApp = {
-    clientId,
-    x5t: Buffer.from(x509.fingerprint.replace(/:/g, ""), "hex").toString("base64url"),
-    x5tS256: Buffer.from(x509.fingerprint256.replace(/:/g, ""), "hex").toString("base64url"),
-    privateKeyPkcs8: privateKey.export({type: "pkcs8", format: "pem"}).toString(),
-  }
-  cached = {key, app}
-  return app
-}
-
-let signing: {pem: string; key: Promise<CryptoKey>} | null = null
-
-/** The private key as jose signs with it, imported once per key. */
-function signingKey(app: MicrosoftApp): Promise<CryptoKey> {
-  if (signing?.pem !== app.privateKeyPkcs8) signing = {pem: app.privateKeyPkcs8, key: jose.importPKCS8(app.privateKeyPkcs8, "RS256")}
-  return signing.key
 }
 
 /** Forget the parsed app (tests, and a changed configuration). */
 export function resetMicrosoftApp(): void {
-  cached = null
-  signing = null
+  resetClientCertificates()
 }
 
 /** A directory ID: Microsoft's tenant IDs are GUIDs. */
@@ -144,25 +101,6 @@ export function directoryIssuer(tid: string): string {
   return `${MICROSOFT_LOGIN_ORIGIN}/${tid}/v2.0`
 }
 
-/**
- * A client assertion for the token endpoint of `tenant`: RS256, `x5t` (and `x5t#S256`) naming the certificate,
- * `iss` = `sub` = the client ID, `aud` the token endpoint, a fresh `jti`, five minutes.
- */
-export async function clientAssertion(tenant: string, now: Date = new Date()): Promise<string> {
-  const app = microsoftApp()
-  const iat = Math.floor(now.getTime() / 1000)
-  return new jose.SignJWT({})
-    .setProtectedHeader({alg: "RS256", typ: "JWT", x5t: app.x5t, "x5t#S256": app.x5tS256})
-    .setIssuer(app.clientId)
-    .setSubject(app.clientId)
-    .setAudience(tokenEndpoint(tenant))
-    .setJti(randomToken())
-    .setNotBefore(iat)
-    .setIssuedAt(iat)
-    .setExpirationTime(iat + ASSERTION_LIFETIME_SEC)
-    .sign(await signingKey(app))
-}
-
 /** Microsoft refused the request (a protocol error), as opposed to being unreachable. */
 export class MicrosoftRefused extends Error {
   override name = "MicrosoftRefused"
@@ -178,12 +116,8 @@ export class MicrosoftRefused extends Error {
 }
 
 async function postToken(tenant: string, form: Record<string, string>): Promise<Record<string, unknown>> {
-  const body = new URLSearchParams({
-    ...form,
-    client_id: microsoftApp().clientId,
-    client_assertion_type: "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
-    client_assertion: await clientAssertion(tenant),
-  })
+  const app = microsoftApp()
+  const body = new URLSearchParams({...form, ...(await clientAssertionFields({clientId: app.clientId, tokenEndpoint: tokenEndpoint(tenant), credential: app.credential}))})
   let response: Response
   try {
     response = await fetch(tokenEndpoint(tenant), {

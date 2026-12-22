@@ -326,7 +326,7 @@ test("Private Deployment remains release-matched without gating the release", ()
   assert.match(privateDeployment, /coreApiClientId:\{value:\$coreApiClientId\}/)
   // Signing keys stay in the stack's Key Vault; the workflow passes only its name.
   assert.match(privateDeployment, /keyVaultName:\{value:\$keyVaultName\}/)
-  assert.doesNotMatch(privateDeployment, /MENTRA_JWT_PRIVATE_KEY|REFRESH_TOKEN_PEPPER|TEAMS_GRAPH_CLIENT_SECRET|manageAcrPullRoleAssignment/)
+  assert.doesNotMatch(privateDeployment, /MENTRA_JWT_PRIVATE_KEY|REFRESH_TOKEN_PEPPER|TEAMS_GRAPH_CLIENT_SECRET|TEAMS_GRAPH_CLIENT_CERTIFICATE|BEGIN [A-Z ]*PRIVATE KEY|manageAcrPullRoleAssignment/)
   assert.match(privateDeployment, /source_digest.*image_digest|image_digest.*source_digest/s)
   // The plan's channel selects the stack; its names match the release records.
   const stacks = privateDeployment.split("- name: Select the release channel's demo stack\n")[1]

@@ -1,0 +1,4 @@
+# tsc -b (bun run typecheck) emits compiled copies of the tests into each package's
+# dist/; bun test leaves them out, so they never run twice or hide a real failure.
+[test]
+pathIgnorePatterns = ["**/dist/**"]

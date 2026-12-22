@@ -24,7 +24,7 @@ glasses photos, stored on the replica, with a Redis sidecar. Speech and question
 then leave the stack for Soniox, ElevenLabs and the miniapp's hosted backend. The
 installer doesn't offer this. Its keys are the `soniox-api-key` and
 `elevenlabs-api-key` secrets in the stack's Key Vault, copied from Doppler
-`cloud-v2/dev`. As with the Graph client secret below, CI can't grant Key Vault
+`cloud-v2/dev`. As with the Graph app's certificate below, CI can't grant Key Vault
 access, so an Owner stores them and runs `access.bicep` once per stack:
 
 ```bash
@@ -130,8 +130,9 @@ the next `staging` push deploys that release.
 The `ghcr.io/mentra-community/mentra-cloud` package is public, so customer registries import
 releases anonymously; no registry credential is needed.
 
-Signing keys, the refresh pepper, the Graph client secret and, with admin
-portal sign-in on, its client secret (`entra-browser-client-secret`) live in
+Signing keys, the refresh pepper, the Graph app's certificate credential and
+meeting receipt key and, with admin portal sign-in on, the Core API app's
+certificate credential (`entra-core-certificate`) live in
 each stack's Key Vault, which `bootstrap.bicep` created once with Owner rights,
 together with `access.bicep`'s per-secret grants. Each Container App reads only
 its own secrets with its own identity, so the CI deployment passes just the
@@ -144,7 +145,7 @@ grant on it),
 MFM's own Atlas database user on `private-cloud-demo` (`<stack>-fleet`,
 `readWrite` on the database `<stack>-fleet`) stored as `fleet-mongo-url`,
 `scripts/ensure-vault-secrets.sh --fleet` for the shared secrets, the Core API
-app's client secret as `entra-browser-client-secret` with
+app's certificate credential as `entra-core-certificate` with
 `scripts/configure-entra.sh --admin-portal-only` for the stack's Core, then
 `access.bicep` with `fleet=true adminPortalSignIn=true`. The operator key is
 minted again with `installer/admin-key.ts` once the stack's Core runs a release
@@ -180,7 +181,7 @@ cloud-v2/deploy/azure/enterprise-reference/scripts/deploy.sh /secure/path/mentra
 
 It creates the resource group, runs `bootstrap.bicep` (registry, identities, Key
 Vault, role assignments), creates the signing keys in Key Vault once, checks
-that Key Vault holds the admin portal client secret when `adminPortalSignIn` is
+that Key Vault holds the admin portal certificate when `adminPortalSignIn` is
 on ([entra-setup.md](./entra-setup.md#admin-portal-sign-in)), applies
 `access.bicep`'s per-secret grants, imports and verifies the digest, deploys
 Core and Runtime, runs the smoke test, and prints the deployment outputs. A
@@ -195,28 +196,34 @@ Guided setup offers this after installation, and `setup.sh configure-teams` adds
 it later. It can create the Graph application `<Company> Mentra Meetings (<deployment name>)`
 itself, granting `OnlineMeetings.ReadWrite.All` when the operator is a Global
 Administrator or Privileged Role Administrator (otherwise it prints the app's
-API permissions page). It writes the client secret straight to Key Vault as
-`teams-graph-client-secret-<client ID>` (one secret per app, so a new app's ID
-and secret take effect together), records `teamsGraphClientId` and `teamsGraphOrganizerId`, rolls the change out,
+API permissions page). It uploads a new certificate to the app and writes the
+certificate with its private key straight to Key Vault as
+`teams-graph-certificate-<client ID>` (one per app, so a new app's ID and
+certificate take effect together), records `teamsGraphClientId` and `teamsGraphOrganizerId`, rolls the change out,
 and applies the Teams application access policy itself when the operator is a
 Teams administrator, saving the script to `mentra-state/teams-policy.ps1` for a
-Teams administrator to run when it can't. The secret it creates
-expires after 2 years; renew it with `setup.sh configure-teams --teams-secret-stdin`
-(or the hidden prompt of `setup.sh configure-teams`).
+Teams administrator to run when it can't. The certificate it creates
+expires after 2 years; renew it with `setup.sh renew-certificates`. Runtime
+signs meeting receipts with its own `teams-meeting-receipt-key`, which
+`ensure-vault-secrets.sh` creates once, so a renewed certificate leaves issued
+receipts valid.
 See [Graph consent and Teams access policy](./entra-setup.md#meeting-creation).
 Leaving these inputs empty preserves join-only server behavior; creation returns
 a configuration error.
 
 Both demo stacks' CI deployments read GitHub variables
 `ENTERPRISE_DEMO_TEAMS_GRAPH_CLIENT_ID` and `ENTERPRISE_DEMO_TEAMS_GRAPH_ORGANIZER_ID`;
-the client secret is `teams-graph-client-secret-<client ID>` in each stack's Key
-Vault. Only Runtime references it; neither Core nor the deployment manifest receives it.
+the app's certificate credential is `teams-graph-certificate-<client ID>` in
+each stack's Key Vault, next to `teams-meeting-receipt-key`. Only Runtime
+references them; neither Core nor the deployment manifest receives them. Each
+stack uploads its own certificate, named `Mentra Private Cloud (<deployment
+ID>) <thumbprint>`, so renewing one stack's never retires the other's.
 CI cannot grant or revoke Key Vault access. To switch the demos to another Graph
-app, an Owner stores the new app's secret in both vaults, runs
+app, an Owner stores a certificate of the new app in both vaults, runs
 `scripts/deploy.sh` once per stack with the new client ID (it grants Runtime the
-new secret and, once the switch is live, revokes the old one), and then updates
+new certificate and, once the switch is live, revokes the old one), and then updates
 `ENTERPRISE_DEMO_TEAMS_GRAPH_CLIENT_ID`. Until then a stack's CI deployment fails
-because its Runtime cannot read the new app's secret.
+because its Runtime cannot read the new app's certificate.
 
 ### Custom hostname
 

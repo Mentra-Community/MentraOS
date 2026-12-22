@@ -1,5 +1,6 @@
 """Guided setup, Key Vault, preview and one-command upgrade; no Azure resources are created."""
 import argparse
+import base64
 import contextlib
 import io
 import importlib.util
@@ -16,8 +17,6 @@ SPEC = importlib.util.spec_from_file_location('mentra_setup_guided', Path(__file
 setup = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(setup)
 SUB = '11111111-1111-1111-1111-111111111111'
-# Stand-in for the text Graph returns from addPassword.
-GRAPH_REPLY_TEXT = 'returned-by-graph'
 TENANT = '22222222-2222-2222-2222-222222222222'
 RELEASE = dict(sourceImage='ghcr.io/mentra-community/mentra-cloud@sha256:' + 'a' * 64, releaseTag='3.3.0-dev.2',
                clientMinVersion='3.3.0', managedMiniapps=[])
@@ -40,12 +39,16 @@ class GuidedTests(unittest.TestCase):
         no_azure = patch.dict(os.environ, {'PATH': f"{guard}:{os.environ['PATH']}"})
         no_azure.start()
         self.addCleanup(no_azure.stop)
+        for name in ('ENTRA_RETRY_SECONDS', 'RETRY_SECONDS'):
+            fast = patch.object(setup, name, 0)
+            fast.start()
+            self.addCleanup(fast.stop)
         self.home = Path(self.temp.name) / 'mentra-install'
         self.directory = self.home / 'mentra-state'
         self.directory.mkdir(parents=True, mode=0o700)
         self.args = argparse.Namespace(json=False, config=None, dns_ready=False, grant_admin_consent=False, yes=True,
                                        employees='', previous_package=None, backup_confirmed=False,
-                                       teams_client_id=None, teams_organizer=None, teams_secret_stdin=False)
+                                       teams_client_id=None, teams_organizer=None)
         self.config = dict(subscriptionId=SUB, tenantId=TENANT, resourceGroup='rg-test', location='westus2',
                            workspaceHostname='', coreApiClientId=SUB, mobileClientId=TENANT, deploymentId='acme-mentra',
                            displayName='ACME', keyVaultName='kvacmementra12345678', coreName='ca-acme-core',
@@ -53,6 +56,22 @@ class GuidedTests(unittest.TestCase):
                            resourceTags={'mentraInstallerOwner': 'owner'}, **RELEASE)
 
     group = 'owned'
+
+    def certificates(self, object_id, existing=()):
+        """A stand-in for one app registration's certificate credentials, as setup reads and replaces them."""
+        store = {'credentials': [dict(c) for c in existing], 'patches': []}
+        def handle(method, path, body):
+            if method == 'GET' and path == f'applications/{object_id}?$select=keyCredentials':
+                return {'keyCredentials': [dict(c) for c in store['credentials']]}
+            if method == 'PATCH' and path == f'applications/{object_id}' and 'keyCredentials' in (body or {}):
+                store['patches'].append(body['keyCredentials'])
+                store['credentials'] = [dict(c, keyId=c.get('keyId') or f"key-{len(store['patches'])}-{i}",
+                                             startDateTime=c.get('startDateTime') or setup.now(),
+                                             endDateTime=c.get('endDateTime') or '2028-12-21T00:00:00Z')
+                                        for i, c in enumerate(body['keyCredentials'])]
+                return {}
+            return None
+        return store, handle
 
     def write_state(self, phase, release_hash='this-release', **extra):
         setup.write_json(self.directory / 'deployment.config.json', self.config)
@@ -444,7 +463,7 @@ class GuidedTests(unittest.TestCase):
         self.assertEqual(order, ['rollout', 'policy'])
         self.assertTrue(result['teamsPolicyApplied'])
         self.assertEqual(setup.read_json(self.directory / 'state.json')['teamsPolicyApplied'], SUB)
-        # create_meetings_app stored the secret itself.
+        # create_meetings_app stored the certificate itself.
         vault_set.assert_not_called()
         self.assertEqual(update.call_args.kwargs, {'teamsGraphTenantId': TENANT, 'teamsGraphClientId': SUB,
                                                    'teamsGraphOrganizerId': TENANT})
@@ -458,11 +477,11 @@ class GuidedTests(unittest.TestCase):
     def test_a_failed_re_run_keeps_an_applied_teams_policy(self):
         self.args.teams_client_id = SUB
         not_admin = (False, 'your account is not a Teams administrator here (guest accounts are refused)')
-        with patch.object(setup, 'vault_get', return_value={'value': 'saved'}), patch.object(setup, 'check_graph_secret'), \
+        with patch.object(setup, 'vault_get', return_value={'value': 'saved'}), patch.object(setup, 'check_certificate'), \
              patch.object(setup, 'update_configuration'), patch.object(setup, 'meetings_consent', return_value=True), \
              patch.object(setup, 'install', return_value={'status': 'infrastructure_verified'}), \
              patch.object(setup, 'apply_teams_policy', return_value=not_admin):
-            # Renewing the secret from an account that isn't a Teams administrator changes nothing in Teams.
+            # Rerunning from an account that isn't a Teams administrator changes nothing in Teams.
             state = self.write_state('infrastructure_verified', outputs={'keyVaultName': 'kvacmementra12345678'},
                                      teamsPolicyApplied=SUB)
             result = setup.configure_teams(self.args, self.directory, self.config, state, interactive=False)
@@ -475,12 +494,16 @@ class GuidedTests(unittest.TestCase):
             self.assertFalse(result['teamsPolicyApplied'])
             self.assertEqual(setup.read_json(self.directory / 'state.json')['teamsPolicyApplied'], '')
 
-    def meetings_graph(self, existing_names=(), recorded_app=None):
+    def meetings_graph(self, existing_names=(), recorded_app=None, certificates=()):
         calls = []
         role = {'value': 'OnlineMeetings.ReadWrite.All', 'id': 'role-id'}
+        store, keys = self.certificates('app-object', certificates)
         def graph(config, method, path, body=None, missing_ok=False):
             path = urllib_unquote(path)
             calls.append((method, path.split('?')[0]))
+            handled = keys(method, path, body)
+            if handled is not None:
+                return handled
             if method == 'GET' and "appId eq '00000003" in path:
                 return {'value': [{'id': 'graph-sp', 'appRoles': [role]}]}
             if method == 'GET' and path.startswith('applications?') and 'displayName' in path:
@@ -491,11 +514,10 @@ class GuidedTests(unittest.TestCase):
                 return {'id': 'app-object', 'appId': SUB}
             if method == 'GET' and path.startswith('servicePrincipals?'):
                 return {'value': [{'id': 'app-sp'}]}
-            if method == 'POST' and path.endswith('/addPassword'):
-                return {'secretText': GRAPH_REPLY_TEXT, 'keyId': 'key-1'}
-            if method == 'POST' and path.endswith('/removePassword'):
-                calls.append(('removed', body['keyId']))
+            if method == 'POST' and path.endswith('Password'):
+                self.fail('setup no longer makes client secrets')
             return {}
+        graph.store = store
         return graph, calls
 
     def test_meetings_app_is_never_adopted_by_name(self):
@@ -507,62 +529,151 @@ class GuidedTests(unittest.TestCase):
         self.assertNotIn(('POST', 'applications'), calls)
         self.assertFalse(any(path.endswith('/appRoleAssignedTo') for method, path in calls if method == 'POST'))
 
-    def test_new_meetings_app_is_recorded_granted_first_and_its_secret_stored_at_once(self):
+    def test_new_meetings_app_is_recorded_granted_first_and_its_certificate_stored_at_once(self):
         state = self.write_state('infrastructure_verified')
-        graph, calls = self.meetings_graph()
+        graph, calls = self.meetings_graph(certificates=[{'keyId': 'theirs', 'displayName': 'someone else', 'key': 'AAAA',
+                                                          'type': 'AsymmetricX509Cert', 'usage': 'Verify'}])
         with patch.object(setup, 'graph', side_effect=graph), patch.object(setup, 'vault_get', return_value=None), \
              patch.object(setup, 'vault_set') as vault_set:
             client_id, consent, expires = setup.create_meetings_app(self.directory, self.config, state)
         self.assertEqual((client_id, consent), (SUB, True))
+        self.assertRegex(expires, r'^\d{4}-\d\d-\d\dT')
         self.assertEqual(json.loads((self.directory / 'state.json').read_text())['meetingsAppId'], SUB)
-        posts = [path for method, path in calls if method == 'POST']
-        self.assertLess(posts.index('servicePrincipals/graph-sp/appRoleAssignedTo'), posts.index('applications/app-object/addPassword'))
-        vault_set.assert_called_once_with(self.config, 'teams-graph-client-secret-' + SUB, GRAPH_REPLY_TEXT)
+        posts = [path for method, path in calls if method in ('POST', 'PATCH')]
+        self.assertLess(posts.index('servicePrincipals/graph-sp/appRoleAssignedTo'), posts.index('applications/app-object'))
+        # Entra gets the certificate (never the key); Key Vault gets the key and certificate together.
+        uploaded = graph.store['credentials']
+        self.assertEqual([c['keyId'] for c in uploaded][0], 'theirs')
+        mine = uploaded[1]
+        self.assertTrue(mine['displayName'].startswith('Mentra Private Cloud (acme-mentra) '))
+        self.assertEqual((mine['type'], mine['usage']), ('AsymmetricX509Cert', 'Verify'))
+        name, bundle = vault_set.call_args.args[1:]
+        self.assertEqual(name, 'teams-graph-certificate-' + SUB)
+        self.assertIn('-----BEGIN PRIVATE KEY-----', bundle)
+        self.assertIn('-----BEGIN CERTIFICATE-----', bundle)
+        self.assertNotIn('PRIVATE KEY', json.dumps(graph.store['patches']))
+        self.assertEqual(''.join(bundle.split('-----BEGIN CERTIFICATE-----')[1].split('-----END')[0].split()), mine['key'])
 
-    def test_a_password_that_cannot_be_stored_is_removed(self):
+    def test_a_certificate_that_cannot_be_stored_is_removed(self):
         state = self.write_state('infrastructure_verified')
-        graph, calls = self.meetings_graph()
+        graph, calls = self.meetings_graph(certificates=[{'keyId': 'theirs', 'displayName': 'someone else', 'key': 'AAAA'}])
         with patch.object(setup, 'graph', side_effect=graph), patch.object(setup, 'vault_get', return_value=None), \
              patch.object(setup, 'vault_set', side_effect=setup.SetupError('Key Vault refused')):
             with self.assertRaisesRegex(setup.SetupError, 'Key Vault refused'):
                 setup.create_meetings_app(self.directory, self.config, state)
-        self.assertIn(('removed', 'key-1'), calls)
+        # Nobody holds its key, so the certificate is taken off the app again; the app's other ones stay.
+        self.assertEqual(len(graph.store['patches']), 2)
+        self.assertEqual([c['keyId'] for c in graph.store['credentials']], ['theirs'])
 
-    def test_a_password_created_without_a_reply_is_removed(self):
+    def test_new_certificates_retire_only_replaced_ones_of_this_deployment(self):
+        label = 'Mentra Private Cloud (acme-mentra) '
+        existing = [{'keyId': 'oldest', 'displayName': label + 'AAAAAAAA', 'startDateTime': '2023-01-01T00:00:00Z', 'key': 'A'},
+                    {'keyId': 'in-use', 'displayName': label + 'BBBBBBBB', 'startDateTime': '2025-01-01T00:00:00Z', 'key': 'B'},
+                    {'keyId': 'other-stack', 'displayName': 'Mentra Private Cloud (acme-demo) CCCCCCCC',
+                     'startDateTime': '2022-01-01T00:00:00Z', 'key': 'C'},
+                    {'keyId': 'theirs', 'displayName': 'someone else', 'startDateTime': '2021-01-01T00:00:00Z', 'key': 'D'}]
+        graph, calls = self.meetings_graph(certificates=existing)
+        with patch.object(setup, 'graph', side_effect=graph), patch.object(setup, 'vault_set'), \
+             patch.object(setup, 'vault_get', return_value=None):
+            setup.add_client_certificate(self.config, 'app-object', 'teams-graph-certificate-' + SUB, setup.MEETINGS_CERTIFICATE_LABEL)
+        # The certificate the running app holds (the newest) stays valid until it reads the new one.
+        self.assertEqual([c['keyId'] for c in graph.store['credentials']][:3], ['in-use', 'other-stack', 'theirs'])
+        self.assertEqual(len(graph.store['credentials']), 4)
+
+    def test_a_certificate_lost_to_another_deployment_sharing_the_app_fails_loudly(self):
+        theirs = {'keyId': 'theirs', 'displayName': 'Mentra admin portal (acme-test) CCCCCCCC', 'startDateTime': '2026-01-01T00:00:00Z'}
+        store, keys = self.certificates('app-object')
+        def graph(config, method, path, body=None, **kwargs):
+            answer = keys(method, path, body)
+            if method == 'PATCH':
+                # The other deployment read the list before this write, so its own write drops this certificate.
+                store['credentials'] = [dict(theirs)]
+            return answer
+        with patch.object(setup, 'graph', side_effect=graph), patch.object(setup, 'vault_get', return_value=None), \
+             patch.object(setup, 'vault_set') as vault_set:
+            with self.assertRaisesRegex(setup.SetupError, r"not settled .* doesn't show Mentra admin portal \(acme-mentra\) [0-9A-F]{8}\. .*renew-certificates.*take turns"):
+                setup.add_client_certificate(self.config, 'app-object', 'entra-core-certificate', 'Mentra admin portal')
+        # Key Vault never gets a key whose certificate the app doesn't hold, and the other deployment's stays.
+        vault_set.assert_not_called()
+        self.assertEqual(store['credentials'], [theirs])
+
+    def test_the_certificate_dates_are_sent_and_the_expiry_is_the_one_entra_shows(self):
+        for shown in (None, '2027-12-22T00:00:00Z'):
+            store, keys = self.certificates('app-object')
+            def graph(config, method, path, body=None, **kwargs):
+                answer = keys(method, path, body)
+                if shown and method == 'PATCH':
+                    store['credentials'][0]['endDateTime'] = shown
+                return answer
+            with patch.object(setup, 'graph', side_effect=graph), patch.object(setup, 'vault_get', return_value=None), \
+                 patch.object(setup, 'vault_set') as vault_set:
+                expires = setup.add_client_certificate(self.config, 'app-object', 'entra-core-certificate', 'Mentra admin portal')
+            sent = store['patches'][0][0]
+            dates = setup.subprocess.run(['openssl', 'x509', '-noout', '-startdate', '-enddate', '-dateopt', 'iso_8601'], text=True,
+                                         input=vault_set.call_args.args[2], capture_output=True, check=True).stdout.splitlines()
+            self.assertEqual([sent['startDateTime'], sent['endDateTime']], [d.split('=')[1].replace(' ', 'T', 1) for d in dates])
+            self.assertEqual(expires, shown or sent['endDateTime'])
+
+    def test_a_renewal_run_again_keeps_the_certificate_in_use(self):
+        # The Core app's renewal succeeds and the meetings app's fails, twice; the running Core still holds its first one.
+        self.config.update(adminPortalSignIn=True, teamsGraphClientId=TENANT)
         state = self.write_state('infrastructure_verified')
-        graph, calls = self.meetings_graph()
-        labels = []
-        def flaky(config, method, path, body=None, missing_ok=False):
-            if method == 'POST' and path.endswith('/addPassword'):
-                labels.append(body['passwordCredential']['displayName'])
-                raise setup.GraphError('network')
-            if method == 'GET' and 'passwordCredentials' in path:
-                return {'passwordCredentials': [{'displayName': labels[0], 'keyId': 'lost-key'},
-                                                {'displayName': 'someone else', 'keyId': 'other'}]}
-            return graph(config, method, path, body, missing_ok)
-        with patch.object(setup, 'graph', side_effect=flaky), patch.object(setup, 'vault_get', return_value=None):
-            with self.assertRaises(setup.GraphError):
-                setup.create_meetings_app(self.directory, self.config, state)
-        self.assertIn(('removed', 'lost-key'), calls)
-        self.assertNotIn(('removed', 'other'), calls)
+        with contextlib.redirect_stdout(io.StringIO()):
+            made = setup.make_certificate('Mentra admin portal (acme-mentra)')
+        store, keys = self.certificates('core-object', [
+            {'keyId': 'older', 'displayName': 'Mentra admin portal (acme-mentra) AAAAAAAA', 'startDateTime': '2023-01-01T00:00:00Z'},
+            {'keyId': 'in-use', 'displayName': 'Mentra admin portal (acme-mentra) ' + made['thumbprint'][:8], 'startDateTime': '2025-01-01T00:00:00Z'},
+            # Uploaded by a run that ended before it could store the key: nobody holds it.
+            {'keyId': 'lost', 'displayName': 'Mentra admin portal (acme-mentra) BBBBBBBB', 'startDateTime': '2025-06-01T00:00:00Z'}])
+        vault = {setup.PORTAL_CERTIFICATE: made['bundle']}
+        with patch.object(setup, 'graph', side_effect=lambda c, method, path, body=None, **k: keys(method, path, body)), \
+             patch.object(setup, 'core_app', return_value={'id': 'core-object'}), \
+             patch.object(setup, 'vault_get', side_effect=lambda c, n: {'value': vault[n]} if n in vault else None), \
+             patch.object(setup, 'vault_set', side_effect=lambda c, n, v: vault.__setitem__(n, v)), \
+             patch.object(setup, 'check_certificate'), \
+             patch.object(setup, 'ensure_teams_certificate', side_effect=setup.SetupError('Graph failed')), \
+             contextlib.redirect_stdout(io.StringIO()):
+            for added in (1, 2, 3):
+                with self.assertRaisesRegex(setup.SetupError, 'Graph failed'):
+                    setup.renew_certificates(self.args, self.directory, self.config, state)
+                self.assertEqual([c['keyId'] for c in store['credentials']][:2], ['in-use', 'lost'])
+                self.assertEqual(len(store['credentials']), 2 + added)
+            # A day later the replaced ones go; the newest, which the running Core holds by now, stays.
+            for certificate in store['credentials']:
+                certificate['startDateTime'] = certificate['startDateTime'].replace(certificate['startDateTime'][:4], '2025')
+            store['credentials'][-1].update(keyId='newest', startDateTime='2025-12-31T00:00:00Z')
+            with self.assertRaisesRegex(setup.SetupError, 'Graph failed'):
+                setup.renew_certificates(self.args, self.directory, self.config, state)
+        self.assertEqual([c['keyId'] for c in store['credentials']][0], 'newest')
+        self.assertEqual(len(store['credentials']), 2)
 
-    def test_rerun_reuses_the_recorded_app_and_its_saved_secret(self):
+    def test_certificates_are_read_until_graph_settles(self):
+        reads = iter([[{'displayName': 'a'}], [{'displayName': 'a'}, {'displayName': 'b'}], [{'displayName': 'a'}],
+                      [{'displayName': 'a'}, {'displayName': 'b'}], [{'displayName': 'a'}, {'displayName': 'b'}],
+                      [{'displayName': 'a'}, {'displayName': 'b'}]])
+        with patch.object(setup, 'app_certificates', side_effect=lambda c, o: next(reads)):
+            self.assertEqual(len(setup.settled_certificates(self.config, 'app-object')), 2)
+        with patch.object(setup, 'app_certificates', return_value=[{'displayName': 'a'}]):
+            with self.assertRaisesRegex(setup.SetupError, 'not settled'):
+                setup.settled_certificates(self.config, 'app-object', expected=['a', 'b'])
+
+    def test_rerun_reuses_the_recorded_app_and_its_saved_certificate(self):
         state = self.write_state('infrastructure_verified', meetingsAppId=SUB)
         graph, calls = self.meetings_graph(recorded_app=SUB)
         with patch.object(setup, 'graph', side_effect=graph), patch.object(setup, 'vault_get', return_value={'value': 'saved'}), \
              patch.object(setup, 'vault_set') as vault_set:
             self.assertEqual(setup.create_meetings_app(self.directory, self.config, state)[0], SUB)
         self.assertNotIn(('POST', 'applications'), calls)
-        self.assertFalse(any(path.endswith('/addPassword') for method, path in calls))
+        self.assertEqual(graph.store['patches'], [])
         vault_set.assert_not_called()
 
-    def test_a_saved_secret_that_no_longer_signs_in_is_not_reactivated(self):
+    def test_a_saved_certificate_that_no_longer_signs_in_is_not_reactivated(self):
         state = self.write_state('infrastructure_verified', outputs={'keyVaultName': 'kvacmementra12345678'})
         self.args.teams_client_id = SUB
         with patch.object(setup, 'vault_get', return_value={'value': 'expired'}), \
-             patch.object(setup, 'check_graph_secret', side_effect=setup.SetupError('rejected')), \
+             patch.object(setup, 'check_certificate', side_effect=setup.SetupError('rejected')), \
              patch.object(setup, 'update_configuration') as update, patch.object(setup, 'install') as install:
-            with self.assertRaisesRegex(setup.SetupError, 'no longer signs in'):
+            with self.assertRaisesRegex(setup.SetupError, 'no longer signs in.*renew-certificates'):
                 setup.configure_teams(self.args, self.directory, self.config, state, interactive=False)
         update.assert_not_called()
         install.assert_not_called()
@@ -572,19 +683,28 @@ class GuidedTests(unittest.TestCase):
             self.init_with(dict(subscriptionId=SUB, tenantId=TENANT, displayName='ACME', deploymentId='acme-mentra',
                                 teamsGraphClientId=SUB))
 
-    def test_a_rejected_secret_changes_nothing(self):
+    def test_an_existing_app_gets_a_certificate_checked_with_microsoft(self):
         state = self.write_state('infrastructure_verified', outputs={'keyVaultName': 'kvacmementra12345678'})
         self.args.teams_client_id = SUB
-        self.args.teams_secret_stdin = True
+        graph, calls = self.meetings_graph(recorded_app=SUB)
+        stored = {}
         error = setup.urllib.error.HTTPError('url', 401, 'Unauthorized', {}, None)
-        error.read = lambda: json.dumps({'error': 'invalid_client', 'error_codes': [7000215]}).encode()
-        with patch('sys.stdin', io.StringIO('mistyped\n')), patch.object(setup, 'RETRY_SECONDS', 0), \
+        error.read = lambda: json.dumps({'error': 'invalid_client', 'error_codes': [700027]}).encode()
+        with patch.object(setup, 'graph', side_effect=graph), \
+             patch.object(setup, 'vault_get', side_effect=lambda c, n: {'value': stored[n]} if n in stored else None), \
+             patch.object(setup, 'vault_set', side_effect=lambda c, n, v: stored.__setitem__(n, v)), \
              patch.object(setup.urllib.request, 'urlopen', side_effect=error) as urlopen, \
-             patch.object(setup, 'vault_set') as vault_set, patch.object(setup, 'update_configuration') as update:
-            with self.assertRaisesRegex(setup.SetupError, 'rejected the client secret'):
+             patch.object(setup, 'update_configuration') as update, contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(setup.SetupError, f'rejected the certificate for app {SUB}'):
                 setup.configure_teams(self.args, self.directory, self.config, state, interactive=False)
+        # Microsoft is asked with a private_key_jwt assertion, never a client secret, while the certificate propagates.
         self.assertEqual(urlopen.call_count, 6)
-        vault_set.assert_not_called()
+        form = setup.urllib.parse.parse_qs(urlopen.call_args.args[0].data.decode())
+        self.assertNotIn('client_secret', form)
+        self.assertEqual(form['client_assertion_type'], ['urn:ietf:params:oauth:client-assertion-type:jwt-bearer'])
+        header = json.loads(base64.urlsafe_b64decode(form['client_assertion'][0].split('.')[0] + '=='))
+        self.assertEqual(header['alg'], 'RS256')
+        self.assertIn('x5t', header)
         update.assert_not_called()
 
     def test_existing_meetings_app_consent_is_checked_not_assumed(self):
@@ -601,21 +721,25 @@ class GuidedTests(unittest.TestCase):
         with patch.object(setup, 'graph', side_effect=setup.GraphError(403)):
             self.assertIsNone(setup.meetings_consent(self.config, SUB))
 
-    def test_switching_graph_apps_requires_that_apps_secret(self):
+    def test_switching_graph_apps_gives_that_app_its_own_certificate(self):
         state = self.write_state('infrastructure_verified', outputs={'keyVaultName': 'kvacmementra12345678'})
         self.config['teamsGraphClientId'] = SUB
         self.args.teams_client_id = TENANT
-        saved = lambda config, name: {'value': 'old-secret'} if name == 'teams-graph-client-secret-' + SUB else None
+        saved = lambda config, name: {'value': 'old-certificate'} if name == 'teams-graph-certificate-' + SUB else None
+        # Without rights on the new app, setup says who can add its certificate and changes nothing.
         with patch.object(setup, 'vault_get', side_effect=saved), patch.object(setup, 'install') as install, \
-             patch.object(setup, 'update_configuration') as update:
-            with self.assertRaisesRegex(setup.SetupError, f'client secret for Graph app {TENANT}'):
+             patch.object(setup, 'meetings_app', return_value={'id': 'new-object'}), \
+             patch.object(setup, 'graph', side_effect=setup.GraphError(403)), \
+             patch.object(setup, 'operator_object_id', return_value=SUB), \
+             patch.object(setup, 'update_configuration') as update, contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(setup.SetupError, f'az ad app owner add --id {TENANT}'):
                 setup.configure_teams(self.args, self.directory, self.config, state, interactive=False)
         install.assert_not_called()
         update.assert_not_called()
-        # The same app keeps its saved secret.
+        # The same app keeps its saved certificate.
         self.args.teams_client_id = SUB
         with patch.object(setup, 'vault_get', side_effect=saved), patch.object(setup, 'meetings_consent', return_value=True), \
-             patch.object(setup, 'check_graph_secret'), \
+             patch.object(setup, 'check_certificate'), \
              patch.object(setup, 'install', return_value={'status': 'infrastructure_verified'}), patch.object(setup, 'update_configuration'), \
              patch.object(setup, 'apply_teams_policy', return_value=(True, '')):
             self.assertEqual(setup.configure_teams(self.args, self.directory, self.config, state, interactive=False)['adminConsent'], 'granted')
@@ -623,7 +747,7 @@ class GuidedTests(unittest.TestCase):
     def test_a_failed_teams_rollout_stays_pending_for_the_next_run(self):
         state = self.write_state('infrastructure_verified', outputs={'keyVaultName': 'kvacmementra12345678'})
         self.args.teams_client_id = SUB
-        with patch.object(setup, 'vault_get', return_value={'value': 'saved'}), patch.object(setup, 'check_graph_secret'), \
+        with patch.object(setup, 'vault_get', return_value={'value': 'saved'}), patch.object(setup, 'check_certificate'), \
              patch.object(setup, 'update_configuration'), \
              patch.object(setup, 'meetings_consent', return_value=True), \
              patch.object(setup, 'apply_teams_policy', return_value=(True, '')) as apply, \
@@ -801,93 +925,183 @@ class GuidedTests(unittest.TestCase):
         self.assertIn('HTTP 503', reasons['Night Shift'])
         self.assertEqual(posted, ['alice-id', 'existing', 'mail-only', 'flaky'])
 
-    def portal_graph(self, existing_secret=False, refuse=None):
+    def portal_graph(self, refuse=None):
         calls = []
+        store, keys = self.certificates('core-object')
         def graph(config, method, path, body=None, missing_ok=False):
             path = urllib_unquote(path)
             calls.append((method, path.split('?')[0]))
-            if refuse and path.endswith(refuse):
+            if refuse and method == refuse:
                 raise setup.GraphError(403)
+            handled = keys(method, path, body)
+            if handled is not None:
+                return handled
             if method == 'GET' and path.startswith('applications?') and f"appId eq '{SUB}'" in path:
                 return {'value': [{'id': 'core-object'}]}
-            if method == 'POST' and path.endswith('/addPassword'):
-                calls.append(('label', body['passwordCredential']['displayName']))
-                return {'secretText': GRAPH_REPLY_TEXT, 'keyId': 'key-1'}
-            if method == 'POST' and path.endswith('/removePassword'):
-                calls.append(('removed', body['keyId']))
+            if method == 'POST' and path.endswith('Password'):
+                self.fail('setup no longer makes client secrets')
             return {'value': []}
+        graph.store = store
         return graph, calls
 
-    def test_the_admin_portal_secret_goes_to_key_vault_before_core_is_deployed(self):
+    def test_the_admin_portal_certificate_goes_to_key_vault_before_core_is_deployed(self):
         state = self.write_state('identity_configured')
         graph, calls = self.portal_graph()
         found = setup.subprocess.CompletedProcess([], 0, '', '')
+        real_update = setup.update_configuration
+        def update(directory, config, state, **changes):
+            with patch.object(setup, 'run'):
+                return real_update(directory, config, state, **changes)
         with patch.object(setup, 'graph', side_effect=graph), patch.object(setup, 'vault_get', return_value=None), \
-             patch.object(setup.subprocess, 'run', return_value=found), patch.object(setup, 'grant_vault_access') as grant, \
+             patch.object(setup, 'ensure_vault') as vault, patch.object(setup, 'update_configuration', wraps=update), \
              patch.object(setup, 'vault_set') as vault_set, contextlib.redirect_stdout(io.StringIO()) as out:
-            setup.ensure_portal_secret(self.directory, self.config, state)
-        grant.assert_not_called()
-        # The Core API app (client ID SUB here) gets the secret; Key Vault gets its value at once.
-        self.assertIn(('POST', 'applications/core-object/addPassword'), calls)
-        self.assertTrue(next(c[1] for c in calls if c[0] == 'label').startswith('Mentra admin portal '))
-        vault_set.assert_called_once_with(self.config, 'entra-browser-client-secret', GRAPH_REPLY_TEXT)
+            setup.ensure_portal_certificate(self.directory, self.config, state)
+        vault.assert_called_once_with(self.config)
+        # The Core API app (client ID SUB here) gets the certificate; Key Vault gets its private key at once.
+        self.assertIn(('PATCH', 'applications/core-object'), calls)
+        self.assertTrue(graph.store['credentials'][0]['displayName'].startswith('Mentra admin portal (acme-mentra) '))
+        name, bundle = vault_set.call_args.args[1:]
+        self.assertEqual(name, 'entra-core-certificate')
+        self.assertIn('-----BEGIN PRIVATE KEY-----', bundle)
         saved = (self.directory / 'state.json').read_text()
-        self.assertNotIn(GRAPH_REPLY_TEXT, saved + out.getvalue())
-        self.assertRegex(json.loads(saved)['adminPortal']['secretExpires'], r'^\d{4}-\d\d-\d\dT')
-        # With its secret stored, Core is deployed with admin portal sign-in on.
+        self.assertNotIn('PRIVATE KEY', saved + out.getvalue())
+        self.assertRegex(json.loads(saved)['adminPortal']['certificateExpires'], r'^\d{4}-\d\d-\d\dT')
+        # With its certificate stored, Core is deployed with admin portal sign-in on.
         self.assertIs(setup.read_json(self.directory / 'deployment.config.json')['adminPortalSignIn'], True)
         self.assertIs(self.config['adminPortalSignIn'], True)
 
-    def test_a_stored_admin_portal_secret_is_kept(self):
+    def test_a_stored_admin_portal_certificate_is_kept(self):
         state = self.write_state('infrastructure_verified')
         graph, calls = self.portal_graph()
         found = setup.subprocess.CompletedProcess([], 0, '', '')
         with patch.object(setup, 'graph', side_effect=graph), patch.object(setup, 'vault_get', return_value={'value': 'stored'}), \
              patch.object(setup.subprocess, 'run', return_value=found), patch.object(setup, 'vault_set') as vault_set:
-            setup.ensure_portal_secret(self.directory, self.config, state)
+            setup.ensure_portal_certificate(self.directory, self.config, state)
         self.assertEqual(calls, [])
         vault_set.assert_not_called()
-        # A secret stored earlier also turns sign-in on, once.
+        # A certificate stored earlier also turns sign-in on, once.
         self.assertIs(setup.read_json(self.directory / 'deployment.config.json')['adminPortalSignIn'], True)
         with patch.object(setup.subprocess, 'run', return_value=found), patch.object(setup, 'vault_get', return_value={'value': 'stored'}), \
              patch.object(setup, 'update_configuration') as update:
-            setup.ensure_portal_secret(self.directory, self.config, state)
+            setup.ensure_portal_certificate(self.directory, self.config, state)
         update.assert_not_called()
 
-    def test_a_first_install_creates_the_key_vault_before_the_portal_secret(self):
+    def test_a_first_install_creates_the_key_vault_before_the_portal_certificate(self):
         state = self.write_state('identity_configured')
         order = []
         missing = setup.subprocess.CompletedProcess([], 3, '', '')
         with patch.object(setup.subprocess, 'run', return_value=missing) as run, \
              patch.object(setup, 'grant_vault_access', side_effect=lambda c: order.append('vault')), \
              patch.object(setup, 'vault_get', side_effect=lambda c, n: order.append(n) or {'value': 'stored'}):
-            setup.ensure_portal_secret(self.directory, self.config, state)
-        self.assertEqual(order, ['vault', 'entra-browser-client-secret'])
+            setup.ensure_portal_certificate(self.directory, self.config, state)
+        self.assertEqual(order, ['vault', 'entra-core-certificate'])
         self.assertEqual(run.call_args.args[0][:3], ['az', 'keyvault', 'show'])
 
-    def test_an_operator_who_cannot_add_the_portal_secret_is_told_who_can(self):
+    def test_an_operator_who_cannot_add_the_portal_certificate_is_told_who_can(self):
         state = self.write_state('identity_configured')
-        graph, calls = self.portal_graph(refuse='/addPassword')
+        graph, calls = self.portal_graph(refuse='PATCH')
         found = setup.subprocess.CompletedProcess([], 0, '', '')
         with patch.object(setup, 'graph', side_effect=graph), patch.object(setup, 'vault_get', return_value=None), \
-             patch.object(setup.subprocess, 'run', return_value=found), patch.object(setup, 'vault_set') as vault_set, \
+             patch.object(setup, 'ensure_vault'), patch.object(setup, 'vault_set') as vault_set, \
              patch.object(setup, 'operator_object_id', return_value=TENANT), contextlib.redirect_stdout(io.StringIO()):
             with self.assertRaisesRegex(setup.SetupError, f'az ad app owner add --id {SUB} --owner-object-id {TENANT}'):
-                setup.ensure_portal_secret(self.directory, self.config, state)
+                setup.ensure_portal_certificate(self.directory, self.config, state)
         vault_set.assert_not_called()
         self.assertNotIn('adminPortal', setup.read_json(self.directory / 'state.json'))
         self.assertNotIn('adminPortalSignIn', setup.read_json(self.directory / 'deployment.config.json'))
 
-    def test_a_portal_secret_that_cannot_be_stored_is_removed(self):
+    def test_a_portal_certificate_that_cannot_be_stored_is_removed(self):
         state = self.write_state('identity_configured')
         graph, calls = self.portal_graph()
         found = setup.subprocess.CompletedProcess([], 0, '', '')
         with patch.object(setup, 'graph', side_effect=graph), patch.object(setup, 'vault_get', return_value=None), \
-             patch.object(setup.subprocess, 'run', return_value=found), contextlib.redirect_stdout(io.StringIO()), \
+             patch.object(setup, 'ensure_vault'), contextlib.redirect_stdout(io.StringIO()), \
              patch.object(setup, 'vault_set', side_effect=setup.SetupError('Key Vault refused')):
             with self.assertRaisesRegex(setup.SetupError, 'Key Vault refused'):
-                setup.ensure_portal_secret(self.directory, self.config, state)
-        self.assertIn(('removed', 'key-1'), calls)
+                setup.ensure_portal_certificate(self.directory, self.config, state)
+        self.assertEqual(len(graph.store['patches']), 2)
+        self.assertEqual(graph.store['credentials'], [])
+
+    def test_renewal_gives_each_app_a_new_checked_certificate(self):
+        self.config.update(adminPortalSignIn=True, teamsGraphClientId=TENANT)
+        state = self.write_state('infrastructure_verified')
+        made, checked = [], []
+        def add(config, object_id, name, label):
+            made.append((object_id, name, label))
+            return '2028-12-21T00:00:00Z'
+        with patch.object(setup, 'core_app', return_value={'id': 'core-object'}), \
+             patch.object(setup, 'meetings_app', return_value={'id': 'graph-object'}), \
+             patch.object(setup, 'add_client_certificate', side_effect=add), \
+             patch.object(setup, 'vault_get', side_effect=lambda c, n: {'value': 'bundle-' + n}), \
+             patch.object(setup, 'check_certificate', side_effect=lambda c, client, bundle: checked.append((client, bundle))), \
+             contextlib.redirect_stdout(io.StringIO()):
+            result = setup.renew_certificates(self.args, self.directory, self.config, state)
+        self.assertEqual(result['status'], 'certificates_renewed')
+        self.assertEqual(made, [('core-object', 'entra-core-certificate', 'Mentra admin portal'),
+                                ('graph-object', 'teams-graph-certificate-' + TENANT, 'Mentra Private Cloud')])
+        self.assertEqual(checked, [(SUB, 'bundle-entra-core-certificate'), (TENANT, 'bundle-teams-graph-certificate-' + TENANT)])
+        self.assertEqual(setup.read_json(self.directory / 'state.json')['adminPortal']['certificateExpires'], '2028-12-21T00:00:00Z')
+
+    def test_old_client_secrets_are_retired_once_certificates_are_in_use(self):
+        self.config.update(adminPortalSignIn=True, teamsGraphClientId=TENANT)
+        removed, deleted, failing = [], [], set()
+        portal, meetings = 'entra-browser-client-secret', 'teams-graph-client-secret-' + TENANT
+        def secret(key, name, hint):
+            return {'keyId': key, 'displayName': name, 'hint': hint}
+        apps = {SUB: {'id': 'core-object', 'passwordCredentials': [
+                    secret('portal-old', 'Mentra admin portal 1a2b3c4d', 'Por'),
+                    # Another deployment, not upgraded yet, shares the app; setup gave its secret the same kind of name.
+                    secret('other-deployment', 'Mentra admin portal 9f8e7d6c', 'Oth'),
+                    secret('theirs', 'someone else', 'Por')]},
+                TENANT: {'id': 'graph-object', 'passwordCredentials': [
+                    secret('graph-old', 'Mentra Private Cloud 5e6f7a8b', 'Mee'),
+                    # Mentra's demo stacks share this app, and this very secret, with Mentra Call's own backend.
+                    secret('call', 'Mentra Call', 'Mee'),
+                    secret('unnamed', None, 'Mee'),
+                    secret('by-hand', 'Mentra Private Cloud', 'Mee'),
+                    secret('other-use', 'Mentra Private Cloud reporting 5e6f7a8b', 'Mee'),
+                    secret('no-hint', 'Mentra Private Cloud 5e6f7a8c', None)]}}
+        def graph(config, method, path, body=None, missing_ok=False):
+            path = urllib_unquote(path)
+            if failing:
+                raise setup.GraphError(403)
+            if method == 'GET' and path.startswith('applications?'):
+                return {'value': [next(app for client, app in apps.items() if client in path)]}
+            if method == 'POST' and path.endswith('/removePassword'):
+                removed.append(body['keyId'])
+                return {}
+            self.fail(f'Unexpected Graph request {method} {path}')
+        vault = {'entra-core-certificate': 'x', 'teams-graph-certificate-' + TENANT: 'x', portal: 'Portal~secret', meetings: 'Meetings~secret'}
+        def vault_az(config, *args, **kwargs):
+            deleted.append(args[args.index('--name') + 1])
+            del vault[deleted[-1]]
+        def retire():
+            with patch.object(setup, 'graph', side_effect=graph), patch.object(setup, 'vault_az', side_effect=vault_az), \
+                 patch.object(setup, 'vault_get', side_effect=lambda c, n: {'value': vault[n]} if n in vault else None), \
+                 contextlib.redirect_stdout(io.StringIO()):
+                return setup.retire_client_secrets(self.config)
+        # Without rights on the apps, setup says what is left and keeps the Key Vault entries that identify the secrets.
+        failing.add('graph')
+        left = retire()
+        self.assertEqual(len(left), 2)
+        self.assertIn(f'app {TENANT}', left[1])
+        self.assertEqual((removed, deleted), ([], []))
+        failing.clear()
+        # Only this deployment's own secrets go; every other one on the apps stays, then and on later runs.
+        for _ in range(2):
+            self.assertEqual(retire(), [])
+            self.assertEqual(removed, ['portal-old', 'graph-old'])
+            self.assertEqual(deleted, [portal, meetings])
+        # Without its certificate, an app keeps its secret.
+        vault.update({portal: 'Portal~secret'})
+        del vault['entra-core-certificate']
+        self.assertEqual(retire(), [])
+        self.assertEqual(removed, ['portal-old', 'graph-old'])
+        # A Key Vault secret that is Mentra Call's removes nothing in Entra.
+        vault.update({meetings: 'Meetings~secret'})
+        apps[TENANT]['passwordCredentials'].pop(0)
+        self.assertEqual(retire(), [])
+        self.assertEqual(removed, ['portal-old', 'graph-old'])
 
     def ensure_database(self, saved, given=None, tty=True, **flags):
         args = argparse.Namespace(**flags)
@@ -1031,14 +1245,18 @@ class GuidedTests(unittest.TestCase):
                'optionalClaims': {'idToken': [{'name': 'email'}] if claim else []},
                'requiredResourceAccess': [{'resourceAppId': setup.GRAPH_APP_ID,
                                            'resourceAccess': [{'id': ids[s], 'type': 'Scope'} for s in scopes]}],
-               'passwordCredentials': [{'displayName': 'Mentra admin portal 1a2b3c4d', 'endDateTime': '2028-10-10T00:00:00Z'},
-                                       {'displayName': 'Mentra admin portal 5e6f7a8b', 'endDateTime': '2029-01-01T00:00:00Z'},
-                                       {'displayName': 'someone else', 'endDateTime': '2030-01-01T00:00:00Z'}]}
+               }
+        certificates = [{'displayName': 'Mentra admin portal (acme-mentra) 1A2B3C4D', 'endDateTime': '2028-10-10T00:00:00Z'},
+                        {'displayName': 'Mentra admin portal (acme-mentra) 5E6F7A8B', 'endDateTime': '2029-01-01T00:00:00Z'},
+                        {'displayName': 'Mentra admin portal (acme-demo) 9C0D1E2F', 'endDateTime': '2029-06-01T00:00:00Z'},
+                        {'displayName': 'someone else', 'endDateTime': '2030-01-01T00:00:00Z'}]
         graph_sp = {'id': 'graph-sp', 'oauth2PermissionScopes': [{'value': v, 'id': i} for v, i in ids.items()]}
         def graph(config, method, path, body=None, missing_ok=False):
             path = urllib_unquote(path)
             if path.startswith('applications?'):
                 return {'value': [app]}
+            if method == 'GET' and path == 'applications/core-object?$select=keyCredentials':
+                return {'keyCredentials': certificates}
             if path.startswith('servicePrincipals?') and setup.GRAPH_APP_ID in path:
                 return {'value': [graph_sp]}
             self.fail(f'Unexpected Graph request {method} {path}')
@@ -1063,9 +1281,9 @@ class GuidedTests(unittest.TestCase):
         with patch.object(setup, 'graph', side_effect=self.core_registration()), patch.object(setup, 'run') as run:
             self.assertEqual(setup.admin_portal(self.directory, self.config, state), [])
         run.assert_not_called()
-        # The latest of setup's client secrets is the one to renew.
+        # The latest of this deployment's certificates is the one to renew.
         self.assertEqual(setup.read_json(self.directory / 'state.json')['adminPortal'],
-                         {'url': 'https://core.example/', 'secretExpires': '2029-01-01T00:00:00Z'})
+                         {'url': 'https://core.example/', 'certificateExpires': '2029-01-01T00:00:00Z'})
 
     def test_admin_portal_registers_cores_redirect_and_sign_in_settings(self):
         self.config['adminPortalSignIn'] = True
@@ -1155,11 +1373,12 @@ class GuidedTests(unittest.TestCase):
         # A deployment from before admin portal sign-in has no email domains.
         self.config['adminPortalSignIn'] = True
         self.write_state('infrastructure_verified', outputs={'workspaceOrigin': 'https://acme.example', 'coreOrigin': 'https://core.example'},
-                         adminPortal={'url': 'https://core.example/', 'secretExpires': '2028-10-10T00:00:00Z'})
+                         adminPortal={'url': 'https://core.example/', 'certificateExpires': '2028-10-10T00:00:00Z'})
         with contextlib.redirect_stdout(io.StringIO()) as out, patch.object(setup, 'meetings_consent', return_value=True):
             setup.finish(self.directory, {})
         self.assertIn('Admin portal: https://core.example/', out.getvalue())
-        self.assertIn('client secret expires 2028-10-10', out.getvalue())
+        self.assertIn('certificate expires 2028-10-10', out.getvalue())
+        self.assertIn('renew-certificates', out.getvalue())
         self.assertIn('Still to do - Admin portal sign-in', out.getvalue())
         self.assertIn('--email-domains', out.getvalue())
         self.config.update(verifiedEmailDomains=['acme.example'], adminPortalSignIn=False)

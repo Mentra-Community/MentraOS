@@ -5,7 +5,11 @@
  * `CLOUD_CORE_OIDC_PROVIDERS`.
  *
  * The provider's login step runs the authorization code flow there, with S256
- * PKCE, `state` and `nonce`, and `client_secret_post`. The redirect URI is
+ * PKCE, `state` and `nonce`, and `private_key_jwt`: the certificate named by
+ * `browser.clientCertificateEnv` (`@mentra/cloud-shared/client-certificate`,
+ * the same credential code as Mentra's own Microsoft app); there is no client
+ * secret. The client assertion's audience is the provider's token endpoint, as
+ * Microsoft requires. The redirect URI is
  * fixed: `<issuer>/interaction/callback/<provider id>`. Core verifies the ID
  * token itself with jose against the provider's pinned key set: `iss`, `aud`
  * equal to Core's client ID (and `azp` when `aud` has several values), the
@@ -15,6 +19,7 @@
  * `verifiedEmailDomains`.
  */
 
+import {ClientCertificateError, clientAssertionFields, loadClientCertificate, type ClientCertificate} from "@mentra/cloud-shared/client-certificate"
 import * as client from "openid-client"
 
 import {ConfigurationError, type WebIdentityProvider} from "../signin/config"
@@ -44,11 +49,26 @@ export function upstreamRedirectUri(issuer: string, provider: WebIdentityProvide
   return `${issuer}/interaction/callback/${encodeURIComponent(provider.sourceId)}`
 }
 
-function upstreamClient(provider: WebIdentityProvider): {clientId: string; secret: string; scopes: string} {
+function upstreamClient(provider: WebIdentityProvider): {clientId: string; credential: ClientCertificate; scopes: string} {
   const browser = provider.browser
-  const secret = browser ? (process.env[browser.clientSecretEnv] ?? "").trim() : ""
-  if (!browser || !secret) throw new ConfigurationError(`the sign-in source "${provider.sourceId}" has no browser settings`)
-  return {clientId: browser.clientId, secret, scopes: browser.scopes.join(" ")}
+  const bundle = browser ? (process.env[browser.clientCertificateEnv] ?? "").trim() : ""
+  if (!browser || !bundle) throw new ConfigurationError(`the sign-in source "${provider.sourceId}" has no browser settings`)
+  let credential: ClientCertificate
+  try {
+    credential = loadClientCertificate({bundle}, browser.clientCertificateEnv)
+  } catch (err) {
+    if (err instanceof ClientCertificateError) throw new ConfigurationError(err.message)
+    throw err
+  }
+  return {clientId: browser.clientId, credential, scopes: browser.scopes.join(" ")}
+}
+
+/** `private_key_jwt` with Core's certificate: a fresh assertion for the provider's token endpoint on each request. */
+function certificateAuth(clientId: string, credential: ClientCertificate): client.ClientAuth {
+  return (async (as: client.ServerMetadata, _client: client.ClientMetadata, body: URLSearchParams) => {
+    if (!as.token_endpoint) throw new IdentityProviderUnavailableError("the identity provider has no token endpoint")
+    for (const [name, value] of Object.entries(await clientAssertionFields({clientId, tokenEndpoint: as.token_endpoint, credential}))) body.set(name, value)
+  }) as unknown as client.ClientAuth
 }
 
 const configurations = new Map<string, {config: client.Configuration; expiresAt: number}>()
@@ -60,21 +80,21 @@ export function resetUpstreamCaches(): void {
 
 /** The provider's OpenID configuration for Core's client, cached for an hour, with `jwks_uri` pinned. */
 async function upstreamConfiguration(provider: WebIdentityProvider): Promise<client.Configuration> {
-  const {clientId, secret} = upstreamClient(provider)
-  const key = `${provider.issuer}|${clientId}`
+  const {clientId, credential} = upstreamClient(provider)
+  const key = `${provider.issuer}|${clientId}|${credential.x5tS256}`
   const cached = configurations.get(key)
   if (cached && cached.expiresAt > Date.now()) return cached.config
   const insecure = allowsInsecureIssuer(provider.issuer)
-  const auth = client.ClientSecretPost(secret)
+  const auth = certificateAuth(clientId, credential)
   const discovered = await client.discovery(
     new URL(provider.issuer),
     clientId,
-    {client_secret: secret},
+    {token_endpoint_auth_method: "private_key_jwt"},
     auth,
     insecure ? {execute: [client.allowInsecureRequests]} : undefined,
   )
   const metadata = JSON.parse(JSON.stringify(discovered.serverMetadata())) as client.ServerMetadata
-  const config = new client.Configuration({...metadata, jwks_uri: provider.jwksUrl}, clientId, {client_secret: secret}, auth)
+  const config = new client.Configuration({...metadata, jwks_uri: provider.jwksUrl}, clientId, {token_endpoint_auth_method: "private_key_jwt"}, auth)
   if (insecure) client.allowInsecureRequests(config)
   configurations.set(key, {config, expiresAt: Date.now() + DISCOVERY_TTL_MS})
   return config

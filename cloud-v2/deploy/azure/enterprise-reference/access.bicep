@@ -1,7 +1,7 @@
 // Per-secret Key Vault read access, applied after the secrets exist. Core reads
 // only its database's connection string, its signing keys, refresh pepper,
-// admin portal sign-in secret and its side of Fleet's shared secrets; Runtime
-// reads only the configured Graph app's secret and, in the Acme demo, its speech
+// admin portal sign-in certificate and its side of Fleet's shared secrets; Runtime
+// reads only the configured Graph app's certificate, the meeting receipt key and, in the Acme demo, its speech
 // keys; MFM reads only its own database's connection string and its side of the
 // shared secrets. Mentra Portal reads nothing. No app can read mentra-admin-key,
 // which is for operators.
@@ -11,10 +11,10 @@ param coreIdentityName string = 'id-mentra-enterprise-reference-core'
 param runtimeIdentityName string = 'id-mentra-enterprise-reference-runtime'
 param fleetIdentityName string = 'id-mentra-enterprise-reference-fleet'
 
-@description('Graph meeting-creation app. Runtime is granted its secret, teams-graph-client-secret-<client ID>, which must already exist. Empty grants nothing.')
+@description('Graph meeting-creation app. Runtime is granted its certificate, teams-graph-certificate-<client ID>, and teams-meeting-receipt-key, which must already exist. Empty grants nothing.')
 param teamsGraphClientId string = ''
 
-@description('Admin portal sign-in (main.bicep adminPortalSignIn). Core is granted entra-browser-client-secret, which must already exist. False grants nothing more.')
+@description('Admin portal sign-in (main.bicep adminPortalSignIn). Core is granted entra-core-certificate, which must already exist. False grants nothing more.')
 param adminPortalSignIn bool = false
 
 @description('Acme demo speech and photos (main.bicep cloudSpeechAndPhotos). Runtime is granted soniox-api-key and elevenlabs-api-key, which must already exist. False grants nothing more.')
@@ -34,11 +34,11 @@ var coreSecrets = concat([
   'mentra-jwt-public-key'
   'miniapp-jwt-private-key'
   'miniapp-jwt-public-key'
-], adminPortalSignIn ? ['entra-browser-client-secret', 'oidc-cookie-keys', 'oidc-admin-portal-client-secret'] : [],
+], adminPortalSignIn ? ['entra-core-certificate', 'oidc-cookie-keys', 'oidc-admin-portal-client-secret'] : [],
   fleet ? ['fleet-forwarding-secret', 'core-service-secrets'] : [],
   fleet && adminPortalSignIn ? ['oidc-workspace-portal-client-secret'] : [])
 var runtimeSecrets = concat(
-  empty(teamsGraphClientId) ? [] : ['teams-graph-client-secret-${teamsGraphClientId}'],
+  empty(teamsGraphClientId) ? [] : ['teams-graph-certificate-${teamsGraphClientId}', 'teams-meeting-receipt-key'],
   cloudSpeechAndPhotos ? ['soniox-api-key', 'elevenlabs-api-key'] : []
 )
 var fleetSecrets = fleet ? ['fleet-mongo-url', 'fleet-forwarding-secrets', 'fleet-service-secret'] : []

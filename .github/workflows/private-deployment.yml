@@ -2,7 +2,7 @@ name: Coordinated Mentra Private Deployment
 
 # Each coordinated prerelease deploys its channel's Acme demo stack: dev releases
 # demo-dev.acmeworkspace.com and staging (beta) releases demo.acmeworkspace.com.
-# Signing keys, the Graph client secret and the admin key live in the stack's
+# Signing keys, the Entra certificates and the admin key live in the stack's
 # Key Vault, so this workflow takes no secrets.
 on:
   workflow_call:
@@ -46,7 +46,7 @@ jobs:
       workspace_origin: ${{ steps.verify.outputs.workspace_origin }}
     env:
       # Both stacks share the Acme demo tenant, its Entra apps and the Teams
-      # Graph app; the Graph client secret is in each stack's Key Vault.
+      # Graph app; their certificates are in each stack's Key Vault.
       ENTRA_TENANT_ID: 2e7662c0-e826-4928-95b2-60bdd48d5d95
       ENTRA_CORE_CLIENT_ID: 20424d9e-4b99-44e8-82c9-0ad06f08a8db
       ENTRA_MOBILE_CLIENT_ID: 95ad08c2-7837-4ddf-933c-1fce3d6d2799

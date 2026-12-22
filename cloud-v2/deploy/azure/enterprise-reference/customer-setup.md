@@ -184,7 +184,7 @@ aggregates, which it keeps.
 - Signing keys and the refresh pepper, created directly in the deployment's Key Vault
   (`scripts/ensure-vault-secrets.sh`); they are never exported or written to the setup folder.
 - The admin portal, built into the image and served by Core on Core's host. Its sign-in
-  uses a client secret of the Core API app that setup creates directly in Key Vault.
+  uses a certificate credential of the Core API app that setup creates directly in Key Vault.
 - Deployment manifest/branding/legal configuration.
 - Smoke tests and digest-based upgrade/rollback instructions.
 
@@ -242,8 +242,8 @@ interrupted install, finishes after a handoff, or upgrades. Guided setup:
 5. Installs with progress lines. Before Core is deployed it asks for the
    database's connection string when Key Vault has none (hidden as it is typed,
    stored only in Key Vault), first printing the Atlas command that registers
-   the private endpoint when there is one, adds a client secret
-   to the Core app for admin portal sign-in, stores it in Key Vault and turns on
+   the private endpoint when there is one, adds a certificate
+   to the Core app for admin portal sign-in, stores it with its key in Key Vault and turns on
    `adminPortalSignIn` in the saved configuration. It
    handles DNS (adds the two records when the zone is in Azure DNS in the
    subscription, otherwise prints them and saves `dns-records.json`), verifies,
@@ -252,7 +252,7 @@ interrupted install, finishes after a handoff, or upgrades. Guided setup:
 
 The final summary prints the workspace (with a note that employees cannot sign
 in yet while consent is missing), the admin portal address
-(`https://<core host>/`) and its client secret's expiry date, the
+(`https://<core host>/`) and its certificate's expiry date, the
 `az keyvault secret show` command for the administrator key, a `curl` command
 for `<core>/api/admin/reports` using that key, and every pending administrator
 step as a `Still to do` line:
@@ -362,11 +362,12 @@ app, purge-protected Key Vault; needs Owner or User Access Administrator). It
 grants whoever runs it Key Vault Secrets Officer on that vault and creates the
 signing keys and refresh pepper directly in Key Vault, once. With
 `adminPortalSignIn` set to `true` it stops unless Key Vault already holds
-`entra-browser-client-secret`, the Core app's client secret for admin portal
-sign-in ([store it](./entra-setup.md#admin-portal-sign-in) after
+`entra-core-certificate`, the Core app's certificate credential for admin
+portal sign-in ([create it](./entra-setup.md#admin-portal-sign-in) after
 `deploy.sh --bootstrap-only`). `access.bicep` then lets each app read only its
-own secrets: Core its keys and, with admin portal sign-in on, that secret;
-Runtime the Graph secret. No app can read the administrator key. Finally the helper imports and verifies
+own secrets: Core its keys and, with admin portal sign-in on, that certificate;
+Runtime the Graph app's certificate and the meeting receipt key. No app can
+read the administrator key. Finally the helper imports and verifies
 the release digest, deploys `main.bicep` (Contributor is enough) and runs the
 smoke test. A deployed Core is never given
 new keys: if Key Vault is missing one, the helper refuses and points to
@@ -386,8 +387,9 @@ The templates create:
 - customer-owned ACS;
 - a managed identity per app, each able to read only its own Key Vault secrets;
 - a purge-protected Key Vault holding the signing keys, refresh pepper,
-  admin portal client secret, administrator key, the database's connection
-  string and optional Graph client secret;
+  admin portal certificate, administrator key, the database's connection
+  string and, with meeting creation, the Graph app's certificate and the
+  meeting receipt key;
 - a generated deployment manifest; and
 - Container App secrets that reference Key Vault, plus the ACS connection
   string derived from its resource.

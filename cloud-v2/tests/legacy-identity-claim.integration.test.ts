@@ -70,7 +70,7 @@ import {
   ADMIN_ORIGIN,
   applyEnv,
   CORE_API_CLIENT,
-  CORE_API_SECRET,
+  CORE_API_CERTIFICATE,
   coreAccessToken,
   ENTRA_CALLBACK,
   ENTRA_ISSUER,
@@ -885,7 +885,7 @@ describe("a Private Cloud: Entra behind Core's sign-in server", () => {
       issuer: ENTRA_ISSUER,
       jwksUrl: ENTRA_JWKS,
       kind: "oidc",
-      clients: [{id: CORE_API_CLIENT, secret: CORE_API_SECRET, redirectUris: [ENTRA_CALLBACK]}],
+      clients: [{id: CORE_API_CLIENT, certificatePem: CORE_API_CERTIFICATE.certificatePem, redirectUris: [ENTRA_CALLBACK]}],
     })
     restoreFetch = routeOriginsToApp(app, [ADMIN_ORIGIN])
   })

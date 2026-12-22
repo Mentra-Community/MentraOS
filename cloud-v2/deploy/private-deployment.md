@@ -56,7 +56,7 @@ repository.
 | `CLOUD_CORE_OIDC_COOKIE_KEYS` | Secret | Comma-separated keys (each at least 32 characters) that sign the sign-in server's cookies. |
 | `CLOUD_CORE_OIDC_CLIENTS` | Public | The sign-in server's clients as JSON: the admin portal, with its callback on Core's origin. |
 | `CLOUD_CORE_OIDC_ADMIN_PORTAL_CLIENT_SECRET` | Secret | The admin portal's client secret at Core's sign-in server (at least 32 characters). |
-| `ENTRA_BROWSER_CLIENT_SECRET` (the name in `browser.clientSecretEnv`) | Secret | Core's sign-in server's client secret at the provider. |
+| `ENTRA_BROWSER_CLIENT_CERTIFICATE` (the name in `browser.clientCertificateEnv`) | Secret | Core's sign-in server's credential at the provider: an RSA private key and its certificate, in PEM, in that order (literal `\n` line breaks are accepted). The provider holds the certificate (without the key). |
 | `CLOUD_CORE_ENABLED_FEATURES` | Public | Optional. The first-party features this deployment has bought, as comma-separated `feature[:package+package]` entries. Names are case-sensitive; Fleet needs `fleet.managed`. An entry with packages (`call.unlimited:com.mentra.call`) also grants that feature to every signed-in person, in those packages' miniapp tokens only. Blank leaves a feature to its own settings. See [Fleet integration](../docs/fleet-integration.md) and [Licenses and seats](../docs/licenses.md#features-in-miniapp-tokens). |
 | `CLOUD_CORE_FLEET_URL` | Public | Optional. Fleet's base URL. Unset means Fleet is not installed. The size and time limits (`CLOUD_CORE_FLEET_MAX_BODY_BYTES`, `CLOUD_CORE_FLEET_MAX_RESPONSE_BYTES`, `CLOUD_CORE_FLEET_MAX_ASSET_BYTES`, `CLOUD_CORE_FLEET_TIMEOUT_MS`, and the membership history lookback `CLOUD_CORE_FLEET_HISTORY_MAX_DAYS`) are in [Fleet integration](../docs/fleet-integration.md). |
 | `CLOUD_CORE_FLEET_SECRET` | Secret | Optional. The secret that signs what Core forwards to Fleet. Required when `CLOUD_CORE_FLEET_URL` is set. |
@@ -85,7 +85,7 @@ configured explicitly:
     "verifiedEmailDomains": ["acme.example"],
     "browser": {
       "clientId": "<core-api-client-id>",
-      "clientSecretEnv": "ENTRA_BROWSER_CLIENT_SECRET",
+      "clientCertificateEnv": "ENTRA_BROWSER_CLIENT_CERTIFICATE",
       "scopes": ["openid", "email", "profile"],
       "emailClaim": "email",
       "displayName": "Acme"
@@ -109,11 +109,26 @@ person. No Mentra account or email is involved. See
 Core serves the admin portal and its own sign-in server at its origin. The
 admin portal is a client of the sign-in server, which signs people in with the
 provider's `browser` settings: the Core API app registration as a confidential
-client (`client_secret_post`, `openid email profile`, a `nonce`). Register
+client that signs in with a certificate (`private_key_jwt`, `openid email profile`, a `nonce`). No client
+secret is used: upload the certificate in `ENTRA_BROWSER_CLIENT_CERTIFICATE` to the app (Certificates &
+secrets > Certificates). Core refuses a provider configured with the old `clientSecretEnv`. Register
 `https://<core host>/interaction/callback/workforce` (the provider's `id`) as a
 web redirect URI of that app, and request the `email` optional claim in its ID
 token. A person signing in to the admin portal is the same Core user as on
 their phone (`oid`).
+
+To make the credential, create a key and a self-signed certificate, upload the
+certificate (never the key) to the app, and store both, key first, as the
+secret Core reads; then delete the local copies. On Azure, `setup.sh` does this
+itself, and `setup.sh renew-certificates` renews it:
+
+```bash
+umask 077
+openssl req -x509 -newkey rsa:2048 -sha256 -nodes -days 730 -subj '/CN=Mentra admin portal' \
+  -keyout key.pem -out certificate.pem
+az ad app credential reset --id <core-api-client-id> --cert @certificate.pem --append
+cat key.pem certificate.pem > entra-browser-client-certificate.pem   # the value of ENTRA_BROWSER_CLIENT_CERTIFICATE
+```
 
 ```json
 [
@@ -223,8 +238,14 @@ Provider enablement is explicit, never inferred from whether an API key exists.
 `teamsUserAadToken`. It uses the same Core authentication and employee binding
 as the credential endpoint. The caller cannot supply an organizer ID.
 
-Runtime requires `TEAMS_GRAPH_TENANT_ID`, `TEAMS_GRAPH_CLIENT_ID`, and secret
-`TEAMS_GRAPH_CLIENT_SECRET`. `TEAMS_GRAPH_ORGANIZER_ID` is the licensed organizer
+Runtime requires `TEAMS_GRAPH_TENANT_ID`, `TEAMS_GRAPH_CLIENT_ID`, and two secrets:
+`TEAMS_GRAPH_CLIENT_CERTIFICATE`, the Graph application's credential (an RSA
+private key and its certificate, in PEM, in that order; the application holds
+the certificate), with which Runtime signs in as the application
+(`private_key_jwt`); and `TEAMS_MEETING_RECEIPT_KEY` (at least 32 characters),
+which signs the meeting receipts Runtime gives callers. Renewing the
+certificate leaves issued receipts valid; changing the receipt key does not.
+Without them, meeting creation answers 503. `TEAMS_GRAPH_ORGANIZER_ID` is the licensed organizer
 object ID for callers without an eligible Teams identity. The Graph application
 needs admin-consented **application** permission `OnlineMeetings.ReadWrite.All`
 and a Teams application access policy for each permitted employee organizer
@@ -358,7 +379,7 @@ services:
       CLOUD_CORE_OIDC_COOKIE_KEYS: ${CLOUD_CORE_OIDC_COOKIE_KEYS:?required}
       CLOUD_CORE_OIDC_CLIENTS: ${CLOUD_CORE_OIDC_CLIENTS:?required}
       CLOUD_CORE_OIDC_ADMIN_PORTAL_CLIENT_SECRET: ${CLOUD_CORE_OIDC_ADMIN_PORTAL_CLIENT_SECRET:?required}
-      ENTRA_BROWSER_CLIENT_SECRET: ${ENTRA_BROWSER_CLIENT_SECRET:?required}
+      ENTRA_BROWSER_CLIENT_CERTIFICATE: ${ENTRA_BROWSER_CLIENT_CERTIFICATE:?required}
     secrets: [mongo_url]
 
   runtime:
@@ -398,7 +419,11 @@ curl --fail https://workspace.example/.well-known/mentra-deployment.json | jq
 
 Upgrade Core and Runtime to the same new digest while preserving the database, secrets,
 and the manifest. Rollback restores both services to the previous digest; it
-does not generate new keys or restore an older database snapshot.
+does not generate new keys or restore an older database snapshot. A release
+before certificate credentials signs in to Entra with client secrets
+(`ENTRA_BROWSER_CLIENT_SECRET`, `TEAMS_GRAPH_CLIENT_SECRET`): rolling back
+across that change needs the provider's `clientSecretEnv` and a client secret
+on each app again.
 
 Verify provenance and the SPDX SBOM before mirroring:
 

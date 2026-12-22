@@ -62,9 +62,10 @@ for name in "${NAMES[@]}"; do
   jq -e --arg name "$name" 'index($name) != null' <<<"$PRESENT" >/dev/null || MISSING+=("$name")
 done
 # Core's sign-in server's cookie keys and the admin portal's client secret at
-# it. New values sign nobody out, so a missing one is created on any run that
-# finds or creates the signing keys.
-GENERATED=(oidc-cookie-keys oidc-admin-portal-client-secret)
+# it, and the key Runtime signs Teams meeting receipts with. New values sign
+# nobody out, so a missing one is created on any run that finds or creates the
+# signing keys.
+GENERATED=(oidc-cookie-keys oidc-admin-portal-client-secret teams-meeting-receipt-key)
 # Mentra Portal's client secret at Core's sign-in server, likewise.
 [[ "$FLEET" == true ]] && GENERATED+=(oidc-workspace-portal-client-secret)
 generate_secret() {

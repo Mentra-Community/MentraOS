@@ -31,7 +31,7 @@ usage() {
     "  --installer-owner UUID       Tag new registrations with this installer; a same-named app is" \
     "                               reused only if it carries the tag" \
     "  --core-owner UUID            Make this user or service principal an owner of Core, so it can" \
-    "                               manage Core's admin portal client secret and redirect URI" \
+    "                               manage Core's admin portal certificate and redirect URI" \
     "  --admin-portal-url URL       Core's https:// origin; registers URL/interaction/callback/workforce," \
     "                               where Entra returns people to Core's sign-in server, on Core" \
     "  --grant-admin-consent        Grant tenant-wide consent after configuring permissions" \
@@ -240,7 +240,7 @@ configure_admin_portal() {
     --headers 'Content-Type=application/json' --body "$body" --output none
 }
 
-# An owner can manage the app's client secrets and redirect URIs without an
+# An owner can manage the app's certificates and redirect URIs without an
 # Entra administrator role.
 add_owner() {
   local owners

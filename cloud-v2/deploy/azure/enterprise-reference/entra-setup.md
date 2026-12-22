@@ -29,7 +29,7 @@ by client ID as shown below.
 After the apps exist, setup offers tenant-wide consent (or prints the
 [consent](#consent) message for an administrator) and asks which employees or
 groups can sign in (`--employees` for automation). Before deploying Core it
-adds a client secret to the Core app, and once Core has its address it registers
+adds a certificate to the Core app, and once Core has its address it registers
 the admin portal's redirect URI; see [admin portal sign-in](#admin-portal-sign-in).
 
 When the operator cannot create Entra apps, setup prints a handoff for an
@@ -44,7 +44,7 @@ script as `MENTRA_START=0 bash mentra-install.sh`) and run the printed command:
 ```
 
 `--core-owner` makes the operator an owner of the Core app, so setup can add
-its admin portal client secret and redirect URI without an Entra role. It prints
+its admin portal certificate and redirect URI without an Entra role. It prints
 `coreApiClientId` and `mobileClientId`. The operator records them,
 then runs setup again:
 
@@ -157,7 +157,7 @@ Core API app. The ID token's audience is therefore the Core API client ID, and
 Core recognizes a person by their `oid`, the same as on their phone.
 
 Sign-in is on when the deployment's `adminPortalSignIn` setting is `true`.
-Guided setup turns it on once the Core app's client secret is in Key Vault. With
+Guided setup turns it on once the Core app's certificate is in Key Vault. With
 it off, Core still serves the portal, but its sign-in reports that it is not
 configured.
 
@@ -192,11 +192,18 @@ else on it:
 - Delegated Microsoft Graph `openid`, `email` and `profile`, with tenant-wide
   consent (see [Consent](#consent)). These are the only permissions sign-in
   needs.
-- A client secret. Setup creates it, valid for 2 years, before Core is first
-  deployed. The secret goes straight to the deployment's Key Vault as
-  `entra-browser-client-secret` and is never printed or stored on disk. Only
-  Core can read it. The setup summary shows the expiry date. To rotate it, see
-  [operations](./operations.md#customer-configuration-checklist).
+- A certificate credential; the app has no client secret. Before Core is
+  first deployed, setup makes a key and a self-signed certificate valid for 2
+  years, uploads the certificate to the app (Certificates & secrets >
+  Certificates, named `Mentra admin portal (<deployment ID>) <thumbprint>`)
+  and puts the private key with its certificate straight into the deployment's
+  Key Vault as `entra-core-certificate`. The key never leaves the machine
+  except to Key Vault, and is never printed or kept on disk. Only Core can read
+  it, and signs in to Entra with it (`private_key_jwt`). The setup summary
+  shows the expiry date; renew it with `setup.sh renew-certificates`, see
+  [operations](./operations.md#customer-configuration-checklist). A deployment
+  from before certificates gets one on its upgrade, and setup removes the
+  client secret it had made once the upgrade is verified.
 
 The admin portal signs in through Core's sign-in server on Core's own host,
 which signs people in with Entra as the Core API app. **Sign out** in the admin
@@ -204,7 +211,7 @@ portal also signs the person out of Core's sign-in server and returns them to
 the admin portal's sign-in page. Entra keeps its own session, so the next sign-in
 may not ask for a password.
 
-When the operator cannot change the Core app, setup stops before deploying and
+When the operator cannot add a certificate to the Core app, setup stops before deploying and
 prints an `az ad app owner add` command for an Application Administrator or
 Cloud Application Administrator, which makes the operator an owner of the app.
 When setup cannot register the redirect URI, the summary shows a `Still to do -
@@ -215,17 +222,22 @@ Admin portal sign-in` line with the command for that administrator:
   --core-client-id <core-api-client-id> --admin-portal-url https://<core host> --grant-admin-consent
 ```
 
-Without guided setup, store the client secret in Key Vault (the vault exists
-once `scripts/deploy.sh --bootstrap-only` has run), then set
+Without guided setup, make the certificate, upload it to the Core app and
+store it with its key in Key Vault (the vault exists once
+`scripts/deploy.sh --bootstrap-only` has run), then set
 `"adminPortalSignIn": true` in the configuration file and deploy. With it on,
-`scripts/deploy.sh` stops if Key Vault has no `entra-browser-client-secret`.
-Once Core has its address, run the command above.
+`scripts/deploy.sh` stops if Key Vault has no `entra-core-certificate`. Once
+Core has its address, run the command above. In Cloud Shell:
 
 ```bash
-az ad app credential reset --id <core-api-client-id> --append --display-name "Mentra admin portal" \
-  --years 2 --query password --output tsv | tr -d '\r\n' |
-  az keyvault secret set --vault-name <key-vault> --name entra-browser-client-secret \
-    --file /dev/stdin --encoding utf-8 --output none
+dir="$(mktemp -d)" && chmod 700 "$dir"
+openssl req -x509 -newkey rsa:2048 -sha256 -nodes -days 730 -subj '/CN=Mentra admin portal' \
+  -keyout "$dir/key.pem" -out "$dir/certificate.pem"
+az ad app credential reset --id <core-api-client-id> --cert "@$dir/certificate.pem" --append --output none
+cat "$dir/key.pem" "$dir/certificate.pem" > "$dir/bundle.pem"
+az keyvault secret set --vault-name <key-vault> --name entra-core-certificate \
+  --file "$dir/bundle.pem" --encoding utf-8 --output none
+rm -rf "$dir"
 ```
 
 ## Manifest
@@ -255,8 +267,8 @@ audience, `oid` subject, `tid` directory, `mentra.session` requirement, and
 allowed Mobile client id. The same provider lists the deployment's
 `verifiedEmailDomains` and, with `adminPortalSignIn` on, the admin portal's
 `browser` sign-in: the Core API client ID, the scopes `openid email profile`,
-the `email` claim, and the client secret in `ENTRA_BROWSER_CLIENT_SECRET`, read
-from Key Vault. Core also receives `CLOUD_CORE_ADMIN_PORTAL_URL` (its own
+the `email` claim, and the certificate credential in
+`ENTRA_BROWSER_CLIENT_CERTIFICATE`, read from Key Vault. Core also receives `CLOUD_CORE_ADMIN_PORTAL_URL` (its own
 origin) and `CLOUD_CORE_ADMIN_STATIC_DIR` (the portal built into the image),
 and, with `adminPortalSignIn` on, its sign-in server's settings:
 `CLOUD_CORE_OIDC_ISSUER` (its own origin), `CLOUD_CORE_OIDC_COOKIE_KEYS` and
@@ -283,15 +295,22 @@ with the installer owner, and reuses only the app it created. It grants the
 permission when the operator is a Global Administrator or Privileged Role
 Administrator; otherwise it prints the app's API permissions page, where one of
 them selects **Grant admin consent**, and the summary keeps a `Still to do`
-line until it is granted. Its client secret goes straight to Key Vault and only
-Runtime reads it. To use an existing application, pass `--teams-client-id` and
-`--teams-secret-stdin`; setup checks a supplied secret with a Microsoft sign-in
-before storing it.
+line until it is granted. The app signs in with a certificate, never a client
+secret: setup makes a key and a self-signed certificate, uploads the
+certificate to the app (named `Mentra Private Cloud (<deployment ID>)
+<thumbprint>`) and puts the key with its certificate straight into Key Vault as
+`teams-graph-certificate-<client ID>`, which only Runtime reads. To use an
+existing application, pass `--teams-client-id`; the operator must own that app
+(or hold Application Administrator) so setup can add the certificate, and setup
+checks it with a Microsoft sign-in before the deployment switches to it.
 
-The client secret setup creates expires after 2 years, and setup prints the
-date. Before then, add a new client secret to the app in Entra and run
-`setup.sh configure-teams` (it asks for the secret, hidden) or
-`setup.sh configure-teams --teams-secret-stdin`.
+The certificate is valid for 2 years, and setup prints the date. Before then,
+run `setup.sh renew-certificates`: it adds a new certificate to the Core app and
+to the meetings app, keeps the previous one valid so the running apps keep
+signing in, and checks each new one with Microsoft. Container Apps reads the new
+version at the next restart or within about 30 minutes. A deployment from before
+certificates gets its certificate on its upgrade, and setup then removes the
+client secrets it had made.
 
 Meeting creation also needs a Teams application access policy, which only Teams
 PowerShell can set. `configure-teams` writes the script to

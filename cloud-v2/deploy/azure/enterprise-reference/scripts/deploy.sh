@@ -387,22 +387,23 @@ az keyvault secret show --vault-name "$KEY_VAULT" --name mongo-url --query id --
   exit 1
 }
 if [[ -n "$TEAMS_CLIENT_ID" ]]; then
-  az keyvault secret show --vault-name "$KEY_VAULT" --name "teams-graph-client-secret-$TEAMS_CLIENT_ID" --query id --output none 2>/dev/null || {
-    printf 'Graph meeting creation is configured, but Key Vault %s has no secret for Graph app %s. Run setup.sh configure-teams.\n' \
-      "$KEY_VAULT" "$TEAMS_CLIENT_ID" >&2
+  az keyvault secret show --vault-name "$KEY_VAULT" --name "teams-graph-certificate-$TEAMS_CLIENT_ID" --query id --output none 2>/dev/null || {
+    printf 'Graph meeting creation is configured, but Key Vault %s has no certificate for Graph app %s (teams-graph-certificate-%s). Run setup.sh configure-teams.\n' \
+      "$KEY_VAULT" "$TEAMS_CLIENT_ID" "$TEAMS_CLIENT_ID" >&2
     exit 1
   }
 fi
-# Admin portal sign-in: Core reads the Core API app's client secret, which setup
-# creates in Key Vault. With adminPortalSignIn on, Core cannot start without it.
+# Admin portal sign-in: Core reads the Core API app's certificate credential,
+# which setup creates in Key Vault. With adminPortalSignIn on, Core cannot start
+# without it.
 if [[ "$ADMIN_PORTAL_SIGN_IN" == true ]]; then
-  az keyvault secret show --vault-name "$KEY_VAULT" --name entra-browser-client-secret --query id --output none 2>/dev/null || {
-    printf 'adminPortalSignIn is on, but Key Vault %s has no entra-browser-client-secret, the Core API app client secret for admin portal sign-in. Run setup.sh, or store one as entra-setup.md describes.\n' \
+  az keyvault secret show --vault-name "$KEY_VAULT" --name entra-core-certificate --query id --output none 2>/dev/null || {
+    printf 'adminPortalSignIn is on, but Key Vault %s has no entra-core-certificate, the Core API app certificate for admin portal sign-in. Run setup.sh, or create one as entra-setup.md describes.\n' \
       "$KEY_VAULT" >&2
     exit 1
   }
 fi
-# End of the admin portal secret check.
+# End of the admin portal certificate check.
 
 # Grant each app read access to exactly its own secrets. New grants take a
 # moment to reach Key Vault, and an app that cannot read a secret fails to start.
@@ -532,27 +533,38 @@ for app in "${APPS_TO_WAIT[@]}"; do
   [[ "$READY" == true ]] || { printf '%s revision did not become ready. Check its revision logs in the Azure portal, then run setup again.\n' "$app" >&2; exit 1; }
 done
 
-# Revoke earlier Graph apps' secrets. Deployments are incremental, so a grant
-# from a previous app would outlive a switch; with the current app live, Runtime
-# keeps read access to that app's secret only. The secrets stay for operators.
+# Revoke grants on credentials the apps no longer use. Deployments are
+# incremental, so a grant from a previous Graph app would outlive a switch;
+# with the current app live, Runtime keeps read access to that app's
+# certificate only. The client secrets used before certificates
+# (teams-graph-client-secret-*, and Core's entra-browser-client-secret) lose
+# their grants too. The Key Vault entries stay for operators.
 RUNTIME_PRINCIPAL="$(az identity show --name "$RUNTIME_IDENTITY" --resource-group "$RESOURCE_GROUP" --query principalId --output tsv)"
+CORE_PRINCIPAL="$(az identity show --name "$CORE_IDENTITY" --resource-group "$RESOURCE_GROUP" --query principalId --output tsv)"
 VAULT_ID="$(az keyvault show --name "$KEY_VAULT" --query id --output tsv)"
-STALE_GRANTS="$(az role assignment list --all --assignee-object-id "$RUNTIME_PRINCIPAL" --fill-principal-name false \
-  --output json | jq -r --arg principal "$RUNTIME_PRINCIPAL" \
-  --arg prefix "$VAULT_ID/secrets/teams-graph-client-secret-" --arg current "$TEAMS_CLIENT_ID" '
-  ($prefix | ascii_downcase) as $prefix |
-  .[] | select(.principalId == $principal) | (.scope | ascii_downcase) as $scope |
-  select(($scope | startswith($prefix)) and $scope != $prefix + ($current | ascii_downcase)) | .id')"
+stale_grants() {
+  az role assignment list --all --assignee-object-id "$1" --fill-principal-name false --output json |
+    jq -r --arg principal "$1" --arg secrets "$VAULT_ID/secrets/" --arg current "$TEAMS_CLIENT_ID" '
+      ($secrets | ascii_downcase) as $secrets |
+      .[] | select(.principalId == $principal) | (.scope | ascii_downcase) as $scope |
+      select(($scope | startswith($secrets + "teams-graph-client-secret-"))
+        or $scope == $secrets + "entra-browser-client-secret"
+        or (($scope | startswith($secrets + "teams-graph-certificate-"))
+          and $scope != $secrets + "teams-graph-certificate-" + ($current | ascii_downcase))) | .id'
+}
+STALE_GRANTS="$(stale_grants "$RUNTIME_PRINCIPAL")
+$(stale_grants "$CORE_PRINCIPAL")"
+STALE_GRANTS="$(sed '/^$/d' <<<"$STALE_GRANTS")"
 if [[ -n "$STALE_GRANTS" ]]; then
   # shellcheck disable=SC2086 # one argument per assignment ID
-  # Runtime must not keep reading a credential it no longer uses; stop until it is removed.
+  # An app must not keep reading a credential it no longer uses; stop until it is removed.
   if ! az role assignment delete --ids $STALE_GRANTS --output none 2>"$ERRORS"; then
     grep '^ERROR' "$ERRORS" | head -n 3 >&2 || true
-    printf 'The new Graph app is live, but Runtime still has access to the previous app secret. Remove these role assignments in the Azure portal (or fix the error above), then run setup again: %s\n' \
+    printf 'The deployment is live, but an app still has access to a credential it no longer uses. Remove these role assignments in the Azure portal (or fix the error above), then run setup again: %s\n' \
       "$(tr '\n' ' ' <<<"$STALE_GRANTS")" >&2
     exit 1
   fi
-  printf 'Removed Runtime access to the previous Graph app secret.\n' >&2
+  printf 'Removed access to credentials the apps no longer use.\n' >&2
 fi
 # End of Graph grant cleanup.
 

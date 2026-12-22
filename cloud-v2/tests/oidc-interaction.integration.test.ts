@@ -50,7 +50,7 @@ import {
 import {
   applyEnv,
   CORE_API_CLIENT,
-  CORE_API_SECRET,
+  CORE_API_CERTIFICATE,
   ENTRA_ISSUER,
   ENTRA_JWKS,
   ENTRA_TENANT,
@@ -394,7 +394,7 @@ describe("a Private Cloud: the customer's Entra behind Core's provider", () => {
       issuer: ENTRA_ISSUER,
       jwksUrl: ENTRA_JWKS,
       kind: "oidc",
-      clients: [{id: CORE_API_CLIENT, secret: CORE_API_SECRET, redirectUris: [ENTRA_CALLBACK]}],
+      clients: [{id: CORE_API_CLIENT, certificatePem: CORE_API_CERTIFICATE.certificatePem, redirectUris: [ENTRA_CALLBACK]}],
     })
     restoreFetch = routeOriginsToApp(app, [OIDC_ISSUER])
   })
@@ -426,7 +426,7 @@ describe("a Private Cloud: the customer's Entra behind Core's provider", () => {
     expect(back.status).toBe(303)
     const tokens = await finishAtClient(signIn, new URL(back.headers.get("location")!, OIDC_ISSUER).href)
     expect(tokens.claims()).toMatchObject({sub: phoneUser.mentraUserId, email: "it-admin@contoso.com", email_verified: true})
-    expect(entra.tokenRequests.at(-1)).toMatchObject({auth: "client_secret_post", clientId: CORE_API_CLIENT})
+    expect(entra.tokenRequests.at(-1)).toMatchObject({auth: "private_key_jwt", clientId: CORE_API_CLIENT, status: 200})
     expect(hookCalls[0]).toMatchObject({tenantId: "contoso", sourceId: "workforce", subject: "oid-it-admin"})
   })
 

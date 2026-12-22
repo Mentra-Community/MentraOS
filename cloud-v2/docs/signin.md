@@ -549,13 +549,18 @@ Entra).
   "verifiedEmailDomains": ["acme.example"],
   "browser": {
     "clientId": "<core-api-client-id>",
-    "clientSecretEnv": "ENTRA_BROWSER_CLIENT_SECRET",
+    "clientCertificateEnv": "ENTRA_BROWSER_CLIENT_CERTIFICATE",
     "scopes": ["openid", "email", "profile"],
     "emailClaim": "email",
     "displayName": "Acme"
   }
 }
 ```
+
+The sign-in server redeems the provider's code as the browser client with a
+certificate (`private_key_jwt`): `clientCertificateEnv` names the variable
+holding its RSA private key and certificate in PEM, key first, and the
+certificate is uploaded to the app registration. It uses no client secret.
 
 Register `https://<core host>/interaction/callback/workforce` (the provider's
 `id`) as a web redirect URI of the browser client. Set
@@ -569,7 +574,9 @@ admin portal's files for GET requests outside `/api`, `/.well-known`, `/oidc` an
 Core refuses at startup:
 
 - `browser` settings without `clientId`, `displayName` or a set
-  `clientSecretEnv` variable, or without `openid` in `scopes`;
+  `clientCertificateEnv` variable, with a certificate variable that does not
+  hold an RSA private key and its matching certificate, with the retired
+  `clientSecretEnv`, or without `openid` in `scopes`;
 - a `verifiedEmailDomains` entry that is not a lowercase domain without a
   trailing dot, a duplicate, a domain listed by two providers, or a Mentra domain
   (`mentra.glass`, `mentraglass.com`);

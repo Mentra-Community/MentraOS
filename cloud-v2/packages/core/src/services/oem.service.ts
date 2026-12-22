@@ -55,8 +55,8 @@ export interface VerifiedTenantJwt {
  */
 export interface ConfiguredBrowserSettings {
   clientId: string
-  /** Name of the env var that holds the client secret. */
-  clientSecretEnv: string
+  /** Name of the env var that holds the client certificate: its private key and certificate, PEM. */
+  clientCertificateEnv: string
   scopes: string[]
   emailClaim: string
   displayName: string
@@ -323,9 +323,14 @@ function parseBrowserSettings(value: unknown, index: number): ConfiguredBrowserS
     if (typeof field !== "string") throw new OauthServerError(`OIDC provider ${index} browser.${name} must be a string`)
     return field.trim()
   }
+  if (obj.clientSecretEnv !== undefined) {
+    throw new OauthServerError(
+      `OIDC provider ${index} browser.clientSecretEnv is no longer supported: Core signs in to the provider with a certificate. Set browser.clientCertificateEnv (see deploy/private-deployment.md)`,
+    )
+  }
   return {
     clientId: text("clientId"),
-    clientSecretEnv: text("clientSecretEnv"),
+    clientCertificateEnv: text("clientCertificateEnv"),
     scopes: stringArray(obj.scopes, index, "browser.scopes") ?? ["openid", "email", "profile"],
     emailClaim: text("emailClaim") || "email",
     displayName: text("displayName"),

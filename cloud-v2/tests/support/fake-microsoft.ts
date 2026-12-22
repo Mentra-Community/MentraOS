@@ -33,11 +33,10 @@
  */
 
 import {createHash, randomBytes, randomUUID, X509Certificate} from "node:crypto"
-import {mkdtempSync, readFileSync, rmSync} from "node:fs"
-import {tmpdir} from "node:os"
-import {join} from "node:path"
 
 import * as jose from "jose"
+
+import {makeTestCertificate} from "../../packages/shared/src/test-certificate"
 
 export const LOGIN = "https://login.microsoftonline.com"
 /** Azure Communication Services' resource, the audience of a Teams token for it. */
@@ -113,24 +112,9 @@ export interface FakeMicrosoft {
   restore(): void
 }
 
-/** A self-signed certificate and its key, made with openssl, as `register.ts` makes the real one. */
-function makeCertificate(): {certificatePem: string; privateKeyPem: string} {
-  const dir = mkdtempSync(join(tmpdir(), "fake-ms-cert-"))
-  try {
-    const result = Bun.spawnSync([
-      "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=Mentra test app",
-      "-keyout", join(dir, "key.pem"), "-out", join(dir, "cert.pem"),
-    ])
-    if (result.exitCode !== 0) throw new Error(`openssl failed: ${result.stderr.toString()}`)
-    return {certificatePem: readFileSync(join(dir, "cert.pem"), "utf8"), privateKeyPem: readFileSync(join(dir, "key.pem"), "utf8")}
-  } finally {
-    rmSync(dir, {recursive: true, force: true})
-  }
-}
-
 export async function installFakeMicrosoft(opts: {clientId?: string} = {}): Promise<FakeMicrosoft> {
   const clientId = opts.clientId ?? randomUUID()
-  const {certificatePem, privateKeyPem} = makeCertificate()
+  const {certificatePem, privateKeyPem} = makeTestCertificate()
   const certificate = new X509Certificate(certificatePem)
   const appPublicKey = await jose.importX509(certificatePem, "RS256")
   const x5t = Buffer.from(certificate.fingerprint.replace(/:/g, ""), "hex").toString("base64url")

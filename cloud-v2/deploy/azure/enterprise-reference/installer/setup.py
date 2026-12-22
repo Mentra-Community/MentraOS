@@ -52,12 +52,27 @@ UPDATABLE_KEYS = {'sourceRegistryMirror', 'coreAdminEmails', 'teamsGraphTenantId
                   'coreAdminEmailDomains'}
 GUID = re.compile(r'^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$')
 # Admin portal sign-in: Core's sign-in server signs people in as the Core API app,
-# with this client secret from Key Vault, and Entra returns them to this path on
-# Core's host (the sign-in server's callback for the provider "workforce").
-PORTAL_SECRET = 'entra-browser-client-secret'
-PORTAL_SECRET_LABEL = 'Mentra admin portal'
+# with this certificate credential from Key Vault (its private key and
+# certificate, PEM), and Entra returns them to this path on Core's host (the
+# sign-in server's callback for the provider "workforce").
+PORTAL_CERTIFICATE = 'entra-core-certificate'
+PORTAL_CERTIFICATE_LABEL = 'Mentra admin portal'
+MEETINGS_CERTIFICATE_LABEL = 'Mentra Private Cloud'
+# Mentra Private Cloud authenticates to Microsoft with certificates only. Releases
+# before them used client secrets, stored under these names and created in Entra
+# with these labels; setup removes them once a deployment runs on certificates.
+LEGACY_PORTAL_SECRET = 'entra-browser-client-secret'
+LEGACY_TEAMS_SECRET_PREFIX = 'teams-graph-client-secret-'
+# A certificate setup creates is valid for 2 years. The running apps hold an
+# older one until Container Apps reads Key Vault again (at a restart, or within
+# about 30 minutes), so a renewal removes replaced certificates only when the
+# last one was added this long ago. However often a failed renewal is repeated,
+# the certificate in use stays.
+CERTIFICATE_DAYS = 730
+SETTLED_CERTIFICATE_HOURS = 24
 PORTAL_CALLBACK = '/interaction/callback/workforce'
 PORTAL_STEP = 'Admin portal sign-in'
+SECRETS_STEP = 'Remove old client secrets'
 SIGN_IN_SCOPES = ('openid', 'email', 'profile')
 # Built-in directory roles (by role template ID) that can grant the sign-in apps'
 # delegated permissions for the whole organization. A custom role can too, so the
@@ -1022,7 +1037,10 @@ def install(args, directory, config, state):
     run(['bash', str(ROOT / 'scripts/deploy.sh'), '--validate-only', str(directory / 'effective.config.json')],
         env=environment(config), explain=True)
     ensure_group(config, state, checks)
-    ensure_portal_secret(directory, config, state)
+    ensure_portal_certificate(directory, config, state)
+    if config.get('teamsGraphClientId') and not vault_get(config, teams_certificate(config['teamsGraphClientId'])):
+        # A deployment from before certificates gets its Graph app's certificate on its upgrade.
+        ensure_teams_certificate(directory, config, state, config['teamsGraphClientId'])
     ensure_database(args, config)
     domain_verified = state.get('domainVerified', False)
     checkpoint(directory, state, 'deploying', configHash=digest(directory / 'deployment.config.json'))
@@ -1063,6 +1081,13 @@ def verify(args, directory, config, state):
                  'next': str(exc)}
     checkpoint(directory, state, 'infrastructure_verified', verifiedAt=now())
     checkpoint(directory, state, state['phase'], teamsSetupChecks=teams)
+    # The deployment runs on certificates now: the client secrets of releases before them go.
+    left = retire_client_secrets(config)
+    if left:
+        checkpoint(directory, state, state['phase'], handoffs=other_handoffs(state, SECRETS_STEP) + [
+            {'step': SECRETS_STEP, 'action': 'Setup could not ' + '; '.join(left) + '. Do it, or run setup again.'}])
+    elif any(h.get('step') == SECRETS_STEP for h in state.get('handoffs') or []):
+        checkpoint(directory, state, state['phase'], handoffs=other_handoffs(state, SECRETS_STEP))
     return {'status': 'infrastructure_verified', 'workspace': origin,
             'teamsSetup': teams,
             'remaining': 'Assign employees in Entra, validate a licensed Teams account and guest fallback on the Mentra App, submit/retrieve feedback. Server smoke tests do not certify device or Teams policy behavior.'}
@@ -1557,28 +1582,196 @@ def operator_object_id(config):
     return oid if GUID.fullmatch(oid) else ''
 
 
-def add_client_secret(config, app_object_id, secret_name, label):
-    """Adds a client secret to an app registration and stores it in Key Vault at once; returns its expiry."""
-    expires = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=730)).strftime('%Y-%m-%dT%H:%M:%SZ')
-    label = f'{label} {uuid.uuid4().hex[:8]}'
+def make_certificate(label):
+    """A new self-signed RSA certificate and its key, made in a private temporary folder that is removed at once.
+
+    Returns the PEM bundle (private key, then certificate) Core and Runtime read, the certificate's DER as base64 for
+    Entra, its SHA-1 thumbprint and its start and end dates."""
+    with tempfile.TemporaryDirectory(prefix='mentra-certificate-') as temp:
+        key, cert = Path(temp) / 'key.pem', Path(temp) / 'cert.pem'
+        subject = '/CN=' + re.sub(r'[^A-Za-z0-9 ()._-]', '', label)[:60]
+        made = subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-sha256', '-nodes', '-days',
+                               str(CERTIFICATE_DAYS), '-subj', subject, '-keyout', str(key), '-out', str(cert)],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        if made.returncode:
+            raise SetupError('OpenSSL could not create a certificate. Use Azure Cloud Shell Bash, or install OpenSSL 3.')
+        der = subprocess.run(['openssl', 'x509', '-in', str(cert), '-outform', 'der'], stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, check=True).stdout
+        dates = subprocess.run(['openssl', 'x509', '-in', str(cert), '-noout', '-startdate', '-enddate'], stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, text=True, check=True).stdout.splitlines()
+        starts, expires = (datetime.datetime.strptime(' '.join(line.split('=', 1)[1].split()), '%b %d %H:%M:%S %Y %Z')
+                           .strftime('%Y-%m-%dT%H:%M:%SZ') for line in dates)
+        bundle = key.read_text().strip() + '\n' + cert.read_text().strip() + '\n'
+    return {'bundle': bundle, 'der': base64.b64encode(der).decode(), 'thumbprint': hashlib.sha1(der).hexdigest().upper(),
+            'starts': starts, 'expires': expires}
+
+
+def app_certificates(config, app_object_id):
+    """The app registration's certificate credentials, with their keys (Graph returns keys only when selected)."""
+    return graph(config, 'GET', f'applications/{app_object_id}?$select=keyCredentials').get('keyCredentials') or []
+
+
+def settled_certificates(config, app_object_id, expected=None, reads=3):
+    """The app's certificate credentials once Graph answers the same `reads` times in a row (and, given `expected`
+    display names, with exactly those). Graph's reads lag its writes and differ between its replicas, and a list read
+    too early would drop a certificate added moments before."""
+    import time
+    seen, streak = None, 0
+    for attempt in range(ENTRA_ATTEMPTS * 2):
+        current = app_certificates(config, app_object_id)
+        names = sorted(c.get('displayName') or '' for c in current)
+        if expected is not None and names != expected:
+            streak = 0
+        else:
+            streak = streak + 1 if names == seen else 1
+        seen = names
+        if streak >= reads:
+            return current
+        time.sleep(ENTRA_RETRY_SECONDS)
+    missing = sorted(set(expected or ()) - set(seen))
+    if missing:
+        raise SetupError(f"Microsoft Entra has not settled on the app's certificates: it doesn't show {', '.join(missing)}. Run this "
+                         'again in a few minutes. If another deployment that shares the app was being set up or renewed at the '
+                         f'same time, let it finish first, then check its certificate is still on the app; if not, run '
+                         f'{setup_command()} renew-certificates for it. Deployments that share an app take turns.')
+    raise SetupError('Microsoft Entra has not settled on the app\'s certificates yet. Run setup again in a few minutes.')
+
+
+def set_certificates(config, app_object_id, credentials):
+    """Replaces the app's certificate credentials, waits until Graph reads them back everywhere, and returns them.
+
+    Graph can only replace the whole list, so two deployments sharing an app could drop one another's certificate by
+    writing at the same moment. Callers read the list right before, and one that then finds a certificate missing fails."""
+    keep = ('customKeyIdentifier', 'displayName', 'endDateTime', 'key', 'keyId', 'startDateTime', 'type', 'usage')
+    graph(config, 'PATCH', f'applications/{app_object_id}',
+          {'keyCredentials': [{k: c[k] for k in keep if c.get(k) is not None} for c in credentials]})
+    return settled_certificates(config, app_object_id, sorted(c.get('displayName') or '' for c in credentials))
+
+
+def bundle_thumbprint(bundle):
+    """The SHA-1 thumbprint of the certificate in a Key Vault bundle, or '' without one."""
+    cert = re.search(r'-----BEGIN CERTIFICATE-----(.+?)-----END CERTIFICATE-----', bundle, re.S)
+    return hashlib.sha1(base64.b64decode(''.join(cert.group(1).split()))).hexdigest().upper() if cert else ''
+
+
+def replaced_certificates(certificates, label, saved_thumbprint):
+    """The key IDs of this deployment's certificates that no running app can still hold: all but its newest and the one
+    in Key Vault, and none at all while its newest is younger than SETTLED_CERTIFICATE_HOURS."""
+    cutoff = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=SETTLED_CERTIFICATE_HOURS)).strftime('%Y-%m-%dT%H:%M:%SZ')
+    mine = sorted((c for c in certificates if (c.get('displayName') or '').startswith(label + ' ')), key=lambda c: c['startDateTime'])
+    if not mine or mine[-1]['startDateTime'] > cutoff:
+        return set()
+    return {c['keyId'] for c in mine[:-1] if not (saved_thumbprint and c['displayName'].endswith(' ' + saved_thumbprint[:8]))}
+
+
+def upload_certificate(config, app_object_id, certificate, label, saved_thumbprint=''):
+    """Adds the certificate to the app registration, keeping its other certificates but this deployment's replaced ones.
+    Returns the expiry Entra shows for it, the date it stops accepting it."""
+    current = settled_certificates(config, app_object_id)
+    retired = replaced_certificates(current, label, saved_thumbprint)
+    added = {'type': 'AsymmetricX509Cert', 'usage': 'Verify', 'key': certificate['der'],
+             # Without dates, Entra may give the credential a shorter life than its certificate.
+             'startDateTime': certificate['starts'], 'endDateTime': certificate['expires'],
+             'displayName': f"{label} {certificate['thumbprint'][:8]}"}
+    settled = set_certificates(config, app_object_id, [c for c in current if c.get('keyId') not in retired] + [added])
+    return next(c['endDateTime'] for c in settled if c.get('displayName') == added['displayName'])
+
+
+def remove_certificate(config, app_object_id, thumbprint):
+    """Takes a certificate setup just uploaded off the app registration again (its key never reached Key Vault)."""
+    current = settled_certificates(config, app_object_id)
+    set_certificates(config, app_object_id, [c for c in current if not (c.get('displayName') or '').endswith(' ' + thumbprint[:8])])
+
+
+def certificate_label(config, label):
+    """The display name of this deployment's certificates on an app. It names the deployment, so deployments that share
+    an app (Mentra's demo stacks) never retire each other's certificates."""
+    return f"{label} ({config['deploymentId']})"
+
+
+def add_client_certificate(config, app_object_id, secret_name, label):
+    """Adds a new certificate to an app registration, then stores it and its private key in Key Vault; returns its
+    expiry, as Entra shows it. Entra has the certificate before Key Vault offers it, so an app that reads the new version can use it."""
+    label = certificate_label(config, label)
+    saved = vault_get(config, secret_name)
+    certificate = make_certificate(label)
+    expires = upload_certificate(config, app_object_id, certificate, label, bundle_thumbprint((saved or {}).get('value') or ''))
     try:
-        password = graph(config, 'POST', f'applications/{app_object_id}/addPassword',
-                         {'passwordCredential': {'displayName': label, 'endDateTime': expires}})
-    except GraphError:
-        # Graph may have created it without its reply reaching us; its secret is lost, so remove it.
-        with contextlib.suppress(GraphError, KeyError, TypeError):
-            for credential in graph(config, 'GET', f'applications/{app_object_id}?$select=passwordCredentials')['passwordCredentials']:
-                if credential.get('displayName') == label:
-                    graph(config, 'POST', f'applications/{app_object_id}/removePassword', {'keyId': credential['keyId']})
-        raise
-    try:
-        vault_set(config, secret_name, password['secretText'])
+        vault_set(config, secret_name, certificate['bundle'])
     except BaseException:
-        # The one-time secret is gone; remove its credential instead of leaking it.
+        # The private key is gone; take its certificate off the app instead of leaving one nobody holds.
         with contextlib.suppress(GraphError):
-            graph(config, 'POST', f'applications/{app_object_id}/removePassword', {'keyId': password['keyId']})
+            remove_certificate(config, app_object_id, certificate['thumbprint'])
         raise
     return expires
+
+
+def certificate_expiry(config, app_object_id, label):
+    """When the newest certificate setup made for this app expires, or ''."""
+    label = certificate_label(config, label)
+    try:
+        return max((c.get('endDateTime') or '' for c in app_certificates(config, app_object_id)
+                    if (c.get('displayName') or '').startswith(label)), default='')
+    except GraphError:
+        return ''
+
+
+def client_assertion(client_id, audience, bundle):
+    """A private_key_jwt client assertion (RS256, x5t) signed by openssl, from a Key Vault certificate bundle."""
+    import time
+    key = re.search(r'-----BEGIN (?:RSA )?PRIVATE KEY-----.+?-----END (?:RSA )?PRIVATE KEY-----', bundle, re.S)
+    cert = re.search(r'-----BEGIN CERTIFICATE-----(.+?)-----END CERTIFICATE-----', bundle, re.S)
+    if not key or not cert:
+        raise SetupError('The saved certificate credential is incomplete.')
+    der = base64.b64decode(''.join(cert.group(1).split()))
+    b64 = lambda raw: base64.urlsafe_b64encode(raw).rstrip(b'=').decode()
+    now = int(time.time())
+    header = {'alg': 'RS256', 'typ': 'JWT', 'x5t': b64(hashlib.sha1(der).digest())}
+    payload = {'aud': audience, 'iss': client_id, 'sub': client_id, 'jti': uuid.uuid4().hex, 'nbf': now, 'iat': now,
+               'exp': now + 300}
+    signing_input = b64(json.dumps(header, separators=(',', ':')).encode()) + '.' + b64(json.dumps(payload, separators=(',', ':')).encode())
+    with tempfile.TemporaryDirectory(prefix='mentra-assertion-') as temp:
+        path = Path(temp) / 'key.pem'
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        with os.fdopen(fd, 'w') as stream:
+            stream.write(key.group(0))
+        signed = subprocess.run(['openssl', 'dgst', '-sha256', '-sign', str(path)], input=signing_input.encode(),
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if signed.returncode:
+        raise SetupError('OpenSSL could not sign with the saved certificate credential.')
+    return signing_input + '.' + b64(signed.stdout)
+
+
+def check_certificate(config, client_id, bundle, attempts=6):
+    """Signs in to Microsoft as the app with its certificate, before the certificate replaces anything. A certificate
+    added minutes ago can take a moment before Microsoft accepts it."""
+    import time
+    url = f"https://login.microsoftonline.com/{config['tenantId']}/oauth2/v2.0/token"
+    for attempt in range(attempts):
+        body = urllib.parse.urlencode({
+            'client_id': client_id, 'grant_type': 'client_credentials', 'scope': 'https://graph.microsoft.com/.default',
+            'client_assertion_type': 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer',
+            'client_assertion': client_assertion(client_id, url, bundle)}).encode()
+        request = urllib.request.Request(url, data=body, method='POST',
+                                         headers={'Content-Type': 'application/x-www-form-urlencoded'})
+        try:
+            with urllib.request.urlopen(request, timeout=30):
+                return
+        except urllib.error.HTTPError as error:
+            try:
+                codes = json.loads(error.read() or b'{}').get('error_codes') or []
+            except ValueError:
+                codes = []
+            # 700027: unknown or invalid certificate, 700016: unknown app; both also occur while new credentials
+            # propagate.
+            if not set(codes) & {700027, 700016}:
+                break
+        except (OSError, http.client.HTTPException):
+            if attempt + 1 == attempts:
+                raise SetupError('Could not reach Microsoft sign-in to check the certificate. Run setup again.') from None
+        time.sleep(RETRY_SECONDS)
+    raise SetupError(f'Microsoft sign-in rejected the certificate for app {client_id}. '
+                     'Check that it is uploaded to that app and has not expired.')
 
 
 def ensure_database(args, config):
@@ -1670,28 +1863,105 @@ def atlas_registration(config):
             f"--privateEndpointId {endpoint['id']} --privateEndpointIpAddress {address}\n")
 
 
-def ensure_portal_secret(directory, config, state):
-    # Core reads the Core API app's client secret for admin portal sign-in from
-    # Key Vault, so it must be there before Core is granted it and deployed with
-    # sign-in on (adminPortalSignIn).
+def ensure_portal_certificate(directory, config, state):
+    # Core reads the Core API app's certificate credential for admin portal sign-in
+    # from Key Vault, so it must be there before Core is granted it and deployed
+    # with sign-in on (adminPortalSignIn). A deployment from before certificates
+    # gets one here on its upgrade; its client secret is removed once the upgrade
+    # is verified (retire_client_secrets).
     ensure_vault(config)
-    if not vault_get(config, PORTAL_SECRET):
-        print('  Creating the client secret for admin portal sign-in; it goes straight to Key Vault...')
+    if not vault_get(config, PORTAL_CERTIFICATE):
+        print('  Creating the certificate for admin portal sign-in; its private key goes straight to Key Vault...')
         try:
-            expires = add_client_secret(config, core_app(config, 'id')['id'], PORTAL_SECRET, PORTAL_SECRET_LABEL)
+            expires = add_client_certificate(config, core_app(config, 'id')['id'], PORTAL_CERTIFICATE, PORTAL_CERTIFICATE_LABEL)
         except GraphError as error:
             if error.code not in (401, 403):
                 raise
             raise SetupError(
-                f"Your account cannot add a client secret to the Core app {config['coreApiClientId']} for admin portal "
+                f"Your account cannot add a certificate to the Core app {config['coreApiClientId']} for admin portal "
                 'sign-in. An Application Administrator or Cloud Application Administrator makes you one of its owners, '
                 f"in Cloud Shell signed in to tenant {config['tenantId']}:\n"
                 f"    az ad app owner add --id {config['coreApiClientId']} "
                 f"--owner-object-id {operator_object_id(config) or 'YOUR_OBJECT_ID'}\n"
                 'Then run setup again.') from None
-        checkpoint(directory, state, state['phase'], adminPortal=dict(state.get('adminPortal') or {}, secretExpires=expires))
+        checkpoint(directory, state, state['phase'], adminPortal=dict(state.get('adminPortal') or {}, certificateExpires=expires))
     if config.get('adminPortalSignIn') is not True:
         update_configuration(directory, config, state, adminPortalSignIn=True)
+
+
+def meetings_app(config, client_id):
+    found = graph(config, 'GET', graph_filter('applications', f"appId eq {odata(client_id)}", 'id,appId'))['value']
+    if not found:
+        raise SetupError(f'The Graph app {client_id} is not an app registration in tenant {config["tenantId"]}.')
+    return found[0]
+
+
+def ensure_teams_certificate(directory, config, state, client_id, renew=False):
+    """Makes sure Key Vault holds a certificate the Graph app accepts; returns its expiry when it made one.
+
+    A new certificate is added to the app first, then stored; without rights on the app, setup says who can add
+    it (an app owner, or an Application Administrator), and changes nothing."""
+    name = teams_certificate(client_id)
+    saved = None if renew else vault_get(config, name)
+    if saved:
+        print('  Checking the saved certificate with Microsoft sign-in...')
+        try:
+            check_certificate(config, client_id, saved.get('value', ''))
+        except SetupError:
+            raise SetupError(f'The saved certificate for Graph app {client_id} no longer signs in. Renew it with '
+                             f'{setup_command()} renew-certificates.') from None
+        return None
+    print('  Creating the certificate for Graph app %s; its private key goes straight to Key Vault...' % client_id)
+    try:
+        expires = add_client_certificate(config, meetings_app(config, client_id)['id'], name, MEETINGS_CERTIFICATE_LABEL)
+    except GraphError as error:
+        if error.code not in (401, 403):
+            raise
+        raise SetupError(
+            f'Your account cannot add a certificate to the Graph app {client_id}. An Application Administrator or Cloud '
+            'Application Administrator makes you one of its owners, in Cloud Shell signed in to tenant '
+            f"{config['tenantId']}:\n    az ad app owner add --id {client_id} "
+            f"--owner-object-id {operator_object_id(config) or 'YOUR_OBJECT_ID'}\nThen run setup again.") from None
+    print('  Checking the certificate with Microsoft sign-in...')
+    check_certificate(config, client_id, vault_get(config, name).get('value', ''))
+    return expires
+
+
+def retire_client_secrets(config):
+    """Once a deployment runs on certificates, removes the client secrets it used before them: from its Key Vault, and
+    from its apps in Entra. Best effort; returns what is left to do.
+
+    Deployments can share an app, and setup never put the deployment in a secret's name. So a secret goes only when it
+    is the one this deployment's Key Vault holds (Entra shows a secret's first characters as its hint) and has the name
+    setup gave it: its label and 8 hex digits. Any other secret stays, because something else may sign in with it."""
+    left = []
+    apps = []
+    if config.get('adminPortalSignIn') is True and vault_get(config, PORTAL_CERTIFICATE):
+        apps.append((config['coreApiClientId'], PORTAL_CERTIFICATE_LABEL, LEGACY_PORTAL_SECRET))
+    if config.get('teamsGraphClientId') and vault_get(config, teams_certificate(config['teamsGraphClientId'])):
+        apps.append((config['teamsGraphClientId'], MEETINGS_CERTIFICATE_LABEL, LEGACY_TEAMS_SECRET_PREFIX + config['teamsGraphClientId']))
+    for client_id, label, legacy in apps:
+        saved = vault_get(config, legacy)
+        if not saved:
+            continue
+        try:
+            found = graph(config, 'GET', graph_filter('applications', f"appId eq {odata(client_id)}", 'id,passwordCredentials'))['value']
+            own = [c for c in (found[0].get('passwordCredentials') or [] if found else [])
+                   if re.fullmatch(re.escape(label) + ' [0-9a-f]{8}', c.get('displayName') or '')
+                   and c.get('hint') and (saved.get('value') or '').startswith(c['hint'])]
+            if len(own) == 1:
+                graph(config, 'POST', f"applications/{found[0]['id']}/removePassword", {'keyId': own[0]['keyId']})
+                print(f'  Removed the client secret "{own[0]["displayName"]}" from app {client_id}; it signs in with a certificate now.')
+        except GraphError:
+            # Key Vault keeps the secret, which tells the next run which one to remove.
+            left.append(f'remove the client secret this deployment used on app {client_id} (Certificates & secrets in Entra)')
+            continue
+        try:
+            vault_az(config, 'delete', '--name', legacy)
+            print(f'  Deleted {legacy} from Key Vault (recoverable for 90 days).')
+        except SetupError:
+            left.append(f'delete {legacy} from Key Vault {config["keyVaultName"]}')
+    return left
 
 
 # --- Plan: Azure's own what-if preview, summarized -------------------------
@@ -2079,7 +2349,7 @@ def admin_portal(directory, config, state):
     if not core or config.get('adminPortalSignIn') is not True:
         return []
     try:
-        app = core_app(config, 'id,web,optionalClaims,requiredResourceAccess,passwordCredentials')
+        app = core_app(config, 'id,web,optionalClaims,requiredResourceAccess')
         graph_sp = service_principal(config, GRAPH_APP_ID, 'id,oauth2PermissionScopes')
     except SetupError:
         app = graph_sp = None
@@ -2091,10 +2361,10 @@ def admin_portal(directory, config, state):
             print(f'  Setup could not configure it with your account: {error}')
             return [portal_handoff(config, core)]
     portal = dict(state.get('adminPortal') or {}, url=core + '/')
-    expires = max((c.get('endDateTime') or '' for c in (app or {}).get('passwordCredentials') or []
-                   if (c.get('displayName') or '').startswith(PORTAL_SECRET_LABEL)), default='')
+    expires = certificate_expiry(config, app['id'], PORTAL_CERTIFICATE_LABEL) if app else ''
     if expires:
-        portal['secretExpires'] = expires
+        portal['certificateExpires'] = expires
+    portal.pop('secretExpires', None)
     checkpoint(directory, state, state['phase'], adminPortal=portal)
     return []
 
@@ -2182,7 +2452,7 @@ def handle_dns(args, directory, config, state, interactive):
 
 def create_meetings_app(directory, config, state):
     # Creates the Graph app that schedules meetings, or on a rerun reuses the one
-    # setup recorded. Its secret goes to Key Vault the moment it exists.
+    # setup recorded. Its certificate's private key goes to Key Vault the moment it exists.
     import time
     name = app_name(config, 'Meetings')
     graph_sp = service_principal(config, GRAPH_APP_ID)
@@ -2236,38 +2506,9 @@ def create_meetings_app(directory, config, state):
                 break
             time.sleep(ENTRA_RETRY_SECONDS)
     expires = None
-    if not vault_get(config, teams_secret(app['appId'])):
-        expires = add_client_secret(config, app['id'], teams_secret(app['appId']), 'Mentra Private Cloud')
+    if not vault_get(config, teams_certificate(app['appId'])):
+        expires = add_client_certificate(config, app['id'], teams_certificate(app['appId']), MEETINGS_CERTIFICATE_LABEL)
     return app['appId'], consent, expires
-
-
-def check_graph_secret(config, client_id, secret, attempts=6):
-    # Sign in as the app before its secret replaces anything. A secret made
-    # minutes ago can take a moment before Microsoft accepts it.
-    import time
-    body = urllib.parse.urlencode({'client_id': client_id, 'client_secret': secret, 'grant_type': 'client_credentials',
-                                   'scope': 'https://graph.microsoft.com/.default'}).encode()
-    url = f"https://login.microsoftonline.com/{config['tenantId']}/oauth2/v2.0/token"
-    for attempt in range(attempts):
-        request = urllib.request.Request(url, data=body, method='POST',
-                                         headers={'Content-Type': 'application/x-www-form-urlencoded'})
-        try:
-            with urllib.request.urlopen(request, timeout=30):
-                return
-        except urllib.error.HTTPError as error:
-            try:
-                codes = json.loads(error.read() or b'{}').get('error_codes') or []
-            except ValueError:
-                codes = []
-            # 7000215: wrong secret, 700016: unknown app; both also occur while new credentials propagate.
-            if not set(codes) & {7000215, 700016}:
-                break
-        except (OSError, http.client.HTTPException):
-            if attempt + 1 == attempts:
-                raise SetupError('Could not reach Microsoft sign-in to check the client secret. Run setup again.') from None
-        time.sleep(RETRY_SECONDS)
-    raise SetupError(f'Microsoft sign-in rejected the client secret for Graph app {client_id}. '
-                     'Check that it belongs to that app and has not expired.')
 
 
 def meetings_consent(config, client_id):
@@ -2366,8 +2607,8 @@ def permissions_page(app_id):
     return f'https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationMenuBlade/~/CallAnAPI/appId/{app_id}'
 
 
-def teams_secret(client_id):
-    return 'teams-graph-client-secret-' + client_id
+def teams_certificate(client_id):
+    return 'teams-graph-certificate-' + client_id
 
 
 def configure_teams(args, directory, config, state, interactive=None):
@@ -2376,42 +2617,20 @@ def configure_teams(args, directory, config, state, interactive=None):
         raise SetupError('Finish installation first; meeting creation is added afterwards.')
     previous = config.get('teamsGraphClientId') or ''
     client_id = (getattr(args, 'teams_client_id', None) or previous).strip().lower()
-    secret, consent, expires, created = None, None, None, False
+    consent, expires, created = None, None, False
     if not client_id:
         if confirm('Create the Microsoft Graph app that schedules meetings now? (needs an Entra admin role)', True, interactive):
             client_id, consent, expires = create_meetings_app(directory, config, state)
             created = True
-            print(f'  Created app {client_id}; its client secret went straight to Key Vault.')
+            print(f'  Created app {client_id}; its certificate\'s private key went straight to Key Vault.')
         else:
             client_id = ask('Client ID of your existing Graph app with OnlineMeetings.ReadWrite.All', '', interactive)
     if not GUID.fullmatch(client_id or ''):
         raise SetupError('A Graph application client ID is required for meeting creation.')
+    # Each Graph app has its own certificate, so a new app's certificate leaves the
+    # running deployment untouched until the rollout switches ID and certificate together.
     if not created:
-        if getattr(args, 'teams_secret_stdin', False):
-            secret = sys.stdin.readline().strip()
-        elif interactive:
-            secret = ask('Client secret for that app (hidden; Enter keeps the saved one)', '', interactive, secret=True)
-    # Each Graph app has its own secret, so saving a new app's secret leaves the
-    # running deployment untouched until the rollout switches ID and secret together.
-    if secret:
-        print('  Checking the client secret with Microsoft sign-in...')
-        check_graph_secret(config, client_id, secret)
-        vault_set(config, teams_secret(client_id), secret)
-        if client_id == previous:
-            print('  The renewed secret reaches the running service within about 30 minutes, when Container Apps '
-                  'refreshes its Key Vault references.')
-    elif not created:
-        saved = vault_get(config, teams_secret(client_id))
-        if not saved:
-            raise SetupError(f'Provide the client secret for Graph app {client_id} (--teams-secret-stdin); '
-                             'Key Vault has no secret saved for that app.')
-        # A saved secret may have expired or been revoked since it was last used.
-        print('  Checking the saved client secret with Microsoft sign-in...')
-        try:
-            check_graph_secret(config, client_id, saved.get('value', ''))
-        except SetupError:
-            raise SetupError(f'The saved client secret for Graph app {client_id} no longer signs in. Add a new one in '
-                             'Entra and provide it with --teams-secret-stdin.') from None
+        expires = ensure_teams_certificate(directory, config, state, client_id)
     organizer = getattr(args, 'teams_organizer', None) or (config.get('teamsGraphOrganizerId') or '')
     if not organizer and interactive:
         organizer = ask('Licensed account that hosts meetings for guests (email; Enter to skip)', '', interactive)
@@ -2457,8 +2676,31 @@ def configure_teams(args, directory, config, state, interactive=None):
     if not consent:
         result['consentLink'] = permissions_page(client_id)
     if expires:
-        result['secretExpires'] = expires
+        result['certificateExpires'] = expires
     return result
+
+
+def renew_certificates(args, directory, config, state):
+    """Gives the Core app (admin portal sign-in) and the Graph meetings app a new certificate each, before the old
+    ones expire. Entra gets each new certificate before Key Vault offers it, and the ones the running apps may hold stay
+    valid, also when a renewal that failed halfway is run again, so they sign in throughout; Container Apps reads the new version at the next restart or within about 30
+    minutes."""
+    if state['phase'] not in ('deployed', 'infrastructure_verified'):
+        raise SetupError('Finish installation first.')
+    renewed = {}
+    if config.get('adminPortalSignIn') is True:
+        app = core_app(config, 'id')
+        renewed['adminPortal'] = add_client_certificate(config, app['id'], PORTAL_CERTIFICATE, PORTAL_CERTIFICATE_LABEL)
+        print('  Checking the new admin portal certificate with Microsoft sign-in...')
+        check_certificate(config, config['coreApiClientId'], vault_get(config, PORTAL_CERTIFICATE).get('value', ''))
+        checkpoint(directory, state, state['phase'], adminPortal=dict(state.get('adminPortal') or {}, certificateExpires=renewed['adminPortal']))
+    if config.get('teamsGraphClientId'):
+        renewed['teams'] = ensure_teams_certificate(directory, config, state, config['teamsGraphClientId'], renew=True)
+    if not renewed:
+        return {'status': 'nothing_to_renew'}
+    return {'status': 'certificates_renewed', 'expires': renewed,
+            'next': 'The running apps keep their previous certificate, which stays valid, until Container Apps reads the '
+                    'new one at their next restart or within about 30 minutes.'}
 
 
 # --- Upgrade -----------------------------------------------------------------
@@ -2678,9 +2920,9 @@ def guided(args, directory):
 
 
 def print_teams(teams):
-    print(f"Meeting creation uses Graph app {teams['graphClientId']}; its secret is in Key Vault.")
-    if teams.get('secretExpires'):
-        print(f"Its client secret expires {teams['secretExpires'][:10]}; run configure-teams with a new one before then.")
+    print(f"Meeting creation uses Graph app {teams['graphClientId']}; its certificate is in Key Vault.")
+    if teams.get('certificateExpires'):
+        print(f"Its certificate expires {teams['certificateExpires'][:10]}; renew it before then with {setup_command()} renew-certificates.")
     if teams.get('consentLink'):
         print('A Global Administrator or Privileged Role Administrator grants its Microsoft Graph permission here '
               '(select "Grant admin consent"): ' + teams['consentLink'])
@@ -2720,9 +2962,9 @@ def finish(directory, result):
         core = state.get('outputs', {}).get('coreOrigin')
         if core and config.get('adminPortalSignIn') is True:
             print(f'Admin portal: {core}/ (Organization Admins sign in with their work account)')
-        expires = (state.get('adminPortal') or {}).get('secretExpires')
+        expires = (state.get('adminPortal') or {}).get('certificateExpires')
         if expires:
-            print(f'Its client secret expires {expires[:10]}; rotate it before then (see operations.md).')
+            print(f'Its certificate expires {expires[:10]}; renew it before then with {setup_command()} renew-certificates.')
         portal = state.get('outputs', {}).get('portalOrigin')
         if portal and config.get('fleet'):
             print(f'Mentra Portal: {portal}/ (workspaces and Fleet Management; Organization Admins also see the '
@@ -2764,7 +3006,7 @@ def main():
     parser.add_argument('command', nargs='?', default='guided',
                         choices=('guided', 'init', 'preflight', 'plan', 'configure-entra', 'configure-mirror', 'configure-azure-dns',
                                  'configure-teams', 'check-teams', 'install', 'resume', 'status', 'verify', 'bootstrap-admin',
-                                 'upgrade', 'diagnostics'))
+                                 'upgrade', 'diagnostics', 'renew-certificates'))
     parser.add_argument('--directory', help='Setup state folder (default: mentra-state next to the installed package)')
     parser.add_argument('--config', help='JSON answers for init; otherwise edit deployment.config.json')
     parser.add_argument('--yes', action='store_true', help='Accept defaults without prompting (for automation)')
@@ -2789,7 +3031,6 @@ def main():
                         help='Install Fleet: Mentra Portal and MFM, with Fleet Management and the organization view')
     parser.add_argument('--fleet-mongo-url-stdin', action='store_true',
                         help="Read MFM's own MongoDB connection string from standard input and store it in Key Vault")
-    parser.add_argument('--teams-secret-stdin', action='store_true', help='Read the Graph app client secret from standard input')
     parser.add_argument('--backup-confirmed', action='store_true', help='Confirm the database and report files are backed up before upgrade')
     parser.add_argument('--previous-package', help='Package the deployment currently runs (default: found automatically)')
     args = parser.parse_args()
@@ -2826,6 +3067,7 @@ def main():
                 'bootstrap-admin': lambda: bootstrap_admin(args, directory, config, state),
                 'status': lambda: state,
                 'diagnostics': lambda: diagnostics(directory, state, release),
+                'renew-certificates': lambda: renew_certificates(args, directory, config, state),
             }
             result = commands[args.command]()
             if args.command == 'configure-teams' and not args.json:

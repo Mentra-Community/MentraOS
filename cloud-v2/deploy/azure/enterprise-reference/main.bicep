@@ -10,7 +10,7 @@ param cloudImage string
 @description('Existing Azure Container Registry created by bootstrap.bicep.')
 param registryName string
 
-@description('Existing Key Vault created by bootstrap.bicep. It holds refresh-token-pepper, the mentra- and miniapp- JWT key pairs, oidc-cookie-keys and oidc-admin-portal-client-secret (Core\'s sign-in server), entra-browser-client-secret (the Core API app\'s client secret, with which Core\'s sign-in server signs people in through Entra) and, when Graph meeting creation is enabled, teams-graph-client-secret-<teamsGraphClientId>.')
+@description('Existing Key Vault created by bootstrap.bicep. It holds refresh-token-pepper, the mentra- and miniapp- JWT key pairs, oidc-cookie-keys and oidc-admin-portal-client-secret (Core\'s sign-in server), entra-core-certificate (the Core API app\'s certificate credential, its private key and certificate in PEM, with which Core\'s sign-in server signs people in through Entra) and, when Graph meeting creation is enabled, teams-graph-certificate-<teamsGraphClientId> (the Graph app\'s certificate credential) and teams-meeting-receipt-key. No client secret is used anywhere.')
 param keyVaultName string
 
 param tenantId string
@@ -26,7 +26,7 @@ param coreAdminEmailDomains string = ''
 @description('Email domains the customer\'s Entra directory issues, each subdomain listed separately: lowercase, no trailing dot, no Mentra domain. Core treats an Entra email as verified only in these domains.')
 param verifiedEmailDomains array = []
 
-@description('Admin portal sign-in with the customer\'s Entra directory, through Core\'s sign-in server on Core\'s host. Requires the Key Vault secrets entra-browser-client-secret (the Core API app\'s client secret), oidc-cookie-keys and oidc-admin-portal-client-secret, granted to Core by access.bicep with the same setting. When false, Core serves the admin portal but its sign-in is not configured.')
+@description('Admin portal sign-in with the customer\'s Entra directory, through Core\'s sign-in server on Core\'s host. Requires the Key Vault secrets entra-core-certificate (the Core API app\'s certificate credential), oidc-cookie-keys and oidc-admin-portal-client-secret, granted to Core by access.bicep with the same setting. When false, Core serves the admin portal but its sign-in is not configured.')
 param adminPortalSignIn bool = false
 
 @description('Durable Core attachment storage account. The default is stable for this resource group.')
@@ -81,7 +81,7 @@ param communicationName string = take('mentra-${uniqueString(subscription().id, 
 param communicationDataLocation string = 'United States'
 @description('Microsoft Graph tenant for meeting creation. Employee organizers must belong to this tenant.')
 param teamsGraphTenantId string = tenantId
-@description('Graph application with OnlineMeetings.ReadWrite.All and a Teams application access policy. Its client secret is the Key Vault secret teams-graph-client-secret-<this ID>, so a new app ID and its secret take effect together.')
+@description('Graph application with OnlineMeetings.ReadWrite.All and a Teams application access policy. Its certificate credential is the Key Vault secret teams-graph-certificate-<this ID>, so a new app ID and its certificate take effect together; meeting receipts are signed with teams-meeting-receipt-key.')
 param teamsGraphClientId string = ''
 @description('Licensed organizer object ID used when the caller has no eligible Teams identity.')
 param teamsGraphOrganizerId string = ''
@@ -261,7 +261,7 @@ var oidcProviders = [
   }, adminPortalSignIn ? {
     browser: {
       clientId: coreApiClientId
-      clientSecretEnv: 'ENTRA_BROWSER_CLIENT_SECRET'
+      clientCertificateEnv: 'ENTRA_BROWSER_CLIENT_CERTIFICATE'
       scopes: ['openid', 'email', 'profile']
       emailClaim: 'email'
       displayName: displayName
@@ -404,7 +404,7 @@ resource core 'Microsoft.App/containerApps@2024-03-01' = {
         { name: 'miniapp-jwt-private-key', keyVaultUrl: '${vaultUri}secrets/miniapp-jwt-private-key', identity: coreIdentity.id }
         { name: 'miniapp-jwt-public-key', keyVaultUrl: '${vaultUri}secrets/miniapp-jwt-public-key', identity: coreIdentity.id }
       ], adminPortalSignIn ? [
-        { name: 'entra-browser-client-secret', keyVaultUrl: '${vaultUri}secrets/entra-browser-client-secret', identity: coreIdentity.id }
+        { name: 'entra-core-certificate', keyVaultUrl: '${vaultUri}secrets/entra-core-certificate', identity: coreIdentity.id }
         { name: 'oidc-cookie-keys', keyVaultUrl: '${vaultUri}secrets/oidc-cookie-keys', identity: coreIdentity.id }
         { name: 'oidc-admin-portal-client-secret', keyVaultUrl: '${vaultUri}secrets/oidc-admin-portal-client-secret', identity: coreIdentity.id }
       ] : [], fleet ? [
@@ -443,7 +443,7 @@ resource core 'Microsoft.App/containerApps@2024-03-01' = {
           ], adminPortalSignIn ? [
             // Core's sign-in server, on Core's host; Entra returns people to
             // <core>/interaction/callback/workforce.
-            { name: 'ENTRA_BROWSER_CLIENT_SECRET', secretRef: 'entra-browser-client-secret' }
+            { name: 'ENTRA_BROWSER_CLIENT_CERTIFICATE', secretRef: 'entra-core-certificate' }
             { name: 'CLOUD_CORE_OIDC_ISSUER', value: coreOrigin }
             { name: 'CLOUD_CORE_OIDC_COOKIE_KEYS', secretRef: 'oidc-cookie-keys' }
             { name: 'CLOUD_CORE_OIDC_CLIENTS', value: string(oidcClients) }
@@ -519,7 +519,8 @@ resource runtime 'Microsoft.App/containerApps@2024-03-01' = {
       secrets: concat([
         { name: 'acs-connection-string', value: communication.listKeys().primaryConnectionString }
       ], empty(teamsGraphClientId) ? [] : [
-        { name: 'teams-graph-client-secret', keyVaultUrl: '${vaultUri}secrets/teams-graph-client-secret-${teamsGraphClientId}', identity: runtimeIdentity.id }
+        { name: 'teams-graph-certificate', keyVaultUrl: '${vaultUri}secrets/teams-graph-certificate-${teamsGraphClientId}', identity: runtimeIdentity.id }
+        { name: 'teams-meeting-receipt-key', keyVaultUrl: '${vaultUri}secrets/teams-meeting-receipt-key', identity: runtimeIdentity.id }
       ], cloudSpeechAndPhotos ? [
         { name: 'soniox-api-key', keyVaultUrl: '${vaultUri}secrets/soniox-api-key', identity: runtimeIdentity.id }
         { name: 'elevenlabs-api-key', keyVaultUrl: '${vaultUri}secrets/elevenlabs-api-key', identity: runtimeIdentity.id }
@@ -569,7 +570,8 @@ resource runtime 'Microsoft.App/containerApps@2024-03-01' = {
             { name: 'TEAMS_GRAPH_TENANT_ID', value: teamsGraphTenantId }
             { name: 'TEAMS_GRAPH_CLIENT_ID', value: teamsGraphClientId }
             { name: 'TEAMS_GRAPH_ORGANIZER_ID', value: teamsGraphOrganizerId }
-            union({ name: 'TEAMS_GRAPH_CLIENT_SECRET' }, empty(teamsGraphClientId) ? { value: '' } : { secretRef: 'teams-graph-client-secret' })
+            union({ name: 'TEAMS_GRAPH_CLIENT_CERTIFICATE' }, empty(teamsGraphClientId) ? { value: '' } : { secretRef: 'teams-graph-certificate' })
+            union({ name: 'TEAMS_MEETING_RECEIPT_KEY' }, empty(teamsGraphClientId) ? { value: '' } : { secretRef: 'teams-meeting-receipt-key' })
             { name: 'LOG_STDOUT_JSON', value: 'true' }
             { name: 'SERVICE_NAME', value: 'runtime-enterprise-reference' }
           ], speechAndPhotosEnv)

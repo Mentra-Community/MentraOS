@@ -26,7 +26,7 @@
  * Core running in another process.
  */
 
-import {createHash, randomBytes, randomUUID} from "node:crypto"
+import {createHash, randomBytes, randomUUID, X509Certificate} from "node:crypto"
 
 import * as jose from "jose"
 
@@ -35,8 +35,14 @@ export type FakeAlg = "RS256" | "ES256" | "HS256"
 
 export interface FakeClient {
   id: string
-  /** Absent for a public client (`token_endpoint_auth_method: none`). */
+  /** Absent for a public client (`token_endpoint_auth_method: none`) or a certificate client. */
   secret?: string
+  /**
+   * A confidential client with a certificate (`private_key_jwt`, as Microsoft Entra does it): PEM certificate.
+   * Its assertion must name the certificate by `x5t`, have `iss` = `sub` = the client ID and `aud` the token
+   * endpoint, and never repeat.
+   */
+  certificatePem?: string
   redirectUris: string[]
 }
 
@@ -69,7 +75,7 @@ export interface FakeIdpOptions {
 
 export interface TokenRequestRecord {
   grantType: string
-  auth: "client_secret_post" | "client_secret_basic" | "none"
+  auth: "client_secret_post" | "client_secret_basic" | "private_key_jwt" | "none"
   clientId: string | null
   status: number
 }
@@ -176,6 +182,7 @@ export async function createFakeIdp(opts: FakeIdpOptions): Promise<FakeIdp> {
   for (const client of opts.clients ?? []) clients.set(client.id, client)
   const users = new Map<string, FakePerson>()
   const codes = new Map<string, CodeGrant>()
+  const seenAssertions = new Set<string>()
 
   const idp: FakeIdp = {
     kind,
@@ -288,7 +295,7 @@ export async function createFakeIdp(opts: FakeIdpOptions): Promise<FakeIdp> {
           response_types_supported: ["code"],
           grant_types_supported: ["authorization_code", "refresh_token"],
           subject_types_supported: ["public"],
-          token_endpoint_auth_methods_supported: ["client_secret_basic", "client_secret_post", "none"],
+          token_endpoint_auth_methods_supported: ["client_secret_basic", "client_secret_post", "private_key_jwt", "none"],
           code_challenge_methods_supported: ["S256", "plain"],
           scopes_supported: ["openid", "profile", "email", "phone"],
           id_token_signing_alg_values_supported: ["RS256", "ES256"],
@@ -362,6 +369,28 @@ export async function createFakeIdp(opts: FakeIdpOptions): Promise<FakeIdp> {
     restore() {},
   }
 
+  async function assertionValid(client: FakeClient, form: URLSearchParams, audience: string): Promise<boolean> {
+    const assertion = form.get("client_assertion")
+    if (form.get("client_assertion_type") !== "urn:ietf:params:oauth:client-assertion-type:jwt-bearer" || !assertion) return false
+    if (seenAssertions.has(assertion)) return false
+    try {
+      const certificate = new X509Certificate(client.certificatePem!)
+      const x5t = Buffer.from(certificate.fingerprint.replace(/:/g, ""), "hex").toString("base64url")
+      if (jose.decodeProtectedHeader(assertion).x5t !== x5t) return false
+      const {payload} = await jose.jwtVerify(assertion, await jose.importX509(client.certificatePem!, "RS256"), {
+        issuer: client.id,
+        subject: client.id,
+        audience,
+        algorithms: ["RS256"],
+      })
+      if (typeof payload.jti !== "string" || !payload.jti || typeof payload.exp !== "number") return false
+    } catch {
+      return false
+    }
+    seenAssertions.add(assertion)
+    return true
+  }
+
   async function tokenEndpoint(request: Request): Promise<Response> {
     const form = new URLSearchParams(await request.text())
     const grantType = form.get("grant_type") ?? ""
@@ -386,11 +415,18 @@ export async function createFakeIdp(opts: FakeIdpOptions): Promise<FakeIdp> {
       }
     } else if (secret) {
       auth = "client_secret_post"
+    } else if (form.has("client_assertion")) {
+      auth = "private_key_jwt"
     }
     const client = clientId ? clients.get(clientId) : undefined
     if (!client) return record(400, {error: "invalid_client"})
-    if (client.secret !== undefined && client.secret !== secret) return record(400, {error: "invalid_client"})
-    if (client.secret === undefined && secret) return record(400, {error: "invalid_client"})
+    if (client.certificatePem !== undefined) {
+      if (auth !== "private_key_jwt" || !(await assertionValid(client, form, `${issuer}/token`))) return record(401, {error: "invalid_client"})
+    } else {
+      if (auth === "private_key_jwt") return record(400, {error: "invalid_client"})
+      if (client.secret !== undefined && client.secret !== secret) return record(400, {error: "invalid_client"})
+      if (client.secret === undefined && secret) return record(400, {error: "invalid_client"})
+    }
     if (grantType !== "authorization_code") return record(400, {error: "unsupported_grant_type"})
 
     const code = form.get("code") ?? ""
