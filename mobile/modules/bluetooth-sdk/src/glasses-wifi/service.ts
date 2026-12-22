@@ -1,6 +1,5 @@
-// The native glasses Wi-Fi service's bridge; this file is its one JavaScript caller.
 import {Platform} from "react-native"
-
+// The native glasses Wi-Fi service's bridge; this file is its one JavaScript caller.
 // eslint-disable-next-line no-restricted-imports
 import MentraLocalNetwork, {
   type NativeGlassesWifiBinding,
@@ -50,12 +49,6 @@ export type FastLinkOptions = {
   onPermissionRequired?: (systemAnswer: string) => void
   /** Narration for a consumer that shows its steps. */
   report?: (line: string) => void
-  /**
-   * Wi-Fi Direct or nothing: never bring up or join the glasses' hotspot for this holder. Glasses
-   * that don't advertise Wi-Fi Direct fail the hold with `WIFI_DIRECT_UNAVAILABLE`, so the caller
-   * stays on Bluetooth. Honoured while every holder asks for it.
-   */
-  wifiDirectOnly?: boolean
   /**
    * This holder needs the phone's own internet while it holds the link (a call, a live stream to
    * the cloud). A bring-up for it never joins the glasses' hotspot when that would leave the phone
@@ -254,16 +247,6 @@ export async function openFastLink(options: FastLinkOptions): Promise<FastLink> 
   // service refuses to bring the link up rather than fall back to the hotspot.
   if (!module.glassesWifiLink()) await native.ensureWifiPermission()
   if (options.signal?.aborted) throw cancelled()
-  // A Direct-only hold cannot bring up a new link on iOS.
-  if (options.wifiDirectOnly && Platform.OS !== "android" && !module.glassesWifiLink()) {
-    console.log("[GlassesWifi] no Wi-Fi Direct on this phone; staying on Bluetooth")
-    throw new GlassesWifiError(
-      "join",
-      Object.assign(new Error("The glasses did not advertise Wi-Fi Direct; the hotspot was not asked for"), {
-        code: "WIFI_DIRECT_UNAVAILABLE",
-      }),
-    )
-  }
   const id = holdId()
   const hold: Live = {listeners: new Set(), options}
   live.set(id, hold)
@@ -281,22 +264,13 @@ export async function openFastLink(options: FastLinkOptions): Promise<FastLink> 
   let result: NativeFastLinkResult
   try {
     result = await Promise.race([
-      Platform.OS === "android"
-        ? module.glassesWifiHold(
-            id,
-            options.consumer,
-            options.purpose ?? "outgoing-client",
-            !!options.beforeJoin,
-            options.wifiDirectOnly === true,
-            options.needsPhoneInternet === true,
-          )
-        : module.glassesWifiHold(
-            id,
-            options.consumer,
-            options.purpose ?? "outgoing-client",
-            !!options.beforeJoin,
-            options.needsPhoneInternet === true,
-          ),
+      module.glassesWifiHold(
+        id,
+        options.consumer,
+        options.purpose ?? "outgoing-client",
+        !!options.beforeJoin,
+        options.needsPhoneInternet === true,
+      ),
       aborted,
     ])
   } catch (error) {
@@ -325,6 +299,13 @@ export function glassesWifiUp(): boolean {
 export function glassesWifiBinding(): GlassesWifiBinding | null {
   const binding = MentraLocalNetwork?.glassesWifiLink() ?? null
   return binding ? toBinding(binding) : null
+}
+
+/** Only Android reports the phone radio. Association and socket changes are separate events. */
+export function onPhoneWifiRadioChange(listener: (enabled: boolean) => void): () => void {
+  if (Platform.OS !== "android" || !MentraLocalNetwork) return () => {}
+  const subscription = MentraLocalNetwork.addListener("phoneWifiRadioChanged", ({enabled}) => listener(enabled))
+  return () => subscription.remove()
 }
 
 /** Hear the glasses Wi-Fi link go up and down, whoever holds it. */

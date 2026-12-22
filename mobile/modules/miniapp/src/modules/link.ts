@@ -14,10 +14,10 @@ export interface LinkState {
 
 /**
  * The phone's links to the glasses (`session.link`). Photos from the glasses travel over the fast link while it is up,
- * whoever opened it, and over Bluetooth otherwise. A miniapp that wants its photos fast opens the fast link and waits
- * for it before it asks for them: opening it is the only thing that can show the phone's prompt to join the glasses'
- * network (on iPhone), so open it when the person starts what needs it, for example when the miniapp opens or a session
- * starts, never in the middle of taking a photo.
+ * whoever opened it, and over Bluetooth otherwise. For a burst, open the link before the first photo.
+ * For a single shot, you can start opening it alongside capture so the shutter never waits for Wi-Fi.
+ * On iPhone, opening the link may prompt the person to join the glasses' network. Close it after the
+ * last transfer finishes, including when a capture fails.
  */
 export class LinkModule {
   /** The last state heard, while anyone listens: the phone sends it only when the first listener subscribes. */
@@ -51,9 +51,10 @@ export class LinkModule {
   /**
    * Open the fast link and keep it open until {@link closeFast} or the miniapp closes, with no timeout. Resolves once it
    * is up, after any prompt the person answered; rejects if it can't come up, with a code to show: `PHONE_WIFI_OFF` (the
-   * person was asked to turn the phone's Wi-Fi on and didn't), `WIFI_PERMISSION_DENIED`, or the link's own failure.
-   * The link comes back by itself after the glasses restart ({@link onChange} says `down` meanwhile). Opening it while
-   * open waits for the same link.
+   * person was asked to turn the phone's Wi-Fi on and didn't), `WIFI_PERMISSION_DENIED`, `FAST_LINK_UNAVAILABLE` (glasses
+   * with no Wi-Fi), or the link's own failure. Until you close it, the link comes back by itself whenever the glasses are
+   * connected without it, after a restart or a failed first try ({@link onChange} says `down` meanwhile), unless the
+   * person kept the Wi-Fi off or refused the permission. Opening it while open waits for the same link.
    */
   async openFast(): Promise<void> {
     await this.session.sendRequest<void>({type: MiniappRequestType.LINK_OPEN_FAST}, {timeoutMs: 0})

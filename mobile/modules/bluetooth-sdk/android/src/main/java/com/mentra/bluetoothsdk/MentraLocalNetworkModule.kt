@@ -60,6 +60,7 @@ class MentraLocalNetworkModule : Module() {
             "socketMessage",
             "socketClosed",
             "glassesWifiLinkChanged",
+            "phoneWifiRadioChanged",
             "glassesWifiHoldEvent",
             "glassesWifiBeforeJoin",
             "glassesWifiPermissionRequired",
@@ -122,7 +123,7 @@ class MentraLocalNetworkModule : Module() {
          * Holds the link, bringing it up if nobody holds it yet. Resolves `{ok: true, binding}` once
          * it is up, or `{ok: false, stage, code, message, cancelled}`.
          */
-        AsyncFunction("glassesWifiHold") { holdId: String, consumer: String, purpose: String, beforeJoin: Boolean, wifiDirectOnly: Boolean, needsPhoneInternet: Boolean, promise: Promise ->
+        AsyncFunction("glassesWifiHold") { holdId: String, consumer: String, purpose: String, beforeJoin: Boolean, needsPhoneInternet: Boolean, promise: Promise ->
             val wifi = glassesWifi()
             val entry = Entry()
             holds[holdId] = entry
@@ -145,7 +146,6 @@ class MentraLocalNetworkModule : Module() {
                         sendEvent("glassesWifiPermissionRequired", mapOf("holdId" to holdId, "systemAnswer" to answer))
                     },
                     report = { line -> sendEvent("glassesWifiReport", mapOf("holdId" to holdId, "line" to line)) },
-                    wifiDirectOnly = wifiDirectOnly,
                     needsPhoneInternet = needsPhoneInternet,
                 )
             entry.job =
@@ -334,6 +334,7 @@ class MentraLocalNetworkModule : Module() {
             if (wired !== wifi) {
                 unwire?.invoke()
                 val removeLink = wifi.addLinkListener { binding -> sendEvent("glassesWifiLinkChanged", mapOf("binding" to binding?.toMap())) }
+                val removeRadio = wifi.addPhoneWifiListener { enabled -> sendEvent("phoneWifiRadioChanged", mapOf("enabled" to enabled)) }
                 val removeFailure =
                     wifi.addWifiDirectJoinFailureListener { failure ->
                         sendEvent(
@@ -348,6 +349,7 @@ class MentraLocalNetworkModule : Module() {
                     }
                 unwire = {
                     removeLink()
+                    removeRadio()
                     removeFailure()
                 }
                 wired = wifi

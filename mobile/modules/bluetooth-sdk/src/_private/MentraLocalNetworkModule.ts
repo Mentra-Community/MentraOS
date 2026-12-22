@@ -57,6 +57,8 @@ type LocalNetworkEvents = {
   socketMessage: (event: {socketId: string; text: string}) => void
   /** A socket from `openSocket` ended, once, whoever ended it. */
   socketClosed: (event: {socketId: string; reason: string}) => void
+  /** A confirmed change of the Android Wi-Fi radio, independent of the current network. */
+  phoneWifiRadioChanged: (event: {enabled: boolean}) => void
   /** The link went up (its binding) or down (null), whoever holds it. */
   glassesWifiLinkChanged: (event: {binding: NativeGlassesWifiBinding | null}) => void
   /** A hold's link was lost or restored. */
@@ -92,16 +94,6 @@ declare class MentraLocalNetworkNativeModule extends NativeModule<LocalNetworkEv
   awaitPhoneInternet(timeoutMs: number): Promise<boolean>
   /** The link as it is now, or null when it is down. */
   glassesWifiLink(): NativeGlassesWifiBinding | null
-  /** Android: `wifiDirectOnly`, then `needsPhoneInternet`. */
-  glassesWifiHold(
-    holdId: string,
-    consumer: string,
-    purpose: string,
-    beforeJoin: boolean,
-    wifiDirectOnly: boolean,
-    needsPhoneInternet: boolean,
-  ): Promise<NativeFastLinkResult>
-  /** iOS has no Wi-Fi Direct, so it takes no `wifiDirectOnly`: the JavaScript refuses a Direct-only hold there. */
   glassesWifiHold(
     holdId: string,
     consumer: string,

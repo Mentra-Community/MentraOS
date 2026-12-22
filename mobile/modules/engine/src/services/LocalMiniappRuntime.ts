@@ -15,6 +15,7 @@ import {
   isPhoneWifiOff,
   linkState,
   onLinkChange,
+  onPhoneWifiRadioChange,
   openCameraSession,
   type CameraSession,
   type GlassesLink,
@@ -688,6 +689,12 @@ interface MiniappCameraSession {
   camera: CameraSession<PhoneCapture>
 }
 
+interface MiniappLink {
+  link: GlassesLink
+  opening?: Promise<void>
+  held?: boolean
+}
+
 class LocalMiniappRuntime {
   private static instance: LocalMiniappRuntime | null = null
 
@@ -703,8 +710,12 @@ class LocalMiniappRuntime {
   })
   /** The camera_transport stream's watchers, started with its first subscription. */
   private cameraTransportWatch: (() => void) | null = null
-  /** Each miniapp's fast link (`session.link.openFast`), held until it closes it or the miniapp closes. */
-  private readonly miniappLinks = new Map<string, GlassesLink>()
+  /**
+   * Each miniapp's fast link (`session.link.openFast`), wanted until it closes it or the miniapp closes: brought back
+   * whenever the glasses are connected without it, with the attempt in flight.
+   */
+  private readonly miniappLinks = new Map<string, MiniappLink>()
+  private miniappLinkWatch: (() => void) | null = null
   private linkStateWatch: (() => void) | null = null
 
   /**
@@ -4581,6 +4592,11 @@ class LocalMiniappRuntime {
     }
   }
 
+  /** The glasses paired have a fast link (Wi-Fi), whether or not they are connected now. */
+  private glassesHaveFastLink(): boolean {
+    return pairedGlassesCapabilities().hasWifi
+  }
+
   /** Glasses with a camera are connected: a photo with no source named comes from them. */
   private glassesCameraConnected(): boolean {
     if (!isGlassesConnected(useGlassesStore.getState().connection)) return false
@@ -4626,9 +4642,9 @@ class LocalMiniappRuntime {
 
   /**
    * `camera.open()`: the Bluetooth SDK's camera session over this miniapp's captures. From open to
-   * close the session holds the glasses fast link and the warm camera; every photo (`capture`, queued
-   * or not) goes through it as an ordinary capture by photo ID, and `ready` paces photos taken back to back.
-   * The miniapp closing closes its sessions and gives the link back.
+   * close the session holds the warm camera; every photo (`capture`, queued or not) goes through it as an
+   * ordinary capture by photo ID, and `ready` paces photos taken back to back. The miniapp closing closes
+   * its sessions.
    */
   private async handleCameraSession(
     packageName: string,
@@ -4664,8 +4680,6 @@ class LocalMiniappRuntime {
             })
             return {release: () => phonePhotoCoordinator.releaseWarmUp(packageName, warmUpId)}
           },
-          // The phone's Wi-Fi off: ask for it (once per miniapp run) before photos fall back to Bluetooth.
-          {phoneWifiOff: () => this.photoWifi.ensureWifi(packageName)},
         )
         sessions.set(cameraId, {camera})
         this.cameraSessions.set(packageName, sessions)
@@ -4743,42 +4757,98 @@ class LocalMiniappRuntime {
 
   /**
    * `link.openFast()`: the miniapp's own hold on the fast link, kept until it closes it or the miniapp closes. With the
-   * phone's Wi-Fi off the person is asked once to turn it on, and the link is tried again if they do.
+   * phone's Wi-Fi off the person is asked once to turn it on, and the link is tried again if they do. Answers once the
+   * link is up, or with the first failure; the link is still brought back whenever the glasses connect without it,
+   * unless the person kept the Wi-Fi off or refused the permission.
    */
   private async openMiniappLink(packageName: string, requestId?: string): Promise<void> {
-    let link = this.miniappLinks.get(packageName)
-    if (!link) {
-      link = createLink(`miniapp ${packageName}`)
-      this.miniappLinks.set(packageName, link)
+    let entry = this.miniappLinks.get(packageName)
+    if (!entry) {
+      entry = {link: createLink(`miniapp ${packageName}`)}
+      this.miniappLinks.set(packageName, entry)
     }
+    this.watchMiniappLinks()
     try {
-      try {
-        await link.openFast()
-      } catch (error) {
-        if (!isPhoneWifiOff(error)) throw error
-        if (!(await this.photoWifi.ensureWifi(packageName)))
-          throw Object.assign(new Error("The phone's Wi-Fi is off"), {code: "PHONE_WIFI_OFF"})
-        // Closed while the person answered: the link was given back, so don't open it again.
-        if (this.miniappLinks.get(packageName) !== link)
-          throw Object.assign(new Error("The fast link was closed"), {code: "FAST_LINK_CLOSED"})
-        await link.openFast()
-      }
+      await this.bringUpMiniappLink(packageName, entry, true)
       this.sendResult(packageName, requestId, true)
     } catch (error) {
-      if (this.miniappLinks.get(packageName) === link) this.miniappLinks.delete(packageName)
+      const code = (error as {code?: string}).code
+      if ((code === "PHONE_WIFI_OFF" && !entry.held) || code === "WIFI_PERMISSION_DENIED") {
+        if (this.miniappLinks.get(packageName) === entry) this.miniappLinks.delete(packageName)
+      }
       this.sendResult(packageName, requestId, false, undefined, {
-        code: (error as {code?: string}).code || MiniappErrorCode.INTERNAL,
+        code: code || MiniappErrorCode.INTERNAL,
         message: error instanceof Error ? error.message : "The fast link didn't come up",
       })
     }
   }
 
+  /** One attempt at a time per miniapp; a second caller waits for it. */
+  private bringUpMiniappLink(packageName: string, entry: MiniappLink, explicitOpen = false): Promise<void> {
+    if (entry.opening) return entry.opening
+    const opening = (async () => {
+      if (!this.glassesHaveFastLink())
+        throw Object.assign(new Error("These glasses have no fast link"), {code: "FAST_LINK_UNAVAILABLE"})
+      try {
+        await entry.link.openFast()
+      } catch (error) {
+        // Only an explicit initial open may ask from an off reading. During recovery only a
+        // confirmed Android radio transition may ask, irrespective of when the socket drops.
+        if (!explicitOpen || entry.held || !isPhoneWifiOff(error)) throw error
+        if (!(await this.photoWifi.ensureWifi(packageName)))
+          throw Object.assign(new Error("The phone's Wi-Fi is off"), {code: "PHONE_WIFI_OFF"})
+        // Closed while the person answered: the link was given back, so don't open it again.
+        if (this.miniappLinks.get(packageName) !== entry)
+          throw Object.assign(new Error("The fast link was closed"), {code: "FAST_LINK_CLOSED"})
+        await entry.link.openFast()
+      }
+      entry.held = true
+    })()
+    // Cleared once settled, even when it failed before its first await, so the next attempt starts afresh.
+    entry.opening = opening
+    void opening
+      .catch(() => undefined)
+      .finally(() => {
+        if (entry.opening === opening) entry.opening = undefined
+      })
+    return opening
+  }
+
+  /** Glasses connected without the fast link: bring it back for every miniapp that wants it. */
+  private watchMiniappLinks(): void {
+    if (this.miniappLinkWatch) return
+    const recover = (state: ReturnType<typeof linkState>) => {
+      if (state.glasses !== "connected" || state.fast === "up" || !this.glassesHaveFastLink()) return
+      for (const [packageName, entry] of this.miniappLinks) {
+        void this.bringUpMiniappLink(packageName, entry).catch((error) => {
+          console.warn(`${LOG_TAG}: fast link for ${packageName} did not come back`, error)
+          if (error?.code === "WIFI_PERMISSION_DENIED" && this.miniappLinks.get(packageName) === entry)
+            this.miniappLinks.delete(packageName)
+        })
+      }
+    }
+    const stopLink = onLinkChange(recover)
+    const stopRadio = onPhoneWifiRadioChange((enabled) => {
+      const state = linkState()
+      if (enabled) return recover(state)
+      if (state.glasses !== "connected" || !this.glassesHaveFastLink()) return
+      // Keep the hold alive. Bluetooth carries photos while the sheet is open and the link recovers.
+      for (const [packageName, entry] of this.miniappLinks) {
+        if (entry.held) void this.photoWifi.ensureWifi(packageName).catch(() => false)
+      }
+    })
+    this.miniappLinkWatch = () => {
+      stopLink()
+      stopRadio()
+    }
+  }
+
   /** `link.closeFast()`, or the miniapp closed: give its fast link back. */
   private async closeMiniappLink(packageName: string): Promise<void> {
-    const link = this.miniappLinks.get(packageName)
+    const entry = this.miniappLinks.get(packageName)
     this.miniappLinks.delete(packageName)
-    await link
-      ?.closeFast()
+    await entry?.link
+      .closeFast()
       .catch((error) => console.warn(`${LOG_TAG}: fast link close failed for ${packageName}`, error))
   }
 

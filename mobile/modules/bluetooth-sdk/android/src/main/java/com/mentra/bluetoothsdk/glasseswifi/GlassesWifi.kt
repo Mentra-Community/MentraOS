@@ -19,6 +19,7 @@ import com.mentra.bluetoothsdk.GlassesRuntimeState
 import com.mentra.bluetoothsdk.HotspotStatus
 import com.mentra.bluetoothsdk.HotspotStatusEvent
 import com.mentra.bluetoothsdk.MentraBluetoothSdkListener
+import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
@@ -65,12 +66,21 @@ class GlassesWifi internal constructor(context: Context, sdk: MentraBluetoothSdk
     private val sdkRef = sdk
     private val appContext = context.applicationContext
 
-    /** The OS reporting the phone's Wi-Fi on: a link lost while it was off comes back then. */
+    private val radio = PhoneWifiRadio(appContext.getSystemService(WifiManager::class.java)?.wifiState)
+    private val radioListeners = CopyOnWriteArraySet<(Boolean) -> Unit>()
+
+    internal fun addPhoneWifiListener(listener: (Boolean) -> Unit): () -> Unit {
+        radioListeners.add(listener)
+        return { radioListeners.remove(listener) }
+    }
+
+    /** A change to the radio says nothing about who changed it, or where. */
     private val wifiStateReceiver =
         object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
                 val state = intent.getIntExtra(WifiManager.EXTRA_WIFI_STATE, WifiManager.WIFI_STATE_UNKNOWN)
                 if (state == WifiManager.WIFI_STATE_ENABLED) service.onPhoneWifiEnabled()
+                radio.changed(state)?.let { enabled -> radioListeners.forEach { it(enabled) } }
             }
         }
 
@@ -233,5 +243,28 @@ internal class AndroidGlassesWifiPlatform(
     override fun glassesLink(): GlassesWifiPlatform.GlassesLink {
         val glasses = sdk.getGlasses()
         return GlassesWifiPlatform.GlassesLink(glasses.connected, glasses.ready)
+    }
+}
+
+/** Android normally reports ENABLED → DISABLING → DISABLED. Only stable changes are evidence. */
+internal class PhoneWifiRadio(initial: Int?) {
+    private var previous = initial
+
+    fun changed(state: Int): Boolean? {
+        when (state) {
+            WifiManager.WIFI_STATE_ENABLING, WifiManager.WIFI_STATE_DISABLING -> return null
+            WifiManager.WIFI_STATE_ENABLED, WifiManager.WIFI_STATE_DISABLED -> Unit
+            else -> {
+                previous = null
+                return null
+            }
+        }
+        val old = previous
+        previous = state
+        return when {
+            old == WifiManager.WIFI_STATE_ENABLED && state == WifiManager.WIFI_STATE_DISABLED -> false
+            old == WifiManager.WIFI_STATE_DISABLED && state == WifiManager.WIFI_STATE_ENABLED -> true
+            else -> null
+        }
     }
 }

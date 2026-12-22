@@ -315,12 +315,6 @@ class GlassesWifiService(
             GlassesWifiPurpose.OUTGOING_CLIENT
         }
 
-    /** Whether this bring-up must not use the hotspot: every holder (and the first) asked for Wi-Fi Direct only. */
-    private fun wifiDirectOnly(first: Holder?): Boolean {
-        val all = if (first != null) holders + first else holders
-        return all.isNotEmpty() && all.all { it.options.wifiDirectOnly }
-    }
-
     /** Whether a holder there now needs the phone's own internet while it holds the link. */
     private fun needsPhoneInternet(): Boolean = holders.any { it.options.needsPhoneInternet }
 
@@ -358,14 +352,6 @@ class GlassesWifiService(
                 updateOnly = choice.updateOnly
                 if (updateOnly && holders.none { it.options.consumer == "hotspot-ota" }) throw updateRequired()
                 Log.i(TAG, "Link selection: ${choice.reason}")
-                if (choice.kind == GlassesWifiKind.HOTSPOT && wifiDirectOnly(first)) {
-                    Log.i(TAG, "glasses did not advertise P2P; staying on Bluetooth")
-                    throw GlassesWifiException(
-                        Stage.JOIN,
-                        "WIFI_DIRECT_UNAVAILABLE",
-                        "The glasses did not advertise Wi-Fi Direct; the hotspot was not asked for",
-                    )
-                }
                 val hadInternet = platform.phoneHasInternet()
                 val joined = connect(choice.kind, first, report)
                 if (joined.kind != GlassesWifiKind.LAN) settlePhoneInternet(hadInternet, report)
@@ -387,7 +373,7 @@ class GlassesWifiService(
             try {
                 return joinWifiDirect(report)
             } catch (error: GlassesWifiException) {
-                if (error.code != "WIFI_DIRECT_UNAVAILABLE" || wifiDirectOnly(first)) throw error
+                if (error.code != "WIFI_DIRECT_UNAVAILABLE") throw error
                 platform.leave()
             }
         }

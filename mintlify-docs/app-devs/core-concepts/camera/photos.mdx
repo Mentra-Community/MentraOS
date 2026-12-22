@@ -166,26 +166,39 @@ releasing the glasses' copy once the photo is on the phone.
 
 ### The fast link
 
-Photos come from the glasses over their Wi-Fi link, the fast link, while it is
-up (a full photo in under a second), and over Bluetooth otherwise. A miniapp
-that wants its photos fast opens the fast link and waits for it before it asks
-for photos:
+Photos travel over the fast link (Wi-Fi) when it’s up and over Bluetooth while it
+opens or reconnects. On iPhone, opening the link may show a system prompt to join
+the glasses’ network.
+
+For a burst, open the link when the session starts. Await `openFast()` if you
+need Wi-Fi before the first shot. For a single photo, you can start opening the
+link alongside capture so the shutter doesn’t wait for Wi-Fi.
 
 ```typescript
-await session.link.openFast();   // resolves once it is up
-// ... take photos ...
-await session.link.closeFast();  // or close the miniapp
+void session.link.openFast().catch(() => {
+  // The photo can still arrive over Bluetooth.
+});
+try {
+  const photo = await session.camera.takePhoto({source: "glasses"});
+  // Read the photo with session.blob.bytes(photo.key).
+} finally {
+  await session.link.closeFast();
+}
 ```
 
-Opening it is the only thing that can show the phone's prompt to join the
-glasses' network (on iPhone), so open it when the person starts what needs it,
-such as when your miniapp opens or a session starts, never in the middle of a
-photo. It stays open, with no timeout, until `closeFast()` or your miniapp
-closes, and comes back by itself after the glasses restart. With the phone's
-Wi-Fi off, the person is asked once to turn it on; `openFast()` rejects with
-`PHONE_WIFI_OFF` if they don't. `session.link.onChange(({glasses, fast}) => ...)`
-tells you whether the glasses are connected and the fast link is `up` or `down`,
-right away and on every change.
+Each miniapp holds one link. If transfers overlap, call `closeFast()` only after
+the last one finishes. Closing the miniapp also releases its hold.
+
+When Android reports that the phone’s Wi-Fi is off at the first open, the Mentra
+App asks to turn it on. If the person declines, `openFast()` rejects with
+`PHONE_WIFI_OFF`. While the miniapp holds the link, a switch from on to off can
+also trigger the prompt. Losing a network connection alone doesn’t trigger it.
+Choosing **Not now** silences further prompts until the miniapp closes.
+The fast link reconnects automatically when Wi-Fi returns while it’s held.
+
+On glasses without Wi-Fi, `openFast()` rejects with `FAST_LINK_UNAVAILABLE`.
+`session.link.onChange(({glasses, fast}) => ...)` reports whether the glasses
+are connected and the fast link is `up` or `down`, immediately and on each change.
 
 ### A photo for every button press
 
@@ -225,6 +238,7 @@ A miniapp that takes many photos, like documenting a site, opens the camera for
 the whole stretch of work instead of calling `capture()` on its own:
 
 ```typescript
+await session.link.openFast();    // fast photos: open the fast link first
 const camera = session.camera.open({ size: "medium" });
 
 // A tap: one photo, in the session's turn, with its shutter sound.
@@ -242,8 +256,9 @@ while (running) {
 await camera.close();             // or close the miniapp
 ```
 
-While the camera is open it stays warm, so each photo is taken at once, and the
-Mentra App holds the glasses Wi-Fi for it.
+While the camera is open it stays warm, so each photo is taken at once. It
+doesn't open the fast link: open it yourself first, as above, for photos over
+Wi-Fi.
 
 - `await camera.capture(options)` takes one photo now (a tap), with its options
   over the session's. It works over Bluetooth too.
@@ -269,16 +284,9 @@ Mentra App holds the glasses Wi-Fi for it.
   camera open at a time: open it again only after `close()`. It requires CAMERA
   permission.
 
-### When the phone's Wi-Fi is off
+### Telling the person how photos travel
 
-The glasses Wi-Fi needs the phone's own Wi-Fi turned on. When it is off, opening
-the camera asks the person once to turn it on ("Turn on Wi-Fi for fast photos
-from your glasses", which opens the phone's Wi-Fi panel, or "Not now"). Photos
-asked for meanwhile wait for the answer, then up to 10 seconds for the glasses
-Wi-Fi; after a "Not now" they go over Bluetooth, and your miniapp isn't asked
-again until it closes.
-
-To tell the person yourself, listen for how photos travel:
+Listen for how photos travel, for example to tell the person:
 
 ```typescript
 let told = false;

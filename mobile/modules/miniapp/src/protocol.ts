@@ -293,14 +293,14 @@ export enum MiniappRequestType {
   PHOTO_RELEASE = "miniapp_photo_release",
   /**
    * Open a camera session (`camera.open`): `{cameraId, preview?, ...photo options}`. The host holds
-   * the glasses fast link and the warm camera until CAMERA_CLOSE or the miniapp closes.
+   * the warm camera until CAMERA_CLOSE or the miniapp closes.
    */
   CAMERA_OPEN = "miniapp_camera_open",
   /** One photo in a camera session's turn (`camera.capture`): `{cameraId, photoId, ...photo options}`; answers once it started. */
   CAMERA_SESSION_CAPTURE = "miniapp_camera_session_capture",
   /** Wait until a camera session has room for another photo (`camera.ready`): `{cameraId}`; fails once it closes. */
   CAMERA_SESSION_READY = "miniapp_camera_session_ready",
-  /** Close a camera session (`camera.close`): `{cameraId}`; answers once its photos are released and the link given back. */
+  /** Close a camera session (`camera.close`): `{cameraId}`; answers once its photos are released. */
   CAMERA_CLOSE = "miniapp_camera_close",
   /** Open the miniapp's fast link (`link.openFast`); answers once it is up. Held until LINK_CLOSE_FAST or the miniapp closes. */
   LINK_OPEN_FAST = "miniapp_link_open_fast",

@@ -18,11 +18,10 @@ export interface GlassesLink {
    * Hold the fast link, so photos travel over it instead of Bluetooth, until {@link closeFast}.
    * The SDK picks the radio (Wi-Fi Direct on Android with glasses that support it while the
    * phone's own hotspot is off, the glasses' hotspot otherwise), shares the one link with its other users and brings it back after the
-   * glasses restart. Resolves once it is up; rejects if it can't come up. Opening a link already
-   * held waits for the same one. `wifiDirectOnly` never asks for the glasses' hotspot: glasses
-   * without Wi-Fi Direct reject with `WIFI_DIRECT_UNAVAILABLE`.
+   * glasses restart. Resolves once it is up; rejects if it can't come up (`SOFTAP_WIFI_DISABLED`
+   * with the phone's Wi-Fi off). Opening a link already held waits for the same one.
    */
-  openFast(options?: {wifiDirectOnly?: boolean}): Promise<void>
+  openFast(): Promise<void>
   /** Give the fast link back; it goes down 5 s after nobody else holds it, unless someone holds it again. Idempotent. */
   closeFast(): Promise<void>
 }
@@ -51,6 +50,11 @@ export function onLinkChange(handler: (state: LinkState) => void): () => void {
   }
 }
 
+/** The fast link failed only because the phone's Wi-Fi is off (`SOFTAP_WIFI_DISABLED`). */
+export function isPhoneWifiOff(error: unknown): boolean {
+  return (error as {code?: unknown} | null)?.code === "SOFTAP_WIFI_DISABLED"
+}
+
 /** One holder of the fast link: the app's own, or one per miniapp. */
 export function createLink(consumer: string): GlassesLink {
   let current: {abort: AbortController; hold: Promise<FastLink>} | null = null
@@ -68,13 +72,13 @@ export function createLink(consumer: string): GlassesLink {
       return linkState()
     },
     onChange: onLinkChange,
-    async openFast(options) {
+    async openFast() {
       let entry = current
       if (!entry) {
         const abort = new AbortController()
         current = entry = {
           abort,
-          hold: openFastLink({consumer, signal: abort.signal, wifiDirectOnly: options?.wifiDirectOnly}),
+          hold: openFastLink({consumer, signal: abort.signal}),
         }
       }
       try {

@@ -21,6 +21,9 @@ import {GlassesController} from "./controllers/GlassesController"
 import {TesterController} from "./controllers/TesterController"
 
 registerMiniapp((session) => {
+  // Photos are fast from the first one: the fast link (the glasses Wi-Fi) is held while the miniapp is open, and the
+  // Mentra App gives it back when it closes. On iPhone the prompt to join the glasses' network shows only now.
+  void session.link.openFast().catch((error) => console.warn("[example-miniapp] fast link not open:", error))
   // Start each controller independently — a throw in one must not prevent
   // the others from initializing for this session.
   try {

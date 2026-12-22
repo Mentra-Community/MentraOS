@@ -149,6 +149,21 @@ describe("holding the glasses Wi-Fi link", () => {
     expect(changes).toEqual([false, true])
   })
 
+  it("only forwards explicit Android radio transitions, independent of association", () => {
+    const changes: boolean[] = []
+    const stopIos = service.onPhoneWifiRadioChange((enabled) => changes.push(enabled))
+    emit("phoneWifiRadioChanged", {enabled: false})
+    stopIos()
+    mockPlatform.OS = "android"
+    const stop = service.onPhoneWifiRadioChange((enabled) => changes.push(enabled))
+    emit("glassesWifiLinkChanged", {binding: null})
+    emit("phoneWifiRadioChanged", {enabled: false})
+    emit("phoneWifiRadioChanged", {enabled: true})
+    stop()
+    emit("phoneWifiRadioChanged", {enabled: false})
+    expect(changes).toEqual([false, true])
+  })
+
   it("passes on Wi-Fi Direct join failures as GlassesWifiErrors", () => {
     const failures: unknown[] = []
     service.onWifiDirectJoinFailure((failure) => failures.push(failure))
@@ -164,14 +179,14 @@ describe("holding the glasses Wi-Fi link", () => {
 })
 
 describe("a hold that needs the phone's internet", () => {
-  it("says so to the native service, last on iOS and sixth on Android", async () => {
+  it("says so to the native service, last on both iOS and Android", async () => {
     const ios = await service.openFastLink({consumer: "call", purpose: "incoming-server", needsPhoneInternet: true})
     expect(mockNative.glassesWifiHold).toHaveBeenLastCalledWith(holdIdOf(0), "call", "incoming-server", false, true)
     await ios.close()
     mockPlatform.OS = "android"
     jest.spyOn(PermissionsAndroid, "check").mockResolvedValue(true)
     const android = await service.openFastLink({consumer: "call", purpose: "incoming-server", needsPhoneInternet: true})
-    expect(mockNative.glassesWifiHold).toHaveBeenLastCalledWith(holdIdOf(1), "call", "incoming-server", false, false, true)
+    expect(mockNative.glassesWifiHold).toHaveBeenLastCalledWith(holdIdOf(1), "call", "incoming-server", false, true)
     await android.close()
   })
 })

@@ -210,8 +210,9 @@ export interface SessionPhotoOptions extends TakePhotoOptions {
 
 /**
  * The glasses camera, opened for a stretch of work ({@link CameraModule.open}). From open to
- * {@link close} the Mentra App holds the glasses Wi-Fi link, so full photos come over it while it
- * is up (over Bluetooth otherwise), and keeps the camera warm, so each photo is taken at once.
+ * {@link close} the Mentra App keeps the camera warm, so each photo is taken at once. Full photos
+ * come over the fast link while it is up and over Bluetooth otherwise: open it first with
+ * `session.link.openFast()` for fast photos.
  * Every photo goes through the session, in order; its photos have a preview when the session asked
  * for one.
  *
@@ -239,7 +240,7 @@ export interface CameraSession<C extends PhotoCapture = PhotoCapture> {
    * it. Rejects once the session closes.
    */
   ready(): Promise<void>
-  /** Stop taking photos at once; resolves once the photos the session handed out are released and the link given back. */
+  /** Stop taking photos at once; resolves once the photos the session handed out are released. */
   close(): Promise<void>
 }
 
@@ -360,9 +361,9 @@ function quiet<T>(promise: Promise<T>): Promise<T> {
 
 /**
  * How full glasses photos reach the phone now ({@link CameraModule.onTransport}). Over `wifi` (the
- * glasses fast link, held by an open camera) a photo takes under a second; over `bluetooth` the same
- * photo takes about 18 s. With the phone's Wi-Fi off the fast link can't come up: an open camera then
- * asks the person once to turn it on, and `wifiDeclined` says they chose "Not now".
+ * fast link, see `session.link`) a photo takes under a second; over `bluetooth` the same photo takes
+ * about 18 s. With the phone's Wi-Fi off the fast link can't come up: opening it asks the person once
+ * to turn it on, and `wifiDeclined` says they chose "Not now".
  */
 export interface CameraTransportData {
   transport: "wifi" | "bluetooth"
@@ -495,9 +496,9 @@ export class CameraModule {
 
   /**
    * Open the camera for a stretch of work (documenting a site, a walk-through). From open to
-   * `close()` the Mentra App holds the glasses Wi-Fi link, so full photos come over it while it is
-   * up (over Bluetooth otherwise), and keeps the camera warm with these settings, so each photo is
-   * taken at once. `camera.capture(options)` takes one photo, a capture like {@link capture}'s;
+   * `close()` the Mentra App keeps the camera warm with these settings, so each photo is taken at
+   * once. Full photos come over the fast link while it is up (open it first with
+   * `session.link.openFast()`) and over Bluetooth otherwise. `camera.capture(options)` takes one photo, a capture like {@link capture}'s;
    * `camera.ready()` and `capture({queue: true})` take them back to back. Release each when done.
    * `preview: true` gives every photo a preview. A miniapp has one camera open at a time: open it
    * again only after `close()`. The miniapp closing closes it. Requires CAMERA permission.
