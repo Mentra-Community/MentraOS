@@ -72,7 +72,8 @@ app, OTA set, package or store submission.
    public health and the settled deployment.
 
 No beta vouches for the change, so the gate requires each Cloud V2 file it
-changes to be, byte for byte, a version `staging` has had. It refuses anything
+changes to be, byte for byte, a version `staging` has had, except the scripts
+that check it (`.github/scripts`), which aren't deployed. It refuses anything
 else, a cherry-pick whose conflicts were resolved differently included. The
 files may come from different times on staging: the pull request's Cloud V2
 checks and your review cover the combination. The pull request gets no lab

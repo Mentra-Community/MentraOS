@@ -7,19 +7,43 @@ import {fileURLToPath} from "node:url"
 import {checkMapboxRuntime} from "./check-mapbox-runtime.mjs"
 
 const DIRECT_ENV_PATTERN = /process\.env\.([A-Z][A-Z0-9_]*)/g
+const PEM_BEGIN = /^-----BEGIN [A-Z0-9 ]+-----$/
 
 function readJson(file) {
   return JSON.parse(readFileSync(path.resolve(file), "utf8"))
 }
 
+// `porter env pull` writes a multi-line value unquoted. Only PEM is read that
+// way: `lines` starts after the block's BEGIN line, and is consumed up to its
+// END line, with the blocks that directly follow (a certificate, then its key).
+function pemBlocks(begin, lines) {
+  const value = [begin]
+  for (let header = begin; header; ) {
+    const end = header.replace("BEGIN", "END")
+    let line
+    do {
+      line = lines.shift()?.trim()
+      if (line === undefined || (line !== end && !/^[A-Za-z0-9+/]+={0,2}$/.test(line))) {
+        throw new Error("Environment file contains an incomplete or malformed PEM block")
+      }
+      value.push(line)
+    } while (line !== end)
+    header = PEM_BEGIN.test(lines[0]?.trim() ?? "") ? lines.shift().trim() : undefined
+    if (header) value.push(header)
+  }
+  return value.join("\n")
+}
+
 export function parseEnvironmentFile(contents) {
   const values = {}
-  for (const rawLine of contents.split(/\r?\n/)) {
-    const line = rawLine.trim()
+  const lines = contents.split(/\r?\n/)
+  while (lines.length > 0) {
+    const line = lines.shift().trim()
     if (!line || line.startsWith("#")) continue
     const match = /^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.exec(line)
     if (!match) throw new Error("Environment file contains an unsupported line")
     let value = match[2]
+    if (PEM_BEGIN.test(value)) value = pemBlocks(value, lines)
     if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
       value = value.slice(1, -1)
     }
