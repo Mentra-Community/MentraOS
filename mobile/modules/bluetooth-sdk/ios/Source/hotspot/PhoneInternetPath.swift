@@ -7,14 +7,15 @@ import Network
 /// internet: iOS keeps another interface (cellular, wired) as the default route when it has one.
 /// So while the phone is on the glasses' Wi-Fi, it has internet when the default path is satisfied
 /// over another interface; otherwise, when the default path is satisfied at all.
-final class PhoneInternetPath {
+/// The serial monitor queue owns all mutable state, including registration and cancellation.
+final class PhoneInternetPath: @unchecked Sendable {
     static let shared = PhoneInternetPath()
 
     private let queue = DispatchQueue(label: "com.mentra.bluetoothsdk.phone-internet")
     private let monitor = NWPathMonitor()
     // Queue only.
     private var path: NWPath?
-    private var waiters: [UUID: (NWPath) -> Bool] = [:]
+    private var waiters: [UUID: (NWPath?) -> Void] = [:]
 
     private init() {
         monitor.pathUpdateHandler = { [weak self] path in self?.update(path) }
@@ -37,40 +38,36 @@ final class PhoneInternetPath {
         }
     }
 
-    /// Calls `done` once the phone has internet, or with false after `timeoutMs`, or at once when
-    /// nothing but the glasses' Wi-Fi is left to carry it.
-    func waitForInternet(onGlassesWifi: Bool, timeoutMs: Int, done: @escaping (Bool) -> Void) {
-        queue.async {
-            let id = UUID()
-            var finished = false
-            let finish = { (internet: Bool) in
-                guard !finished else { return }
-                finished = true
-                self.waiters[id] = nil
-                done(internet)
-            }
-            let check = { (path: NWPath) -> Bool in
-                if Self.internet(path, onGlassesWifi: onGlassesWifi) {
-                    finish(true)
-                    return true
+    /// A nil path ends just this wait on timeout or cancellation. All completions run on the
+    /// monitor queue, so an old join cannot resume its continuation twice.
+    func waitForInternet(onGlassesWifi: Bool, timeoutMs: Int) async -> Bool {
+        let id = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                queue.async { [self] in
+                    waiters[id] = { [self] path in
+                        let online = path.map { Self.internet($0, onGlassesWifi: onGlassesWifi) } ?? false
+                        if let path, !online,
+                           !onGlassesWifi || path.availableInterfaces.contains(where: { $0.type != .wifi && $0.type != .loopback }) {
+                            return
+                        }
+                        waiters[id] = nil
+                        continuation.resume(returning: online)
+                    }
+                    if let path { waiters[id]?(path) }
+                    queue.asyncAfter(deadline: .now() + .milliseconds(max(0, timeoutMs))) { self.waiters[id]?(nil) }
                 }
-                if onGlassesWifi, !path.availableInterfaces.contains(where: { $0.type != .wifi && $0.type != .loopback }) {
-                    finish(false)
-                    return true
-                }
-                return false
+                // Also handle cancellation that ran before the registration was queued.
+                if Task.isCancelled { queue.async { self.waiters[id]?(nil) } }
             }
-            if let path = self.path, check(path) { return }
-            self.waiters[id] = check
-            self.queue.asyncAfter(deadline: .now() + .milliseconds(max(0, timeoutMs))) { finish(false) }
+        } onCancel: {
+            self.queue.async { self.waiters[id]?(nil) }
         }
     }
 
     private func update(_ path: NWPath) {
         self.path = path
-        for (id, check) in waiters where check(path) {
-            waiters[id] = nil
-        }
+        for check in waiters.values { check(path) }
     }
 
     private static func internet(_ path: NWPath, onGlassesWifi: Bool) -> Bool {

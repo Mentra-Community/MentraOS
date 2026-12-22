@@ -207,7 +207,15 @@ internal class AndroidGlassesWifiPlatform(
             timer.schedule({ callback.settle(false) }, timeoutMs.coerceAtLeast(0), java.util.concurrent.TimeUnit.MILLISECONDS)
             // Delivers the current default network's capabilities at once, so a phone that never lost
             // its internet (another Wi-Fi radio, Wi-Fi Direct) resolves without waiting.
-            connectivity.registerDefaultNetworkCallback(callback)
+            try {
+                connectivity.registerDefaultNetworkCallback(callback)
+            } catch (error: RuntimeException) {
+                callback.settle(false)
+                return@suspendCancellableCoroutine
+            }
+            // A holder joining near the deadline may only have a millisecond left. If the
+            // timeout fired before registration, its earlier unregister could not remove us.
+            if (settled.get()) runCatching { connectivity.unregisterNetworkCallback(callback) }
             continuation.invokeOnCancellation { callback.settle(false) }
         }
 

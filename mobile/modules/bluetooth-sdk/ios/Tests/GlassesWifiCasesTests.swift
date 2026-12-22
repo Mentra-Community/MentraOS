@@ -73,6 +73,8 @@ final class GlassesWifiCasesTests: XCTestCase {
         var wifiDirect = false
         var internetBefore = true
         var internetAfter = true
+        var internetPending = false
+        var pendingInternet: [GlassesWifiDeferred<Bool>] = []
         var hotspotCutsInternet = false
         var link = GlassesWifiGlassesLink(connected: true, ready: true)
         var calls: [String] = []
@@ -90,13 +92,21 @@ final class GlassesWifiCasesTests: XCTestCase {
             GlassesWifiLinkChoice(kind: wifiDirect ? .wifiDirect : .hotspot, reason: "test")
         }
 
+        func resetInternet(_ online: Bool) {
+            joins = 0
+            internetBefore = online
+        }
+
         func phoneHasInternet() async -> Bool { joins == 0 ? internetBefore : false }
 
         func hotspotLeavesNoInternet() async -> Bool { hotspotCutsInternet }
 
-        func awaitPhoneInternet(timeoutMs _: Int64) async -> Bool {
-            calls.append("await internet")
-            return internetAfter
+        func awaitPhoneInternet(timeoutMs: Int64) async -> Bool {
+            calls.append(timeoutMs == 30000 ? "await internet" : "await internet \(timeoutMs)")
+            guard internetPending else { return internetAfter }
+            let pending = GlassesWifiDeferred<Bool>()
+            pendingInternet.append(pending)
+            return (try? await pending.value()) ?? false
         }
 
         func setHotspot(enabled: Bool, forOta: Bool) async throws -> GlassesWifiHotspot {
@@ -248,6 +258,8 @@ final class GlassesWifiCasesTests: XCTestCase {
                     case "permission": fake.permission = value
                     case "phoneWifi": fake.phoneWifi = value
                     case "internetBefore": fake.internetBefore = value
+                    case "internetPending": fake.internetPending = value
+                    case "resetInternet": fake.resetInternet(value)
                     case "internetAfter": fake.internetAfter = value
                     case "hotspotCutsInternet": fake.hotspotCutsInternet = value
                     default: XCTFail("\(place): unknown setting \(key)")
@@ -263,6 +275,7 @@ final class GlassesWifiCasesTests: XCTestCase {
                 fake.directScript += answers
             } else if let answer = step["answer"] as? String {
                 switch answer {
+                case "internet": fake.pendingInternet.removeFirst().complete(.success(step["value"] as! Bool))
                 case "hotspot": fake.pendingHotspots.removeFirst().complete(.success(fake.hotspot(step["value"]!)))
                 case "join": fake.pendingJoins.removeFirst().complete(.success(step["value"] as? String))
                 default: XCTFail("\(place): unknown answer")
@@ -308,6 +321,8 @@ final class GlassesWifiCasesTests: XCTestCase {
                 } else {
                     deferred.complete()
                 }
+            } else if step["close"] as? Bool == true {
+                service.close()
             } else if let consumer = step["cancel"] as? String {
                 holds[consumer]!.task!.cancel()
             } else if let consumer = step["release"] as? String {

@@ -27,7 +27,7 @@ public final class GlassesWifiService {
     public static let hotspotRenameRejoins = 5
     /// How long after the last release an enabled report is taken as a late enable to undo (OS-2133).
     public static let lateEnableWindowMs: Int64 = 60000
-    /// How long a bring-up that took the phone's internet waits for the OS to bring it back.
+    /// How long a holder needing the phone's internet waits for the OS to bring it back.
     public static let phoneInternetSettleMs: Int64 = 30000
     /// How long a link that is up stays up after its last release, for a hold that follows at once.
     public static let releaseLingerMs: Int64 = 5000
@@ -50,6 +50,7 @@ public final class GlassesWifiService {
         var listeners: [(id: Int, listener: @MainActor (GlassesWifiEvent) -> Void)] = []
         /// Completed when the hold is given back before the link came up for it.
         let cancelled = GlassesWifiDeferred<Void>()
+        var waiting: GlassesWifiDeferred<GlassesWifiBinding>?
 
         init(options: GlassesWifiHoldOptions) {
             self.options = options
@@ -63,6 +64,10 @@ public final class GlassesWifiService {
     private var holders: [Holder] = []
 
     private var binding: GlassesWifiBinding?
+    // The local binding is usable as soon as we join. Only holders that need the phone's
+    // internet share this join's remaining recovery time, including holders arriving later.
+    private var internetDeadline: Int64?
+    private var internetWait: GlassesWifiJob?
     private var bringingUp: GlassesWifiDeferred<GlassesWifiBinding>?
     private var takingDown: GlassesWifiJob?
     /// The teardown waiting out `releaseLingerMs` after the last release, while it waits.
@@ -111,6 +116,7 @@ public final class GlassesWifiService {
     /// Stops the service's timers and work, for an SDK that shuts down.
     public func close() {
         scope.cancel()
+        for holder in holders { holder.waiting?.complete(.failure(CancellationError())) }
     }
 
     // MARK: Inputs from the platform
@@ -194,10 +200,17 @@ public final class GlassesWifiService {
         watching = true
         let current: GlassesWifiBinding
         do {
+            let joined: GlassesWifiBinding
             if let binding {
-                current = binding
+                joined = binding
             } else {
-                current = try await (bringingUp ?? bringUp(holder)).value()
+                joined = try await (bringingUp ?? bringUp(holder)).value()
+            }
+            if options.needsPhoneInternet {
+                watchInternet()
+                current = try await ready(holder)
+            } else {
+                current = joined
             }
         } catch {
             // A cancelled hold settles at once, whatever the link is doing; giving it back stops the
@@ -222,6 +235,15 @@ public final class GlassesWifiService {
         return try await hold(GlassesWifiHoldOptions(consumer: consumer))
     }
 
+    /// An initial hold and later ready calls all end on restore, release or SDK shutdown.
+    private func ready(_ holder: Holder) async throws -> GlassesWifiBinding {
+        guard !scope.closed, holders.contains(where: { $0 === holder }) else { throw CancellationError() }
+        if let binding, !holder.options.needsPhoneInternet || internetDeadline == nil { return binding }
+        let wait = holder.waiting ?? GlassesWifiDeferred<GlassesWifiBinding>()
+        holder.waiting = wait
+        return try await wait.value()
+    }
+
     private final class Hold: GlassesWifiHold {
         private weak var service: GlassesWifiService?
         private let holder: Holder
@@ -244,16 +266,8 @@ public final class GlassesWifiService {
         }
 
         func ready() async throws -> GlassesWifiBinding {
-            if let binding = service?.binding { return binding }
-            let arrived = GlassesWifiDeferred<GlassesWifiBinding>()
-            let remove = addListener { event in
-                switch event {
-                case .lost: break
-                case let .restored(binding): arrived.complete(.success(binding))
-                }
-            }
-            defer { remove() }
-            return try await arrived.value()
+            guard let service else { throw CancellationError() }
+            return try await service.ready(holder)
         }
 
         func release() async {
@@ -312,12 +326,15 @@ public final class GlassesWifiService {
         log("Link selection: \(choice.reason)")
         let hadInternet = await platform.phoneHasInternet()
         let joined = try await connect(choice.kind, first, report)
-        if joined.kind != .lan { await settlePhoneInternet(hadInternet, report) }
         try assertWanted()
         let wasLost = lostAt != nil
+        internetDeadline = hadInternet && joined.kind != .lan ? clock.now() + Self.phoneInternetSettleMs : nil
         setBinding(joined)
         lostAt = nil
-        if wasLost { notify(.restored(joined)) }
+        if wasLost {
+            notify(.restored(joined)) { !$0.options.needsPhoneInternet || internetDeadline == nil }
+            watchInternet()
+        }
         return joined
     }
 
@@ -367,16 +384,25 @@ public final class GlassesWifiService {
         return try await joinHotspot(first, report)
     }
 
-    /// Waits for the OS to report the phone's internet again when this bring-up took it. When it
-    /// doesn't come back (no mobile data), the link is still up and the hold completes.
-    private func settlePhoneInternet(_ hadInternet: Bool, _ report: @MainActor (String) -> Void) async {
-        guard hadInternet else { return }
-        let startedAt = clock.now()
-        if await platform.phoneHasInternet() { return }
-        report("Waiting for this phone's own internet")
-        let online = await platform.awaitPhoneInternet(timeoutMs: Self.phoneInternetSettleMs)
-        log("Phone internet \(online ? "back" : "not back") after \(clock.now() - startedAt) ms")
-        report(online ? "This phone has its own internet" : "This phone has no internet beside the glasses' Wi-Fi")
+    /// A restored link and a first hold use the same readiness event. Loss cancels the old watch.
+    private func watchInternet() {
+        guard let until = internetDeadline, let joined = binding, internetWait == nil,
+              holders.contains(where: { $0.options.needsPhoneInternet }) else { return }
+        internetWait = scope.launch { [self] in
+            let remaining = until - clock.now()
+            if remaining > 0, !(await platform.phoneHasInternet()) {
+                for holder in holders where holder.options.needsPhoneInternet {
+                    holder.options.report?("Waiting for this phone's own internet")
+                }
+                let online = await platform.awaitPhoneInternet(timeoutMs: remaining)
+                try Task.checkCancellation()
+                let line = online ? "This phone has its own internet" : "This phone has no internet beside the glasses' Wi-Fi"
+                for holder in holders where holder.options.needsPhoneInternet { holder.options.report?(line) }
+            }
+            try Task.checkCancellation()
+            internetDeadline = nil
+            notify(.restored(joined)) { $0.options.needsPhoneInternet }
+        }
     }
 
     private func joinHotspot(_ first: Holder?, _ report: @escaping @MainActor (String) -> Void) async throws -> GlassesWifiBinding {
@@ -589,7 +615,12 @@ public final class GlassesWifiService {
     fileprivate func release(_ holder: Holder) -> GlassesWifiJob {
         guard let index = holders.firstIndex(where: { $0 === holder }) else { return .finished() }
         holders.remove(at: index)
+        holder.waiting?.complete(.failure(CancellationError()))
         log("\(holder.options.consumer) released the link (\(holders.count) left)")
+        if !holders.contains(where: { $0.options.needsPhoneInternet }) {
+            internetWait?.cancel()
+            internetWait = nil
+        }
         if !holders.isEmpty { return .finished() }
         // A link that is up waits a little before it goes down. One still coming up or lost
         // goes down now: giving it back is what stops a bring-up nobody wants any more.
@@ -665,8 +696,12 @@ public final class GlassesWifiService {
 
     // MARK: Losing and restoring the link
 
-    private func notify(_ event: GlassesWifiEvent) {
-        for holder in holders {
+    private func notify(_ event: GlassesWifiEvent, include: (Holder) -> Bool = { _ in true }) {
+        for holder in holders where include(holder) {
+            if case let .restored(binding) = event {
+                holder.waiting?.complete(.success(binding))
+                holder.waiting = nil
+            }
             for entry in holder.listeners {
                 entry.listener(event)
             }
@@ -725,6 +760,11 @@ public final class GlassesWifiService {
 
     /// The link's binding; whoever listens hears it go up and down.
     private func setBinding(_ next: GlassesWifiBinding?) {
+        if next == nil {
+            internetWait?.cancel()
+            internetWait = nil
+            internetDeadline = nil
+        }
         let changed = (binding == nil) != (next == nil)
         binding = next
         guard changed else { return }

@@ -3,7 +3,6 @@ package com.mentra.bluetoothsdk.glasseswifi
 import com.mentra.bluetoothsdk.glasseswifi.GlassesWifiException.Stage
 import com.mentra.bluetoothsdk.utils.NativeLog as Log
 import java.util.concurrent.CopyOnWriteArraySet
-import kotlin.coroutines.resume
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -14,9 +13,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -76,7 +75,7 @@ class GlassesWifiService(
         const val LATE_ENABLE_WINDOW_MS = 60_000L
 
         /**
-         * How long a bring-up that took the phone's internet waits for the OS to bring it back. Joining
+         * How long a holder needing the phone's internet waits for the OS to bring it back. Joining
          * the glasses' hotspot takes a phone with one Wi-Fi radio off its own Wi-Fi network, and Android
          * takes a few seconds to bring mobile data up and validate it.
          */
@@ -97,12 +96,17 @@ class GlassesWifiService(
 
         /** Completed when the hold is given back before the link came up for it. */
         val cancelled = CompletableDeferred<Unit>()
+        var waiting: CompletableDeferred<GlassesWifiBinding>? = null
     }
 
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val holders = LinkedHashSet<Holder>()
 
     @Volatile private var binding: GlassesWifiBinding? = null
+    // The local binding is usable as soon as we join. Only holders that need the phone's
+    // internet share this join's remaining recovery time, including holders arriving later.
+    private var internetDeadline: Long? = null
+    private var internetWait: Job? = null
     private var bringingUp: Deferred<GlassesWifiBinding>? = null
     private var takingDown: Job? = null
 
@@ -232,7 +236,12 @@ class GlassesWifiService(
                 try {
                     val link = binding ?: (bringingUp ?: bringUp(holder)).await()
                     if (updateOnly && options.consumer != "hotspot-ota") throw updateRequired()
-                    link
+                    if (options.needsPhoneInternet) {
+                        watchInternet()
+                        ready(holder)
+                    } else {
+                        link
+                    }
                 } catch (error: Throwable) {
                     // A cancelled hold settles at once, whatever the link is doing; giving it back
                     // stops the bring-up when nobody else wants the link.
@@ -267,6 +276,15 @@ class GlassesWifiService(
             }
         }
 
+    /** An initial hold and later ready calls all end on restore, release or SDK shutdown. */
+    private suspend fun ready(holder: Holder): GlassesWifiBinding {
+        scope.ensureActive()
+        if (holder !in holders) throw CancellationException("Glasses Wi-Fi hold released")
+        if (!holder.options.needsPhoneInternet || internetDeadline == null) binding?.let { return it }
+        val wait = holder.waiting ?: CompletableDeferred<GlassesWifiBinding>(scope.coroutineContext[Job]).also { holder.waiting = it }
+        return wait.await()
+    }
+
     private inner class Hold(private val holder: Holder, private val first: GlassesWifiBinding) : GlassesWifiHold {
         private var released: Job? = null
 
@@ -278,24 +296,7 @@ class GlassesWifiService(
             return { holder.listeners -= listener }
         }
 
-        override suspend fun ready(): GlassesWifiBinding =
-            withContext(dispatcher) {
-                this@GlassesWifiService.binding?.let { return@withContext it }
-                suspendCancellableCoroutine { continuation ->
-                    var remove: () -> Unit = {}
-                    remove =
-                        addListener { event ->
-                            when (event) {
-                                is GlassesWifiEvent.Lost -> Unit
-                                is GlassesWifiEvent.Restored -> {
-                                    remove()
-                                    continuation.resume(event.binding)
-                                }
-                            }
-                        }
-                    continuation.invokeOnCancellation { remove() }
-                }
-            }
+        override suspend fun ready(): GlassesWifiBinding = withContext(dispatcher) { ready(holder) }
 
         override suspend fun release() {
             val job =
@@ -354,12 +355,15 @@ class GlassesWifiService(
                 Log.i(TAG, "Link selection: ${choice.reason}")
                 val hadInternet = platform.phoneHasInternet()
                 val joined = connect(choice.kind, first, report)
-                if (joined.kind != GlassesWifiKind.LAN) settlePhoneInternet(hadInternet, report)
                 assertWanted()
                 val wasLost = lostAt != null
+                internetDeadline = if (hadInternet && joined.kind != GlassesWifiKind.LAN) now() + PHONE_INTERNET_SETTLE_MS else null
                 setBinding(joined)
                 lostAt = null
-                if (wasLost) notify(GlassesWifiEvent.Restored(joined))
+                if (wasLost) {
+                    notify(GlassesWifiEvent.Restored(joined)) { !it.options.needsPhoneInternet || internetDeadline == null }
+                    watchInternet()
+                }
                 joined
             }
         bringingUp = attempt
@@ -403,20 +407,40 @@ class GlassesWifiService(
         return joinHotspot(first, report)
     }
 
-    /**
-     * Waits for the OS to report the phone's internet again when this bring-up took it: a phone with
-     * one Wi-Fi radio leaves its own Wi-Fi network to join the glasses' hotspot, and until mobile data
-     * is up, a holder's cloud requests fail. When it doesn't come back (no mobile data), the link is
-     * still up and the hold completes: holders that need no internet go on.
-     */
-    private suspend fun settlePhoneInternet(hadInternet: Boolean, report: (String) -> Unit) {
-        if (!hadInternet) return
-        val startedAt = now()
-        if (platform.phoneHasInternet()) return
-        report("Waiting for this phone's own internet")
-        val online = platform.awaitPhoneInternet(PHONE_INTERNET_SETTLE_MS)
-        Log.i(TAG, "Phone internet ${if (online) "back" else "not back"} after ${now() - startedAt} ms")
-        report(if (online) "This phone has its own internet" else "This phone has no internet beside the glasses' Wi-Fi")
+    /** A restored link and a first hold use the same readiness event. Loss cancels the old watch. */
+    private fun watchInternet() {
+        val until = internetDeadline ?: return
+        val joined = binding ?: return
+        if (internetWait != null || !needsPhoneInternet()) return
+        internetWait = scope.launch {
+            try {
+                val remaining = until - now()
+                if (remaining > 0 && !platform.phoneHasInternet()) {
+                    reportInternet("Waiting for this phone's own internet")
+                    val online = platform.awaitPhoneInternet(remaining)
+                    ensureActive()
+                    reportInternet(if (online) "This phone has its own internet" else "This phone has no internet beside the glasses' Wi-Fi")
+                }
+            } catch (error: Exception) {
+                ensureActive()
+                // Observation is best effort, like its timeout. The local link is already up.
+                Log.w(TAG, "Could not observe phone internet after joining", error)
+            }
+            ensureActive()
+            internetDeadline = null
+            notify(GlassesWifiEvent.Restored(joined)) { it.options.needsPhoneInternet }
+        }
+    }
+
+    private fun reportInternet(line: String) {
+        for (holder in holders.toList()) {
+            if (!holder.options.needsPhoneInternet) continue
+            try {
+                holder.options.report?.invoke(line)
+            } catch (error: Exception) {
+                Log.w(TAG, "Could not report phone internet status", error)
+            }
+        }
     }
 
     private suspend fun joinHotspot(first: Holder?, report: (String) -> Unit): GlassesWifiBinding {
@@ -628,7 +652,12 @@ class GlassesWifiService(
 
     private suspend fun release(holder: Holder) {
         if (!holders.remove(holder)) return
+        holder.waiting?.cancel()
         Log.i(TAG, "${holder.options.consumer} released the link (${holders.size} left)")
+        if (!needsPhoneInternet()) {
+            internetWait?.cancel()
+            internetWait = null
+        }
         if (holders.isNotEmpty()) return
         // A link that is up waits a little before it goes down. One still coming up or lost
         // goes down now: giving it back is what stops a bring-up nobody wants any more.
@@ -700,8 +729,13 @@ class GlassesWifiService(
 
     // Losing and restoring the link.
 
-    private fun notify(event: GlassesWifiEvent) {
+    private fun notify(event: GlassesWifiEvent, include: (Holder) -> Boolean = { true }) {
         for (holder in holders.toList()) {
+            if (!include(holder)) continue
+            if (event is GlassesWifiEvent.Restored) {
+                holder.waiting?.complete(event.binding)
+                holder.waiting = null
+            }
             for (listener in holder.listeners) {
                 try {
                     listener(event)
@@ -763,6 +797,11 @@ class GlassesWifiService(
 
     /** The link's binding; whoever listens hears it go up and down. */
     private fun setBinding(next: GlassesWifiBinding?) {
+        if (next == null) {
+            internetWait?.cancel()
+            internetWait = null
+            internetDeadline = null
+        }
         val changed = (binding == null) != (next == null)
         binding = next
         if (!changed) return

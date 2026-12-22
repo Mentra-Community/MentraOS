@@ -127,6 +127,7 @@ public struct GlassesWifiHoldOptions {
     public let onPermissionRequired: (@MainActor (String) -> Void)?
     /// Narration for a consumer that shows its steps.
     public let report: (@MainActor (String) -> Void)?
+    /// Only these holds wait for phone internet to return after a join or restore (up to 30 s).
     /// This holder needs the phone's own internet while it holds the link (a call, a live stream to
     /// the cloud). A bring-up for it never joins the glasses' hotspot when that would leave the
     /// phone with no internet at all: it fails with `HOTSPOT_LEAVES_NO_INTERNET` instead.

@@ -27,7 +27,10 @@ class GlassesWifiCasesTest {
         var wifiDirect = false
         var updateOnly = false
         var internetBefore = true
+        var failInternetCheck = false
         var internetAfter = true
+        var waitForInternet = false
+        val pendingInternet = ArrayDeque<CompletableDeferred<Boolean>>()
         var hotspotCutsInternet = false
         var link = GlassesWifiPlatform.GlassesLink(connected = true, ready = true)
         val calls = mutableListOf<String>()
@@ -46,13 +49,25 @@ class GlassesWifiCasesTest {
         override suspend fun chooseLink() =
             GlassesWifiPlatform.LinkChoice(if (wifiDirect) GlassesWifiKind.WIFI_DIRECT else GlassesWifiKind.HOTSPOT, "test", updateOnly)
 
-        override suspend fun phoneHasInternet() = if (joins == 0) internetBefore else false
+        fun resetInternet(online: Boolean) {
+            joins = 0
+            internetBefore = online
+        }
+
+        override suspend fun phoneHasInternet(): Boolean {
+            if (joins == 0) return internetBefore
+            if (failInternetCheck) throw SecurityException("Cannot observe connectivity")
+            return false
+        }
 
         override suspend fun hotspotLeavesNoInternet() = hotspotCutsInternet
 
         override suspend fun awaitPhoneInternet(timeoutMs: Long): Boolean {
-            calls += "await internet"
-            return internetAfter
+            calls += if (timeoutMs == 30000L) "await internet" else "await internet $timeoutMs"
+            if (!waitForInternet) return internetAfter
+            val pending = CompletableDeferred<Boolean>()
+            pendingInternet += pending
+            return pending.await()
         }
 
         override suspend fun setHotspot(enabled: Boolean): GlassesWifiPlatform.Hotspot {
@@ -137,6 +152,23 @@ class GlassesWifiCasesTest {
         }
     }
 
+    @Test fun internetObserverAndNarrationFailuresNeverStrandTheCall() = runTest {
+        for (failCheck in listOf(true, false)) {
+            val fake = FakePlatform().apply { failInternetCheck = failCheck }
+            val service = GlassesWifiService(fake, StandardTestDispatcher(testScheduler)) { testScheduler.currentTime }
+            try {
+                val gallery = service.hold(GlassesWifiHoldOptions("gallery"))
+                val call = service.hold(GlassesWifiHoldOptions("call", needsPhoneInternet = true, report = { error("Unavailable UI") }))
+                assertEquals(gallery.binding, call.ready())
+                assertEquals(!failCheck, "await internet" in fake.calls)
+                call.release()
+                gallery.release()
+            } finally {
+                service.close()
+            }
+        }
+    }
+
     @Test fun preUpdateRadioOnlyServesOta() = runTest {
         val fake = FakePlatform().apply { wifiDirect = true; updateOnly = true }
         val service = GlassesWifiService(fake, StandardTestDispatcher(testScheduler)) { testScheduler.currentTime }
@@ -216,6 +248,8 @@ class GlassesWifiCasesTest {
                                 "permission" -> fake.permission = value
                                 "phoneWifi" -> fake.phoneWifi = value
                                 "internetBefore" -> fake.internetBefore = value
+                                "internetPending" -> fake.waitForInternet = value
+                                "resetInternet" -> fake.resetInternet(value)
                                 "internetAfter" -> fake.internetAfter = value
                                 "hotspotCutsInternet" -> fake.hotspotCutsInternet = value
                                 else -> error("$where: unknown setting $key")
@@ -228,6 +262,7 @@ class GlassesWifiCasesTest {
                     step.has("directJoinAnswers") -> fake.directScript.addAll(list(step.getJSONArray("directJoinAnswers")))
                     step.has("answer") ->
                         when (step.getString("answer")) {
+                            "internet" -> fake.pendingInternet.removeFirst().complete(step.getBoolean("value"))
                             "hotspot" -> fake.pendingHotspots.removeFirst().complete(fake.hotspot(step.get("value")))
                             "join" -> fake.pendingJoins.removeFirst().complete(step.getString("value"))
                             else -> error("$where: unknown answer")
@@ -279,6 +314,7 @@ class GlassesWifiCasesTest {
                         val finish = holds.getValue(consumer).beforeJoin!!
                         if (step.has("error")) finish.completeExceptionally(Exception(step.getString("error"))) else finish.complete(Unit)
                     }
+                    step.has("close") -> service.close()
                     step.has("cancel") -> holds.getValue(step.getString("cancel")).job!!.cancel()
                     step.has("release") -> {
                         val hold = holds.getValue(step.getString("release")).hold!!

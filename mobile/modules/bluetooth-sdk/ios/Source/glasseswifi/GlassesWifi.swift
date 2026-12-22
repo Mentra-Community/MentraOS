@@ -121,12 +121,7 @@ final class AppleGlassesWifiPlatform: GlassesWifiPlatform {
     }
 
     func awaitPhoneInternet(timeoutMs: Int64) async -> Bool {
-        let onGlassesWifi = onGlassesWifi
-        return await withCheckedContinuation { continuation in
-            PhoneInternetPath.shared.waitForInternet(onGlassesWifi: onGlassesWifi, timeoutMs: Int(timeoutMs)) {
-                continuation.resume(returning: $0)
-            }
-        }
+        await PhoneInternetPath.shared.waitForInternet(onGlassesWifi: onGlassesWifi, timeoutMs: Int(timeoutMs))
     }
 
     func setHotspot(enabled: Bool, forOta: Bool) async throws -> GlassesWifiHotspot {

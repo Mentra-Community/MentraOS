@@ -50,6 +50,7 @@ export type FastLinkOptions = {
   /** Narration for a consumer that shows its steps. */
   report?: (line: string) => void
   /**
+   * Only these holds wait for phone internet to return after a join or restore (up to 30 s).
    * This holder needs the phone's own internet while it holds the link (a call, a live stream to
    * the cloud). A bring-up for it never joins the glasses' hotspot when that would leave the phone
    * with no internet at all (no mobile data, no cable): it fails with `HOTSPOT_LEAVES_NO_INTERNET`.
