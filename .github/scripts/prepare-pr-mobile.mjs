@@ -10,14 +10,17 @@ import {ANDROID_CODE_LEDGER, prAndroidVersionCode, reservedAndroidCodes} from ".
 
 // The assets of one of the ledger's releases, from its public download index (no
 // credentials). A PR build that cannot read it fails: without it, its number
-// would not sit between the releases testers have.
-async function readLedgerAssets(tag, what, {readIndex = readPublicIndex, attempts = 3, wait = sleep} = {}) {
+// would not sit between the releases testers have. It tries for about a minute,
+// for the build Macs' network drops, but not again once the server refused it.
+async function readLedgerAssets(tag, what, {readIndex = readPublicIndex, attempts = 5, wait = sleep} = {}) {
   for (let attempt = 1; ; attempt += 1) {
     try {
       return (await readIndex(ANDROID_CODE_LEDGER.repository, tag)).assets
     } catch (error) {
-      if (attempt >= attempts) throw new Error(`Could not read ${what}: ${error.message}`)
-      console.error(`Reading ${what} failed (${error.message}); retrying`)
+      const reason = [error.message, error.cause?.code].filter(Boolean).join(", ")
+      const refused = error.status >= 400 && error.status < 500
+      if (refused || attempt >= attempts) throw new Error(`Could not read ${what}: ${reason}`)
+      console.error(`Reading ${what} failed (${reason}); retrying`)
       await wait(5_000 * attempt)
     }
   }
