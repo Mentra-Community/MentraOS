@@ -26,6 +26,14 @@ private final class VideoRecordingCommandTransport: MentraLive {
                 "type": "video_recording_status", "requestId": requestId,
                 "status": status, "success": true,
             ]
+            if type == "stop_video_recording" {
+                // An unrelated button recording ending cannot settle this command.
+                var discarded = response
+                discarded["requestId"] = "button"
+                discarded["data"] = ["recording": false, "discarded": true]
+                try processReceivedData(JSONSerialization.data(withJSONObject: discarded))
+                if requestId == "button" { return }
+            }
             try processReceivedData(JSONSerialization.data(withJSONObject: response))
         } catch {
             XCTFail("Could not replay video recording command: \(error)")
@@ -86,5 +94,15 @@ final class VideoRecordingCommandTests: XCTestCase {
         XCTAssertEqual(transport.commands.last?["sendToPhone"] as? Bool, true)
         XCTAssertNil(transport.commands.last?["webhookUrl"])
         XCTAssertNil(transport.commands.last?["authToken"])
+
+        // A pairing withdrawal wins a concurrent stop with upload. There is no media result.
+        do {
+            _ = try await sdk.stopVideoRecording(requestId: "button", webhookUrl: "https://example.org/upload")
+            XCTFail("The discarded clip cannot have uploaded")
+        } catch let error as BluetoothSdkError {
+            XCTAssertEqual(error.code, "video_discarded")
+        }
+        let discarded = try await sdk.stopVideoRecording(requestId: "button")
+        XCTAssertEqual(discarded.data?["discarded"] as? Bool, true)
     }
 }

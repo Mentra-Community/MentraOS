@@ -512,6 +512,8 @@ export type VideoRecordingStatusEvent = {
   timestamp: number
   data?: {
     recording?: boolean
+    /** A button hold became a pairing gesture. The stopped video has no file or upload. */
+    discarded?: boolean
     duration_ms?: number
     duration_formatted?: string
     [key: string]: unknown

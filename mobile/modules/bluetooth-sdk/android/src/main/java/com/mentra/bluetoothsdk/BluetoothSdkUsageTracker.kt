@@ -107,7 +107,7 @@ internal class BluetoothSdkUsageTracker(private val maxRequestTimeouts: Int = MA
      * when a command for it fails. `not_recording` answers a stop for a recording
      * that already ended and is not a recording of its own.
      */
-    fun videoStatus(requestId: String, status: String, success: Boolean, nowMs: Long): AnalyticsEvent? {
+    fun videoStatus(requestId: String, status: String, success: Boolean, nowMs: Long, discarded: Boolean = false): AnalyticsEvent? {
         if (requestId.isBlank()) return null
         if (success) {
             when (status) {
@@ -118,6 +118,7 @@ internal class BluetoothSdkUsageTracker(private val maxRequestTimeouts: Int = MA
                 }
                 "recording_stopped" -> {
                     val recording = recordings.remove(requestId) ?: return null
+                    if (discarded) return null
                     return videoEvent(requestId, recording, nowMs, errorCode = null)
                 }
                 else -> return null

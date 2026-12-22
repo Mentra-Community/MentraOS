@@ -1367,6 +1367,7 @@ class MentraExampleController(context: Context) : MentraBluetoothSdkCallback(), 
                 mentraBluetoothSdk.stopVideoRecording(requestId, uploadUrl)
             }
         } catch (error: Throwable) {
+            if (generation != videoPollGeneration) return@runAction
             if (activeVideoRequestId == requestId) {
                 activeVideoRequestId = null
             }
@@ -2327,6 +2328,19 @@ class MentraExampleController(context: Context) : MentraBluetoothSdkCallback(), 
                     videoRecording = true,
                 )
             }
+            // Only Stop & upload requests delivery. A button stop (including pairing)
+            // ends the recording locally, without a preview to wait for.
+            event.status == "recording_stopped" &&
+                (event.data?.get("discarded") == true || state.videoRecording || activeVideoRequestId == null) -> {
+                activeVideoRequestId = null
+                videoPollGeneration += 1
+                state = state.copy(
+                    cameraStatus = if (event.data?.get("discarded") == true) "Camera: video discarded" else "Camera: video stopped",
+                    videoPreviewDetails = null,
+                    videoPreviewUrl = null,
+                    videoRecording = false,
+                )
+            }
             event.status == "recording_stopped" -> {
                 state = state.copy(
                     cameraStatus = "Camera: video stopped; waiting for upload preview",
@@ -3146,7 +3160,12 @@ class MentraExampleController(context: Context) : MentraBluetoothSdkCallback(), 
             phonePhotoServerRunning = false,
             phonePhotoUploadUrl = "Phone receiver not started",
             videoRecording = false,
-            videoPreviewDetails = if (hadVideoRequest) {
+            // Pairing can disconnect us before the discard arrives. Only Stop & upload
+            // has a pending delivery to fail.
+            videoPreviewUrl = if (state.videoRecording) null else state.videoPreviewUrl,
+            videoPreviewDetails = if (state.videoRecording) {
+                null
+            } else if (hadVideoRequest) {
                 state.videoPreviewDetails.copyForVideoUpload(
                     error = "Disconnected before video upload completed",
                     requestId = state.videoPreviewDetails?.requestId,
@@ -3156,6 +3175,7 @@ class MentraExampleController(context: Context) : MentraBluetoothSdkCallback(), 
                 state.videoPreviewDetails
             },
             cameraStatus = when {
+                state.videoRecording -> "Camera: disconnected while recording"
                 hadVideoRequest -> "Disconnected before video upload completed"
                 hadPhotoRequest -> "Disconnected before photo upload completed"
                 else -> state.cameraStatus

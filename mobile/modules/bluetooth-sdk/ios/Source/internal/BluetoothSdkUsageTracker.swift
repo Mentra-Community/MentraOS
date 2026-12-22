@@ -131,7 +131,7 @@ struct BluetoothSdkUsageTracker {
     /// `video_recording_status`. A recording is reported once: when it stops, or
     /// when a command for it fails. `not_recording` answers a stop for a recording
     /// that already ended and is not a recording of its own.
-    mutating func videoStatus(requestId: String, status: String, success: Bool, nowMs: Int64) -> AnalyticsEvent? {
+    mutating func videoStatus(requestId: String, status: String, success: Bool, nowMs: Int64, discarded: Bool = false) -> AnalyticsEvent? {
         guard !requestId.isBlank else { return nil }
         if success {
             switch status {
@@ -141,7 +141,7 @@ struct BluetoothSdkUsageTracker {
                 recordings[requestId] = recording
                 return nil
             case "recording_stopped":
-                guard let recording = recordings.removeValue(forKey: requestId) else { return nil }
+                guard let recording = recordings.removeValue(forKey: requestId), !discarded else { return nil }
                 return videoEvent(requestId: requestId, recording: recording, nowMs: nowMs, errorCode: nil)
             default:
                 return nil

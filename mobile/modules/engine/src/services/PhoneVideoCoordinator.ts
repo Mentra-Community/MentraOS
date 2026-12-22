@@ -145,6 +145,7 @@ export class PhoneVideoCoordinator {
     active.stopping = true
     let receiver: ReturnType<typeof expectRecording> | undefined
     let receiveError: unknown
+    let discarded = false
     if (opts?.uploadUrl) {
       try {
         receiver = expectRecording(recordingId)
@@ -157,6 +158,7 @@ export class PhoneVideoCoordinator {
       const status = receiver
         ? await BluetoothSdk.stopVideoRecording(recordingId, undefined, undefined, true)
         : await BluetoothSdk.stopVideoRecording(recordingId)
+      discarded = status.data?.discarded === true
       if (status.status !== "recording_stopped") {
         throw new VideoError(status.status || "VIDEO_STOP_FAILED", status.details || "Glasses did not stop recording")
       }
@@ -171,6 +173,10 @@ export class PhoneVideoCoordinator {
     }
     this.activeRecordings.delete(recordingId)
     if (!opts?.uploadUrl) return
+    if (discarded) {
+      receiver?.close()
+      throw new VideoError("VIDEO_UPLOAD_FAILED", "The recording was discarded before upload")
+    }
     try {
       if (!receiver) throw receiveError
       const uri = await receiver.take().finally(receiver.close)

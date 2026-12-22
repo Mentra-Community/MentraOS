@@ -7,6 +7,15 @@ class BluetoothSdkUsageTrackerTest {
     private val tracker = BluetoothSdkUsageTracker()
 
     @Test
+    fun `pairing discards a recording without reporting a video`() {
+        tracker.videoStatus("button", "recording_started", true, 0)
+        assertThat(tracker.videoStatus("button", "recording_stopped", true, 10, discarded = true)).isNull()
+        assertThat(tracker.videoStatus("button", "recording_stopped", true, 15)).isNull()
+        tracker.videoStatus("next", "recording_started", true, 20)
+        assertThat(tracker.videoStatus("next", "recording_stopped", true, 25)).isNotNull()
+    }
+
+    @Test
     fun `an API photo reports its request shape, latency and outcome`() {
         val ok = tracker.photoSettled("medium", "photo", "none", save = true, transferMethod = "auto", latencyMs = 812, fileSizeBytes = 204_800, errorCode = null)
         assertThat(ok.name).isEqualTo("bluetooth_sdk_photo_taken")

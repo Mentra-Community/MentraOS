@@ -816,6 +816,8 @@ The missing/factory persistent FOV base is 102 degrees with centered ROI; existi
 
 `startVideoRecording(...)` resolves from the ASG `video_recording_status` event whose status is `recording_started`. `stopVideoRecording(...)` without a webhook resolves from `recording_stopped`; with a webhook it waits for `recording_stopped` plus a video `media_success`, and rejects on `media_error`. Use `queryVideoRecordingStatus(requestId)` after a timeout, reconnect, or app resume to fetch the glasses' current `recording` state and elapsed `duration_ms`. Raw `video_recording_status`, `media_success`, and `media_error` events remain available through listeners.
 
+A Mentra Live 2 button hold can start a video and then enter pairing mode. In that case the glasses emit `recording_stopped` with the original request ID, `data.recording: false` and `data.discarded: true`. Clear the matching recording indicator. No file or upload follows. A pending stop requesting upload rejects with `video_discarded`.
+
 ## Glasses Gallery
 
 On Android (Kotlin) and iOS (Swift), `sdk.gallery` reads the photos and videos saved on Mentra Live (for example with gallery mode, or a photo request with `save`). It rides the glasses' transport, so files come over Wi-Fi when the fast link is up and over Bluetooth otherwise.

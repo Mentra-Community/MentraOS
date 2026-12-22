@@ -88,6 +88,28 @@ describe("stopVideoRecording({uploadUrl})", () => {
     expect(off).toHaveBeenCalledTimes(1)
   })
 
+  test("a button recording cannot stop an unrelated miniapp recording", async () => {
+    const coordinator = new PhoneVideoCoordinator()
+    const {recordingId} = await coordinator.startRecording("app", {})
+    await expect(coordinator.stopRecording("app", "button-1")).rejects.toMatchObject({code: "RECORDING_NOT_OWNED"})
+    expect(coordinator.getDiagnosticSnapshot().recordingOwners).toEqual(["app"])
+    expect(stopVideoRecording).not.toHaveBeenCalled()
+    await coordinator.stopRecording("app", recordingId)
+    expect(coordinator.getDiagnosticSnapshot().activeRecordingCount).toBe(0)
+  })
+
+  test("a matching discard ends the receiver without waiting for or uploading a file", async () => {
+    const coordinator = new PhoneVideoCoordinator()
+    const {recordingId} = await coordinator.startRecording("app", {})
+    stopVideoRecording.mockImplementationOnce(async () => ({status: "recording_stopped", data: {discarded: true}}))
+    await expect(coordinator.stopRecording("app", recordingId, {uploadUrl})).rejects.toThrow("discarded")
+    expect(coordinator.getDiagnosticSnapshot().activeRecordingCount).toBe(0)
+    expect(calls).toHaveLength(0)
+    expect(closeFast).toHaveBeenCalledTimes(1)
+    expect(off).toHaveBeenCalledTimes(1)
+    expect(send).not.toHaveBeenCalled()
+  })
+
   test("local stops don't request a file or open a link", async () => {
     const coordinator = new PhoneVideoCoordinator()
     const {recordingId} = await coordinator.startRecording("app", {})

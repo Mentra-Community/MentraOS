@@ -4,6 +4,14 @@ import XCTest
 final class BluetoothSdkUsageTrackerTests: XCTestCase {
     private var tracker = BluetoothSdkUsageTracker()
 
+    func testPairingDiscardDoesNotReportAVideo() {
+        _ = tracker.videoStatus(requestId: "button", status: "recording_started", success: true, nowMs: 0)
+        XCTAssertNil(tracker.videoStatus(requestId: "button", status: "recording_stopped", success: true, nowMs: 10, discarded: true))
+        XCTAssertNil(tracker.videoStatus(requestId: "button", status: "recording_stopped", success: true, nowMs: 15))
+        _ = tracker.videoStatus(requestId: "next", status: "recording_started", success: true, nowMs: 20)
+        XCTAssertNotNil(tracker.videoStatus(requestId: "next", status: "recording_stopped", success: true, nowMs: 25))
+    }
+
     func testApiPhotoReportsItsRequestShapeLatencyAndOutcome() {
         let ok = tracker.photoSettled(
             size: "medium", mode: "photo", compress: "none", save: true, transferMethod: "auto",

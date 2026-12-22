@@ -1398,6 +1398,7 @@ export function useBluetoothSdkExample(options: BluetoothSdkExampleOptions = {})
         const response = await BluetoothSdk.stopVideoRecording(requestId, uploadUrlText);
         handleVideoRecordingStatus(response);
       } catch (error) {
+        if (videoPollGenerationRef.current !== pollGeneration) return;
         activeVideoRequestIdRef.current = null;
         setVideoPreviewDetails((current) => ({
           ...current,
@@ -1858,6 +1859,7 @@ export function useBluetoothSdkExample(options: BluetoothSdkExampleOptions = {})
     const failed = !payload.success || videoStatusIsFailure(payload.status);
 
     if (payload.status === 'recording_started' || payload.data?.recording === true) {
+      activeVideoRequestIdRef.current = requestId ?? null;
       videoRecordingRef.current = true;
       setVideoRecording(true);
       setVideoPreviewDetails((current) => ({
@@ -1869,6 +1871,16 @@ export function useBluetoothSdkExample(options: BluetoothSdkExampleOptions = {})
         timestamp: payload.timestamp,
       }));
       setCameraStatus('Camera: recording video');
+    } else if (payload.status === 'recording_stopped' &&
+        (payload.data?.discarded || videoRecordingRef.current || !activeRequestId)) {
+      // Only Stop & upload requests delivery. Button stops have no preview to wait for.
+      activeVideoRequestIdRef.current = null;
+      videoPollGenerationRef.current += 1;
+      videoRecordingRef.current = false;
+      setVideoRecording(false);
+      setVideoPreviewDetails(null);
+      setVideoPreviewUrl(null);
+      setCameraStatus(payload.data?.discarded ? 'Camera: video discarded' : 'Camera: video stopped');
     } else if (payload.status === 'recording_stopped') {
       videoRecordingRef.current = false;
       setVideoRecording(false);
@@ -3122,7 +3134,9 @@ export function useBluetoothSdkExample(options: BluetoothSdkExampleOptions = {})
     const disconnectedPhotoRequestId = activePhotoRequestIdRef.current;
     const disconnectedVideoRequestId = activeVideoRequestIdRef.current;
     const hadPhotoRequest = disconnectedPhotoRequestId !== null;
-    const hadVideoRequest = disconnectedVideoRequestId !== null || videoRecordingRef.current;
+    // Pairing can close Bluetooth before the glasses finish discarding the clip.
+    // A recording alone has no requested upload to fail.
+    const wasRecording = videoRecordingRef.current;
     activePhotoRequestIdRef.current = null;
     barcodeScanRequestIdsRef.current.clear();
     activeVideoRequestIdRef.current = null;
@@ -3140,7 +3154,13 @@ export function useBluetoothSdkExample(options: BluetoothSdkExampleOptions = {})
         errorMessage: 'Disconnected before photo upload completed',
       });
     }
-    if (hadVideoRequest) {
+    if (wasRecording) {
+      videoPollGenerationRef.current += 1;
+      setVideoStatus(null);
+      setVideoPreviewDetails(null);
+      setVideoPreviewUrl(null);
+      setCameraStatus('Camera: disconnected while recording');
+    } else if (disconnectedVideoRequestId !== null) {
       videoPollGenerationRef.current += 1;
       setCameraStatus('Disconnected before video upload completed');
       setVideoStatus({

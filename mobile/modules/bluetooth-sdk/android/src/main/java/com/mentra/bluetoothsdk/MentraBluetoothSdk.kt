@@ -2496,7 +2496,7 @@ class MentraBluetoothSdk private constructor(
                 val event = VideoRecordingStatusEvent(data)
                 handleVideoRecordingStatusForRequests(event)
                 val now = System.currentTimeMillis()
-                analytics.recordUsage { videoStatus(event.requestId, event.status, event.success, now) }
+                analytics.recordUsage { videoStatus(event.requestId, event.status, event.success, now, discarded = event.data?.get("discarded") == true) }
                 dispatchToListeners { it.onVideoRecordingStatus(event) }
             }
             "message_delivery_failed" -> {
@@ -2934,7 +2934,9 @@ class MentraBluetoothSdk private constructor(
         val request = pendingVideoRecordingRequests[event.requestId] ?: return
         if (event.success) {
             if (event.status == request.expectedStatus) {
-                if (request.waitForUpload) {
+                if (request.waitForUpload && event.data?.get("discarded") == true) {
+                    request.pending.reject(BluetoothSdkException("video_discarded", "Pairing discarded this recording before upload."))
+                } else if (request.waitForUpload) {
                     request.stoppedEvent = event
                     if (request.uploadSucceeded) {
                         request.pending.resolve(event)

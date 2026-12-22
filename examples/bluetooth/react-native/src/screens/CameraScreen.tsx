@@ -351,7 +351,7 @@ export function CameraScreen({ sdk }: { sdk: BluetoothSdkExampleModel }) {
       <LinearGradient colors={['rgba(255,255,255,0.74)', 'rgba(255,255,255,0.52)']} style={styles.videoCard}>
         <View style={styles.cardHead}>
           <Text style={styles.eyebrow}>VIDEO RECORDING</Text>
-          <Text style={styles.videoStateText}>{videoStateText}</Text>
+          <Text testID="video-recording-state" style={styles.videoStateText}>{videoStateText}</Text>
         </View>
         <View style={styles.videoPreviewWrap}>
           {sdk.videoPreviewUrl ? (

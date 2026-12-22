@@ -1486,6 +1486,7 @@ final class BluetoothViewModel: NSObject, ObservableObject, MentraBluetoothSDKDe
                 handleVideoRecordingStatus(event)
                 pollVideoPreview(requestId: requestId, statusUrl: statusUrl, generation: generation)
             } catch {
+                if generation != videoPollGeneration { return }
                 if activeVideoRequestId == requestId {
                     activeVideoRequestId = nil
                 }
@@ -2833,10 +2834,17 @@ final class BluetoothViewModel: NSObject, ObservableObject, MentraBluetoothSDKDe
         if activeVideoRequestId != nil || videoRecording {
             activeVideoRequestId = nil
             videoPollGeneration += 1
-            videoRecording = false
-            videoPreviewDetails = (videoPreviewDetails ?? .pending(requestId: "", state: "error", uploadUrl: webhookUrl))
-                .updated(error: "Disconnected before video upload completed", state: "error")
-            cameraStatus = "Disconnected before video upload completed"
+            // The pairing window can disconnect us before the discard arrives.
+            if videoRecording {
+                videoRecording = false
+                videoPreviewDetails = nil
+                videoPreviewUrl = nil
+                cameraStatus = "Camera: disconnected while recording"
+            } else {
+                videoPreviewDetails = (videoPreviewDetails ?? .pending(requestId: "", state: "error", uploadUrl: webhookUrl))
+                    .updated(error: "Disconnected before video upload completed", state: "error")
+                cameraStatus = "Disconnected before video upload completed"
+            }
         }
     }
 
@@ -3159,6 +3167,15 @@ final class BluetoothViewModel: NSObject, ObservableObject, MentraBluetoothSDKDe
             videoPreviewDetails = (videoPreviewDetails ?? .pending(requestId: requestId, state: "recording", uploadUrl: webhookUrl))
                 .updated(durationMs: durationMs, requestId: requestId, state: "recording", status: event.status, timestamp: event.timestamp)
             cameraStatus = "Camera: recording video"
+        } else if event.status == "recording_stopped" &&
+                    (event.data.flatMap({ boolValue($0, "discarded") }) == true || videoRecording || activeVideoRequestId == nil) {
+            // A button stop or pairing withdrawal has no upload to preview.
+            activeVideoRequestId = nil
+            videoPollGeneration += 1
+            videoRecording = false
+            videoPreviewDetails = nil
+            videoPreviewUrl = nil
+            cameraStatus = event.data.flatMap({ boolValue($0, "discarded") }) == true ? "Camera: video discarded" : "Camera: video stopped"
         } else if event.status == "recording_stopped" {
             videoRecording = false
             videoPreviewDetails = (videoPreviewDetails ?? .pending(requestId: requestId, state: "uploading", uploadUrl: webhookUrl))

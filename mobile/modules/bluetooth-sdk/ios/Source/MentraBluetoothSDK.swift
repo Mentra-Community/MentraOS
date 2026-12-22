@@ -2636,7 +2636,9 @@ public final class MentraBluetoothSDK {
         guard let request = pendingVideoRecordingRequests[event.requestId] else { return }
         if event.success {
             if event.status == request.expectedStatus {
-                if request.waitForUpload {
+                if request.waitForUpload && event.data?["discarded"] as? Bool == true {
+                    request.pending.reject(BluetoothSdkError(code: "video_discarded", message: "Pairing discarded this recording before upload."))
+                } else if request.waitForUpload {
                     request.stoppedEvent = event
                     if request.uploadSucceeded {
                         request.pending.resolve(event)
@@ -3336,7 +3338,7 @@ public final class MentraBluetoothSDK {
             handleVideoRecordingStatusForRequests(event)
             let now = BluetoothSdkAnalytics.epochMillis()
             analytics.recordUsage {
-                $0.videoStatus(requestId: event.requestId, status: event.status, success: event.success, nowMs: now)
+                $0.videoStatus(requestId: event.requestId, status: event.status, success: event.success, nowMs: now, discarded: event.data?["discarded"] as? Bool == true)
             }
             delegate?.mentraBluetoothSDK(self, didReceive: .videoRecordingStatus(event))
         case "media_success", "media_error":
