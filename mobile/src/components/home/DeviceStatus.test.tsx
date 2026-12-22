@@ -507,6 +507,34 @@ describe("the closed ring's spoken value", () => {
   })
 })
 
+describe("the glasses' Wi-Fi button on the open card", () => {
+  beforeEach(async () => {
+    jest.clearAllMocks()
+    ;(useNavigationStore.getState as jest.Mock).mockReturnValue({push: jest.fn()})
+    engine.pairing.onScanning = jest.fn(() => () => {})
+    ;(engine.pairing.scanning as jest.Mock).mockReturnValue(false)
+    ;(engine.glasses.status as jest.Mock).mockReturnValue({
+      state: "connected",
+      fullyBooted: true,
+      battery: 99,
+      charging: false,
+      case: {removed: true, battery: 0, open: false},
+      pairingState: {state: "normal"},
+    })
+    await useSettingsStore.getState().resetAllSettingsLocally()
+  })
+
+  it.each([
+    ["Mentra Live", true],
+    ["Mentra Live 2", false],
+  ])("%s: shown %s", async (model, shown) => {
+    await useSettingsStore.getState().setSetting(SETTINGS.default_wearable.key, model, false)
+    await useSettingsStore.getState().setSetting(SETTINGS.device_name.key, "Mentra_Live_ABCD", false)
+    const screen = render(<GlassesStatus defaultOpen />)
+    expect(screen.queryByLabelText("wifi:wifi") !== null).toBe(shown)
+  })
+})
+
 // PREVELA-45: Home once drew 46% as one bar of four. The battery now fills in proportion to the level.
 describe("the glasses' battery on Home", () => {
   it.each([

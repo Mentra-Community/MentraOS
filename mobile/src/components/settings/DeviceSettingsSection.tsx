@@ -13,6 +13,7 @@ import {useNavigationStore} from "@/stores/navigation"
 import {deploymentStore} from "@/services/deployment"
 import {SETTINGS, useSetting, Capabilities, DeviceTypes, getModelCapabilities, engine} from "@mentra/engine"
 import {getGlassesImage} from "@/utils/getGlassesImage"
+import {canSetGlassesWifiNetwork} from "@/utils/wifi/glassesWifiNetwork"
 import {askToForgetIosPairing} from "@/utils/pairing/iosStaleBond"
 import {unpairSavedGlasses} from "@/utils/pairing/unpairSavedGlasses"
 
@@ -260,7 +261,6 @@ export function DeviceSettingsSection() {
         onPress={() => push("/miniapps/settings/microphone")}
       />
 
-      {/* WiFi — connected glasses that support WiFi */}
       {showAr99OtaEntry && (
         <>
           <RouteButton
@@ -272,7 +272,8 @@ export function DeviceSettingsSection() {
         </>
       )}
 
-      {glassesConnected && features?.hasWifi && (
+      {/* Wi-Fi network — connected glasses whose network the person may choose (not Mentra Live 2) */}
+      {glassesConnected && canSetGlassesWifiNetwork(defaultWearable) && (
         <RouteButton
           icon={<Icon name="wifi" size={24} color={theme.colors.secondary_foreground} />}
           label={translate("settings:glassesWifiSettings")}

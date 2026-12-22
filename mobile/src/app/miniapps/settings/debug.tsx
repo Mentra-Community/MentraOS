@@ -11,6 +11,7 @@ import IosMiniappSettings from "@/components/settings/IosMiniappSettings"
 import {Group} from "@/components/ui/Group"
 import {RouteButton} from "@/components/ui/RouteButton"
 import {Spacer} from "@/components/ui/Spacer"
+import {settingsPackageName} from "@/constants/miniapps"
 import {useAppTheme} from "@/contexts/ThemeContext"
 import {useNavigationStore} from "@/stores/navigation"
 import {translate} from "@/i18n"
@@ -162,6 +163,15 @@ export default function DebugSettingsScreen() {
               subtitle="Open the OTA check for updates screen"
               onPress={() => {
                 push("/ota/check-for-updates")
+              }}
+            />
+
+            <RouteButton
+              label="Glasses Wi-Fi"
+              subtitle="Scan for, join or forget a Wi-Fi network on the glasses"
+              onPress={() => {
+                // The page is outside the Settings miniapp: without this, its Back lands on Home.
+                push("/wifi/scan", {backToMiniapp: settingsPackageName})
               }}
             />
 

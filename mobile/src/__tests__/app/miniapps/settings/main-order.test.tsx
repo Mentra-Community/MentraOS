@@ -171,6 +171,15 @@ test("paired and connected: no button, and the connected rows sit under the name
   screen.unmount()
 })
 
+test("Mentra Live 2 connected: no Wi-Fi network row, since it has no network to choose", async () => {
+  await glasses("Mentra Live 2", "connected")
+  render(<MainSettingsPage />)
+
+  expect(shown()).toContain("settings:cameraSettings")
+  expect(shown()).not.toContain("settings:glassesWifiSettings")
+  screen.unmount()
+})
+
 test("no glasses paired: an offer to pair some takes the glasses' place, with no glasses settings", async () => {
   await glasses(null)
   render(<MainSettingsPage />)

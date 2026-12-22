@@ -13,6 +13,7 @@ import {showMiniappUpdatingAlert} from "@/utils/miniappUpdatingAlert"
 import {useNavigationStore} from "@/stores/navigation"
 import {useSettingsPageRequest} from "@/stores/settingsPageRequest"
 import {getDefaultMenuApps, type GlassesMenuItem} from "@/utils/glassesMenu"
+import {canSetGlassesWifiNetwork} from "@/utils/wifi/glassesWifiNetwork"
 
 import {
   cameraPackageName,
@@ -159,6 +160,7 @@ class BuiltInMiniappCatalog {
       return "shown"
     }
     if (path === "/wifi/scan") {
+      if (!canSetGlassesWifiNetwork(engine.settings.get<string>(SETTINGS.default_wearable.key))) return false
       engine.miniapps.clearForeground()
       nav.push("/wifi/scan", {backToMiniapp: settingsPackageName})
       return "shown"

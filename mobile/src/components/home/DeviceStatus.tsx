@@ -1,12 +1,4 @@
-import {
-  DeviceTypes,
-  decideConnectButtonAction,
-  engine,
-  getModelCapabilities,
-  isMentraLive,
-  SETTINGS,
-  useSetting,
-} from "@mentra/engine"
+import {DeviceTypes, decideConnectButtonAction, engine, isMentraLive, SETTINGS, useSetting} from "@mentra/engine"
 import {useCallback, useEffect, useRef, useState} from "react"
 import {ActivityIndicator, BackHandler, Image, Pressable, View, useWindowDimensions} from "react-native"
 import Animated, {
@@ -45,6 +37,7 @@ import {
   getGlassesOpenImage,
 } from "@/utils/getGlassesImage"
 import {checkConnectivityRequirementsUI} from "@/utils/PermissionsUtils"
+import {canSetGlassesWifiNetwork} from "@/utils/wifi/glassesWifiNetwork"
 
 /** A surface that sits on Home in dark, where a shadow does not show: the search bar, and this card. */
 export const RAISED_DARK = "#26272B"
@@ -201,7 +194,6 @@ export function useGlassesCard() {
   let isSearching =
     !userStoppedReconnect &&
     (searching || isCheckingConnectivity || wasSearching || takeBack.starting || linkBusy || holdReconnectAfterPairing)
-  const features = getModelCapabilities(displayModel as DeviceTypes)
   const openSettings = () => push("/miniapps/settings/main", {transition: "simple_push"})
   const ready = glassesConnected && glassesFullyBooted && !isSearching
 
@@ -217,7 +209,7 @@ export function useGlassesCard() {
     missingArm: glassesStatus.g2MissingArm,
     battery: batteryLevel,
     charging,
-    hasWifi: Boolean(features?.hasWifi),
+    canSetWifi: canSetGlassesWifiNetwork(displayModel),
     wifiConnected,
     connectGlasses,
     cancelConnect: handleConnectOrDisconnect,
@@ -645,7 +637,7 @@ export const GlassesStatus = ({
           <View style={{opacity: card.ready ? 1 : GREYED}}>
             <Icon name="bluetooth" size={22} color={theme.colors.foreground} />
           </View>
-          {card.hasWifi && (
+          {card.canSetWifi && (
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={translate("wifi:wifi")}

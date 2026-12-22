@@ -33,6 +33,7 @@ import {deploymentCloudConfigValues} from "@/services/cloudClient"
 import {requestPhoneCodeScan, requestPhonePhoto} from "@/services/phoneCameraRequest"
 import {isPhoneWifiEnabled, requestPhoneWifiEnable} from "@/services/phoneWifi"
 import {captureMiniappScreen} from "@/utils/captureMiniappScreen"
+import {canSetGlassesWifiNetwork} from "@/utils/wifi/glassesWifiNetwork"
 import {appDataProtection} from "@/services/dataProtection"
 import {engine, BgTimer, DirectoryNotApprovedError, SETTINGS, SignInEndedError, getAppBuildInfo} from "@mentra/engine"
 import {
@@ -592,7 +593,7 @@ class MantleManager {
         requestPhoneWifiEnable,
         captureMiniappScreen,
         requestWifiSetup: (reason?: string, packageName?: string) =>
-          new Promise<void>((resolve) => {
+          new Promise<void>((resolve, reject) => {
             // Wi-Fi setup drives the glasses over Bluetooth (scan, credentials,
             // status), so with the link down the wizard cannot succeed and the
             // reconnecting overlay would cover it anyway. Tell the user the real
@@ -603,6 +604,12 @@ class MantleManager {
                 translate("glasses:wifiSetupNeedsGlassesMessage"),
                 [{text: translate("common:ok"), onPress: resolve}],
               )
+              return
+            }
+            // Mentra Live 2 has no Wi-Fi network to choose: the miniapp's request fails
+            // instead of opening a page these glasses don't have.
+            if (!canSetGlassesWifiNetwork(engine.settings.get<string>(SETTINGS.default_wearable.key))) {
+              reject(Object.assign(new Error("These glasses don't join a Wi-Fi network"), {code: "NOT_IMPLEMENTED"}))
               return
             }
             showAlert("Connect to Wi-Fi", reason || "This miniapp needs your glasses to be connected to Wi-Fi.", [

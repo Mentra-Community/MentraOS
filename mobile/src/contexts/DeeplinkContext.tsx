@@ -9,7 +9,8 @@ import {useSplashLoader} from "@/contexts/SplashLoaderProvider"
 import mentraAuth from "@/utils/auth/authClient"
 import {confirmLinkSignIn} from "@/utils/auth/confirmLinkSignIn"
 import {isMicrosoftSignInAnswer} from "@/utils/auth/microsoftSignInLink"
-import {BgTimer, engine, glassesMicProbe, parseMicProbeParams} from "@mentra/engine"
+import {canSetGlassesWifiNetwork} from "@/utils/wifi/glassesWifiNetwork"
+import {BgTimer, engine, glassesMicProbe, parseMicProbeParams, SETTINGS} from "@mentra/engine"
 import {useNavigationStore} from "@/stores/navigation"
 import IncidentReportRequest from "@/components/diagnostics/IncidentReportRequest"
 import {loadAuthoringMiniapp} from "@/services/miniapps/loadAuthoringMiniapp"
@@ -210,6 +211,13 @@ const deepLinkRoutes: DeepLinkRoute[] = [
     handler: (url: string, params: Record<string, string>) => {
       const {step} = params
       const nav = useNavigationStore.getState()
+      // Mentra Live 2 has no Wi-Fi network to choose: the link opens nothing.
+      if (
+        step === "wifi-setup" &&
+        !canSetGlassesWifiNetwork(engine.settings.get<string>(SETTINGS.default_wearable.key))
+      ) {
+        return
+      }
 
       const pairingRoutes: Record<string, string> = {
         "guide": "/pairing/guide",

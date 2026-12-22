@@ -648,6 +648,7 @@ describe("MantleManager", () => {
 
   it("prompts before opening Wi-Fi setup and backgrounds the requesting miniapp", async () => {
     ;(engine.glasses.status as jest.Mock).mockReturnValue({state: "connected"})
+    await engine.settings.set(SETTINGS.default_wearable.key, "Mentra Live")
     const cancelRequest = requestWifiSetup("Streaming needs Wi-Fi")
     const [, message, cancelButtons] = mockShowAlert.mock.calls.at(-1)!
 
@@ -667,6 +668,19 @@ describe("MantleManager", () => {
       pathname: "/wifi/scan",
       params: {returnToMiniapp: "com.mentra.livestreamer"},
     })
+  })
+
+  it("refuses Wi-Fi setup on Mentra Live 2, which has no Wi-Fi network to choose", async () => {
+    ;(engine.glasses.status as jest.Mock).mockReturnValue({state: "connected"})
+    await engine.settings.set(SETTINGS.default_wearable.key, "Mentra Live 2")
+    mockShowAlert.mockClear()
+
+    await expect(requestWifiSetup("Streaming needs Wi-Fi", "com.mentra.call")).rejects.toMatchObject({
+      code: "NOT_IMPLEMENTED",
+    })
+    expect(mockShowAlert).not.toHaveBeenCalled()
+    expect(engine.miniapps.clearForeground).not.toHaveBeenCalled()
+    expect(routerPushSpy).not.toHaveBeenCalled()
   })
 
   it("declares the build's system miniapps", () => {
