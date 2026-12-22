@@ -38,14 +38,21 @@ export interface MyWorkspace {
    * that. An older Core leaves it out, which means they may.
    */
   mayLeave?: boolean;
+  /**
+   * Whether leaving it keeps them out until they're invited or allowed back, though their company sign-in added them.
+   * An older Core leaves it out.
+   */
+  leavingKeepsOut?: boolean;
 }
 
 /** `GET /api/client/workspaces/mine`. */
-/** A workspace the signed-in person was removed from, and that company sign-in no longer adds them to. */
+/** A workspace the signed-in person was removed from, or left, and that company sign-in no longer adds them to. */
 export interface RemovedFromWorkspace {
   workspaceId: string;
   name: string;
   removedAt: string;
+  /** They left it by themselves. An older Core leaves it out. */
+  left?: boolean;
 }
 
 export interface MyWorkspaceResponse {

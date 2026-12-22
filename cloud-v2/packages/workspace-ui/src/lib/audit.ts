@@ -230,7 +230,10 @@ export function describeAuditEvent(event: AuditEventView): AuditDescription {
       return done(["Allowed ", ...who, " back"], ["Their next company sign-in adds them to the workspace again."]);
     }
     case "membership.left":
-      return done([`Left the workspace${inParens(role(before.role))}`], endedNotes(after));
+      return done(
+        [`Left the workspace${inParens(role(before.role))}`],
+        [...endedNotes(after), ...(after.companySignInBlocked === true ? [KEPT_OUT_OF_COMPANY_SIGN_IN] : [])],
+      );
     case "membership.ownership_recovered": {
       const was = role(before.role);
       const suffix = was ? ` (was ${was})` : "";

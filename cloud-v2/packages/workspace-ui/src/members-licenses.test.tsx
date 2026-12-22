@@ -793,7 +793,7 @@ describe("company sign-in: removing a company person, and the removed list", () 
     const { world, writes } = await mount({ role: "admin", removed: [REMOVED] });
     await until(() => document.querySelector('[data-slot="removed-members"]') !== null, "the removed list");
     const section = find('[data-slot="removed-members"]');
-    expect(find("h3", section).textContent).toBe("Removed");
+    expect(find("h3", section).textContent).toBe("Removed or left");
     expect(section.textContent).toContain("Their company sign-in no longer adds them to this workspace.");
     expect(section.textContent).toContain("Noel Park");
     expect(section.textContent).toContain(`noel@acme.test · Removed ${formatDate(START)}`);
@@ -802,6 +802,12 @@ describe("company sign-in: removing a company person, and the removed list", () 
     expect(writes()[0]).toEqual({ method: "DELETE", path: `/${WORKSPACE_ID}/removed-members/csr_1`, body: undefined });
     expect(world.removed).toEqual([]);
     await until(() => document.querySelector('[data-slot="removed-members"]') === null, "the list to go once nobody is on it");
+  });
+
+  test("someone who left by themselves is listed as having left", async () => {
+    await mount({ role: "admin", removed: [{ ...REMOVED, left: true }] });
+    await until(() => document.querySelector('[data-slot="removed-members"]') !== null, "the list");
+    expect(find('[data-slot="removed-members"]').textContent).toContain(`noel@acme.test · Left ${formatDate(START)}`);
   });
 
   test("nothing shows with nobody removed", async () => {

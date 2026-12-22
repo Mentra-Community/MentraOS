@@ -1694,6 +1694,8 @@ const es: LocaleTranslations = {
     leaveConfirmMiniapps: "Se eliminarán estas miniapps de este teléfono:",
     leaveConfirmNoMiniapps: "No se eliminará ninguna miniapp de este teléfono.",
     leaveConfirmMessage: "Se eliminarán sus miniapps de este teléfono.",
+    leaveConfirmKeepsOut:
+      "Perderás el acceso a {{workspace}} y al iniciar sesión no volverás a entrar. Un administrador tendrá que invitarte.",
     leaveConfirmLeave: "Salir",
     leaveConfirmCancel: "Cancelar",
     noticeTitle: "Ya te uniste al espacio de trabajo {{workspace}}",
@@ -1722,6 +1724,7 @@ const es: LocaleTranslations = {
     roleOwner: "Propietario",
     invitationExpired: "Esta invitación venció.",
     accessRevoked: "Ya no tienes acceso a {{name}}.",
+    leftWorkspace: "Saliste de {{workspace}}. Pídele a un administrador que te invite de nuevo.",
     removedFrom: "Se te eliminó de {{workspace}}. Pídele a un administrador que te invite de nuevo.",
   },
   appSettings: {

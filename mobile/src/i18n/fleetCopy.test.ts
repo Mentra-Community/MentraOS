@@ -28,6 +28,14 @@ const BOARD = {
   "fleet:leaveConfirmMiniapps": ["These miniapps come off this phone:"],
   "fleet:leaveConfirmNoMiniapps": ["No miniapps come off this phone."],
   "fleet:leaveConfirmMessage": ["Its miniapps come off this phone."],
+  "fleet:leaveConfirmKeepsOut": [
+    "You'll lose access to Ridgeline Field Services, and signing in won't add you back. An admin has to invite you.",
+    {workspace: "Ridgeline Field Services"},
+  ],
+  "fleet:leftWorkspace": [
+    "You left Ridgeline Field Services. Ask an admin to invite you back.",
+    {workspace: "Ridgeline Field Services"},
+  ],
   "fleet:leaveConfirmLeave": ["Leave"],
   "fleet:leaveConfirmCancel": ["Cancel"],
   "fleet:noticeTitle": [

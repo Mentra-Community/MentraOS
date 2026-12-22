@@ -71,11 +71,13 @@ export default function MainSettingsPage() {
               />
             </Group>
           ) : (
-            // Removed by an Owner or Admin: their company sign-in won't add them back, so say why they're in none.
+            // Removed by an Owner or Admin, or left: company sign-in won't add them back, so say why they're in none.
             removedFrom && (
               <Group title={translate("fleet:settingsGroup")}>
                 <Text
-                  text={translate("fleet:removedFrom", {workspace: removedFrom.name})}
+                  text={translate(removedFrom.left ? "fleet:leftWorkspace" : "fleet:removedFrom", {
+                    workspace: removedFrom.name,
+                  })}
                   className="text-[15px] leading-[21px] text-muted-foreground"
                   testID="settings.removedFrom"
                 />

@@ -794,6 +794,9 @@ export async function removeMember(
  * The actor leaves a workspace they belong to. The last owner cannot, unless it is their own automatic workspace
  * holding nothing, which is deleted. A member the workspace's policy binds cannot while its Owners don't let
  * members leave (`leave_not_allowed`).
+ *
+ * Leaving lasts: a company person their sign-in would add back is kept out until they're invited or allowed back, as
+ * when an admin removes them (`recordRemoval`).
  */
 export async function leaveWorkspace(actor: Actor & {kind: "user"}, workspaceId: string): Promise<void> {
   await withTransaction(async session => {
@@ -822,12 +825,20 @@ export async function leaveWorkspace(actor: Actor & {kind: "user"}, workspaceId:
     }
 
     const updated = await bumpRevision(session, workspaceId, undefined)
+    const blocked = await recordRemoval(session, {
+      workspaceId,
+      membershipId: membership.membershipId,
+      mentraUserId: membership.mentraUserId,
+      at: new Date(),
+      left: true,
+    })
     await endMembership(session, {
       workspace: updated,
       actor,
       membership,
       reason: "left",
       action: "membership.left",
+      ...(blocked ? {after: {[REMOVAL_BLOCKS_COMPANY_SIGN_IN]: true}} : {}),
     })
   })
 }

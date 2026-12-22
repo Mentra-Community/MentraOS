@@ -310,6 +310,20 @@ describe("Settings: the workspace page", () => {
     expect(screen.queryByText("Mentra Fleet Management")).toBeNull()
   })
 
+  it("tells someone their company sign-in added, before they leave, that signing in won't add them back", async () => {
+    setWorkspaceApi(fakeCore({...RIDGELINE, leavingKeepsOut: true}).api)
+    const screen = renderPage()
+    await settle()
+    await act(async () => {
+      fireEvent.press(screen.getByTestId("workspace.leave"))
+    })
+    expect(
+      await screen.findByText(
+        "You'll lose access to Ridgeline Field Services, and signing in won't add you back. An admin has to invite you.\n\nNo miniapps come off this phone.",
+      ),
+    ).toBeTruthy()
+  })
+
   it("leaves through the confirm, then Core, then at once the desired state", async () => {
     const core = fakeCore(RIDGELINE)
     setWorkspaceApi(core.api)

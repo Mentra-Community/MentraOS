@@ -13,10 +13,14 @@ import type {InvitationPreview, MyWorkspace} from "@mentra/workspace-contract"
 
 export type {InvitationPreview, MyWorkspace}
 
-/** The workspace an Owner or Admin removed the person from, while they are in none: their company sign-in won't add them back. */
+/**
+ * The workspace an Owner or Admin removed the person from, or that they `left`, while they are in none: their company
+ * sign-in won't add them back.
+ */
 export interface RemovedFrom {
   workspaceId: string
   name: string
+  left: boolean
 }
 
 /** What `mine` answers. */

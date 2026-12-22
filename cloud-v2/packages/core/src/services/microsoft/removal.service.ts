@@ -1,5 +1,6 @@
 /**
- * @fileoverview Keeping a removed company person out of the workspace their company sign-in adds them to.
+ * @fileoverview Keeping a company person who was removed, or who left, out of the workspace their company sign-in
+ * adds them to.
  *
  * Company sign-in makes anyone from a connected directory a member of its workspace when they sign in
  * (`connection.service.ts`). So when an Owner or Admin removes such a person, Core records it
@@ -10,7 +11,9 @@
  * Who counts: a removed member whose account is from a directory linked to the workspace, however they first
  * joined (by company sign-in or by an invitation), since company sign-in is what would add them back. Removing
  * anyone else (a Mentra account, or someone from another directory) records nothing: nothing adds them back.
- * Leaving a workspace records nothing either.
+ *
+ * Someone who leaves by themselves is kept out the same way (`left`): their phone renews its sign-in every hour, which
+ * would add them back within it. They're told they left, not that they were removed.
  *
  * The record goes when the person is back: they accept an invitation to the workspace, an Organization Admin
  * makes them its Owner (`clearRemoval`, in the transaction that adds the membership), or an Owner or Admin
@@ -59,19 +62,19 @@ async function companyIdentityIn(
 }
 
 /**
- * Record, in the removal's transaction, that `membership`'s person was removed from `workspaceId`, when company
- * sign-in would add them back (see the file header). Returns whether it did.
+ * Record, in the transaction that ends the membership, that its person was removed from `workspaceId`, or `left` it,
+ * when company sign-in would add them back (see the file header). Returns whether it did.
  */
 export async function recordRemoval(
   session: ClientSession,
-  args: {workspaceId: string; membershipId: string; mentraUserId: string | null | undefined; at: Date},
+  args: {workspaceId: string; membershipId: string; mentraUserId: string | null | undefined; at: Date; left?: boolean},
 ): Promise<boolean> {
   const identity = await companyIdentityIn(session, args.workspaceId, args.mentraUserId)
   if (!identity) return false
   await CompanySignInRemovalModel.updateOne(
     {...identity, workspaceId: args.workspaceId},
     {
-      $set: {mentraUserId: args.mentraUserId, membershipId: args.membershipId, removedAt: args.at},
+      $set: {mentraUserId: args.mentraUserId, membershipId: args.membershipId, removedAt: args.at, left: args.left === true},
       $setOnInsert: {removalId: `csr_${ulid()}`},
     },
     {upsert: true, session},
@@ -104,21 +107,21 @@ export async function reownRemovals(tenantId: string, tenantUserId: string, ment
 }
 
 /**
- * The workspaces the person was removed from and not let back into, newest first, for telling them so: "You
- * were removed from <workspace>. Ask an admin to invite you back." Deleted workspaces are left out.
+ * The workspaces the person was removed from, or left, and wasn't let back into, newest first, for telling them so:
+ * "You were removed from <workspace>. Ask an admin to invite you back." Deleted workspaces are left out.
  */
-export async function removalsOf(mentraUserId: string): Promise<Array<{workspaceId: string; name: string; removedAt: string}>> {
+export async function removalsOf(mentraUserId: string): Promise<Array<{workspaceId: string; name: string; removedAt: string; left: boolean}>> {
   const rows = await CompanySignInRemovalModel.find({mentraUserId}).sort({removedAt: -1}).lean<CompanySignInRemovalRow[]>()
   if (rows.length === 0) return []
   const workspaces = await WorkspaceModel.find({workspaceId: {$in: rows.map(row => row.workspaceId)}, status: "active"}, {workspaceId: 1, name: 1}).lean()
   const names = new Map(workspaces.map(workspace => [workspace.workspaceId, workspace.name]))
   return rows.flatMap(row => {
     const name = names.get(row.workspaceId)
-    return name === undefined ? [] : [{workspaceId: row.workspaceId, name, removedAt: row.removedAt.toISOString()}]
+    return name === undefined ? [] : [{workspaceId: row.workspaceId, name, removedAt: row.removedAt.toISOString(), left: row.left === true}]
   })
 }
 
-/** The workspace's removed company people, newest first, each named as the Members list named them. */
+/** The workspace's company people who were removed or left, newest first, each named as the Members list named them. */
 export async function listRemovedMembers(workspaceId: string): Promise<RemovedMemberView[]> {
   const rows = await CompanySignInRemovalModel.find({workspaceId}).sort({removedAt: -1}).lean<CompanySignInRemovalRow[]>()
   if (rows.length === 0) return []
@@ -131,6 +134,7 @@ export async function listRemovedMembers(workspaceId: string): Promise<RemovedMe
     email: emails.get(row.membershipId) ?? null,
     name: names.get(row.mentraUserId) ?? null,
     removedAt: row.removedAt.toISOString(),
+    left: row.left === true,
   }))
 }
 

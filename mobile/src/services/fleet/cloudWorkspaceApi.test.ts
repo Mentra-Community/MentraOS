@@ -86,7 +86,7 @@ describe("cloud workspace calls", () => {
     workspaces.mine.mockResolvedValueOnce({workspace: null, removedFrom})
     await expect(cloudWorkspaceApi.mine()).resolves.toEqual({
       workspace: null,
-      removedFrom: {workspaceId: "ws_2", name: "Ridgeline"},
+      removedFrom: {workspaceId: "ws_2", name: "Ridgeline", left: false},
     })
     workspaces.mine.mockResolvedValueOnce({workspace: WORKSPACE, removedFrom})
     await expect(cloudWorkspaceApi.mine()).resolves.toEqual({workspace: WORKSPACE, removedFrom: null})
@@ -94,9 +94,9 @@ describe("cloud workspace calls", () => {
     workspaces.mine.mockResolvedValueOnce({workspace: null})
     await expect(cloudWorkspaceApi.mine()).resolves.toEqual({workspace: null, removedFrom: null})
 
-    useMyWorkspaceStore.getState().set(null, {workspaceId: "ws_2", name: "Ridgeline"})
-    expect(useMyWorkspaceStore.getState()).toMatchObject({workspace: null, removedFrom: {name: "Ridgeline"}})
-    useMyWorkspaceStore.getState().set(WORKSPACE, {workspaceId: "ws_2", name: "Ridgeline"})
+    useMyWorkspaceStore.getState().set(null, {workspaceId: "ws_2", name: "Ridgeline", left: false})
+    expect(useMyWorkspaceStore.getState()).toMatchObject({workspace: null, removedFrom: {name: "Ridgeline", left: false}})
+    useMyWorkspaceStore.getState().set(WORKSPACE, {workspaceId: "ws_2", name: "Ridgeline", left: false})
     expect(useMyWorkspaceStore.getState().removedFrom).toBeNull()
     useMyWorkspaceStore.getState().reset()
     expect(useMyWorkspaceStore.getState().removedFrom).toBeNull()

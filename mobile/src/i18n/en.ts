@@ -1642,6 +1642,8 @@ const en = {
     leaveConfirmMiniapps: "These miniapps come off this phone:",
     leaveConfirmNoMiniapps: "No miniapps come off this phone.",
     leaveConfirmMessage: "Its miniapps come off this phone.",
+    leaveConfirmKeepsOut:
+      "You'll lose access to {{workspace}}, and signing in won't add you back. An admin has to invite you.",
     leaveConfirmLeave: "Leave",
     leaveConfirmCancel: "Cancel",
     noticeTitle: "You've now joined the {{workspace}} workspace",
@@ -1678,6 +1680,7 @@ const en = {
     // Not worded by the spec or the board: an open decision.
     accessRevoked: "You no longer have access to {{name}}.",
     // Core names the workspace while the person is in none (Settings, under Workspace).
+    leftWorkspace: "You left {{workspace}}. Ask an admin to invite you back.",
     removedFrom: "You were removed from {{workspace}}. Ask an admin to invite you back.",
   },
   appSettings: {

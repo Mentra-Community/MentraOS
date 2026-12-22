@@ -55,6 +55,7 @@ function readWorkspace(value: unknown): MyWorkspace {
     // An older Core sends none.
     ...(typeof value.automatic === "boolean" ? {automatic: value.automatic} : {}),
     ...(typeof value.mayLeave === "boolean" ? {mayLeave: value.mayLeave} : {}),
+    ...(typeof value.leavingKeepsOut === "boolean" ? {leavingKeepsOut: value.leavingKeepsOut} : {}),
   }
 }
 
@@ -64,7 +65,12 @@ function readRemovedFrom(value: unknown): RemovedFromWorkspace | null | undefine
   if (!isObject(value) || !isText(value.workspaceId) || typeof value.name !== "string" || !isText(value.removedAt)) {
     return undefined
   }
-  return {workspaceId: value.workspaceId, name: value.name, removedAt: value.removedAt}
+  return {
+    workspaceId: value.workspaceId,
+    name: value.name,
+    removedAt: value.removedAt,
+    ...(typeof value.left === "boolean" ? {left: value.left} : {}),
+  }
 }
 
 function readInvitation(value: unknown): InvitationPreview {

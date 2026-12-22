@@ -214,6 +214,7 @@ describe("GET /mine", () => {
         membershipId: "wm_mu_dev",
         automatic: false,
         mayLeave: true,
+        leavingKeepsOut: false,
       },
       removedFrom: null,
     })

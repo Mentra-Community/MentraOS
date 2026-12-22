@@ -646,6 +646,7 @@ const SAMPLES: Record<string, unknown[][]> = {
   "members.changeRoleTo": [["Admin"]],
   "members.removePrompt": [["Dana Reyes"]],
   "members.removed.removedOn": [["Oct 12, 2026"]],
+  "members.removed.leftOn": [["Oct 12, 2026"]],
   "members.removed.allowBackFor": [["Dana Reyes"]],
   "confirm.leave.title": [["Acme Field Services"]],
   "confirm.delete.title": [["Acme Field Services"]],

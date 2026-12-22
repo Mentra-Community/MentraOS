@@ -9,7 +9,7 @@ import MainSettingsPage from "@/app/miniapps/settings/main"
 
 const mockPush = jest.fn()
 let mockWorkspace: {name: string} | null = {name: "Ridgeline Field Services"}
-let mockRemovedFrom: {workspaceId: string; name: string} | null = null
+let mockRemovedFrom: {workspaceId: string; name: string; left: boolean} | null = null
 
 jest.mock("@/contexts/ThemeContext", () => ({
   useAppTheme: () => {
@@ -210,7 +210,7 @@ test("without a workspace, App settings follows the glasses directly", async () 
 
 test("removed from a workspace and in none: Workspace says so, with nothing to open", async () => {
   mockWorkspace = null
-  mockRemovedFrom = {workspaceId: "ws_ridgeline", name: "Ridgeline Field Services"}
+  mockRemovedFrom = {workspaceId: "ws_ridgeline", name: "Ridgeline Field Services", left: false}
   await glasses("Mentra Live")
   render(<MainSettingsPage />)
 
@@ -221,5 +221,15 @@ test("removed from a workspace and in none: Workspace says so, with nothing to o
     "fleet:removedFrom",
   ])
   expect(screen.getByTestId("settings.removedFrom")).toBeTruthy()
+  screen.unmount()
+})
+
+test("someone who left their company's workspace reads that they left it", async () => {
+  mockWorkspace = null
+  mockRemovedFrom = {workspaceId: "ws_ridgeline", name: "Ridgeline Field Services", left: true}
+  await glasses("Mentra Live")
+  render(<MainSettingsPage />)
+  expect(shown()).toContain("fleet:leftWorkspace")
+  expect(shown()).not.toContain("fleet:removedFrom")
   screen.unmount()
 })

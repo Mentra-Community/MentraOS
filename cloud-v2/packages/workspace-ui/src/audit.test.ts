@@ -134,6 +134,9 @@ describe("audit events as sentences", () => {
     });
     expect(say(left)).toBe("Left the workspace (Admin)");
     expect(notes(left)).toEqual(["Their 1 key was revoked with it."]);
+    expect(notes({ ...left, after: { endedReason: "left", revokedCredentialIds: [], revokedInvitationIds: [], companySignInBlocked: true } })).toEqual([
+      "Company sign-in won't add them back until they're invited again or allowed back.",
+    ]);
 
     expect(
       say(event("membership.ownership_recovered", { target: { membershipId: "wm_1", email: "heir@acme.test" }, before: { role: "member" }, after: { role: "owner" } })),

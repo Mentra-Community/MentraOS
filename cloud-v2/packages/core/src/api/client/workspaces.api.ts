@@ -44,7 +44,7 @@ import type {MiddlewareHandler} from "hono"
 import {SigninIdentityModel} from "../../models/signin-identity.model"
 import {accountEmail} from "../../services/account/account-email.service"
 import {isOrganizationAdminEmail} from "../../services/admin-email-policy"
-import {removalsOf} from "../../services/microsoft/removal.service"
+import {companySignInMembers, removalsOf} from "../../services/microsoft/removal.service"
 import {directoryOfTenant} from "../../services/microsoft/tokens"
 import {isDeletedAccountId} from "../../services/user.service"
 import {claimLegacyIdentitiesOnce} from "../../services/workspaces/membership-claim.service"
@@ -129,7 +129,8 @@ async function companySignInEmail(mentraUserId: string, tenantId: string): Promi
 
 /**
  * The workspace the phone shows: the one managing the person's device (`managingWorkspaceOf`). `mayLeave` is what
- * `POST /leave` would decide, so the phone offers Leave only where it works.
+ * `POST /leave` would decide, so the phone offers Leave only where it works, and `leavingKeepsOut` whether company
+ * sign-in would otherwise add them back, so the phone says that leaving lasts.
  */
 async function workspaceOf(actor: UserActor): Promise<MyWorkspace | null> {
   const managing = await managingWorkspaceOf(actor.mentraUserId)
@@ -142,6 +143,7 @@ async function workspaceOf(actor: UserActor): Promise<MyWorkspace | null> {
     membershipId: managing.membership.membershipId,
     automatic: managing.automatic,
     mayLeave: !held || (await getMemberPolicy(managing.workspace.workspaceId)).membersMayLeave,
+    leavingKeepsOut: (await companySignInMembers(managing.workspace.workspaceId, [actor.mentraUserId])).has(actor.mentraUserId),
   }
 }
 
@@ -170,7 +172,7 @@ app.get("/mine", async c => {
   const actor = await requireActor(c)
   if (actor instanceof Response) return actor
   const workspace = await workspaceOf(actor)
-  // In no workspace because an admin removed them from their company's: the app says so.
+  // In no workspace because an admin removed them from their company's, or they left it: the app says which.
   const removedFrom = workspace ? null : ((await removalsOf(actor.mentraUserId))[0] ?? null)
   const body: MyWorkspaceResponse = {workspace, removedFrom}
   c.header("cache-control", "no-store")

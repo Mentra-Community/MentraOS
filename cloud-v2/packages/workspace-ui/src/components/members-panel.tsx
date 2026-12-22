@@ -241,7 +241,7 @@ export function WorkspaceMembersPanel({
 }
 
 /**
- * The company people removed from the workspace, under the list, for those who manage members: each with when, and
+ * The company people who were removed from the workspace or left it, under the list, for those who manage members: each with when, and
  * Allow back, after which their next company sign-in adds them again. Nothing shows while there are none, or when
  * the list can't be read (an older Core has none to give).
  */
@@ -265,7 +265,7 @@ function RemovedMembers({ api, workspaceId, locale }: { api: WorkspaceApi; works
               <span className="min-w-0 flex-1">
                 <span className="block text-[15px] font-semibold [overflow-wrap:anywhere]">{label}</span>
                 <span className="text-muted-foreground block text-[13px]">
-                  {[email, t.members.removed.removedOn(formatDate(person.removedAt, locale))].filter(Boolean).join(" · ")}
+                  {[email, (person.left ? t.members.removed.leftOn : t.members.removed.removedOn)(formatDate(person.removedAt, locale))].filter(Boolean).join(" · ")}
                 </span>
               </span>
               <Button

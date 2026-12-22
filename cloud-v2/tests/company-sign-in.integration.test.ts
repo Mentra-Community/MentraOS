@@ -1458,21 +1458,21 @@ describe("removing a company person", () => {
     const web = await signInAdminToPortal(bob)
     expect(await activeIn(workspaceId, bobUser!.mentraUserId)).toBe(0)
     const me = (await (await portalApi(web, "/me")).json()) as {removedFrom: Array<{workspaceId: string; name: string}>}
-    expect(me.removedFrom).toEqual([{workspaceId, name: "Acme", removedAt: expect.any(String)}])
+    expect(me.removedFrom).toEqual([{workspaceId, name: "Acme", removedAt: expect.any(String), left: false}])
     expect(((await (await portalApi(web, "/workspaces")).json()) as {items: unknown[]}).items).toEqual([])
 
     // The phone: the exchange signs him in, and adds nothing.
     const phone = await exchange(await ms.sessionToken(bob))
     expect(phone.status).toBe(200)
     expect(await activeIn(workspaceId, bobUser!.mentraUserId)).toBe(0)
-    expect(await phoneWorkspace(phone.body.access_token!)).toEqual({workspace: null, removedFrom: {workspaceId, name: "Acme", removedAt: expect.any(String)}})
+    expect(await phoneWorkspace(phone.body.access_token!)).toEqual({workspace: null, removedFrom: {workspaceId, name: "Acme", removedAt: expect.any(String), left: false}})
     // Only the one removal, however often he signs in.
     expect(await WorkspaceMembershipModel.countDocuments({workspaceId, mentraUserId: bobUser!.mentraUserId})).toBe(1)
 
     // The admin sees him on the removed list.
     const removed = (await (await portalApi(admin, `/workspaces/${workspaceId}/removed-members`)).json()) as {items: Array<Record<string, unknown>>}
     expect(removed.items).toEqual([
-      {removalId: expect.stringMatching(/^csr_/), mentraUserId: bobUser!.mentraUserId, email: "bob@acme.test", name: "Bob", removedAt: expect.any(String)},
+      {removalId: expect.stringMatching(/^csr_/), mentraUserId: bobUser!.mentraUserId, email: "bob@acme.test", name: "Bob", removedAt: expect.any(String), left: false},
     ])
     // A member can't read it.
     const carol: MsPerson = {tid: ACME, oid: randomUUID(), name: "Carol", email: "carol@acme.test"}
@@ -1642,6 +1642,101 @@ async function signInAdminToPortal(admin: MsPerson): Promise<string> {
 }
 
 // --- a company person deletes their Mentra data --------------------------------------------
+
+describe("a company person leaves the workspace by themselves", () => {
+  const authorized = (token: string) => ({authorization: `Bearer ${token}`})
+  const leave = (token: string, workspaceId: string) =>
+    app.request(`${PORTAL_ORIGIN}/api/client/workspaces/leave`, {
+      method: "POST",
+      headers: {...authorized(token), "content-type": "application/json"},
+      body: JSON.stringify({workspaceId}),
+    })
+  const mine = async (token: string) =>
+    (await (await app.request(`${PORTAL_ORIGIN}/api/client/workspaces/mine`, {headers: authorized(token)})).json()) as {
+      workspace: {workspaceId: string; leavingKeepsOut?: boolean} | null
+      removedFrom: {workspaceId: string; left?: boolean} | null
+    }
+  /** Ada's connected workspace, and Bob, a member of it, on his phone. */
+  async function bobAtWork() {
+    const ada = acmeAdmin()
+    const {done} = await connect(ada)
+    const workspaceId = done!.searchParams.get("connected")!
+    const bob: MsPerson = {tid: ACME, oid: randomUUID(), name: "Bob", email: "bob@acme.test"}
+    const phone = await exchange(await ms.sessionToken(bob))
+    const user = await UserModel.findOne({tenantId: `entra:${ACME}`, tenantUserId: bob.oid}).lean()
+    const active = () => WorkspaceMembershipModel.countDocuments({workspaceId, mentraUserId: user!.mentraUserId, status: "active"})
+    return {ada, bob, workspaceId, token: phone.body.access_token!, mentraUserId: user!.mentraUserId, active}
+  }
+
+  test("stays out through the phone's renewals and new sign-ins, is told they left, and an admin lets them back", async () => {
+    const {ada, bob, workspaceId, token, mentraUserId, active} = await bobAtWork()
+    // The phone can say before he leaves that signing in won't add him back.
+    expect((await mine(token)).workspace).toMatchObject({workspaceId, leavingKeepsOut: true})
+    expect((await leave(token, workspaceId)).status).toBe(204)
+
+    // The hourly renewal, a new sign-in on the phone, and one on the web.
+    expect((await exchange(await ms.sessionToken(bob, {auth_time: Math.floor(Date.now() / 1000) - 3600}))).status).toBe(200)
+    const again = await exchange(await ms.sessionToken(bob))
+    const web = await signInAdminToPortal(bob)
+    expect(await active()).toBe(0)
+    expect(await mine(again.body.access_token!)).toMatchObject({workspace: null, removedFrom: {workspaceId, left: true}})
+    expect(((await (await portalApi(web, "/me")).json()) as {removedFrom: unknown[]}).removedFrom).toMatchObject([{workspaceId, left: true}])
+    const event = await WorkspaceAuditEventModel.findOne({workspaceId, action: "membership.left"}).lean()
+    expect(event?.after).toMatchObject({endedReason: "left", companySignInBlocked: true})
+
+    const admin = await signInAdminToPortal(ada)
+    const listed = ((await (await portalApi(admin, `/workspaces/${workspaceId}/removed-members`)).json()) as {items: Array<{removalId: string; mentraUserId: string; left?: boolean}>}).items
+    expect(listed).toMatchObject([{mentraUserId, left: true}])
+    expect((await portalApi(admin, `/workspaces/${workspaceId}/removed-members/${listed[0]!.removalId}`, {method: "DELETE"})).status).toBe(204)
+    expect((await exchange(await ms.sessionToken(bob))).status).toBe(200)
+    expect(await active()).toBe(1)
+  })
+
+  test("renewals landing in the same moment as leaving never put them back", async () => {
+    const {ada, bob, workspaceId, token, active} = await bobAtWork()
+    const admin = await signInAdminToPortal(ada)
+    for (let round = 0; round < 20; round++) {
+      const renewals = await Promise.all(Array.from({length: 8}, () => ms.sessionToken(bob, {auth_time: Math.floor(Date.now() / 1000) - 600})))
+      const [left] = await Promise.all([
+        leave(token, workspaceId),
+        ...renewals.map(async (renewal, i) => {
+          await Bun.sleep(i * i)
+          return exchange(renewal)
+        }),
+      ])
+      expect(left.status).toBe(204)
+      expect(await active()).toBe(0)
+      // Back in for the next round.
+      const [removal] = ((await (await portalApi(admin, `/workspaces/${workspaceId}/removed-members`)).json()) as {items: Array<{removalId: string}>}).items
+      expect((await portalApi(admin, `/workspaces/${workspaceId}/removed-members/${removal!.removalId}`, {method: "DELETE"})).status).toBe(204)
+      expect((await exchange(await ms.sessionToken(bob))).status).toBe(200)
+      expect(await active()).toBe(1)
+    }
+  }, 60_000)
+
+  test("the only Owner of the connected workspace can't leave, and nothing keeps them out", async () => {
+    const {ada, workspaceId} = await bobAtWork()
+    const phone = await exchange(await ms.sessionToken(ada))
+    const refused = await leave(phone.body.access_token!, workspaceId)
+    expect(refused.status).toBe(409)
+    expect(((await refused.json()) as {error: string}).error).toBe("last_owner")
+    expect(await CompanySignInRemovalModel.countDocuments({workspaceId})).toBe(0)
+    expect((await mine(phone.body.access_token!)).workspace).toMatchObject({workspaceId})
+  })
+
+  test("someone who isn't from the workspace's directory leaves as before: nothing would add them back", async () => {
+    const {workspaceId} = await bobAtWork()
+    const {createSession} = await import("../packages/core/src/services/session.service")
+    supabase.registerUser({sub: "supa-erin", email: "erin@example.test", emailConfirmed: true})
+    const {access_token} = await createSession({subjectToken: await supabase.mint({sub: "supa-erin", aud: "authenticated", role: "authenticated"})})
+    const erin = await UserModel.findOne({tenantId: "mentra", tenantUserId: "supa-erin"}).lean()
+    await placeInWorkspace({workspaceId, mentraUserId: erin!.mentraUserId, email: "erin@example.test", role: "member"})
+    expect((await mine(access_token)).workspace).toMatchObject({workspaceId, leavingKeepsOut: false})
+    expect((await leave(access_token, workspaceId)).status).toBe(204)
+    expect(await CompanySignInRemovalModel.countDocuments({workspaceId})).toBe(0)
+    expect((await mine(access_token)).removedFrom).toBeNull()
+  })
+})
 
 describe("a company person deletes their Mentra data", () => {
   /** The app's delete: the Core session, and a Microsoft token for the same person, asked for just now. */

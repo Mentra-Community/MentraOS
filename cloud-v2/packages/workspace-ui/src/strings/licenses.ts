@@ -453,11 +453,12 @@ export const licenseStrings = {
     ],
     removeConfirm: "Remove",
     cancel: "Cancel",
-    /** Under the list, for those who manage members: the company people removed, whom company sign-in no longer adds. */
+    /** Under the list, for those who manage members: the company people who were removed or left, whom company sign-in no longer adds. */
     removed: {
-      title: "Removed",
+      title: "Removed or left",
       description: "Their company sign-in no longer adds them to this workspace. Invite them again, or allow them back: their next Microsoft sign-in adds them.",
       removedOn: (date: string) => `Removed ${date}`,
+      leftOn: (date: string) => `Left ${date}`,
       allowBack: "Allow back",
       allowBackFor: (name: string) => `Allow ${name} back`,
     },

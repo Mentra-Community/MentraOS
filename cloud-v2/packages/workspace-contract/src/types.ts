@@ -438,7 +438,7 @@ export interface MemberView {
 }
 
 /**
- * A company person removed from the workspace (`GET /:workspaceId/removed-members`): their company sign-in no
+ * A company person who was removed from the workspace or left it (`GET /:workspaceId/removed-members`): their company sign-in no
  * longer adds them back, until they accept an invitation or an Owner or Admin allows them back
  * (`DELETE /:workspaceId/removed-members/:removalId`). `email` and `name` name them as the Members list did.
  */
@@ -448,13 +448,17 @@ export interface RemovedMemberView {
   email: string | null
   name: string | null
   removedAt: string
+  /** They left by themselves. An older Core leaves it out: it only recorded people an admin removed. */
+  left?: boolean
 }
 
-/** A workspace the signed-in person was removed from, and that company sign-in no longer adds them to. */
+/** A workspace the signed-in person was removed from, or left, and that company sign-in no longer adds them to. */
 export interface RemovedFromWorkspace {
   workspaceId: string
   name: string
   removedAt: string
+  /** They left it by themselves. An older Core leaves it out. */
+  left?: boolean
 }
 
 /**
@@ -522,6 +526,11 @@ export interface MyWorkspace {
    * which means they may.
    */
   mayLeave?: boolean
+  /**
+   * Whether leaving it keeps them out until they're invited or allowed back, though their company sign-in added them.
+   * An older Core leaves it out.
+   */
+  leavingKeepsOut?: boolean
 }
 
 /** `GET /api/client/workspaces/mine`. */

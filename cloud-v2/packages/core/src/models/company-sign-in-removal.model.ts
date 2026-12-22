@@ -1,6 +1,6 @@
 /**
- * @fileoverview `company_sign_in_removals`: the people an Owner or Admin removed from a workspace that their
- * company's Microsoft directory signs them in to, one row per person and workspace.
+ * @fileoverview `company_sign_in_removals`: the people who were removed from, or left, a workspace that
+ * their company's Microsoft directory signs them in to, one row per person and workspace.
  *
  * Company sign-in makes anyone from a connected directory a member of its workspace at each sign-in
  * (`services/microsoft/connection.service.ts`). A row here stops that for one person: their next sign-in still
@@ -29,6 +29,8 @@ const CompanySignInRemovalSchema = new Schema(
     /** The membership the removal ended. */
     membershipId: {type: String, required: true},
     removedAt: {type: Date, required: true},
+    /** They left by themselves, rather than an Owner or Admin removing them. */
+    left: {type: Boolean, default: false},
   },
   {timestamps: true, collection: "company_sign_in_removals"},
 )

@@ -76,7 +76,7 @@ export const cloudWorkspaceApi: WorkspaceApi = {
     const removed = answer.workspace ? null : answer.removedFrom
     return {
       workspace: answer.workspace,
-      removedFrom: removed ? {workspaceId: removed.workspaceId, name: removed.name} : null,
+      removedFrom: removed ? {workspaceId: removed.workspaceId, name: removed.name, left: removed.left === true} : null,
     }
   },
   async invitations() {

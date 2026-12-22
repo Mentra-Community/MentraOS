@@ -1651,6 +1651,8 @@ const uk: LocaleTranslations = {
     leaveConfirmMiniapps: "З цього телефона буде видалено такі мінізастосунки:",
     leaveConfirmNoMiniapps: "З цього телефона не буде видалено жодного мінізастосунку.",
     leaveConfirmMessage: "Його мінізастосунки буде видалено з цього телефона.",
+    leaveConfirmKeepsOut:
+      "Ви втратите доступ до {{workspace}}, і новий вхід не поверне вас туди. Вас має запросити адміністратор.",
     leaveConfirmLeave: "Вийти",
     leaveConfirmCancel: "Скасувати",
     noticeTitle: "Ви приєдналися до робочого простору {{workspace}}",
@@ -1678,6 +1680,7 @@ const uk: LocaleTranslations = {
     roleOwner: "Власник",
     invitationExpired: "Термін дії цього запрошення минув.",
     accessRevoked: "У вас більше немає доступу до {{name}}.",
+    leftWorkspace: "Ви вийшли з {{workspace}}. Попросіть адміністратора запросити вас знову.",
     removedFrom: "Вас видалено з {{workspace}}. Попросіть адміністратора запросити вас знову.",
   },
   appSettings: {

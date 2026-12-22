@@ -189,19 +189,25 @@ function leavingMiniapps(workspaceId: string): LeavingMiniapp[] | null {
 
 /**
  * "Leave <workspace>?", naming the miniapps the workspace installed on this phone, which come off it (or saying that
- * none do). Resolves true when the person confirms.
+ * none do). Someone their company sign-in added is told first that leaving lasts until they're invited back. Resolves
+ * true when the person confirms.
  */
-export async function presentLeaveConfirm(workspace: Pick<MyWorkspace, "workspaceId" | "name">): Promise<boolean> {
+export async function presentLeaveConfirm(
+  workspace: Pick<MyWorkspace, "workspaceId" | "name" | "leavingKeepsOut">,
+): Promise<boolean> {
   const miniapps = leavingMiniapps(workspace.workspaceId)
+  const comesOff = translate(
+    miniapps === null
+      ? "fleet:leaveConfirmMessage"
+      : miniapps.length > 0
+        ? "fleet:leaveConfirmMiniapps"
+        : "fleet:leaveConfirmNoMiniapps",
+  )
   const answer = await present({
     title: translate("fleet:leaveConfirmTitle", {workspace: workspace.name}),
-    message: translate(
-      miniapps === null
-        ? "fleet:leaveConfirmMessage"
-        : miniapps.length > 0
-          ? "fleet:leaveConfirmMiniapps"
-          : "fleet:leaveConfirmNoMiniapps",
-    ),
+    message: workspace.leavingKeepsOut
+      ? `${translate("fleet:leaveConfirmKeepsOut", {workspace: workspace.name})}\n\n${comesOff}`
+      : comesOff,
     buttons: [
       {text: translate("fleet:leaveConfirmCancel"), style: "cancel"},
       {text: translate("fleet:leaveConfirmLeave"), style: "destructive"},
