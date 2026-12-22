@@ -28,7 +28,7 @@ function glassesLinkBoundary({holds, phoneWifi, otaLinks = false}) {
         : [
             {
               name: "@mentra/bluetooth-sdk/glasses-wifi",
-              importNames: ["holdGlassesWifi"],
+              importNames: ["openFastLink"],
               message: "Stream the glasses' camera through GlassesStream, which holds the glasses Wi-Fi link.",
             },
           ]),

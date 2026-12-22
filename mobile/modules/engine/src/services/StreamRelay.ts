@@ -1,5 +1,5 @@
 import BluetoothSdk from "@mentra/bluetooth-sdk/internal"
-import type {GlassesWifiHold, GlassesWifiHoldOptions} from "@mentra/bluetooth-sdk/glasses-wifi"
+import type {FastLink, FastLinkOptions} from "@mentra/bluetooth-sdk/glasses-wifi"
 import {GlassesStream, GlassesStreamError} from "./GlassesStream"
 import type {StreamStartRequest, StreamStatusEvent} from "@mentra/bluetooth-sdk/internal"
 import {pcmToBase64} from "../utils/pcmToBase64"
@@ -42,7 +42,7 @@ interface NativeRelay {
 export interface RelayDependencies {
   native: NativeRelay
   /** Tests pass a fake glasses Wi-Fi service. */
-  holdWifi?(options: GlassesWifiHoldOptions): Promise<GlassesWifiHold>
+  holdWifi?(options: FastLinkOptions): Promise<FastLink>
   startGlasses(request: StreamStartRequest): Promise<StreamStatusEvent | undefined>
   stopGlasses(): Promise<unknown>
   deferredStop(): void

@@ -136,7 +136,7 @@ const relayHoldWifi = mock(async (_signal: AbortSignal) => ({
   binding: relayBinding,
   onChange: () => () => {},
   ready: async () => relayBinding,
-  release: relayRelease,
+  close: relayRelease,
 }))
 beforeEach(() => {
   linkModel = "Mentra Live"

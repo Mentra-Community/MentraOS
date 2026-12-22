@@ -166,6 +166,7 @@ export type {
   VideoRecordingStarted,
 } from "./modules/camera"
 export type {DashboardMode} from "./modules/dashboard"
+export type {LinkModule, LinkState} from "./modules/link"
 export type {CloudModule} from "./modules/cloud"
 export type {LedColor, LedControlOptions} from "./modules/led"
 export type {

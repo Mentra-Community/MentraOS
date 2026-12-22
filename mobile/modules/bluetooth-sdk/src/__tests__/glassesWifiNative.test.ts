@@ -50,7 +50,7 @@ beforeEach(() => {
 
 describe("holding the glasses Wi-Fi link", () => {
   it("holds through the native service and hears its own hold's events only", async () => {
-    const hold = await service.holdGlassesWifi({consumer: "gallery", purpose: "incoming-server"})
+    const hold = await service.openFastLink({consumer: "gallery", purpose: "incoming-server"})
     expect(mockNative.glassesWifiHold).toHaveBeenCalledWith(holdIdOf(), "gallery", "incoming-server", false, false)
     expect(hold.binding).toEqual(binding)
     const events: unknown[] = []
@@ -65,16 +65,16 @@ describe("holding the glasses Wi-Fi link", () => {
       {type: "lost", reason: "gone"},
       {type: "restored", binding: expect.objectContaining({ssid: "MentraLive_new"})},
     ])
-    await hold.release()
-    await hold.release()
+    await hold.close()
+    await hold.close()
     expect(mockNative.glassesWifiRelease).toHaveBeenCalledTimes(1)
   })
 
   it("cancels a pending ready when the holder gives up", async () => {
-    const hold = await service.holdGlassesWifi({consumer: "ota"})
+    const hold = await service.openFastLink({consumer: "ota"})
     emit("glassesWifiHoldEvent", {holdId: holdIdOf(), type: "lost", reason: "gone"})
     const waiting = expect(hold.ready()).rejects.toThrow("cancelled")
-    await hold.release()
+    await hold.close()
     await waiting
     await expect(hold.ready()).rejects.toThrow("cancelled")
   })
@@ -87,7 +87,7 @@ describe("holding the glasses Wi-Fi link", () => {
       message: "no",
       cancelled: false,
     })
-    const error = await service.holdGlassesWifi({consumer: "gallery"}).catch((e: unknown) => e)
+    const error = await service.openFastLink({consumer: "gallery"}).catch((e: unknown) => e)
     expect(error).toBeInstanceOf(service.GlassesWifiError)
     expect(error).toMatchObject({stage: "join", code: "SOFTAP_UNAVAILABLE", message: "no"})
   })
@@ -104,7 +104,7 @@ describe("holding the glasses Wi-Fi link", () => {
     const beforeJoin = jest.fn(async (_ssid: string) => {
       throw declined
     })
-    await expect(service.holdGlassesWifi({consumer: "gallery", beforeJoin})).rejects.toBe(declined)
+    await expect(service.openFastLink({consumer: "gallery", beforeJoin})).rejects.toBe(declined)
     expect(beforeJoin).toHaveBeenCalledWith("MentraLive_abc123")
     expect(mockNative.glassesWifiHold.mock.calls[0][3]).toBe(true)
     expect(mockNative.glassesWifiBeforeJoinDone).toHaveBeenCalledWith(holdIdOf(), "declined")
@@ -119,7 +119,7 @@ describe("holding the glasses Wi-Fi link", () => {
       emit("glassesWifiReport", {holdId: holdIdOf(), line: "Joining"})
       return {ok: true, binding}
     })
-    await service.holdGlassesWifi({consumer: "gallery", onPermissionRequired, report})
+    await service.openFastLink({consumer: "gallery", onPermissionRequired, report})
     expect(onPermissionRequired).toHaveBeenCalledTimes(1)
     expect(onPermissionRequired).toHaveBeenCalledWith("localNetworkDenied")
     expect(report).toHaveBeenCalledWith("Joining")
@@ -129,7 +129,7 @@ describe("holding the glasses Wi-Fi link", () => {
     const answer = pending<unknown>()
     mockNative.glassesWifiHold.mockImplementation(() => answer.promise)
     const controller = new AbortController()
-    const holding = service.holdGlassesWifi({consumer: "miniapp", signal: controller.signal})
+    const holding = service.openFastLink({consumer: "miniapp", signal: controller.signal})
     await Promise.resolve()
     controller.abort()
     await expect(holding).rejects.toThrow("Glasses Wi-Fi hold cancelled")
@@ -165,14 +165,14 @@ describe("holding the glasses Wi-Fi link", () => {
 
 describe("a hold that needs the phone's internet", () => {
   it("says so to the native service, last on iOS and sixth on Android", async () => {
-    const ios = await service.holdGlassesWifi({consumer: "call", purpose: "incoming-server", needsPhoneInternet: true})
+    const ios = await service.openFastLink({consumer: "call", purpose: "incoming-server", needsPhoneInternet: true})
     expect(mockNative.glassesWifiHold).toHaveBeenLastCalledWith(holdIdOf(0), "call", "incoming-server", false, true)
-    await ios.release()
+    await ios.close()
     mockPlatform.OS = "android"
     jest.spyOn(PermissionsAndroid, "check").mockResolvedValue(true)
-    const android = await service.holdGlassesWifi({consumer: "call", purpose: "incoming-server", needsPhoneInternet: true})
+    const android = await service.openFastLink({consumer: "call", purpose: "incoming-server", needsPhoneInternet: true})
     expect(mockNative.glassesWifiHold).toHaveBeenLastCalledWith(holdIdOf(1), "call", "incoming-server", false, false, true)
-    await android.release()
+    await android.close()
   })
 })
 
@@ -190,10 +190,10 @@ describe("requests over the link", () => {
     const lan = {...binding, kind: "lan", ssid: "", password: "", gateway: "mentra-1234.invalid"}
     mockNative.glassesWifiLink.mockReturnValue(lan)
     mockNative.glassesWifiHold.mockResolvedValueOnce({ok: true, binding: lan})
-    const hold = await service.holdGlassesWifi({consumer: "gallery"})
+    const hold = await service.openFastLink({consumer: "gallery"})
     expect(hold.binding).toEqual(lan)
     expect(link.isScoped()).toBe(true)
-    await hold.release()
+    await hold.close()
     mockNative.glassesWifiLink.mockReturnValue(null)
     expect(link.isScoped("http://mentra-1234.invalid:8089/api/health")).toBe(true)
     expect(link.isScoped("http://192.168.43.1:8089/api/health")).toBe(false)

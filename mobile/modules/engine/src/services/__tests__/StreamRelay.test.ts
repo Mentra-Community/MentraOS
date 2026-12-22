@@ -2,7 +2,7 @@ import {describe, expect, mock, test} from "bun:test"
 import "./bluetoothSdkTestMock"
 import type {RelayDependencies, RelayOptions} from "../StreamRelay"
 import type {StreamStartRequest, StreamStatusEvent} from "@mentra/bluetooth-sdk/internal"
-import type {GlassesWifiBinding, GlassesWifiEvent, GlassesWifiHold} from "@mentra/bluetooth-sdk/glasses-wifi"
+import type {GlassesWifiBinding, GlassesWifiEvent, FastLink} from "@mentra/bluetooth-sdk/glasses-wifi"
 const {StreamRelay} = await import("../StreamRelay")
 
 function deferred<T>() {
@@ -28,7 +28,7 @@ function fakeWifi(calls: string[]) {
   const listeners = new Set<(event: GlassesWifiEvent) => void>()
   let up = true
   const waiting: Array<(binding: GlassesWifiBinding) => void> = []
-  const hold: GlassesWifiHold = {
+  const hold: FastLink = {
     get binding() {
       return BINDING
     },
@@ -37,8 +37,8 @@ function fakeWifi(calls: string[]) {
       return () => listeners.delete(listener)
     },
     ready: () => (up ? Promise.resolve(BINDING) : new Promise((resolve) => waiting.push(resolve))),
-    release: async () => {
-      calls.push("release")
+    close: async () => {
+      calls.push("close")
     },
   }
   return {
@@ -287,11 +287,11 @@ describe("StreamRelay", () => {
       captureAudio: true,
     })
     await h.relay.stop()
-    expect(h.calls.slice(-4)).toEqual(["unsubscribe", "glasses-stop", "native-stop:phone-m-1-relay-1", "release"])
+    expect(h.calls.slice(-4)).toEqual(["unsubscribe", "glasses-stop", "native-stop:phone-m-1-relay-1", "close"])
   })
 
   test("stop during the Wi-Fi hold waits for it to land and gives it back", async () => {
-    const gate = deferred<GlassesWifiHold>()
+    const gate = deferred<FastLink>()
     const h = harness({holdWifi: () => gate.promise})
     const start = h.relay.start().catch((error) => error)
     const stop = h.relay.stop()
@@ -299,7 +299,7 @@ describe("StreamRelay", () => {
     expect(await start).toBeInstanceOf(Error)
     await stop
     expect(h.native.prepare).not.toHaveBeenCalled()
-    expect(h.calls).toContain("release")
+    expect(h.calls).toContain("close")
   })
 
   test("cancel interrupts a denied permission wait and retains the lease until native cleanup completes", async () => {
@@ -323,7 +323,7 @@ describe("StreamRelay", () => {
       expect(h.relay.stop()).toBe(stop)
       expect(h.native.stop).toHaveBeenCalledTimes(1)
       expect(await start).toBeInstanceOf(Error)
-      expect(h.calls).not.toContain("release")
+      expect(h.calls).not.toContain("close")
       // Ignore permission notifications from the cancelled native attempt.
       h.emit(1, "permission_required")
       expect(h.status).toHaveBeenCalledTimes(1)
@@ -331,7 +331,7 @@ describe("StreamRelay", () => {
       await stop
       expect(h.native.stop).toHaveBeenCalledTimes(1)
       expect(h.startGlasses).not.toHaveBeenCalled()
-      expect(h.calls).toContain("release")
+      expect(h.calls).toContain("close")
     } finally {
       gate.reject(new Error("test cleanup"))
       cleanup.resolve()
@@ -353,11 +353,11 @@ describe("StreamRelay", () => {
       gate.resolve("http://192.168.43.2/whip")
       expect(await start).toBeInstanceOf(Error)
       expect(h.startGlasses).not.toHaveBeenCalled()
-      expect(h.calls).not.toContain("release")
+      expect(h.calls).not.toContain("close")
       cleanup.resolve()
       await stop
       expect(h.native.stop).toHaveBeenCalledTimes(1)
-      expect(h.calls).toContain("release")
+      expect(h.calls).toContain("close")
     } finally {
       gate.reject(new Error("test cleanup"))
       cleanup.resolve()
@@ -377,10 +377,10 @@ describe("StreamRelay", () => {
     await tick()
     await expect(h.relay.stop()).rejects.toThrow("native cleanup failed")
     expect(await start).toBeInstanceOf(Error)
-    expect(h.calls).not.toContain("release")
+    expect(h.calls).not.toContain("close")
     await h.relay.stop()
     expect(h.native.stop).toHaveBeenCalledTimes(2)
-    expect(h.calls).toContain("release")
+    expect(h.calls).toContain("close")
     expect(h.startGlasses).not.toHaveBeenCalled()
   })
 
@@ -436,10 +436,10 @@ describe("StreamRelay", () => {
     await tick()
     expect(h.native.prepare).toHaveBeenCalledTimes(3)
     expect(h.deps.holdWifi).toHaveBeenCalledTimes(1)
-    expect(h.calls).not.toContain("release")
+    expect(h.calls).not.toContain("close")
     expect(sleeps).toEqual([1_000, 2_000]) // backoff only
     await h.relay.stop()
-    expect(h.calls).toContain("release")
+    expect(h.calls).toContain("close")
   })
 
   test("a lost link fails the attempt, and the retry waits for the service to bring it back", async () => {
@@ -496,10 +496,10 @@ describe("StreamRelay", () => {
     await h.relay.start()
     h.native.stop.mockRejectedValueOnce(new Error("native still draining"))
     await expect(h.relay.stop()).rejects.toThrow("native still draining")
-    expect(h.calls).not.toContain("release")
+    expect(h.calls).not.toContain("close")
     await h.relay.stop()
     expect(h.native.stop.mock.calls.map(([id]) => id)).toEqual(["phone-m-1-relay-1", "phone-m-1-relay-1"])
-    expect(h.calls).toContain("release")
+    expect(h.calls).toContain("close")
   })
 
   test("retry budget is finite and surfaces failure to the stream owner", async () => {

@@ -13,7 +13,7 @@
  * after {@link PREPARED_LINK_MS}, so a page left open does not keep the glasses' radio busy.
  */
 
-import {holdGlassesWifi, type GlassesWifiHold} from "@mentra/bluetooth-sdk/glasses-wifi"
+import {openFastLink, type FastLink} from "@mentra/bluetooth-sdk/glasses-wifi"
 
 import {BgTimer} from "../utils/timers"
 
@@ -22,7 +22,7 @@ export const PREPARED_LINK_MS = 3 * 60_000
 
 type Prepared = {
   controller: AbortController
-  hold: Promise<GlassesWifiHold | null>
+  hold: Promise<FastLink | null>
   timer: number
 }
 
@@ -31,8 +31,8 @@ export class MeetingLinkPrepare {
 
   /** @param hold takes a hold on the glasses Wi-Fi link; aborting the signal gives it back. Tests pass a fake. */
   constructor(
-    private readonly hold: (signal: AbortSignal) => Promise<GlassesWifiHold> = (signal) =>
-      holdGlassesWifi({consumer: "mentra-call-prepare", needsPhoneInternet: true, signal}),
+    private readonly hold: (signal: AbortSignal) => Promise<FastLink> = (signal) =>
+      openFastLink({consumer: "mentra-call-prepare", needsPhoneInternet: true, signal}),
   ) {}
 
   /** Hold the link for [packageName], or keep holding it for another {@link PREPARED_LINK_MS}. */
@@ -75,7 +75,7 @@ export class MeetingLinkPrepare {
     BgTimer.clearTimeout(current.timer)
     current.controller.abort()
     const held = await current.hold
-    await held?.release()
+    await held?.close()
   }
 
   private expire(packageName: string): number {

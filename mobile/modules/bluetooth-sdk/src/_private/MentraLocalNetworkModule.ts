@@ -43,11 +43,11 @@ export type NativeGlassesWifiBinding = {
   kind: "hotspot" | "wifi_direct" | "lan"
 }
 
-export type NativeGlassesWifiHoldResult =
+export type NativeFastLinkResult =
   | {ok: true; binding: NativeGlassesWifiBinding}
   | {ok: false; stage?: "enable" | "join"; code?: string; message: string; cancelled: boolean}
 
-export type NativeGlassesWifiHoldEvent =
+export type NativeFastLinkEvent =
   | {holdId: string; type: "lost"; reason: string}
   | {holdId: string; type: "restored"; binding: NativeGlassesWifiBinding}
 
@@ -60,7 +60,7 @@ type LocalNetworkEvents = {
   /** The link went up (its binding) or down (null), whoever holds it. */
   glassesWifiLinkChanged: (event: {binding: NativeGlassesWifiBinding | null}) => void
   /** A hold's link was lost or restored. */
-  glassesWifiHoldEvent: (event: NativeGlassesWifiHoldEvent) => void
+  glassesWifiHoldEvent: (event: NativeFastLinkEvent) => void
   /** A hold's step before the join is due: answer with `glassesWifiBeforeJoinDone`. */
   glassesWifiBeforeJoin: (event: {holdId: string; ssid: string}) => void
   /** iOS: a hold's join has waited a few seconds for Local Network access. */
@@ -100,7 +100,7 @@ declare class MentraLocalNetworkNativeModule extends NativeModule<LocalNetworkEv
     beforeJoin: boolean,
     wifiDirectOnly: boolean,
     needsPhoneInternet: boolean,
-  ): Promise<NativeGlassesWifiHoldResult>
+  ): Promise<NativeFastLinkResult>
   /** iOS has no Wi-Fi Direct, so it takes no `wifiDirectOnly`: the JavaScript refuses a Direct-only hold there. */
   glassesWifiHold(
     holdId: string,
@@ -108,7 +108,7 @@ declare class MentraLocalNetworkNativeModule extends NativeModule<LocalNetworkEv
     purpose: string,
     beforeJoin: boolean,
     needsPhoneInternet: boolean,
-  ): Promise<NativeGlassesWifiHoldResult>
+  ): Promise<NativeFastLinkResult>
   glassesWifiBeforeJoinDone(holdId: string, error: string | null): Promise<void>
   /** Gives a hold back, also one still waiting for the link. */
   glassesWifiRelease(holdId: string): Promise<void>

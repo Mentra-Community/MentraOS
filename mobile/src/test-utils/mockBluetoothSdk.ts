@@ -68,8 +68,7 @@ export const glassesWifiMock = {
   GlassesWifiError,
   ensureGlassesWifiPermission: jest.fn(async () => true),
   glassesWifiPermissionKind: jest.fn(() => "nearby_devices"),
-  holdGlassesWifi: jest.fn(),
-  holdGlassesWifiIfUp: jest.fn(async () => null),
+  openFastLink: jest.fn(),
   glassesWifiLink: {
     isScoped: jest.fn(() => false),
     request: (...args: unknown[]) => (mentraLocalNetworkMock.request as (...a: unknown[]) => unknown)(...args),

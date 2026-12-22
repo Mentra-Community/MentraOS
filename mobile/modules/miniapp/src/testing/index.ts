@@ -412,6 +412,11 @@ export function fakeSession<TChannels extends object = any>(options: FakeSession
       onState: listener,
       onVideoPublisher: listener,
     },
+    link: {
+      onChange: listener,
+      openFast: ok,
+      closeFast: ok,
+    },
     camera: {
       get hasPermission() {
         return permissions.camera

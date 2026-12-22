@@ -4,7 +4,7 @@ import {Platform} from "react-native"
 // eslint-disable-next-line no-restricted-imports
 import MentraLocalNetwork, {
   type NativeGlassesWifiBinding,
-  type NativeGlassesWifiHoldResult,
+  type NativeFastLinkResult,
 } from "../_private/MentraLocalNetworkModule"
 import * as native from "./native"
 
@@ -37,7 +37,7 @@ export type GlassesWifiEvent =
   | {type: "lost"; reason: string}
   | {type: "restored"; binding: GlassesWifiBinding}
 
-export type GlassesWifiHoldOptions = {
+export type FastLinkOptions = {
   /** Who holds it, for logs. */
   consumer: string
   /** "incoming-server" when the glasses connect to the phone (OTA, video); it adds the VPN check. */
@@ -64,14 +64,14 @@ export type GlassesWifiHoldOptions = {
   needsPhoneInternet?: boolean
 }
 
-export interface GlassesWifiHold {
+export interface FastLink {
   /** The link as it is now; after `lost`, the last one until `restored`. */
   readonly binding: GlassesWifiBinding
   onChange(listener: (event: GlassesWifiEvent) => void): () => void
   /** The binding once the link is up: now, or when it is restored. Rejects on release or abort. */
   ready(signal?: AbortSignal): Promise<GlassesWifiBinding>
   /** Idempotent. The link goes down [RELEASE_LINGER_MS] after nobody holds it, unless someone holds it again. */
-  release(): Promise<void>
+  close(): Promise<void>
 }
 
 /** Bringing the link up failed: the glasses did not enable it, or the phone did not join it. */
@@ -114,7 +114,7 @@ const holdId = () => `hold_${Date.now()}_${++nextHold}`
 
 type Live = {
   listeners: Set<(event: GlassesWifiEvent) => void>
-  options: GlassesWifiHoldOptions
+  options: FastLinkOptions
   /** The error `beforeJoin` threw, rethrown as it was. */
   beforeJoinError?: unknown
 }
@@ -166,7 +166,7 @@ function subscribe(): void {
 }
 
 /**
- * Android: ask for the permission every join needs, the one [holdGlassesWifi] asks for itself, so a
+ * Android: ask for the permission every join needs, the one [openFastLink] asks for itself, so a
  * consumer can ask before slow work it would otherwise waste. Resolves to whether it's granted; true on iOS.
  */
 export function ensureGlassesWifiPermission(): Promise<boolean> {
@@ -180,7 +180,7 @@ export function glassesWifiPermissionKind(): "nearby_devices" | "location" | nul
 
 const cancelled = () => new Error("Glasses Wi-Fi hold cancelled")
 
-function failure(result: Extract<NativeGlassesWifiHoldResult, {ok: false}>, hold: Live): unknown {
+function failure(result: Extract<NativeFastLinkResult, {ok: false}>, hold: Live): unknown {
   if (result.cancelled) return cancelled()
   if (hold.beforeJoinError !== undefined) return hold.beforeJoinError
   const cause = Object.assign(new Error(result.message), result.code ? {code: result.code} : {})
@@ -188,7 +188,7 @@ function failure(result: Extract<NativeGlassesWifiHoldResult, {ok: false}>, hold
 }
 
 /** A hold the native service granted, as the hold callers use. */
-function granted(id: string, hold: Live, first: GlassesWifiBinding): GlassesWifiHold {
+function granted(id: string, hold: Live, first: GlassesWifiBinding): FastLink {
   let current = first
   const lifetime = new AbortController()
   let up = true
@@ -231,7 +231,7 @@ function granted(id: string, hold: Live, first: GlassesWifiBinding): GlassesWifi
         lifetime.signal.addEventListener("abort", onAbort, {once: true})
       })
     },
-    release() {
+    close() {
       lifetime.abort()
       released ??= (async () => {
         try {
@@ -246,7 +246,7 @@ function granted(id: string, hold: Live, first: GlassesWifiBinding): GlassesWifi
 }
 
 /** Hold the glasses Wi-Fi link, bringing it up if nobody holds it yet. */
-export async function holdGlassesWifi(options: GlassesWifiHoldOptions): Promise<GlassesWifiHold> {
+export async function openFastLink(options: FastLinkOptions): Promise<FastLink> {
   const module = bridge()
   subscribe()
   if (options.signal?.aborted) throw cancelled()
@@ -278,7 +278,7 @@ export async function holdGlassesWifi(options: GlassesWifiHoldOptions): Promise<
     live.delete(id)
     void module.glassesWifiRelease(id).catch((cause) => console.warn("[GlassesWifi] Giving back a hold failed", cause))
   }
-  let result: NativeGlassesWifiHoldResult
+  let result: NativeFastLinkResult
   try {
     result = await Promise.race([
       Platform.OS === "android"

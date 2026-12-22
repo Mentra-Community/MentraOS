@@ -4,8 +4,8 @@ import {describe, expect, test} from "bun:test"
 import {readFileSync} from "node:fs"
 
 import "./bluetoothSdkTestMock"
-const {MeetingJoinError, meetingVideoProgress, pendingMeetingVideoProgress} = await import("../MeetingGlassesVideo")
 import {awaitCleanupBarrier} from "../SoftapCleanupBarrier"
+const {MeetingJoinError, meetingVideoProgress, pendingMeetingVideoProgress} = await import("../MeetingGlassesVideo")
 
 // Exercise the actual private host methods without loading the Expo app singleton and all
 // its hardware services. Only the I/O boundaries are faked; reservation, retirement, and the
@@ -28,7 +28,7 @@ const methods = [
     const start = source.search(new RegExp(`^  private (?:async )?${name}\\(`, "m"))
     if (start < 0) throw new Error(`Missing runtime method ${name}`)
     const rest = source.slice(start)
-    const end = rest.search(/^  }$/m)
+    const end = rest.search(/^ {2}}$/m)
     if (end < 0) throw new Error(`Missing end of runtime method ${name}`)
     return rest.slice(0, end + 3)
   })
@@ -77,7 +77,7 @@ function fixture() {
     },
   }
   const Host = new Function(
-    "holdGlassesWifi",
+    "openFastLink",
     "softapTrace",
     "softapTraceFailure",
     "resetSoftapTrace",

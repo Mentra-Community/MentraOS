@@ -45,11 +45,11 @@ beforeEach(async () => {
   downloader.prepareArtifacts.mockReset().mockResolvedValue([])
   downloader.cleanupArtifacts.mockClear()
   release = jest.fn(async () => {})
-  service.holdGlassesWifi.mockReset().mockImplementation(async () => ({
+  service.openFastLink.mockReset().mockImplementation(async () => ({
     binding,
     onChange: () => () => {},
     ready: async () => binding,
-    release,
+    close: release,
   }))
   identity.joinedGlassesIdentity.mockReset().mockResolvedValue("same_glasses")
   server.start.mockClear()
@@ -71,7 +71,7 @@ it("cancels after download without holding the replacement pair's link", async (
   resolve([])
   expect(await outcome).toEqual(expect.objectContaining({message: expect.stringContaining("glasses have changed")}))
   await cleanup
-  expect(service.holdGlassesWifi).not.toHaveBeenCalled()
+  expect(service.openFastLink).not.toHaveBeenCalled()
   expect(server.start).not.toHaveBeenCalled()
   expect(downloader.cleanupArtifacts).toHaveBeenCalled()
 })
@@ -80,7 +80,7 @@ it.each(["client", "system"] as const)(
   "keeps Live 2 %s transfers outbound without starting a listener",
   async (mode) => {
     expect(await hotspotOtaTransport.prepare(check, undefined, undefined, mode)).toBeNull()
-    expect(service.holdGlassesWifi).toHaveBeenCalledWith(expect.objectContaining({purpose: "outgoing-client"}))
+    expect(service.openFastLink).toHaveBeenCalledWith(expect.objectContaining({purpose: "outgoing-client"}))
     await hotspotOtaTransport.waitForUpload(check)
     expect(await hotspotOtaTransport.endpoint(check, () => true)).toBeNull()
     await hotspotOtaTransport.teardown()
@@ -92,7 +92,7 @@ it.each(["client", "system"] as const)(
 
 it("holds the link for the glasses to download from, serves on the phone's address, and releases it", async () => {
   expect(await hotspotOtaTransport.prepare(check)).toBe("http://192.168.43.2/version.json")
-  expect(service.holdGlassesWifi).toHaveBeenCalledWith(
+  expect(service.openFastLink).toHaveBeenCalledWith(
     expect.objectContaining({consumer: "hotspot-ota", purpose: "incoming-server"}),
   )
   expect(server.start).toHaveBeenCalledWith("{}", {}, "192.168.43.2")
@@ -102,13 +102,13 @@ it("holds the link for the glasses to download from, serves on the phone's addre
 })
 
 it("teardown gives back a hold still waiting on the person", async () => {
-  service.holdGlassesWifi.mockImplementationOnce(
+  service.openFastLink.mockImplementationOnce(
     ({signal}: {signal: AbortSignal}) =>
       new Promise((_, reject) => signal.addEventListener("abort", () => reject(new Error("hold cancelled")))),
   )
   const outcome = hotspotOtaTransport.prepare(check).catch((error: Error) => error)
   for (let i = 0; i < 10; i++) await Promise.resolve()
-  expect(service.holdGlassesWifi).toHaveBeenCalled()
+  expect(service.openFastLink).toHaveBeenCalled()
   await hotspotOtaTransport.teardown()
   expect(await outcome).toEqual(expect.objectContaining({message: expect.stringContaining("cancelled")}))
   expect(server.start).not.toHaveBeenCalled()
@@ -123,11 +123,11 @@ it("does not publish an OTA URL when the incoming listener fails, and releases t
 
 it("names a hotspot failure and a join failure apart, keeping the native join's facts", async () => {
   const {GlassesWifiError} = service
-  service.holdGlassesWifi.mockRejectedValueOnce(new GlassesWifiError("enable", new Error("hotspot did not start")))
+  service.openFastLink.mockRejectedValueOnce(new GlassesWifiError("enable", new Error("hotspot did not start")))
   await expect(hotspotOtaTransport.prepare(check)).rejects.toMatchObject({code: "hotspot_start_failed"})
 
   const nativeFailure = Object.assign(new Error("Hotspot join timed out"), {code: "ERR_HOTSPOT_JOIN"})
-  service.holdGlassesWifi.mockRejectedValueOnce(new GlassesWifiError("join", nativeFailure))
+  service.openFastLink.mockRejectedValueOnce(new GlassesWifiError("join", nativeFailure))
   const failure = await hotspotOtaTransport.prepare(check).catch((error) => error)
   expect(failure).toBeInstanceOf(HotspotOtaTransportError)
   expect(JSON.parse(JSON.stringify(failure))).toMatchObject({
@@ -143,7 +143,7 @@ it("names Mac Location access when it blocks identifying the glasses hotspot", a
     code: "ERR_HOTSPOT_JOIN",
     message: "Location access is required to identify the glasses hotspot on Mac [location raw=2]",
   })
-  service.holdGlassesWifi.mockRejectedValueOnce(
+  service.openFastLink.mockRejectedValueOnce(
     new service.GlassesWifiError("join", new Error("Location access is required")),
   )
   await expect(hotspotOtaTransport.prepare(check)).rejects.toMatchObject({code: "hotspot_location_denied"})
@@ -152,7 +152,7 @@ it("names Mac Location access when it blocks identifying the glasses hotspot", a
 it("leaves another pair's network and holds again, then gives up", async () => {
   identity.joinedGlassesIdentity.mockResolvedValue("other_glasses")
   await expect(hotspotOtaTransport.prepare(check)).rejects.toMatchObject({code: "hotspot_other_glasses"})
-  expect(service.holdGlassesWifi).toHaveBeenCalledTimes(3)
+  expect(service.openFastLink).toHaveBeenCalledTimes(3)
   expect(release).toHaveBeenCalledTimes(3)
 })
 
@@ -187,14 +187,14 @@ describe("the address the glasses can reach", () => {
 
   beforeEach(() => {
     service.backgroundDelay = jest.fn(() => new Promise<void>((resolve) => (expire = resolve)))
-    service.holdGlassesWifi.mockReset().mockImplementation(async () => ({
+    service.openFastLink.mockReset().mockImplementation(async () => ({
       binding,
       onChange: (listener: (event: LinkEvent) => void) => {
         emitLink = listener
         return () => {}
       },
       ready: async () => binding,
-      release,
+      close: release,
     }))
     server.start.mockImplementation(async (_manifest: string, _paths: unknown, address: string) => servedAt(address))
   })

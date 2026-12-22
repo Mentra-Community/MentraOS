@@ -164,6 +164,29 @@ returns the same photo after that. For a preview only, await `preview` and `rele
 `photo()`. `takePhoto(options)` is `capture(options).photo()` with no preview,
 releasing the glasses' copy once the photo is on the phone.
 
+### The fast link
+
+Photos come from the glasses over their Wi-Fi link, the fast link, while it is
+up (a full photo in under a second), and over Bluetooth otherwise. A miniapp
+that wants its photos fast opens the fast link and waits for it before it asks
+for photos:
+
+```typescript
+await session.link.openFast();   // resolves once it is up
+// ... take photos ...
+await session.link.closeFast();  // or close the miniapp
+```
+
+Opening it is the only thing that can show the phone's prompt to join the
+glasses' network (on iPhone), so open it when the person starts what needs it,
+such as when your miniapp opens or a session starts, never in the middle of a
+photo. It stays open, with no timeout, until `closeFast()` or your miniapp
+closes, and comes back by itself after the glasses restart. With the phone's
+Wi-Fi off, the person is asked once to turn it on; `openFast()` rejects with
+`PHONE_WIFI_OFF` if they don't. `session.link.onChange(({glasses, fast}) => ...)`
+tells you whether the glasses are connected and the fast link is `up` or `down`,
+right away and on every change.
+
 ### A photo for every button press
 
 When a press of the camera button means a photo, subscribe to the photos instead

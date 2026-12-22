@@ -21,9 +21,9 @@ import {
   ensureGlassesWifiPermission,
   glassesWifiPermissionKind,
   GlassesWifiError,
-  holdGlassesWifi,
+  openFastLink,
   backgroundDelay,
-  type GlassesWifiHold,
+  type FastLink,
 } from "@mentra/bluetooth-sdk/glasses-wifi"
 import {joinedGlassesIdentity} from "./HotspotGlassesIdentity"
 import {hotspotStartErrorCode} from "./OtaErrorMapping"
@@ -77,7 +77,7 @@ type EndpointWaiter = {
 }
 
 class HotspotOtaTransport {
-  private wifi: GlassesWifiHold | null = null
+  private wifi: FastLink | null = null
   /** Aborts a hold still waiting for the link when the attempt is torn down. */
   private holding: AbortController | null = null
   private active = false
@@ -224,7 +224,7 @@ class HotspotOtaTransport {
       for (let join = 1; ; join++) {
         // The glasses Wi-Fi service turns the hotspot on and joins it, or shares the link held.
         this.holding = new AbortController()
-        this.wifi = await holdGlassesWifi({
+        this.wifi = await openFastLink({
           consumer: "hotspot-ota",
           purpose: outgoing ? "outgoing-client" : "incoming-server",
           signal: this.holding.signal,
@@ -273,7 +273,7 @@ class HotspotOtaTransport {
         console.warn(`[OTA_PROGRESS] the hotspot joined belongs to other glasses (join ${join}) - leaving it`)
         const wrong = this.wifi
         this.wifi = null
-        await wrong.release()
+        await wrong.close()
         assertCurrent()
         if (join > WRONG_GLASSES_REJOINS) {
           throw new HotspotOtaTransportError(
@@ -439,7 +439,7 @@ class HotspotOtaTransport {
       if (errors.length) throw errors[0]
       const wifi = this.wifi
       this.wifi = null
-      await wifi?.release()
+      await wifi?.close()
     })()
     try {
       await this.teardownPromise

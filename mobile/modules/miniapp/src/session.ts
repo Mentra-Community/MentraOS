@@ -23,6 +23,7 @@ import {MiniappErrorCode, MiniappRequestType, MiniappResponseType} from "./proto
 import {createTransport, CreateTransportOptions} from "./transport/auto"
 import {Transport} from "./transport/types"
 import {CameraModule} from "./modules/camera"
+import {LinkModule} from "./modules/link"
 import {AuthModule} from "./modules/auth"
 import {CloudModule} from "./modules/cloud"
 import {ConfigurationModule, type ConfigurationSource} from "./modules/configuration"
@@ -307,6 +308,8 @@ export class MiniappSession<TChannels extends object = any> {
   public readonly speaker: SpeakerModule
   public readonly meeting: MeetingModule
   public readonly camera: CameraModule
+  /** The links to the glasses, and the fast link: open it for fast photos ({@link LinkModule}). */
+  public readonly link: LinkModule
   public readonly cloud: CloudModule
   public readonly dashboard: DashboardAPI
   public readonly glasses: GlassesModule
@@ -452,6 +455,7 @@ export class MiniappSession<TChannels extends object = any> {
     this.speaker = new SpeakerModule(this)
     this.meeting = new MeetingModule(this)
     this.camera = new CameraModule(this)
+    this.link = new LinkModule(this)
     this.cloud = new CloudModule(this)
     this.dashboard = new DashboardAPI(this)
     this.display = new DisplayManager(this)

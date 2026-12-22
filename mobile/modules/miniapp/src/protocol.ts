@@ -302,6 +302,10 @@ export enum MiniappRequestType {
   CAMERA_SESSION_READY = "miniapp_camera_session_ready",
   /** Close a camera session (`camera.close`): `{cameraId}`; answers once its photos are released and the link given back. */
   CAMERA_CLOSE = "miniapp_camera_close",
+  /** Open the miniapp's fast link (`link.openFast`); answers once it is up. Held until LINK_CLOSE_FAST or the miniapp closes. */
+  LINK_OPEN_FAST = "miniapp_link_open_fast",
+  /** Close the miniapp's fast link (`link.closeFast`). */
+  LINK_CLOSE_FAST = "miniapp_link_close_fast",
   VIDEO_RECORDING_START = "miniapp_video_recording_start",
   VIDEO_RECORDING_STOP = "miniapp_video_recording_stop",
   STREAM_START = "miniapp_stream_start",
@@ -580,6 +584,8 @@ export enum MiniappStreamType {
    * wifiEnabled, wifiDeclined, timestamp}`. Sent on subscribe and on every change.
    */
   CAMERA_TRANSPORT = "camera_transport",
+  /** The links to the glasses (`session.link.onChange`): `{glasses: "connected" | "disconnected", fast: "up" | "down"}`. Sent on subscribe and on every change. */
+  LINK_STATE = "link_state",
   STREAM_STATUS = "stream_status",
 }
 

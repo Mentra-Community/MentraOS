@@ -1,5 +1,5 @@
 import {describe, expect, mock, test} from "bun:test"
-import type {GlassesWifiBinding, GlassesWifiEvent, GlassesWifiHold} from "@mentra/bluetooth-sdk/glasses-wifi"
+import type {GlassesWifiBinding, GlassesWifiEvent, FastLink} from "@mentra/bluetooth-sdk/glasses-wifi"
 import "./bluetoothSdkTestMock"
 import type {GlassesStreamState} from "../GlassesStream"
 import type {MeetingVideoDeps} from "../MeetingGlassesVideo"
@@ -67,14 +67,14 @@ describe("the meeting's glasses video", () => {
 
   test("joins the meeting once, binds its receiver again on a rebuild, and asks for a fresh frame", async () => {
     const listeners = new Set<(event: GlassesWifiEvent) => void>()
-    const hold: GlassesWifiHold = {
+    const hold: FastLink = {
       binding: BINDING,
       onChange: (listener) => {
         listeners.add(listener)
         return () => listeners.delete(listener)
       },
       ready: async () => BINDING,
-      release: async () => {},
+      close: async () => {},
     }
     const beforeJoin = async () => {}
     const deps: MeetingVideoDeps = {

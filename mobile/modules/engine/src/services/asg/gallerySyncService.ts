@@ -22,7 +22,7 @@ import {SETTINGS, useSettingsStore} from "../../stores/settings"
 import {type PhotoInfo, type CaptureGroup} from "../../types/asg"
 import GlobalEventEmitter from "../../utils/GlobalEventEmitter"
 import {BgTimer} from "../../utils/timers"
-import {GlassesWifiError, holdGlassesWifi, type GlassesWifiHold} from "@mentra/bluetooth-sdk/glasses-wifi"
+import {GlassesWifiError, openFastLink, type FastLink} from "@mentra/bluetooth-sdk/glasses-wifi"
 import {fixGlassesClockIfSkewed} from "../glassesClockSync"
 import {detectClockSkew} from "../gallerySyncClock"
 import {MediaLibraryPermissions} from "../../utils/permissions/MediaLibraryPermissions"
@@ -81,7 +81,7 @@ type SyncManifestData = {
 
 class GallerySyncService {
   /** The glasses Wi-Fi link, held from the start of a sync to its end. */
-  private wifi: GlassesWifiHold | null = null
+  private wifi: FastLink | null = null
   private static instance: GallerySyncService
   private hotspotListenerRegistered = false
   private abortController: AbortController | null = null
@@ -619,7 +619,7 @@ class GallerySyncService {
     mediaProcessingQueue.reset()
     store.setRequestingHotspot()
     try {
-      this.wifi = await holdGlassesWifi({
+      this.wifi = await openFastLink({
         consumer: "gallery-sync",
         signal,
         beforeJoin: async (ssid) => {
@@ -1374,7 +1374,7 @@ class GallerySyncService {
     this.wifi = null
     useGallerySyncStore.getState().setHotspotInfo(null)
     try {
-      await wifi.release()
+      await wifi.close()
       console.log("[GallerySyncService] Glasses Wi-Fi released")
       return null
     } catch (error) {

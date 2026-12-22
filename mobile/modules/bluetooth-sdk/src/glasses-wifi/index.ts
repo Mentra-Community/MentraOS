@@ -12,13 +12,13 @@ export {
   ensureGlassesWifiPermission,
   glassesWifiPermissionKind,
   GlassesWifiError,
-  holdGlassesWifi,
+  openFastLink,
   PHONE_INTERNET_SETTLE_MS,
   onWifiDirectJoinFailure,
   type GlassesWifiBinding,
   type GlassesWifiEvent,
-  type GlassesWifiHold,
-  type GlassesWifiHoldOptions,
+  type FastLink,
+  type FastLinkOptions,
   type WifiDirectJoinFailure,
 } from "./service"
 export {createLink, linkState, onLinkChange, type GlassesLink, type LinkState} from "./link"

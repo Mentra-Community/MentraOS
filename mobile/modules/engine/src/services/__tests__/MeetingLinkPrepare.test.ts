@@ -2,7 +2,7 @@
 
 import {describe, expect, mock, test} from "bun:test"
 
-import type {GlassesWifiHold} from "@mentra/bluetooth-sdk/glasses-wifi"
+import type {FastLink} from "@mentra/bluetooth-sdk/glasses-wifi"
 
 import {glassesWifiStub} from "./bluetoothSdkTestMock"
 
@@ -22,7 +22,7 @@ const {MeetingLinkPrepare} = await import("../MeetingLinkPrepare")
 
 function fakeHold() {
   const release = mock(async () => undefined)
-  return {hold: {release} as unknown as GlassesWifiHold, release}
+  return {hold: {close: release} as unknown as FastLink, release}
 }
 
 describe("MeetingLinkPrepare", () => {
@@ -41,7 +41,7 @@ describe("MeetingLinkPrepare", () => {
   })
 
   test("a link that cannot come up is forgotten, so the next prepare tries again", async () => {
-    const take = mock(async (): Promise<GlassesWifiHold> => {
+    const take = mock(async (): Promise<FastLink> => {
       throw new Error("no glasses")
     })
     const links = new MeetingLinkPrepare(take)

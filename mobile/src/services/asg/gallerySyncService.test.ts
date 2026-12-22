@@ -166,7 +166,7 @@ const BINDING = {
   gateway: HOTSPOT_INFO.ip,
   phoneIpv4: "192.168.43.2",
 }
-const mockHoldGlassesWifi = jest.requireMock("@mentra/bluetooth-sdk/glasses-wifi").holdGlassesWifi as jest.Mock
+const mockHoldGlassesWifi = jest.requireMock("@mentra/bluetooth-sdk/glasses-wifi").openFastLink as jest.Mock
 
 /** The hold the glasses Wi-Fi service hands out: the fast link, held for the sync. */
 function fakeWifiHold() {
@@ -174,7 +174,7 @@ function fakeWifiHold() {
     binding: BINDING,
     onChange: jest.fn(() => () => {}),
     ready: jest.fn(async () => BINDING),
-    release: jest.fn(async () => {}),
+    close: jest.fn(async () => {}),
   }
 }
 let wifiHold = fakeWifiHold()
@@ -229,7 +229,7 @@ describe("GallerySyncService", () => {
     mockGetSyncState.mockResolvedValue({last_sync_time: 0, client_id: "c1", total_downloaded: 0, total_size: 0})
     mockListCaptures.mockImplementationOnce(async () => {
       // The list comes while the link is held.
-      expect(wifiHold.release).not.toHaveBeenCalled()
+      expect(wifiHold.close).not.toHaveBeenCalled()
       return EMPTY_LIST
     })
 
@@ -239,7 +239,7 @@ describe("GallerySyncService", () => {
       expect.objectContaining({consumer: "gallery-sync", signal: expect.any(AbortSignal)}),
     )
     expect(mockListCaptures).toHaveBeenCalledTimes(1)
-    expect(wifiHold.release).toHaveBeenCalledTimes(1)
+    expect(wifiHold.close).toHaveBeenCalledTimes(1)
     expect(useGallerySyncStore.getState()).toMatchObject({syncState: "complete", hotspotInfo: null})
   })
 
@@ -350,10 +350,10 @@ describe("GallerySyncService", () => {
     gallerySyncService.initialize()
     useGlassesStore.getState().setGlassesInfo({connection: {state: "connected", fullyBooted: true}})
     await startHeldSync()
-    wifiHold.release.mockRejectedValueOnce(new Error("Release failed"))
+    wifiHold.close.mockRejectedValueOnce(new Error("Release failed"))
     useGlassesStore.getState().setGlassesInfo({connection: {state: "disconnected"}})
     for (let i = 0; i < 10; i++) await Promise.resolve()
-    expect(wifiHold.release).toHaveBeenCalledTimes(1)
+    expect(wifiHold.close).toHaveBeenCalledTimes(1)
     expect(useGallerySyncStore.getState().lastError).toBe("Glasses disconnected")
   })
 
@@ -365,7 +365,7 @@ describe("GallerySyncService", () => {
       useGallerySyncStore.getState().setSyncState(state)
       await gallerySyncService.cleanup()
       expect(useGallerySyncStore.getState().syncState).toBe("cancelled")
-      expect(wifiHold.release).toHaveBeenCalledTimes(1)
+      expect(wifiHold.close).toHaveBeenCalledTimes(1)
       await startHeldSync()
       expect(mockHoldGlassesWifi).toHaveBeenCalledTimes(2)
       expect(useGallerySyncStore.getState().syncState).toBe("connecting_wifi")
@@ -405,13 +405,13 @@ describe("GallerySyncService", () => {
     await startHeldSync()
     useGallerySyncStore.getState().setSyncError("Original transfer failed")
     let finishRelease!: () => void
-    wifiHold.release.mockImplementationOnce(() => new Promise<void>((resolve) => (finishRelease = resolve)))
+    wifiHold.close.mockImplementationOnce(() => new Promise<void>((resolve) => (finishRelease = resolve)))
     let cleaned = false
     const cleanup = gallerySyncService.cleanup().then(() => {
       cleaned = true
     })
     for (let i = 0; i < 10; i++) await Promise.resolve()
-    expect(wifiHold.release).toHaveBeenCalledTimes(1)
+    expect(wifiHold.close).toHaveBeenCalledTimes(1)
     expect(cleaned).toBe(false)
     finishRelease()
     await cleanup
@@ -428,7 +428,7 @@ describe("GallerySyncService", () => {
     await startHeldSync()
     useGallerySyncStore.getState().setSyncError("Original transfer failed")
     const failure = new Error("Release failed")
-    wifiHold.release.mockRejectedValueOnce(failure)
+    wifiHold.close.mockRejectedValueOnce(failure)
     await expect(gallerySyncService.cleanup()).rejects.toBe(failure)
     expect(useGallerySyncStore.getState().lastError).toBe("Original transfer failed")
   })
@@ -443,11 +443,11 @@ describe("GallerySyncService", () => {
     for (let i = 0; i < 40 && !releaseTransfer; i++) await Promise.resolve()
     expect(releaseTransfer).toBeDefined()
     await gallerySyncService.cancelSync()
-    expect(wifiHold.release).toHaveBeenCalledTimes(1)
+    expect(wifiHold.close).toHaveBeenCalledTimes(1)
     expect(useGallerySyncStore.getState().hotspotInfo).toBeNull()
     releaseTransfer!()
     await starting
-    expect(wifiHold.release).toHaveBeenCalledTimes(1)
+    expect(wifiHold.close).toHaveBeenCalledTimes(1)
     expect(useGallerySyncStore.getState().syncState).toBe("cancelled")
   })
 
@@ -456,7 +456,7 @@ describe("GallerySyncService", () => {
     await startHeldSync()
     const releaseFailure = new Error("Release failed"),
       queueFailure = new Error("Queue cleanup failed")
-    wifiHold.release.mockRejectedValueOnce(releaseFailure)
+    wifiHold.close.mockRejectedValueOnce(releaseFailure)
     ;(localStorageService.clearSyncQueue as jest.Mock).mockRejectedValueOnce(queueFailure)
     let releaseNotification!: () => void
     ;(gallerySyncNotifications.showSyncCancelled as jest.Mock).mockImplementationOnce(
@@ -470,7 +470,7 @@ describe("GallerySyncService", () => {
     for (let i = 0; i < 20 && !releaseNotification; i++) await Promise.resolve()
     expect(localStorageService.clearSyncQueue).toHaveBeenCalled()
     expect(gallerySyncNotifications.showSyncCancelled).toHaveBeenCalled()
-    expect(wifiHold.release).toHaveBeenCalledTimes(1)
+    expect(wifiHold.close).toHaveBeenCalledTimes(1)
     expect(useGallerySyncStore.getState().syncState).toBe("cancelled")
     releaseNotification()
     const [failure, startFailure] = await Promise.all([cancellation, freshStart])
@@ -484,7 +484,7 @@ describe("GallerySyncService", () => {
     useGlassesStore.getState().setGlassesInfo({connection: {state: "connected", fullyBooted: true}})
     await startHeldSync()
     let finishRelease: (() => void) | undefined
-    wifiHold.release.mockImplementationOnce(() => new Promise<void>((resolve) => (finishRelease = resolve)))
+    wifiHold.close.mockImplementationOnce(() => new Promise<void>((resolve) => (finishRelease = resolve)))
     const cleanup = gallerySyncService.cleanup()
     const joinedCleanup = gallerySyncService.cleanup()
     const freshStart = startHeldSync()
@@ -501,7 +501,7 @@ describe("GallerySyncService", () => {
     useGlassesStore.getState().setGlassesInfo({connection: {state: "connected", fullyBooted: true}})
     await startHeldSync()
     let rejectRelease: ((error: Error) => void) | undefined
-    wifiHold.release.mockImplementationOnce(() => new Promise<void>((_resolve, reject) => (rejectRelease = reject)))
+    wifiHold.close.mockImplementationOnce(() => new Promise<void>((_resolve, reject) => (rejectRelease = reject)))
     const cleanup = gallerySyncService.cleanup().catch((error: unknown) => error)
     const freshStart = gallerySyncService.startSync().catch((error: unknown) => error)
     for (let i = 0; i < 20 && !rejectRelease; i++) await Promise.resolve()
@@ -679,7 +679,7 @@ describe("GallerySyncService", () => {
     expect(mockListCaptures).not.toHaveBeenCalled()
     expect(glassesGallery.fetchFile).not.toHaveBeenCalled()
     expect(useGallerySyncStore.getState()).toBe(state)
-    expect(wifiHold.release).toHaveBeenCalledTimes(1)
+    expect(wifiHold.close).toHaveBeenCalledTimes(1)
   })
 
   it("ignores a late capture completion after cleanup", async () => {
@@ -717,7 +717,7 @@ describe("GallerySyncService", () => {
     const notificationFailure = new Error("Notification failed")
     ;(gallerySyncNotifications.showSyncError as jest.Mock).mockRejectedValueOnce(notificationFailure)
     await expect(startFileDownload()).rejects.toBe(notificationFailure)
-    expect(wifiHold.release).toHaveBeenCalledTimes(1)
+    expect(wifiHold.close).toHaveBeenCalledTimes(1)
     expect(useGallerySyncStore.getState()).toMatchObject({hotspotInfo: null, lastError: "Recovery failed"})
   })
 
@@ -1063,7 +1063,7 @@ describe("GallerySyncService", () => {
       await flush()
 
       // The dead attempt's link is released, then a fresh attempt holds it again.
-      expect(wifiHold.release).toHaveBeenCalledTimes(1)
+      expect(wifiHold.close).toHaveBeenCalledTimes(1)
       expect(mockHoldGlassesWifi).toHaveBeenCalledTimes(1)
       expect(useGallerySyncStore.getState().syncState).toBe("connecting_wifi")
     })
@@ -1091,7 +1091,7 @@ describe("GallerySyncService", () => {
       expect(useGallerySyncStore.getState().syncState).toBe("syncing")
 
       await jest.advanceTimersByTimeAsync(20_000)
-      expect(wifiHold.release).toHaveBeenCalledTimes(1)
+      expect(wifiHold.close).toHaveBeenCalledTimes(1)
     })
 
     it("keeps a slow download that is still making progress", async () => {
@@ -1103,7 +1103,7 @@ describe("GallerySyncService", () => {
       }
 
       expect(useGallerySyncStore.getState().syncState).toBe("syncing")
-      expect(wifiHold.release).not.toHaveBeenCalled()
+      expect(wifiHold.close).not.toHaveBeenCalled()
     })
 
     it("leaves the sync alone while it waits for local processing to finish", async () => {
@@ -1116,7 +1116,7 @@ describe("GallerySyncService", () => {
       await flush()
 
       expect(useGallerySyncStore.getState().syncState).toBe("syncing")
-      expect(wifiHold.release).not.toHaveBeenCalled()
+      expect(wifiHold.close).not.toHaveBeenCalled()
     })
 
     it("ends the sync with why its transfer died when the resume can't start", async () => {
@@ -1370,12 +1370,12 @@ describe("GallerySyncService", () => {
     }
     jest.spyOn(service, "resolveSyncManifest").mockResolvedValueOnce({client_id: "c1", ...EMPTY_LIST})
     await startFileDownload()
-    expect(wifiHold.release).toHaveBeenCalledTimes(1)
+    expect(wifiHold.close).toHaveBeenCalledTimes(1)
     expect(useGallerySyncStore.getState().hotspotInfo).toBeNull()
     const repeated = service.closeHotspot()
     const followup = startHeldSync()
     await expect(repeated).resolves.toBeNull()
-    expect(wifiHold.release).toHaveBeenCalledTimes(1)
+    expect(wifiHold.close).toHaveBeenCalledTimes(1)
     await followup
     expect(mockHoldGlassesWifi).toHaveBeenCalledTimes(2)
   })
@@ -1412,10 +1412,10 @@ describe("GallerySyncService", () => {
       await gallerySyncService.cleanup()
       await startHeldSync()
       const state = useGallerySyncStore.getState()
-      const releases = wifiHold.release.mock.calls.length
+      const releases = wifiHold.close.mock.calls.length
       releaseError()
       await failed
-      expect(wifiHold.release).toHaveBeenCalledTimes(releases)
+      expect(wifiHold.close).toHaveBeenCalledTimes(releases)
       expect(useGallerySyncStore.getState()).toBe(state)
       expect(state.hotspotInfo).toEqual(HOTSPOT_INFO)
     },
@@ -1452,10 +1452,10 @@ describe("GallerySyncService", () => {
       expect(releaseError).toBeDefined()
       await startHeldSync()
       const state = useGallerySyncStore.getState()
-      const releases = wifiHold.release.mock.calls.length
+      const releases = wifiHold.close.mock.calls.length
       releaseError()
       await failed
-      expect(wifiHold.release).toHaveBeenCalledTimes(releases)
+      expect(wifiHold.close).toHaveBeenCalledTimes(releases)
       expect(useGallerySyncStore.getState()).toBe(state)
       expect(state.hotspotInfo).toEqual(HOTSPOT_INFO)
     },

@@ -15,7 +15,7 @@ class GlassesWifiError extends Error {
 let linkFailure: Error = new Error("link not reached")
 mock.module("@mentra/bluetooth-sdk/glasses-wifi", () => ({
   GlassesWifiError,
-  holdGlassesWifi: async () => {
+  openFastLink: async () => {
     throw linkFailure
   },
 }))

@@ -1,5 +1,5 @@
 import {describe, expect, mock, test} from "bun:test"
-import type {GlassesWifiBinding, GlassesWifiEvent, GlassesWifiHold} from "@mentra/bluetooth-sdk/glasses-wifi"
+import type {GlassesWifiBinding, GlassesWifiEvent, FastLink} from "@mentra/bluetooth-sdk/glasses-wifi"
 import "./bluetoothSdkTestMock"
 import type {GlassesStreamOptions} from "../GlassesStream"
 const {GlassesStream, GlassesStreamError, STREAM_HEALTHY_MS} = await import("../GlassesStream")
@@ -17,7 +17,7 @@ function fakeLink() {
   let current: GlassesWifiBinding | null = FIRST
   const waiting: Array<{resolve: (binding: GlassesWifiBinding) => void; reject: (error: Error) => void}> = []
   const release = mock(async () => {})
-  const hold: GlassesWifiHold = {
+  const hold: FastLink = {
     get binding() {
       return current ?? FIRST
     },
@@ -32,12 +32,12 @@ function fakeLink() {
             waiting.push({resolve, reject})
             signal?.addEventListener("abort", () => reject(new Error("cancelled")), {once: true})
           }),
-    release,
+    close: release,
   }
   const emit = (event: GlassesWifiEvent) => listeners.forEach((listener) => listener(event))
   return {
     hold,
-    release,
+    close: release,
     lose: () => {
       current = null
       emit({type: "lost", reason: "glasses left"})
@@ -135,7 +135,7 @@ describe("GlassesStream", () => {
     expect(h.stream.state().phase).toBe("failed")
     await h.stream.stop()
     expect(h.calls).toEqual(["close"])
-    expect(h.link.release).toHaveBeenCalledTimes(1)
+    expect(h.link.close).toHaveBeenCalledTimes(1)
   })
 
   test("a lost link waits for the service to bring it back, then reopens at the new address", async () => {
@@ -151,7 +151,7 @@ describe("GlassesStream", () => {
     expect(h.stream.state()).toMatchObject({phase: "live", generation: 1})
     // The service owns joins and their retries: a lost link costs the stream no rebuild or pause.
     expect(h.sleeps).toEqual([])
-    expect(h.link.release).not.toHaveBeenCalled()
+    expect(h.link.close).not.toHaveBeenCalled()
   })
 
   test("the stream releases its hold after three minutes of uninterrupted loss", async () => {
@@ -171,7 +171,7 @@ describe("GlassesStream", () => {
     await tick()
     expect(h.failed).toHaveBeenCalledTimes(1)
     expect(h.failed.mock.calls[0][0].message).toContain("Glasses Wi-Fi link ended")
-    expect(h.link.release).toHaveBeenCalledTimes(1)
+    expect(h.link.close).toHaveBeenCalledTimes(1)
     expect(h.stream.state().phase).toBe("stopped")
   })
 
@@ -245,16 +245,16 @@ describe("GlassesStream", () => {
       throw new Error("port still held")
     })
     await expect(h.stream.stop()).rejects.toThrow("port still held")
-    expect(h.link.release).not.toHaveBeenCalled()
+    expect(h.link.close).not.toHaveBeenCalled()
     await h.stream.stop()
     expect(h.calls.filter((call) => call === "close")).toHaveLength(1)
-    expect(h.link.release).toHaveBeenCalledTimes(1)
+    expect(h.link.close).toHaveBeenCalledTimes(1)
     expect(h.stream.state().phase).toBe("stopped")
   })
 
   test("stop during the hold cancels it and never opens the receiver", async () => {
     const h = harness()
-    let resolveHold!: (hold: GlassesWifiHold) => void
+    let resolveHold!: (hold: FastLink) => void
     h.holdWifi.mockImplementationOnce(() => new Promise((resolve) => (resolveHold = resolve)))
     const started = h.stream.start().catch((error) => error)
     await tick()
@@ -265,7 +265,7 @@ describe("GlassesStream", () => {
     expect(await started).toBeInstanceOf(Error)
     await stopped
     expect(h.calls).toEqual([])
-    expect(h.link.release).toHaveBeenCalledTimes(1)
+    expect(h.link.close).toHaveBeenCalledTimes(1)
   })
 
   test("a lost link that exceeds the stream timeout fails once, without rebuilding", async () => {

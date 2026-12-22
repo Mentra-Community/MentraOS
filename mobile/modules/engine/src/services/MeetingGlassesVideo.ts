@@ -11,7 +11,7 @@
  * them.
  */
 
-import type {GlassesWifiHold, GlassesWifiHoldOptions} from "@mentra/bluetooth-sdk/glasses-wifi"
+import type {FastLink, FastLinkOptions} from "@mentra/bluetooth-sdk/glasses-wifi"
 import {
   GlassesStream,
   GlassesStreamError,
@@ -131,9 +131,9 @@ export function meetingJoinFailure(error: unknown): MeetingJoinError {
 
 export interface MeetingVideoDeps {
   /** Tests pass a fake glasses Wi-Fi service. */
-  holdWifi?(options: GlassesWifiHoldOptions): Promise<GlassesWifiHold>
+  holdWifi?(options: FastLinkOptions): Promise<FastLink>
   /** Runs before the phone joins the glasses' hotspot, which takes its internet. */
-  beforeJoin?: GlassesWifiHoldOptions["beforeJoin"]
+  beforeJoin?: FastLinkOptions["beforeJoin"]
   /** The ACS join, with a local receiver for [bindAddress]. */
   joinMeeting(bindAddress: string | undefined, report: StreamReport): Promise<void>
   /** The bound listener's URL. */

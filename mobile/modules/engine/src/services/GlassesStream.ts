@@ -24,11 +24,11 @@
  */
 
 import {
-  holdGlassesWifi,
+  openFastLink,
   backgroundDelay,
   whenGlassesReady,
-  type GlassesWifiHold,
-  type GlassesWifiHoldOptions,
+  type FastLink,
+  type FastLinkOptions,
 } from "@mentra/bluetooth-sdk/glasses-wifi"
 import {PhotoPauseController} from "./PhotoPauseController"
 
@@ -101,7 +101,7 @@ export interface GlassesStreamOptions {
   receiver: StreamReceiver
   publisher: GlassesPublisher
   /** The link's `beforeJoin`: runs before the phone joins the glasses' hotspot. */
-  beforeJoin?: GlassesWifiHoldOptions["beforeJoin"]
+  beforeJoin?: FastLinkOptions["beforeJoin"]
   /**
    * The consumer needs the phone's own internet (a call, a stream to the cloud): the link never
    * joins the glasses' hotspot when that would leave the phone with none.
@@ -118,7 +118,7 @@ export interface GlassesStreamOptions {
 
 export interface GlassesStreamDeps {
   /** The glasses Wi-Fi service's hold; tests pass a fake. */
-  holdWifi?(options: GlassesWifiHoldOptions): Promise<GlassesWifiHold>
+  holdWifi?(options: FastLinkOptions): Promise<FastLink>
   /** The glasses' Bluetooth, which publishing needs; tests pass a fake. */
   whenGlassesReady?(signal: AbortSignal, timeoutMs: number): Promise<"ready" | "returned" | "away">
   backgroundDelay?(ms: number): Promise<void>
@@ -144,7 +144,7 @@ export class GlassesStream {
   private phase: GlassesStreamPhase = "idle"
   private steps: GlassesStreamStepState[] = freshSteps()
   private generation = 0
-  private hold: GlassesWifiHold | null = null
+  private hold: FastLink | null = null
   private unsubscribe: (() => void) | null = null
   private url: string | null = null
   /** The receiver was asked to open, and hasn't closed since. */
@@ -163,7 +163,7 @@ export class GlassesStream {
   private liveAt: number | null = null
   private stopped: Promise<void> | null = null
   private readonly photoPause: PhotoPauseController
-  private readonly holdWifi: (options: GlassesWifiHoldOptions) => Promise<GlassesWifiHold>
+  private readonly holdWifi: (options: FastLinkOptions) => Promise<FastLink>
   private readonly whenGlassesReady: (signal: AbortSignal, timeoutMs: number) => Promise<"ready" | "returned" | "away">
   private readonly backgroundDelay: typeof backgroundDelay
   private readonly sleep: (ms: number) => Promise<void>
@@ -173,7 +173,7 @@ export class GlassesStream {
     private readonly options: GlassesStreamOptions,
     deps: GlassesStreamDeps = {},
   ) {
-    this.holdWifi = deps.holdWifi ?? holdGlassesWifi
+    this.holdWifi = deps.holdWifi ?? openFastLink
     this.whenGlassesReady = deps.whenGlassesReady ?? whenGlassesReady
     this.backgroundDelay = deps.backgroundDelay ?? backgroundDelay
     this.sleep = deps.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)))
@@ -444,7 +444,7 @@ export class GlassesStream {
     this.unsubscribe = null
     const hold = this.hold
     this.hold = null
-    await hold?.release()
+    await hold?.close()
   }
 
   private becomeLive(): void {

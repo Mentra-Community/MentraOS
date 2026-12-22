@@ -1,6 +1,6 @@
 import {beforeEach, describe, expect, it, jest} from "@jest/globals"
 
-import type {GlassesWifiEvent, GlassesWifiHoldOptions} from "../glasses-wifi/service"
+import type {GlassesWifiEvent, FastLinkOptions} from "../glasses-wifi/service"
 
 // The glasses Wi-Fi service and the glasses connection, faked: each hold records itself and can
 // emit its link's changes; tests move the Wi-Fi link and the Bluetooth connection.
@@ -18,7 +18,7 @@ jest.mock("../glasses-wifi/service", () => ({
     mockState.upListeners.add(listener)
     return () => mockState.upListeners.delete(listener)
   },
-  holdGlassesWifi: async ({consumer}: GlassesWifiHoldOptions) => {
+  openFastLink: async ({consumer}: FastLinkOptions) => {
     if (mockState.fail) throw mockState.fail
     let listener: ((event: GlassesWifiEvent) => void) | undefined
     const hold = {consumer, released: false, emit: (event: GlassesWifiEvent) => listener?.(event)}
@@ -29,7 +29,7 @@ jest.mock("../glasses-wifi/service", () => ({
         return () => (listener = undefined)
       },
       ready: async () => ({ssid: "glasses", password: "", gateway: "192.168.43.1"}),
-      release: async () => {
+      close: async () => {
         hold.released = true
       },
     }

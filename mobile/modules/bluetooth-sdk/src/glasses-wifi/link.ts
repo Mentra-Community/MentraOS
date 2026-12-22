@@ -1,6 +1,6 @@
 import {isConnectedGlassesConnectionStatus} from "../BluetoothSdk.types"
 import {glassesConnection, onGlassesConnection, watchGlassesConnection} from "./connection"
-import {glassesWifiUp, holdGlassesWifi, onGlassesWifiUp, type GlassesWifiHold} from "./service"
+import {glassesWifiUp, openFastLink, onGlassesWifiUp, type FastLink} from "./service"
 
 /**
  * The phone's links to the glasses, as the Bluetooth SDK's and the Miniapp SDK's `link` show them:
@@ -53,13 +53,13 @@ export function onLinkChange(handler: (state: LinkState) => void): () => void {
 
 /** One holder of the fast link: the app's own, or one per miniapp. */
 export function createLink(consumer: string): GlassesLink {
-  let current: {abort: AbortController; hold: Promise<GlassesWifiHold>} | null = null
+  let current: {abort: AbortController; hold: Promise<FastLink>} | null = null
   const closeFast = async () => {
     const entry = current
     if (!entry) return
     current = null
     entry.abort.abort()
-    await entry.hold.then((hold) => hold.release()).catch(() => undefined)
+    await entry.hold.then((hold) => hold.close()).catch(() => undefined)
   }
   return {
     get state() {
@@ -74,7 +74,7 @@ export function createLink(consumer: string): GlassesLink {
         const abort = new AbortController()
         current = entry = {
           abort,
-          hold: holdGlassesWifi({consumer, signal: abort.signal, wifiDirectOnly: options?.wifiDirectOnly}),
+          hold: openFastLink({consumer, signal: abort.signal, wifiDirectOnly: options?.wifiDirectOnly}),
         }
       }
       try {

@@ -10,7 +10,15 @@
  */
 
 import {parsePhotoCompression} from "@mentra/cloud-protocol/photo-compression"
-import {linkState, onLinkChange, openCameraSession, type CameraSession} from "@mentra/bluetooth-sdk/glasses-wifi"
+import {
+  createLink,
+  isPhoneWifiOff,
+  linkState,
+  onLinkChange,
+  openCameraSession,
+  type CameraSession,
+  type GlassesLink,
+} from "@mentra/bluetooth-sdk/glasses-wifi"
 import {AppState, PermissionsAndroid, Platform, type Permission} from "react-native"
 import * as Battery from "expo-battery"
 import * as Clipboard from "expo-clipboard"
@@ -695,6 +703,9 @@ class LocalMiniappRuntime {
   })
   /** The camera_transport stream's watchers, started with its first subscription. */
   private cameraTransportWatch: (() => void) | null = null
+  /** Each miniapp's fast link (`session.link.openFast`), held until it closes it or the miniapp closes. */
+  private readonly miniappLinks = new Map<string, GlassesLink>()
+  private linkStateWatch: (() => void) | null = null
 
   /**
    * The SoftAP call being started or running, if any.
@@ -1340,6 +1351,7 @@ class LocalMiniappRuntime {
     // remain active for another subscriber; a rejected FOV release then stops
     // renewing the departed owner's lease and ASG restores it once idle.
     this.closeCameraSessions(packageName)
+    void this.closeMiniappLink(packageName)
     this.photoWifi.forget(packageName)
     void meetingLinks
       .release(packageName)
@@ -1758,6 +1770,12 @@ class LocalMiniappRuntime {
       case MiniappRequestType.CAMERA_SESSION_READY:
       case MiniappRequestType.CAMERA_CLOSE:
         void this.handleCameraSession(packageName, requestType, payload, requestId)
+        break
+      case MiniappRequestType.LINK_OPEN_FAST:
+        void this.openMiniappLink(packageName, requestId)
+        break
+      case MiniappRequestType.LINK_CLOSE_FAST:
+        void this.closeMiniappLink(packageName).finally(() => this.sendResult(packageName, requestId, true))
         break
       case MiniappRequestType.CAMERA_WARM_UP:
         void this.handleCameraWarmUp(packageName, payload, requestId)
@@ -2672,6 +2690,9 @@ class LocalMiniappRuntime {
         }
       } else if (stream === "phone_battery") {
         void this.emitPhoneBatteryAs(packageName, "phone_battery")
+      } else if (stream === MiniappStreamType.LINK_STATE) {
+        this.watchLinkState()
+        this.sendLinkState([packageName])
       } else if (stream === MiniappStreamType.CAMERA_TRANSPORT) {
         this.watchCameraTransport()
         void this.sendCameraTransport([packageName])
@@ -4718,6 +4739,64 @@ class LocalMiniappRuntime {
       stopLink()
       stopAnswers()
     }
+  }
+
+  /**
+   * `link.openFast()`: the miniapp's own hold on the fast link, kept until it closes it or the miniapp closes. With the
+   * phone's Wi-Fi off the person is asked once to turn it on, and the link is tried again if they do.
+   */
+  private async openMiniappLink(packageName: string, requestId?: string): Promise<void> {
+    let link = this.miniappLinks.get(packageName)
+    if (!link) {
+      link = createLink(`miniapp ${packageName}`)
+      this.miniappLinks.set(packageName, link)
+    }
+    try {
+      try {
+        await link.openFast()
+      } catch (error) {
+        if (!isPhoneWifiOff(error)) throw error
+        if (!(await this.photoWifi.ensureWifi(packageName)))
+          throw Object.assign(new Error("The phone's Wi-Fi is off"), {code: "PHONE_WIFI_OFF"})
+        // Closed while the person answered: the link was given back, so don't open it again.
+        if (this.miniappLinks.get(packageName) !== link)
+          throw Object.assign(new Error("The fast link was closed"), {code: "FAST_LINK_CLOSED"})
+        await link.openFast()
+      }
+      this.sendResult(packageName, requestId, true)
+    } catch (error) {
+      if (this.miniappLinks.get(packageName) === link) this.miniappLinks.delete(packageName)
+      this.sendResult(packageName, requestId, false, undefined, {
+        code: (error as {code?: string}).code || MiniappErrorCode.INTERNAL,
+        message: error instanceof Error ? error.message : "The fast link didn't come up",
+      })
+    }
+  }
+
+  /** `link.closeFast()`, or the miniapp closed: give its fast link back. */
+  private async closeMiniappLink(packageName: string): Promise<void> {
+    const link = this.miniappLinks.get(packageName)
+    this.miniappLinks.delete(packageName)
+    await link
+      ?.closeFast()
+      .catch((error) => console.warn(`${LOG_TAG}: fast link close failed for ${packageName}`, error))
+  }
+
+  /** `link_state`: the links to the glasses, as the Bluetooth SDK's `link.state` gives them. */
+  private sendLinkState(packageNames: Iterable<string>): void {
+    const subscribed = this.streamSubscribers.get(MiniappStreamType.LINK_STATE)
+    const data = linkState()
+    for (const packageName of packageNames) {
+      if (!subscribed?.has(packageName)) continue
+      this.sendToMiniapp(packageName, {type: MiniappResponseType.EVENT, streamType: MiniappStreamType.LINK_STATE, data})
+    }
+  }
+
+  private watchLinkState(): void {
+    if (this.linkStateWatch) return
+    this.linkStateWatch = onLinkChange(() =>
+      this.sendLinkState(this.streamSubscribers.get(MiniappStreamType.LINK_STATE) ?? []),
+    )
   }
 
   /** A miniapp closed: its camera sessions stop taking photos and give the link back once their photos are released. */

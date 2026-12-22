@@ -66,11 +66,11 @@ beforeEach(async () => {
   netInfo.fetch.mockReset().mockResolvedValue(wifiInternet)
   delete mockSeams.requestPhoneWifiEnable
   downloader.prepareArtifacts.mockClear()
-  service.holdGlassesWifi.mockReset().mockImplementation(async () => ({
+  service.openFastLink.mockReset().mockImplementation(async () => ({
     binding,
     onChange: () => () => {},
     ready: async () => binding,
-    release: async () => {},
+    close: async () => {},
   }))
 })
 afterEach(async () => {
@@ -94,7 +94,7 @@ it("asks for Wi-Fi before downloading and continues once Wi-Fi carries the inter
   expect(mockSeams.requestPhoneWifiEnable).toHaveBeenCalledTimes(1)
   expect(netInfo.fetch).toHaveBeenCalledTimes(2)
   expect(downloader.prepareArtifacts).toHaveBeenCalledTimes(1)
-  expect(service.holdGlassesWifi).toHaveBeenCalledTimes(1)
+  expect(service.openFastLink).toHaveBeenCalledTimes(1)
 })
 
 it("asks the glasses Wi-Fi link's permission, and fails before the download when it is refused", async () => {
@@ -102,7 +102,7 @@ it("asks the glasses Wi-Fi link's permission, and fails before the download when
   await expect(hotspotOtaTransport.prepare(check)).rejects.toMatchObject({code: "hotspot_wifi_permission_denied"})
   expect(service.ensureGlassesWifiPermission).toHaveBeenCalledTimes(1)
   expect(downloader.prepareArtifacts).not.toHaveBeenCalled()
-  expect(service.holdGlassesWifi).not.toHaveBeenCalled()
+  expect(service.openFastLink).not.toHaveBeenCalled()
 })
 
 it("names location as the refused permission where the phone asks for it (Android 12 and older)", async () => {
@@ -117,7 +117,7 @@ it("fails as Wi-Fi off, before the download or glasses hotspot, when the prompt 
   mockSeams.requestPhoneWifiEnable = jest.fn(async () => ({enabled: false, cancelled: true}))
   await expect(hotspotOtaTransport.prepare(check)).rejects.toMatchObject({code: "hotspot_wifi_disabled"})
   expect(downloader.prepareArtifacts).not.toHaveBeenCalled()
-  expect(service.holdGlassesWifi).not.toHaveBeenCalled()
+  expect(service.openFastLink).not.toHaveBeenCalled()
 })
 
 it("fails as Wi-Fi off when the host has no Wi-Fi prompt or cannot show it", async () => {
@@ -127,20 +127,18 @@ it("fails as Wi-Fi off when the host has no Wi-Fi prompt or cannot show it", asy
     throw Object.assign(new Error("background"), {code: "REQUEST_ABORTED"})
   })
   await expect(hotspotOtaTransport.prepare(check)).rejects.toMatchObject({code: "hotspot_wifi_disabled"})
-  expect(service.holdGlassesWifi).not.toHaveBeenCalled()
+  expect(service.openFastLink).not.toHaveBeenCalled()
 })
 
 it("reports Wi-Fi off when the glasses Wi-Fi service finds it off", async () => {
-  service.holdGlassesWifi.mockRejectedValueOnce(
+  service.openFastLink.mockRejectedValueOnce(
     new service.GlassesWifiError("join", Object.assign(new Error("Wi-Fi is off"), {code: "SOFTAP_WIFI_DISABLED"})),
   )
   await expect(hotspotOtaTransport.prepare(check)).rejects.toMatchObject({code: "hotspot_wifi_disabled"})
 })
 
 it("keeps a join failure with Wi-Fi on as a join failure", async () => {
-  service.holdGlassesWifi.mockRejectedValueOnce(
-    new service.GlassesWifiError("join", new Error("Could not connect to A")),
-  )
+  service.openFastLink.mockRejectedValueOnce(new service.GlassesWifiError("join", new Error("Could not connect to A")))
   await expect(hotspotOtaTransport.prepare(check)).rejects.toMatchObject({code: "hotspot_join_failed"})
 })
 
@@ -156,10 +154,10 @@ it.each(["ios", "android"])("serves only the factory system over a private link 
     "http://192.168.43.2/version.json",
   )
   expect(downloader.planArtifacts).toHaveBeenLastCalledWith({...check, updates: ["mtk"]})
-  expect(service.holdGlassesWifi).toHaveBeenCalledWith(
+  expect(service.openFastLink).toHaveBeenCalledWith(
     expect.objectContaining({consumer: "hotspot-ota", purpose: "incoming-server"}),
   )
   expect(downloader.prepareArtifacts.mock.invocationCallOrder[0]).toBeLessThan(
-    service.holdGlassesWifi.mock.invocationCallOrder[0],
+    service.openFastLink.mock.invocationCallOrder[0],
   )
 })
