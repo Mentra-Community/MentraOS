@@ -322,6 +322,15 @@ describe("Settings: the workspace page", () => {
         "You'll lose access to Ridgeline Field Services, and signing in won't add you back. An admin has to invite you.\n\nNo miniapps come off this phone.",
       ),
     ).toBeTruthy()
+    await act(async () => {
+      fireEvent.press(screen.getByText("Leave"))
+    })
+    await settle()
+    // Settings says so at once, before Core is asked again.
+    expect(useMyWorkspaceStore.getState()).toMatchObject({
+      workspace: null,
+      removedFrom: {workspaceId: RIDGELINE.workspaceId, name: "Ridgeline Field Services", left: true},
+    })
   })
 
   it("leaves through the confirm, then Core, then at once the desired state", async () => {
@@ -348,6 +357,8 @@ describe("Settings: the workspace page", () => {
     expect(mockNav.goBack).toHaveBeenCalled()
     expect(screen.queryByText("Leave workspace")).toBeNull()
     expect(useMyWorkspaceStore.getState().workspace).toBeNull()
+    // Not a company sign-in's workspace: nothing keeps them out, so there is nothing to say.
+    expect(useMyWorkspaceStore.getState().removedFrom).toBeNull()
   })
 
   it("names the miniapps the workspace installed on this phone in the confirm", async () => {

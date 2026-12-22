@@ -320,9 +320,13 @@ export async function showNoticeForFleetState(
   }
 }
 
-/** The person left their workspace. Fleet's `unmanaged` answer, fetched at once, lets the notice show again. */
-function leftWorkspace(): void {
-  useMyWorkspaceStore.getState().set(null)
+/**
+ * The person left `workspace`. Settings says so at once when their company sign-in won't add them back, as Core's next
+ * answer does. Fleet's `unmanaged` answer, fetched at once, lets the notice show again.
+ */
+function leftWorkspace(workspace: MyWorkspace): void {
+  const {workspaceId, name, leavingKeepsOut} = workspace
+  useMyWorkspaceStore.getState().set(null, leavingKeepsOut ? {workspaceId, name, left: true} : null)
   refreshDesiredStateNow()
 }
 
@@ -346,7 +350,7 @@ export async function leaveWithConfirm(current: MyWorkspace): Promise<LeaveOutco
     toast("fleet:somethingWentWrong")
     return "failed"
   }
-  leftWorkspace()
+  leftWorkspace(current)
   return "left"
 }
 
