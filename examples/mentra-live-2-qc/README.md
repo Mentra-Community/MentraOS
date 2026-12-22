@@ -4,7 +4,7 @@ Factory quality check for Mentra Live 2 glasses, built on Mentra Engine the same
 [Bluetooth example](../bluetooth/react-native/README.md). The Start page lists the Mentra Live 2 glasses in pairing
 mode around, live, from Engine's Mentra Live pairing scan (`src/qc/glassesSelection.ts`): new units, with no owner, open
 pairing by themselves once they have started. One unit is selected by itself; with several, the worker taps theirs. Each
-shows its last status on this phone as the checklist's mark (green check PASS, amber check PARTIAL PASS, red cross FAIL,
+shows its last status on this phone as the checklist's mark (green check PASS, red cross FAIL,
 grey dash Aborted, kept with QC's settings by the unit's Bluetooth address, which QC's BES update doesn't change as it does
 the unit's name, `src/qc/lastVerdict.ts`), so units not yet QC'd have no mark; units QC'd on
 another phone have none either. With none listed, Start is disabled and
@@ -49,12 +49,12 @@ Last, by themselves:
 - **Video sound:** QC decodes each video's sound track on the phone (`modules/video-sound`) and takes its typical loudness, the median of 20 ms windows, so a click doesn't count. Quieter than about -70 dB is silent and fails, and so does a video more than half clipped. A working microphone in a quiet room records about -62 dB.
 - **Unpair:** last, while the unit is still connected, it forgets every phone and QC checks it kept no owner and no bond, so it opens pairing for its customer at its next start; the phone removes its own bond too. On Mentra Live 2 a BES without forget-all, such as the PVT factory BES, fails Unpair; QC's BES update brings one that has it. A Mentra Live 1 is unpaired from this phone, as Abort does.
 
-It ends with PASS or FAIL for the unit, or PARTIAL PASS when it passed with something skipped: the result's Not a full QC line names each section switched off and each check skipped by itself, with why.
+QC shows PASS when all required checks pass and FAIL otherwise. The result lists disabled sections and any individual checks skipped, with their reasons.
 
 **Settings**, from the Start page, choose the glasses, Mentra Live 2 (the default) or Mentra Live 1, and switch off
-whole sections to go faster (`src/qc/sections.ts`): BES firmware, System firmware, the automatic checks, Gallery sync (with Video sound, which measures the synced videos), the worker's actions (charger, button, touch pad, wear) and the worker's questions (lights, speakers). All are on by default, and the phone keeps the choices (`src/qc/model.ts`). On Mentra Live 1 the updates and the
-Speakers loopback don't apply: the updates' switches are greyed out, their rows say so, and they don't make a pass partial.
-Changing the model scans for it again. A section switched off shows its rows as Skipped in Settings, which never fails the unit. Start, and the result, say Not a full QC and name what was skipped; a pass is then PARTIAL PASS, never PASS. It opens in Chinese; the EN button at the top right switches to English, and QC remembers the choice. The plan for the offline factory
+whole sections to go faster (`src/qc/sections.ts`): BES firmware, System firmware, the automatic checks, Gallery sync (with Video sound, which measures the synced videos), the worker's actions (charger, button, touch pad, wear) and the worker's questions (lights, speakers). Only BES and System firmware default to off. The phone keeps the choices (`src/qc/model.ts`). On Mentra Live 1 the updates and the
+Speakers loopback don't apply: the updates' switches are greyed out, their rows say so, and they are omitted from the skipped list.
+Changing the model scans for it again. A section switched off shows its rows as Skipped in Settings, which never fails the unit. Start and the result list what was skipped. It opens in Chinese; the EN button at the top right switches to English, and QC remembers the choice. The plan for the offline factory
 app is in the Mentra monorepo's `design_docs/hardware/live-2/factory-qc-offline/plan.md`.
 
 App id: `com.mentra.qc`.

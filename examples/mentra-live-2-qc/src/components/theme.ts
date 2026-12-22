@@ -16,7 +16,6 @@ export const colors = {
   greenDeep: '#248A3D',
   red: '#FF3B30',
   redLive: '#FF5252',
-  amber: '#FF9500',
   gold: '#FFCC00',
   ble: '#84B5E8',
   store: '#E8C66B',

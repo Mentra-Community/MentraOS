@@ -3,8 +3,7 @@ import type {VersionInfoResult} from '@mentra/engine/bluetooth-sdk';
 /** `previews`: what the check brought to the phone (local file URIs), shown as proof under its row. */
 /** `notChecked`: a row that didn't run, switched off in Settings, not on the model, or that the unit can't answer,
  * which doesn't fail the unit. */
-/** `skipped`: what a full QC checks that this row didn't, and why. The result names it in its Not a full QC line,
- * and a pass is then PARTIAL PASS, as with a section switched off. */
+/** `skipped`: checks this row skipped and why, shown under the verdict. */
 export type CheckResult = {
   pass: boolean;
   notChecked?: true;

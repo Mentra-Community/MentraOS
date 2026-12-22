@@ -1,19 +1,18 @@
 import type {CheckResult, Message} from './checks';
 
-/** A unit's QC verdict: PASS, PARTIAL PASS when sections were off in Settings or checks were skipped, or FAIL. */
-export type Verdict = 'PASS' | 'PARTIAL PASS' | 'FAIL';
+export type Verdict = 'PASS' | 'FAIL';
 
 /** A unit's last status on this phone: its last run's verdict, or Aborted when the worker aborted it last. */
 export type LastStatus = Verdict | 'Aborted';
 
-const STATUSES: readonly LastStatus[] = ['PASS', 'PARTIAL PASS', 'FAIL', 'Aborted'];
+const STATUSES: readonly LastStatus[] = ['PASS', 'FAIL', 'Aborted'];
 
 /** QC's settings on the phone (App.tsx's MMKV), where it also keeps each unit's last verdict. */
 export type VerdictStore = {getString(key: string): string | undefined; set(key: string, value: string): void};
 
-/** The run's verdict, from whether every row passed and how many sections or checks it skipped (skipsOf). */
-export function runVerdict(pass: boolean, skipped: number): Verdict {
-  return pass ? (skipped ? 'PARTIAL PASS' : 'PASS') : 'FAIL';
+/** Skipped rows are successful results. A failed or unfinished row prevents a pass. */
+export function runVerdict(results: (CheckResult | undefined)[]): Verdict {
+  return results.every(result => result?.pass) ? 'PASS' : 'FAIL';
 }
 
 /** What a run didn't check that a full QC does: the sections switched off, then what its rows skipped by themselves
@@ -34,6 +33,7 @@ const key = (unit: string) => `verdict.${unit}`;
 /** The last status this phone gave the unit, or undefined if this phone never finished or aborted a QC of it. */
 export function lastVerdict(store: VerdictStore, unit: string): LastStatus | undefined {
   const saved = store.getString(key(unit));
+  if (saved === 'PARTIAL PASS') return 'PASS'; // Older versions marked successful runs with skips separately.
   return STATUSES.find(status => status === saved);
 }
 

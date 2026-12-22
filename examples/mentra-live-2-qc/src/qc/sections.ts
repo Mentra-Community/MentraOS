@@ -4,8 +4,8 @@ import type {OperatorCheck} from './operatorChecks';
 /**
  * What the factory can switch off on the Settings page to go faster: the BES update, the system update, the automatic
  * checks, Gallery sync (with Video sound, which measures the synced videos), and the worker's two kinds of steps on
- * Your turn. All on by default, kept on the phone. A section switched off shows its
- * rows as skipped, which never fails the unit, and the result names it, so such a pass is never taken for a full one.
+ * Your turn. Only the two updates default to off. The phone keeps each choice. A section switched off shows its
+ * rows as skipped, which never fails the unit, and the result names it.
  */
 export type Section = 'bes' | 'system' | 'auto' | 'gallery' | 'actions' | 'questions';
 
@@ -20,7 +20,7 @@ export const SECTIONS: {key: Section; label: string}[] = [
 
 export type Sections = Record<Section, boolean>;
 
-export const ALL_ON: Sections = {bes: true, system: true, auto: true, gallery: true, actions: true, questions: true};
+export const DEFAULT_SECTIONS: Sections = {bes: false, system: false, auto: true, gallery: true, actions: true, questions: true};
 
 /** The sections a row belongs to: it's skipped when any of them is off. Pairing and unpairing always run; Your turn
  * is skipped when both its sections are. Gallery sync and Video sound are automatic checks with a switch of their own;

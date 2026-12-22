@@ -16,7 +16,7 @@ import {checkBoard, checkVersions, errorDetail, msg, notSent, notSentBy, withInt
 import {QcOperator} from './qc/QcOperator';
 import {anyRowFailed, failureVersions, keepVersions, type UnitVersions} from './qc/failureVersions';
 import {OPERATOR_CHECKS} from './qc/operatorChecks';
-import {ALL_ON, SECTIONS, operatorChecksOn, rowSections, sectionApplies, skippedSections, type Section, type Sections} from './qc/sections';
+import {DEFAULT_SECTIONS, SECTIONS, operatorChecksOn, rowSections, sectionApplies, skippedSections, type Section, type Sections} from './qc/sections';
 import {MODELS, modelFrom, rowApplies, type Model} from './qc/model';
 import {QcPair} from './qc/QcPair';
 import {chooseGlasses} from './qc/glassesSelection';
@@ -37,7 +37,7 @@ initLanguage(settings.getString('language'), language => settings.set('language'
 
 /** The Settings page's sections (src/qc/sections.ts), kept across launches. */
 const savedSections = (): Sections =>
-  Object.fromEntries(SECTIONS.map(({key}) => [key, settings.getBoolean(`section.${key}`) ?? ALL_ON[key]])) as Sections;
+  Object.fromEntries(SECTIONS.map(({key}) => [key, settings.getBoolean(`section.${key}`) ?? DEFAULT_SECTIONS[key]])) as Sections;
 
 /** The Settings page's model (src/qc/model.ts), kept across launches. */
 const savedModel = (): Model => modelFrom(settings.getString('model'));
@@ -300,9 +300,10 @@ function QcUnit({onNextUnit}: {onNextUnit: () => void}) {
     setPhase('running');
   }, []);
 
+  const verdict = runVerdict(STEPS.map(s => results[s.key]));
   // The unit's verdict stays on this phone, so the Start page marks units already QC'd.
   useEffect(() => {
-    if (phase === 'result' && glasses) recordVerdict(settings, unitKey(glasses), runVerdict(STEPS.every(s => results[s.key]?.pass), runSkips(runSections, model, results).length));
+    if (phase === 'result' && glasses) recordVerdict(settings, unitKey(glasses), verdict);
     // Once, when the run ends.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phase]);
@@ -372,9 +373,7 @@ function QcUnit({onNextUnit}: {onNextUnit: () => void}) {
   if (aborted) return <AbortPage unit={unit} onDone={onNextUnit} />;
 
   const done = phase === 'result';
-  // A pass with sections off or checks skipped is a partial one, and says which.
   const skippedRun = runSkips(runSections, model, results);
-  const verdict = runVerdict(STEPS.every(s => results[s.key]?.pass), skippedRun.length);
   return (
     <SafeAreaView style={styles.page}>
         <TopBar under={operatorFailed || anyRowFailed(results) ? <FailureVersions versions={versions} /> : null}>
@@ -568,12 +567,12 @@ function FailureVersions({versions}: {versions: UnitVersions}) {
 }
 
 /** The sections a run skipped, and the checks it skipped by themselves with why, under its verdict and on the Start
- * page: never taken for a full QC. */
+ * page. */
 function SkippedNote({skipped}: {skipped: {label: string; reason?: Message}[]}) {
   useLanguage();
   const named = ({label, reason}: {label: string; reason?: Message}) => (reason ? msg('{label} ({reason})', {label: msg(label), reason}) : msg(label));
   const names = msg(skipped.map((_, i) => `{s${i}}`).join(', '), Object.fromEntries(skipped.map((s, i) => [`s${i}`, named(s)])));
-  return <Text style={[styles.body, styles.skipped]}>{t('Not a full QC. Skipped: {sections}', {sections: names})}</Text>;
+  return <Text style={[styles.body, styles.skipped]}>{t('Skipped: {sections}', {sections: names})}</Text>;
 }
 
 /**
@@ -797,14 +796,13 @@ function usePhoneReadiness(on: boolean): PhoneReadiness | null {
   return readiness;
 }
 
-const VERDICT_COLORS: Record<Verdict, string> = {PASS: colors.greenDeep, 'PARTIAL PASS': colors.amber, FAIL: colors.red};
+const VERDICT_COLORS: Record<Verdict, string> = {PASS: colors.greenDeep, FAIL: colors.red};
 
-type MarkStatus = 'pass' | 'partial' | 'fail' | 'skipped' | 'pending';
+type MarkStatus = 'pass' | 'fail' | 'skipped' | 'pending';
 
-/** The checklist's marks: a check, an amber check for a partial pass, a cross, a dash for skipped, a circle for not yet. */
+/** The checklist's marks: a check, a cross, a dash for skipped, a circle for not yet. */
 const MARKS: Record<MarkStatus, {symbol: string; color: string}> = {
   pass: {symbol: '✓', color: colors.greenDeep},
-  partial: {symbol: '✓', color: colors.amber},
   fail: {symbol: '✗', color: colors.red},
   skipped: {symbol: '–', color: colors.muted},
   pending: {symbol: '○', color: colors.muted},
@@ -820,7 +818,7 @@ function StatusMark({status, label}: {status: MarkStatus; label?: string}) {
   );
 }
 
-const LAST_STATUS_MARKS: Record<LastStatus, MarkStatus> = {PASS: 'pass', 'PARTIAL PASS': 'partial', FAIL: 'fail', Aborted: 'skipped'};
+const LAST_STATUS_MARKS: Record<LastStatus, MarkStatus> = {PASS: 'pass', FAIL: 'fail', Aborted: 'skipped'};
 
 /** A listed unit's last status on this phone, as the checklist's mark; none for a unit this phone never finished. */
 function VerdictMark({verdict}: {verdict?: LastStatus}) {
@@ -945,7 +943,7 @@ const styles = StyleSheet.create({
   abortButton: {borderRadius: 18, borderWidth: 1.5, borderColor: colors.red, paddingHorizontal: 14, paddingVertical: 6},
   abortText: {fontSize: 16, fontWeight: '700', color: colors.red},
   abortDisabled: {opacity: 0.35},
-  skipped: {color: colors.amber, fontWeight: '700'},
+  skipped: {color: colors.muted},
   settingRow: {flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 8},
   settingsLink: {alignSelf: 'center', padding: 12},
   settingsText: {fontSize: 17, fontWeight: '600', color: colors.greenDeep},

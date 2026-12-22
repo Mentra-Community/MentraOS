@@ -1,7 +1,13 @@
 import {expect, test} from 'bun:test';
 
 import {OPERATOR_CHECKS} from './operatorChecks';
-import {ALL_ON, operatorChecksOn, rowSections, skippedSections} from './sections';
+import {DEFAULT_SECTIONS, operatorChecksOn, rowSections, skippedSections} from './sections';
+
+const ALL_ON = {...DEFAULT_SECTIONS, bes: true, system: true};
+
+test('only the firmware updates default to off', () => {
+  expect(skippedSections(DEFAULT_SECTIONS, 'live_2').map(s => s.key)).toEqual(['bes', 'system']);
+});
 
 test('each row belongs to its sections, and pairing and unpairing always run', () => {
   expect(rowSections('bes')).toEqual(['bes']);
