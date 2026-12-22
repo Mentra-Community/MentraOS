@@ -32,7 +32,12 @@
  * when it records none), so the audit log can say whose membership it was.
  */
 
-import {blockedByRequiredMicrosoft, signedInWithWorkspaceDirectory} from "../microsoft/company-sign-in.service"
+import {
+  blockedByRequiredMicrosoft,
+  disconnectDirectoriesIn,
+  endDirectorySessions,
+  signedInWithWorkspaceDirectory,
+} from "../microsoft/company-sign-in.service"
 import {isDirectoryId} from "../microsoft/app"
 import {clearRemoval, recordRemoval, REMOVAL_BLOCKS_COMPANY_SIGN_IN} from "../microsoft/removal.service"
 import {
@@ -639,9 +644,11 @@ export async function workspaceRefusingOtherJoins(
  * Delete a workspace after confirming its name. Deleting ends every membership,
  * revokes every credential and pending invitation, ends the workspace's licenses
  * and releases their seats (`endLicensesForOwner`), deletes the set of miniapps
- * it assigns through Fleet (`clearAssignedPackages`), bumps the authorization
- * revision, and keeps the workspace row (`status: "deleted"`) so audit history
- * stays resolvable and its id is never reused. It records `workspace.deleted`.
+ * it assigns through Fleet (`clearAssignedPackages`), disconnects its Microsoft
+ * directories as Disconnect does (their people are signed out, and each may
+ * connect to another workspace), bumps the authorization revision, and keeps
+ * the workspace row (`status: "deleted"`) so audit history stays resolvable and
+ * its id is never reused. It records `workspace.deleted`.
  *
  * Only an owner (an Organization Admin, the system) may, and not while any
  * service holds the workspace (`deletion-hold.service`): that is 409
@@ -655,27 +662,31 @@ export async function workspaceRefusingOtherJoins(
  * service's to handle; it learns of the deletion from the change feed.
  */
 export async function deleteWorkspace(actor: Actor, workspaceId: string, opts: {confirmName: string}): Promise<void> {
-  await withTransaction(async session => {
+  const directories = await withTransaction(async session => {
     const workspace = await assertCanDelete(session, actor, workspaceId, opts.confirmName)
-    await deleteWorkspaceIn(session, workspace, actor)
+    return deleteWorkspaceIn(session, workspace, actor)
   })
+  await endDirectorySessions(workspaceId, directories)
 }
 
 /**
  * Every step of deleting `workspace` after the checks of who may and whether it should be, in the
  * caller's transaction: the workspace row becomes `deleted` (one revision bump, which serializes the
  * deletion with any other change there), its active memberships end (`workspace_deleted`), its keys and pending invitations are revoked, its licenses end and release their seats, its
- * assigned miniapps' set is deleted, and `workspace.deleted`
+ * assigned miniapps' set is deleted, its Microsoft directories are disconnected, and `workspace.deleted`
  * is recorded for `actor`. `after` is merged into that event's `after` (`{status: "deleted", ...after}`).
  * `deleteWorkspace` calls it after `assertCanDelete`; giving way to another workspace
- * (`yieldAutomaticWorkspace`) calls it after finding the workspace holds nothing.
+ * (`yieldAutomaticWorkspace`) and leaving call it after finding the workspace holds nothing.
+ *
+ * Returns the directories it disconnected, for `endDirectorySessions` once the transaction commits. A workspace that
+ * holds nothing has none (`workspacesHoldingNothing`).
  */
 export async function deleteWorkspaceIn(
   session: ClientSession,
   workspace: Pick<WorkspaceRow, "workspaceId" | "name">,
   actor: Actor,
   after: Record<string, unknown> = {},
-): Promise<void> {
+): Promise<string[]> {
   const {workspaceId} = workspace
   const now = new Date()
   await bumpRevision(session, workspaceId, undefined, {status: "deleted", deletedAt: now})
@@ -688,6 +699,7 @@ export async function deleteWorkspaceIn(
   await WorkspaceInvitationModel.updateMany({workspaceId, status: "pending"}, {$set: {status: "revoked"}}, {session})
   await endLicensesForOwner(session, {type: "workspace", workspaceId}, "workspace_deleted", actor)
   await clearAssignedPackages(session, workspaceId)
+  const directories = await disconnectDirectoriesIn(session, actor, workspaceId)
   await recordWorkspaceEvent(session, {
     workspaceId,
     action: "workspace.deleted",
@@ -696,6 +708,7 @@ export async function deleteWorkspaceIn(
     before: {name: workspace.name, status: "active"},
     after: {status: "deleted", ...after},
   })
+  return directories
 }
 
 async function assertCanDelete(

@@ -178,6 +178,14 @@ describe("Delete workspace", () => {
     expect(writes()).toEqual([{ method: "DELETE", path: WS, body: { confirmName: WORKSPACE_NAME } }]);
   });
 
+  test("the host's warning is a sentence in the dialog, not on the page", async () => {
+    const warning = "Everyone at acme.test loses access.";
+    await mount("owner", (api) => <WorkspaceSettingsPanel api={api} workspaceId={WORKSPACE_ID} deleteWarning={warning} />);
+    expect(document.body.textContent).not.toContain(warning);
+    await click(byText("Delete workspace", "button"));
+    expect(theDialog().textContent).toContain(warning);
+  });
+
   test("a refusal because a service holds the workspace is shown in the dialog, in words", async () => {
     const { world } = await mount("owner", (api) => <WorkspaceSettingsPanel api={api} workspaceId={WORKSPACE_ID} />);
     const holds = [{ service: "store", reason: "owns_miniapps", count: 1 }];

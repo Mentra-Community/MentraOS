@@ -22,6 +22,7 @@ import type {Model} from "mongoose"
 import {connectMongo, disconnectMongo, withTransaction} from "../packages/core/src/connections/mongo.connection"
 import {AccessCredentialModel} from "../packages/core/src/models/access-credential.model"
 import {LegacyBrowserIdentityModel} from "../packages/core/src/models/legacy-browser-identity.model"
+import {CompanyConnectionModel} from "../packages/core/src/models/company-connection.model"
 import {LicenseModel} from "../packages/core/src/models/license.model"
 import {SigninIdentityModel} from "../packages/core/src/models/signin-identity.model"
 import {UserModel} from "../packages/core/src/models/user.model"
@@ -79,6 +80,7 @@ const MODELS: Model<any>[] = [
   WorkspaceAuditEventModel,
   SigninIdentityModel,
   LicenseModel,
+  CompanyConnectionModel,
 ]
 
 let databaseUrl: string
@@ -105,6 +107,16 @@ const service: Actor = {kind: "service", service: "store", email: null}
 
 let counter = 0
 const nextId = () => `${Date.now().toString(36)}${(counter++).toString(36)}`
+
+/** A Microsoft directory connected to the workspace (stands in for the connect page). */
+const connectDirectory = (workspaceId: string) =>
+  CompanyConnectionModel.create({
+    tid: "4a1c2b3d-0000-4000-8000-00000000a001",
+    workspaceId,
+    status: "connected",
+    connectedByMentraUserId: "mu_me",
+    connectedAt: new Date(),
+  })
 
 /** Add an active membership directly (stands in for the invitation flow). */
 async function addMember(
@@ -701,6 +713,7 @@ describe("the automatic workspace", () => {
         ["a license that has not ended", ws => license(ws)],
         ["a deletion hold", ws =>
           setDeletionHold("store", ws, {reason: "owns_miniapps", count: 1, asOf: nextHoldAsOf()})],
+        ["a connected Microsoft directory", ws => connectDirectory(ws)],
       ]
       for (const [what, hold] of cases) {
         await Promise.all(MODELS.map(model => model.deleteMany({})))
@@ -885,6 +898,7 @@ describe("the automatic workspace", () => {
           })],
         ["a deletion hold", ws =>
           setDeletionHold("store", ws, {reason: "owns_miniapps", count: 1, asOf: nextHoldAsOf()})],
+        ["a connected Microsoft directory", ws => connectDirectory(ws)],
       ]
       for (const [what, hold] of holds) {
         await Promise.all(MODELS.map(model => model.deleteMany({})))

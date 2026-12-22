@@ -8,7 +8,7 @@
  * whoever holds `workspace.memberPolicy.manage`, the owners; while it keeps members from leaving, Leave
  * is disabled for everyone else and says why. A workspace a service holds (`deletionHolds`, such as the Store's while it
  * owns a miniapp) cannot be deleted by anyone, so for them Delete is disabled and says why.
- * A host adds what deleting means in its context with `deleteNotice`. Leaving and deleting each ask in
+ * A host adds what deleting means in its context with `deleteNotice`, on the page, and `deleteWarning`, in the dialog. Leaving and deleting each ask in
  * a dialog (`ConfirmDialog`), and a refused one says why there, with the dialog still open.
  */
 
@@ -46,6 +46,8 @@ interface SettingsPanelProps {
   onLeft?(): void;
   /** A warning shown above the delete confirmation, for consequences that depend on the host. */
   deleteNotice?: ReactNode;
+  /** One sentence in the dialog that asks, for what else deleting this workspace does. */
+  deleteWarning?: ReactNode;
 }
 
 export function WorkspaceSettingsPanel(props: SettingsPanelProps) {
@@ -73,6 +75,7 @@ function SettingsForms({
   onDeleted,
   onLeft,
   deleteNotice,
+  deleteWarning,
   detail,
   checkingHolds,
   onCheckHolds,
@@ -198,6 +201,7 @@ function SettingsForms({
                 checkingHolds={checkingHolds}
                 onCheckHolds={onCheckHolds}
                 deleteNotice={deleteNotice}
+                deleteWarning={deleteWarning}
                 busy={busy}
                 onDelete={async (typed) => {
                   rename.reset();
@@ -335,6 +339,7 @@ export function DeleteSection({
   checkingHolds = false,
   onCheckHolds,
   deleteNotice,
+  deleteWarning,
   busy,
   onDelete,
 }: {
@@ -346,6 +351,8 @@ export function DeleteSection({
   /** Look the holds up again. */
   onCheckHolds?(): void;
   deleteNotice?: ReactNode;
+  /** One sentence in the dialog, under what deleting does. */
+  deleteWarning?: ReactNode;
   busy: boolean;
   onDelete(typedName: string): Promise<void>;
 }) {
@@ -391,7 +398,12 @@ export function DeleteSection({
       {ask.asking ? (
         <ConfirmDialog
           title={t.title(workspaceName)}
-          description={t.body}
+          description={
+            <>
+              {t.body}
+              {deleteWarning ? <span className="text-foreground block pt-2">{deleteWarning}</span> : null}
+            </>
+          }
           cancelLabel={confirmStrings.cancel}
           confirmLabel={t.action}
           typeToConfirm={{

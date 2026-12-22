@@ -62,7 +62,9 @@ import {
   bumpRevision,
   insertWorkspace,
   roleEntry,
+  touchWorkspace,
   validateName,
+  WorkspaceError,
   type Actor,
 } from "../workspaces/workspace.service"
 import {forgetDirectoryState} from "./directory-access"
@@ -477,6 +479,11 @@ async function completeConnect(attempt: CompanyConnectAttemptRow, {granted}: {gr
       if (!chosen) throw new ConnectRefused("workspace_not_allowed")
       workspaceId = chosen.workspaceId
       workspaceName = chosen.name
+      // Writes the workspace, so a deletion at the same moment conflicts with this and one of the two retries: the
+      // deletion then disconnects the directory, or this finds the workspace gone.
+      await touchWorkspace(session, workspaceId).catch(err => {
+        throw err instanceof WorkspaceError ? new ConnectRefused("workspace_not_allowed") : err
+      })
       await makeOwner(session, workspaceId, admin)
     }
     const existing = await CompanyConnectionModel.findOne({tid}).session(session).lean()

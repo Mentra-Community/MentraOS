@@ -20,6 +20,10 @@
  * with no directory connected, only the workspace's Owners act in it until one
  * is again, or an Owner turns it off.
  *
+ * Deleting the workspace disconnects its directories the same way
+ * (`disconnectDirectoriesIn` in the deletion's transaction, then
+ * `endDirectorySessions`), so each can connect to another workspace.
+ *
  * Require Microsoft sign-in: only people signed in with one of the
  * workspace's connected directories act as its members. Core checks the
  * person's key, `(entra:<tid>, oid)`, never their email: a personal account
@@ -32,6 +36,7 @@
 
 import {COMPANY_INTUNE_APPROVED_PERMISSION, newCompanyPermissions} from "@mentra/cloud-protocol/company-sign-in"
 import {createLogger} from "@mentra/cloud-shared"
+import type {ClientSession} from "mongoose"
 
 import {CompanyConnectionModel} from "../../models/company-connection.model"
 import {UserModel} from "../../models/user.model"
@@ -128,13 +133,39 @@ async function membersFromDirectory(workspaceId: string, tid: string): Promise<n
  */
 export async function disconnectDirectory(actor: Actor, workspaceId: string, directoryId: string): Promise<CompanySignInStatus> {
   if (typeof directoryId !== "string" || !directoryId) fail("invalid_request", "directoryId is required")
-  await withTransaction(async session => {
-    const connection = await CompanyConnectionModel.findOne({tid: directoryId, workspaceId, status: "connected"}).session(session).lean()
-    if (!connection) fail("not_found", "this directory isn't connected to the workspace")
+  const disconnected = await withTransaction(async session => {
+    const directories = await disconnectDirectoriesIn(session, actor, workspaceId, {directoryId})
+    if (directories.length === 0) fail("not_found", "this directory isn't connected to the workspace")
     // Who acts as a member may change (Require Microsoft sign-in reads the connected directories): a new revision.
     await bumpRevision(session, workspaceId, undefined)
+    return directories
+  })
+  await endDirectorySessions(workspaceId, disconnected)
+  return companySignInStatus(workspaceId, actor)
+}
+
+/**
+ * Mark the workspace's connected directories (or only `opts.directoryId`) disconnected in the caller's transaction,
+ * recording `company_sign_in.disconnected` for each. The caller writes the workspace document in the same
+ * transaction, and once it commits calls `endDirectorySessions` with the ids this returns.
+ */
+export async function disconnectDirectoriesIn(
+  session: ClientSession,
+  actor: Actor,
+  workspaceId: string,
+  opts: {directoryId?: string} = {},
+): Promise<string[]> {
+  const connections = await CompanyConnectionModel.find({
+    workspaceId,
+    status: "connected",
+    ...(opts.directoryId === undefined ? {} : {tid: opts.directoryId}),
+  })
+    .sort({connectedAt: 1})
+    .session(session)
+    .lean()
+  for (const connection of connections) {
     await CompanyConnectionModel.updateOne(
-      {tid: directoryId, workspaceId, status: "connected"},
+      {tid: connection.tid, workspaceId, status: "connected"},
       {$set: {status: "disconnected", disconnectedAt: new Date()}},
       {session},
     )
@@ -142,17 +173,24 @@ export async function disconnectDirectory(actor: Actor, workspaceId: string, dir
       workspaceId,
       action: "company_sign_in.disconnected",
       actor: auditActor(actor),
-      target: {workspaceId, directoryId},
+      target: {workspaceId, directoryId: connection.tid},
       before: {status: "connected"},
       after: {status: "disconnected", ...(connection.domain ? {domain: connection.domain} : {})},
     })
-  })
-  // The directory's people are refused from now on, sessions already running included: Core forgets that it was
-  // connected, and their Portal sessions end.
-  forgetDirectoryState(directoryId)
-  const portalSessions = await revokePortalSessionsForSource(microsoftTenantId(directoryId), "directory_disconnected")
-  logger.info({workspaceId, tid: directoryId, portalSessions}, "company directory disconnected")
-  return companySignInStatus(workspaceId, actor)
+  }
+  return connections.map(connection => connection.tid)
+}
+
+/**
+ * After a disconnect commits: each directory's people are refused from now on, sessions already running included. Core
+ * forgets that the directory was connected, and their Portal sessions end.
+ */
+export async function endDirectorySessions(workspaceId: string, directoryIds: readonly string[]): Promise<void> {
+  for (const directoryId of directoryIds) forgetDirectoryState(directoryId)
+  for (const directoryId of directoryIds) {
+    const portalSessions = await revokePortalSessionsForSource(microsoftTenantId(directoryId), "directory_disconnected")
+    logger.info({workspaceId, tid: directoryId, portalSessions}, "company directory disconnected")
+  }
 }
 
 export async function setRequireMicrosoftSignIn(actor: Actor, workspaceId: string, value: boolean): Promise<CompanySignInStatus> {

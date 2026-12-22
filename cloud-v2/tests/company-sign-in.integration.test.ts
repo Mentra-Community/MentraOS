@@ -25,6 +25,8 @@
  *   - calling as the person's own Teams user: Runtime's ACS exchange for any
  *     connected directory, against a fake ACS (`ms.acs`);
  *   - "Require Microsoft sign-in", by key and never by email;
+ *   - deleting a connected workspace: its directories are disconnected with
+ *     it, so they connect to a new one and its people join that;
  *   - approving Intune app protection on its own, from Settings: only a
  *     directory with Intune can, and failing it never touches the connection;
  *   - removing a company person: their next sign-in, on the web or the phone,
@@ -1154,6 +1156,21 @@ describe("a website signs in with Microsoft through Core's sign-in server", () =
     return browser.cookies(PORTAL_ORIGIN).get(PORTAL_COOKIE)!.value
   }
 
+  test("the Owner who deleted their connected workspace gets the sign-in page, which says why and links to connecting again", async () => {
+    const ada = acmeAdmin()
+    const {done} = await connect(ada)
+    const workspaceId = done!.searchParams.get("connected")!
+    const {browser, session} = await portalMicrosoftSignIn(ada)
+    const deleted = await portalApi(`${PORTAL_COOKIE}=${session}`, `/workspaces/${workspaceId}`, {method: "DELETE", body: {confirmName: "Acme"}})
+    expect(deleted.status).toBe(204)
+    const signInPage = await portalLoginGoesTo(browser)
+    expect(signInPage.pathname).toBe("/login")
+    expect(await detailsOf(browser, signInPage)).toMatchObject({
+      companySignIn: true,
+      companyNotConnected: {domain: "acme.test", connectUrl: `${PORTAL_ORIGIN}/connect?email=ada%40acme.test`},
+    })
+  })
+
   for (const method of ["google", "email"] as const) {
     test(`disconnected while signed in: the Portal asks to sign in and says why, and a Mentra account (${method}) gets in and stays in`, async () => {
       const {browser} = await disconnectedWhileSignedIn()
@@ -1697,6 +1714,103 @@ describe("disconnecting a directory", () => {
     const daveOwner = `${PORTAL_COOKIE}=${daveSignIn.sessionCookie!}`
     expect((await settings(daveOwner, workspaceId, {method: "PUT", body: {requireMicrosoftSignIn: false}})).status).toBe(200)
     expect((await authorize(dave as any, {workspaceId})).allowed).toBe(true)
+  })
+})
+
+describe("deleting a workspace with a connected directory", () => {
+  const remove = (cookie: string, workspaceId: string, confirmName: string) =>
+    portalApi(cookie, `/workspaces/${workspaceId}`, {method: "DELETE", body: {confirmName}})
+
+  test("disconnects it: everyone is signed out, and the same admin connects it to a new workspace, where its people land", async () => {
+    const ada = acmeAdmin()
+    const {done} = await connect(ada)
+    const workspaceId = done!.searchParams.get("connected")!
+    const owner = await signInAdminToPortal(ada)
+    const bob: MsPerson = {tid: ACME, oid: randomUUID(), name: "Bob", email: "bob@acme.test"}
+    const phone = await exchange(await ms.sessionToken(bob))
+    const mine = (accessToken: string) =>
+      app.request(`${PORTAL_ORIGIN}/api/client/workspaces/mine`, {headers: {authorization: `Bearer ${accessToken}`}})
+    expect((await mine(phone.body.access_token!)).status).toBe(200)
+    // Another company's connection isn't touched.
+    await connect({tid: GLOBEX, oid: randomUUID(), name: "Gil", email: "gil@globex.test", roles: [GLOBAL_ADMINISTRATOR]}, {choice: {newWorkspaceName: "Globex"}})
+
+    // A delete that is refused disconnects nothing.
+    expect((await remove(owner, workspaceId, "Wrong name")).status).toBe(400)
+    expect(await CompanyConnectionModel.findOne({tid: ACME}).lean()).toMatchObject({workspaceId, status: "connected"})
+
+    expect((await remove(owner, workspaceId, "Acme")).status).toBe(204)
+    const row = await CompanyConnectionModel.findOne({tid: ACME}).lean()
+    expect(row).toMatchObject({workspaceId, status: "disconnected"})
+    expect(row!.disconnectedAt).toBeInstanceOf(Date)
+    expect(await CompanyConnectionModel.findOne({tid: GLOBEX}).lean()).toMatchObject({status: "connected"})
+    const adaUser = await UserModel.findOne({tenantUserId: ada.oid}).lean()
+    const events = await WorkspaceAuditEventModel.find({workspaceId}).sort({_id: 1}).lean()
+    expect(events.slice(-2)).toMatchObject([
+      {
+        action: "company_sign_in.disconnected",
+        actor: {kind: "user", mentraUserId: adaUser!.mentraUserId},
+        target: {workspaceId, directoryId: ACME},
+        before: {status: "connected"},
+        after: {status: "disconnected", domain: "acme.test"},
+      },
+      {action: "workspace.deleted"},
+    ])
+
+    // Everyone from the directory is signed out, the Owner who deleted it included.
+    expect((await portalApi(owner, "/me")).status).toBe(401)
+    expect(await BrowserSessionModel.countDocuments({tenantId: `entra:${ACME}`, revokedAt: null})).toBe(0)
+    expect((await mine(phone.body.access_token!)).status).toBe(401)
+    expect((await exchange(await ms.sessionToken(bob))).body).toEqual({error: "unauthorized_client", error_description: "organization_not_connected"})
+    expect((await discover("bob@acme.test")).body.result).toBe("not_connected")
+
+    // The same admin starts at the connect page again, with a new workspace.
+    const again = await connect(ada, {choice: {newWorkspaceName: "Acme again"}})
+    expect(again.error).toBeNull()
+    expect(again.view).toMatchObject({connected: null, workspaces: []})
+    const next = again.done!.searchParams.get("connected")!
+    expect(next).not.toBe(workspaceId)
+    expect(await CompanyConnectionModel.findOne({tid: ACME}).lean()).toMatchObject({workspaceId: next, status: "connected", disconnectedAt: null})
+    // Bob, a member of the deleted one, is in the new one when he signs in.
+    const back = await exchange(await ms.sessionToken(bob))
+    expect(back.status).toBe(200)
+    expect(((await (await mine(back.body.access_token!)).json()) as {workspace: unknown}).workspace).toMatchObject({workspaceId: next})
+    const bobUser = await UserModel.findOne({tenantUserId: bob.oid}).lean()
+    expect(await WorkspaceMembershipModel.find({mentraUserId: bobUser!.mentraUserId, status: "active"}).lean()).toMatchObject([{workspaceId: next, role: "member"}])
+    expect((await portalApi(await signInAdminToPortal(ada), `/workspaces/${next}`)).status).toBe(200)
+  })
+
+  test("disconnects every directory it has, whoever deletes it; a Mentra account stays signed in", async () => {
+    const {done} = await connect(acmeAdmin())
+    const workspaceId = done!.searchParams.get("connected")!
+    await CompanyConnectionModel.create({tid: GLOBEX, workspaceId, status: "connected", domain: "globex.test", connectedByMentraUserId: "mu_gil", connectedAt: new Date()})
+    const signIn = await portalSignIn(app, supabase, {portal: "portal", person: {sub: "supa-olga", email: "olga@example.com", emailConfirmed: true}})
+    const olga = `${PORTAL_COOKIE}=${signIn.sessionCookie!}`
+    const user = await UserModel.findOne({tenantUserId: "supa-olga"}).lean()
+    await placeInWorkspace({workspaceId, mentraUserId: user!.mentraUserId, email: "olga@example.com", role: "owner"})
+    expect((await remove(olga, workspaceId, "Acme")).status).toBe(204)
+    expect(await CompanyConnectionModel.countDocuments({status: "connected"})).toBe(0)
+    expect(await WorkspaceAuditEventModel.distinct("target.directoryId", {workspaceId, action: "company_sign_in.disconnected"})).toEqual([ACME, GLOBEX])
+    expect((await portalApi(olga, "/me")).status).toBe(200)
+  })
+
+  test("a connect finishing as the workspace is deleted never leaves the directory connected to it", async () => {
+    const ada = acmeAdmin()
+    const signIn = await portalSignIn(app, supabase, {portal: "portal", person: {sub: "supa-olga", email: "olga@example.com", emailConfirmed: true}})
+    const user = await UserModel.findOne({tenantUserId: "supa-olga"}).lean()
+    const olga = {kind: "user" as const, mentraUserId: user!.mentraUserId, email: "olga@example.com", emailVerified: true, isOrganizationAdmin: false}
+    const adaUser = await findOrCreateUser({tenantId: `entra:${ACME}`, tenantUserId: ada.oid})
+    for (let round = 0; round < 8; round++) {
+      const {workspaceId} = await createWorkspace(olga, {name: "Pilot"})
+      // An Owner already, so connecting changes no membership.
+      await placeInWorkspace({workspaceId, mentraUserId: adaUser.mentraUserId, email: "ada@acme.test", role: "owner"})
+      const [connected, deleted] = await Promise.all([
+        connect(ada, {choice: {workspaceId}}),
+        Bun.sleep(round * 5).then(() => remove(`${PORTAL_COOKIE}=${signIn.sessionCookie!}`, workspaceId, "Pilot")),
+      ])
+      expect(deleted.status).toBe(204)
+      expect([null, "workspace_not_allowed"]).toContain(connected.error)
+      expect(await CompanyConnectionModel.countDocuments({status: "connected"})).toBe(0)
+    }
   })
 })
 

@@ -3,8 +3,9 @@
  *
  * An automatic workspace **holds nothing** when it is active and automatic, has no deletion hold, the
  * person's Owner membership is its only active membership (an imported membership waiting for its person
- * counts as another), and it has no pending invitation that has not expired, no unrevoked key, and no
- * license that has not ended. `workspacesHoldingNothing` asks about many workspaces at once, one read per
+ * counts as another), and it has no pending invitation that has not expired, no unrevoked key, no
+ * license that has not ended, and no connected Microsoft directory (deleting it would sign the whole
+ * company out). `workspacesHoldingNothing` asks about many workspaces at once, one read per
  * check and each check only on the workspaces the earlier ones left. `listWorkspacesForUser` marks such a
  * workspace `replaceable` (`replaceableWorkspaces`, outside any transaction), and
  * `yieldAutomaticWorkspace` deletes it (`holdsNothing`, in the transaction that gives the person a
@@ -17,6 +18,7 @@
 import type {WorkspaceDeletionHold} from "@mentra/workspace-contract"
 import type {ClientSession} from "mongoose"
 import {AccessCredentialModel} from "../../models/access-credential.model"
+import {CompanyConnectionModel} from "../../models/company-connection.model"
 import {LicenseModel} from "../../models/license.model"
 import {WorkspaceInvitationModel} from "../../models/workspace-invitation.model"
 import {WorkspaceMembershipModel} from "../../models/workspace-membership.model"
@@ -122,7 +124,15 @@ export async function workspacesHoldingNothing(
     "owner.workspaceId": {$in: left},
     endedAt: null,
   }).session(session)
-  return new Set(without(left, licensed))
+  left = without(left, licensed)
+  if (left.length === 0) return new Set()
+
+  // No connected Microsoft directory.
+  const connected = await CompanyConnectionModel.distinct("workspaceId", {
+    workspaceId: {$in: left},
+    status: "connected",
+  }).session(session)
+  return new Set(without(left, connected))
 }
 
 function without(ids: string[], taken: unknown[]): string[] {
