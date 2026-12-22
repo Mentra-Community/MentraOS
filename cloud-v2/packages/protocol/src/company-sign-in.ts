@@ -54,6 +54,9 @@ export const COMPANY_GRAPH_PERMISSIONS = [
   "Presence.Read.All",
 ] as const;
 
+/** Azure Communication Services' application ID, the same in every directory. */
+export const ACS_APP_ID = "1fd5118e-2576-4263-8130-9503064c837a";
+
 /** Azure Communication Services: Teams calling as the person who's signed in. */
 export const COMPANY_ACS_PERMISSIONS = ["Teams.ManageCalls", "Teams.ManageChats"] as const;
 

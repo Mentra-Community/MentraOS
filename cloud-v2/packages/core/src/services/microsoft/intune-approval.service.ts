@@ -26,7 +26,7 @@
  * and whether the phone gets its Intune token.
  */
 
-import {COMPANY_INTUNE_APPROVED_PERMISSION} from "@mentra/cloud-protocol/company-sign-in"
+import {COMPANY_INTUNE_APPROVED_PERMISSION, INTUNE_MAM_APP_ID} from "@mentra/cloud-protocol/company-sign-in"
 import {createLogger} from "@mentra/cloud-shared"
 
 import {withTransaction} from "../../connections/mongo.connection"
@@ -37,7 +37,7 @@ import {recordWorkspaceEvent} from "../workspaces/audit.service"
 import {fail} from "../workspaces/workspace-error"
 import type {Actor} from "../workspaces/workspace.service"
 import {intuneConsentUrl} from "./app"
-import {CONNECT_ATTEMPT_TTL_MS, microsoftErrorCode} from "./connect.service"
+import {CONNECT_ATTEMPT_TTL_MS, microsoftErrorCode, saysServiceMissing} from "./connect.service"
 
 const logger = createLogger("core").child({service: "intune-approval"})
 
@@ -63,12 +63,6 @@ export interface IntuneApprovalResult {
   /** Microsoft's error, when it gave one. Only the code, never Microsoft's text. */
   microsoftCode: string | null
 }
-
-/**
- * Microsoft's answers when a service isn't in the directory, or is turned off there: no service principal for it
- * (650052, 500011), a resource that isn't available in the organization (65005), or a disabled one (500014).
- */
-const SERVICE_MISSING_CODES: ReadonlySet<string> = new Set(["AADSTS650052", "AADSTS500011", "AADSTS65005", "AADSTS500014"])
 
 /** An Owner's (`workspace.memberPolicy.manage`, checked by the route): Microsoft's page, and the attempt's cookie. */
 export async function startIntuneApproval(
@@ -128,7 +122,8 @@ function readAnswer(
   // Microsoft sends `admin_consent=True` with an error too, so the error decides.
   if (query.error) {
     const microsoftCode = microsoftErrorCode(query.error_description) ?? microsoftErrorCode(query.error)
-    if (microsoftCode && SERVICE_MISSING_CODES.has(microsoftCode)) return {outcome: "no_intune", microsoftCode}
+    const intune = {appId: INTUNE_MAM_APP_ID, name: "Microsoft Mobile Application Management"}
+    if (saysServiceMissing(microsoftCode, query.error_description, intune)) return {outcome: "no_intune", microsoftCode}
     return {outcome: microsoftCode === "AADSTS90094" ? "not_admin" : "declined", microsoftCode}
   }
   return {outcome: query.admin_consent?.toLowerCase() === "true" ? "approved" : "declined", microsoftCode: null}

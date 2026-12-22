@@ -187,6 +187,7 @@ beforeEach(async () => {
   ms.approved.clear()
   ms.approvalLagging.clear()
   ms.userConsented.clear()
+  ms.withoutAcs.clear()
   ms.intune.clear()
   ms.intuneApproved.clear()
   ms.lookups.length = 0
@@ -478,10 +479,21 @@ describe("an admin connects their directory", () => {
     expect(await CompanyConnectionModel.countDocuments({})).toBe(0)
   })
 
-  test("Microsoft's \"an admin must approve\" error is not_admin; its other errors aren't", async () => {
+  test("Microsoft's \"an admin must approve\" error is not_admin, a missing service is its own reason, and its other errors are declined", async () => {
     for (const [description, expected] of [
       ["AADSTS90094: Admin consent is required for the permissions requested by this application.", "not_admin"],
-      ["AADSTS650052: The app is trying to access a service that your organization lacks a service principal for.", "approval_declined"],
+      // The service is named by its ID, or, in Microsoft's older message, not at all.
+      ["AADSTS650052: The app is trying to access a service '1fd5118e-2576-4263-8130-9503064c837a'(Azure Communication Services) that your organization 'x' lacks a service principal for.", "calling_service_missing"],
+      ["AADSTS650052: The app needs access to a service that your organization has not subscribed to or enabled.", "calling_service_missing"],
+      ["AADSTS65005: Mentra is requesting access to a resource Azure Communication Services that isn't available in your organization Acme.", "calling_service_missing"],
+      // Another service, a request that doesn't match the registration, and anything unclear: not this service's commands.
+      ["AADSTS650052: The app is trying to access a service '384eabaa-1140-4c74-88da-a19c687b152e'(Mentra) that your organization 'x' lacks a service principal for.", "approval_declined"],
+      ["AADSTS65005: The app requested consent to access resource Azure Communication Services. This request failed because it doesn't match how the app was preconfigured during app registration. Contact the app vendor.", "approval_declined"],
+      ["AADSTS65005: Mentra is requesting access to a resource Contoso API that isn't available in your organization Acme.", "approval_declined"],
+      ["AADSTS65005: Invalid resource.", "approval_declined"],
+      ["AADSTS500014: The service principal for resource '1fd5118e-2576-4263-8130-9503064c837a' is disabled.", "approval_declined"],
+      ["AADSTS65004: User declined to consent to access the app.", "approval_declined"],
+      ["AADSTS90090: The sign-in process encountered an intermittent problem.", "approval_declined"],
     ] as const) {
       const browser = new Browser(app)
       const start = await browser.request(`${PORTAL_ORIGIN}/api/portal/connect/start?email=ada%40acme.test`)
@@ -501,6 +513,39 @@ describe("an admin connects their directory", () => {
       expect(answered.searchParams.get("code")).toBe(description.slice(0, description.indexOf(":")))
     }
     expect(await CompanyConnectionModel.countDocuments({})).toBe(0)
+  })
+
+  test("a directory without Azure Communication Services: Microsoft refuses, the admin is told which service, and the same attempt connects once it's there", async () => {
+    ms.withoutAcs.add(ACME)
+    const first = await connect(acmeAdmin())
+    expect(first.error).toBe("calling_service_missing")
+    expect(first.done!.searchParams.get("code")).toBe("AADSTS650052")
+    expect(await CompanyConnectionModel.countDocuments({})).toBe(0)
+    // The page resumes the attempt, with the directory its commands are for: no second sign-in.
+    const attempt = await first.browser.request(`${PORTAL_ORIGIN}/api/portal/connect/attempt`)
+    expect(await attempt.json()).toMatchObject({step: "signed_in", directoryId: ACME})
+
+    ms.withoutAcs.delete(ACME)
+    const approve = await first.browser.request(`${PORTAL_ORIGIN}/api/portal/connect/approve`, {
+      method: "POST",
+      headers: {"content-type": "application/json", origin: PORTAL_ORIGIN},
+      body: JSON.stringify({newWorkspaceName: "Acme"}),
+    })
+    const {approvalUrl} = (await approve.json()) as {approvalUrl: string}
+    const back = await first.browser.request(ms.adminConsent(approvalUrl, {approve: true}))
+    expect(new URL(back.headers.get("location")!).searchParams.get("connected")).toBeTruthy()
+    expect(await CompanyConnectionModel.findOne({tid: ACME}).lean()).toMatchObject({status: "connected"})
+  })
+
+  test("a reconnect Microsoft refuses for a missing service leaves the connection as it was", async () => {
+    const ada = acmeAdmin()
+    const {done} = await connect(ada)
+    const before = await CompanyConnectionModel.findOne({tid: ACME}).lean()
+    ms.withoutAcs.add(ACME)
+    const again = await connect(ada, {choice: {workspaceId: done!.searchParams.get("connected")!}})
+    // The earlier approval still stands, so its Connect role does too.
+    expect(again.error).toBeNull()
+    expect((await CompanyConnectionModel.findOne({tid: ACME}).lean())?.approvedPermissions).toEqual(before?.approvedPermissions)
   })
 
   test("a forged state, another browser, or a cross-origin approve are refused", async () => {
@@ -1488,6 +1533,17 @@ describe("approving Intune app protection", () => {
         tamper: back => back.searchParams.set("error_description", "AADSTS90094: An administrator must approve this."),
       }),
     ).toBe("not_admin")
+    // Only Microsoft saying that this service isn't there means "no Intune".
+    for (const [description, expected] of [
+      ["AADSTS65005: Mentra is requesting access to a resource Microsoft Mobile Application Management that isn't available in your organization Acme.", "no_intune"],
+      ["AADSTS65005: The app requested consent to access resource Microsoft Mobile Application Management. This request failed because it doesn't match how the app was preconfigured during app registration.", "declined"],
+      ["AADSTS650052: The app is trying to access a service '1fd5118e-2576-4263-8130-9503064c837a'(Azure Communication Services) that your organization 'x' lacks a service principal for.", "declined"],
+      ["AADSTS500014: The service principal for resource '0a5f63c0-b750-4f38-a71c-4fc0d58b89e2' is disabled.", "declined"],
+    ] as const) {
+      const {to} = await approveIntune(session, workspaceId, {approve: false, tamper: back => back.searchParams.set("error_description", description)})
+      expect(to.searchParams.get("intune")).toBe(expected)
+      expect(to.searchParams.get("code")).toBe(description.slice(0, description.indexOf(":")))
+    }
     // Disconnected while the admin was at Microsoft: the approval isn't this workspace's any more.
     const started = await start(session, workspaceId)
     const {approvalUrl} = (await started.json()) as {approvalUrl: string}

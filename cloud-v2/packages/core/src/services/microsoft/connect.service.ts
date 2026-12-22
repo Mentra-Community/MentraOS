@@ -25,7 +25,10 @@
  *                    When Microsoft says it approved but the role isn't in the
  *                    token yet (`approval_pending`), the page's "Check again"
  *                    (`checkConnectApproval`) asks for a new token, without
- *                    another trip to Microsoft's page.
+ *                    another trip to Microsoft's page. When Microsoft
+ *                    refused because the directory lacks Azure Communication
+ *                    Services (`calling_service_missing`), the page shows the
+ *                    commands that add it, and the attempt can approve again.
  *
  * Two proofs, both required: the `Connect` role proves that the directory
  * approved Mentra, and the person's directory role proves that the one
@@ -40,7 +43,7 @@
  * is used once.
  */
 
-import {COMPANY_APPROVED_PERMISSIONS} from "@mentra/cloud-protocol/company-sign-in"
+import {ACS_APP_ID, COMPANY_APPROVED_PERMISSIONS} from "@mentra/cloud-protocol/company-sign-in"
 import {createLogger} from "@mentra/cloud-shared"
 import {ulid} from "ulid"
 
@@ -107,6 +110,7 @@ export type ConnectRefusal =
   | "personal_account" // a personal Microsoft account
   | "not_admin" // the person holds no directory role that can approve Mentra (their `wids`, or Microsoft said so: AADSTS90094)
   | "approval_pending" // Microsoft said it approved, but Core's app token doesn't carry the Connect role (yet)
+  | "calling_service_missing" // the directory doesn't have Azure Communication Services, so Microsoft refused the whole approval
   | "approval_declined" // the admin declined or closed Microsoft's page, or Microsoft's approval failed
   | "already_connected" // the directory is connected to another workspace
   | "workspace_not_allowed" // the chosen workspace isn't one this admin owns
@@ -235,6 +239,8 @@ export async function finishConnectSignIn(args: {
 
 export interface ConnectView {
   step: "signed_in" | "approving"
+  /** The admin's own directory (tenant) ID, for the commands the page shows when a service is missing there. */
+  directoryId: string
   admin: {name: string | null; email: string | null}
   /** The domain to name the company by ("contoso.com"): the admin's verified email's, or their sign-in name's. */
   domain: string | null
@@ -262,6 +268,7 @@ export async function describeConnect(cookieValue: string | undefined): Promise<
   const company = domain ? domain.split(".")[0]! : ""
   return {
     step: attempt.step,
+    directoryId: attempt.tid,
     admin: {name: attempt.name ?? null, email: displayAddress(attempt)},
     domain,
     connected,
@@ -347,9 +354,31 @@ export async function directoryApproval(tid: string): Promise<DirectoryApproval>
 }
 
 /** Why Microsoft's approval page came back with an error, when the directory hasn't approved Mentra either. */
-function approvalErrorRefusal(code: string | null): ConnectRefusal {
+function approvalErrorRefusal(code: string | null, description: string | undefined): ConnectRefusal {
   // AADSTS90094: the person can't grant the permissions (not an admin who can approve them).
-  return code === "AADSTS90094" ? "not_admin" : "approval_declined"
+  if (code === "AADSTS90094") return "not_admin"
+  return saysServiceMissing(code, description, {appId: ACS_APP_ID, name: "Azure Communication Services"}) ? "calling_service_missing" : "approval_declined"
+}
+
+/**
+ * Whether Microsoft's error establishes that the directory doesn't have `service`, which an admin can add. Anything less
+ * certain is no: the admin then gets Microsoft's code, not steps that may not help.
+ *   - AADSTS650052 means a service has no service principal in the directory, and names it by application ID. It isn't
+ *     this service when the ID is another's (Mentra's own API, say); older messages name none.
+ *   - AADSTS65005 is also a request that doesn't match the app's registration, which nothing in the directory fixes. So it
+ *     counts only when it names this service and says it isn't available in the organization.
+ * https://learn.microsoft.com/entra/identity/enterprise-apps/application-sign-in-unexpected-user-consent-error
+ */
+export function saysServiceMissing(code: string | null, description: string | undefined, service: {appId: string; name: string}): boolean {
+  const text = (description ?? "").toLowerCase()
+  if (code === "AADSTS650052") {
+    const named = /service\s+['"]([0-9a-f-]{36})['"]/.exec(text)?.[1]
+    return named === undefined || named === service.appId
+  }
+  if (code === "AADSTS65005") {
+    return (text.includes(service.appId) || text.includes(service.name.toLowerCase())) && /(isn['\u2019]t|is not) available in your organi[sz]ation/.test(text)
+  }
+  return false
 }
 
 export async function finishConnectApproval(args: {
@@ -372,7 +401,7 @@ export async function finishConnectApproval(args: {
   if (args.query.error) {
     const code = microsoftErrorCode(args.query.error_description) ?? microsoftErrorCode(args.query.error)
     // The approval may have happened even so (the person came back by another way): the role decides below.
-    if (!(await directoryApproval(attempt.tid)).approved) throw new ConnectRefused(approvalErrorRefusal(code), code)
+    if (!(await directoryApproval(attempt.tid)).approved) throw new ConnectRefused(approvalErrorRefusal(code, args.query.error_description), code)
     // The Connect role is an earlier approval's: this one granted nothing, so what the directory approved stays.
     return completeConnect(attempt, {granted: false})
   } else if (!(await directoryApproval(attempt.tid)).approved) {

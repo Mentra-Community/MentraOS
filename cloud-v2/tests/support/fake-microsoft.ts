@@ -81,6 +81,8 @@ export interface FakeMicrosoft {
   approvalLagging: Set<string>
   /** Directories where Mentra's app exists without an admin's approval (someone consented for themselves). */
   userConsented: Set<string>
+  /** Directories without Azure Communication Services: Microsoft refuses their `/adminconsent` with AADSTS650052. */
+  withoutAcs: Set<string>
   /** Directories with Microsoft Intune: they have its Mobile Application Management service. */
   intune: Set<string>
   /** Directories whose admin approved the Intune permission. */
@@ -149,6 +151,7 @@ export async function installFakeMicrosoft(opts: {clientId?: string} = {}): Prom
     approved: new Set(),
     approvalLagging: new Set(),
     userConsented: new Set(),
+    withoutAcs: new Set(),
     intune: new Set(),
     intuneApproved: new Set(),
     lookups: [],
@@ -176,7 +179,7 @@ export async function installFakeMicrosoft(opts: {clientId?: string} = {}): Prom
         back.searchParams.set("admin_consent", "True")
         if (!fake.intune.has(tid)) {
           back.searchParams.set("error", "invalid_client")
-          back.searchParams.set("error_description", "AADSTS650052: The app is trying to access a service that your organization lacks a service principal for.")
+          back.searchParams.set("error_description", `AADSTS650052: The app is trying to access a service '0a5f63c0-b750-4f38-a71c-4fc0d58b89e2'(Microsoft Mobile Application Management) that your organization '${tid}' lacks a service principal for.`)
         } else if (!approve) {
           back.searchParams.set("error", error ?? "access_denied")
           back.searchParams.set("error_description", "AADSTS65004: User declined to consent to access the app.")
@@ -187,7 +190,10 @@ export async function installFakeMicrosoft(opts: {clientId?: string} = {}): Prom
         }
         return back
       }
-      if (approve) {
+      if (fake.withoutAcs.has(tid)) {
+        back.searchParams.set("error", "invalid_client")
+        back.searchParams.set("error_description", `AADSTS650052: The app is trying to access a service '1fd5118e-2576-4263-8130-9503064c837a'(Azure Communication Services) that your organization '${tid}' lacks a service principal for.`)
+      } else if (approve) {
         fake.approved.add(tid)
         back.searchParams.set("admin_consent", "True")
         back.searchParams.set("tenant", tid)

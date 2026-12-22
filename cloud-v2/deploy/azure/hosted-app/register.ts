@@ -43,11 +43,10 @@ import {mkdtempSync, readFileSync, rmSync, writeFileSync} from "node:fs"
 import {tmpdir} from "node:os"
 import {join} from "node:path"
 
-import {COMPANY_ACS_PERMISSIONS, COMPANY_GRAPH_PERMISSIONS} from "../../../packages/protocol/src/company-sign-in"
+import {ACS_APP_ID, COMPANY_ACS_PERMISSIONS, COMPANY_GRAPH_PERMISSIONS} from "../../../packages/protocol/src/company-sign-in"
 
 const GRAPH = "https://graph.microsoft.com/v1.0"
 const GRAPH_APP_ID = "00000003-0000-0000-c000-000000000000"
-const ACS_APP_ID = "1fd5118e-2576-4263-8130-9503064c837a"
 const TAG = "mentra-hosted-company-sign-in"
 
 // What a company's admin approves at connect, shared with Core, which records it on the directory's connection
