@@ -1172,7 +1172,7 @@ const en = {
     deleteCompanyAccountError:
       "Your data wasn't deleted: Microsoft couldn't confirm it's you, or Mentra couldn't be reached. Try again.",
     deleteCompanyAccountLastOwner:
-      "Your data wasn't deleted: you're the only Owner of a workspace your company's Microsoft directory is connected to. In Mentra Portal, make someone else an Owner, or disconnect the directory, then try again.",
+      "Your data wasn't deleted: you're the only Owner of a workspace your company's Microsoft directory is connected to. In Mentra Portal, make someone else an Owner, or delete the workspace, then try again.",
     deleteCompanyAccountEnded:
       "Mentra may have deleted your data, but its answer didn't reach the phone, and you're signed out now. If it was deleted, signing in with your work account again starts over with nothing from before.",
     deleteCompanyAccountUnknown:

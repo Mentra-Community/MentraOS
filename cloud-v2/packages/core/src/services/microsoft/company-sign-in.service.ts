@@ -20,7 +20,11 @@
  * with no directory connected, only the workspace's Owners act in it until one
  * is again, or an Owner turns it off.
  *
- * Deleting the workspace disconnects its directories the same way
+ * Refused (`no_other_owner_sign_in`) unless an Owner is left who can still sign
+ * in: with a Mentra account, or with another connected directory. Otherwise
+ * nobody could manage or delete the workspace.
+ *
+ * Deleting the workspace disconnects its directories the same way, without that rule
  * (`disconnectDirectoriesIn` in the deletion's transaction, then
  * `endDirectorySessions`), so each can connect to another workspace.
  *
@@ -47,7 +51,7 @@ import {revokePortalSessionsForSource} from "../signin/browser-session.service"
 import {IdentityProviderUnavailableError} from "../signin/idp-tokens"
 import {recordWorkspaceEvent} from "../workspaces/audit.service"
 import {fail} from "../workspaces/workspace-error"
-import {auditActor, bumpRevision, type Actor} from "../workspaces/workspace.service"
+import {activeOwnersOf, auditActor, bumpRevision, type ActiveOwner, type Actor} from "../workspaces/workspace.service"
 import {microsoftAppConfigured} from "./app"
 import {directoryApproval} from "./connect.service"
 import {connectionsOfWorkspace} from "./connection.service"
@@ -79,6 +83,8 @@ export interface CompanySignInStatus {
     members: number
     /** The person asking signs in with this directory (and would lose access with the rest). */
     you: boolean
+    /** Someone is left who can sign in as an Owner once it's disconnected; false refuses the disconnect. */
+    canDisconnect: boolean
   }>
   requireMicrosoftSignIn: boolean
   /** Whether this Core offers the Intune approval (`intuneApprovalOffered`); Settings leaves it out when not. */
@@ -90,6 +96,7 @@ export async function companySignInStatus(workspaceId: string, viewer?: Actor): 
   const workspace = await WorkspaceModel.findOne({workspaceId, status: "active"}, {requireMicrosoftSignIn: 1}).lean()
   if (!workspace) fail("not_found", "workspace not found")
   const connections = await connectionsOfWorkspace(workspaceId)
+  const owners = await activeOwnersOf([workspaceId])
   const viewerTenant =
     viewer?.kind === "user" ? ((await UserModel.findOne({mentraUserId: viewer.mentraUserId}, {tenantId: 1}).lean())?.tenantId ?? null) : null
   const directories = await Promise.all(
@@ -113,10 +120,16 @@ export async function companySignInStatus(workspaceId: string, viewer?: Actor): 
         intuneNeedsApproval: connection.intuneNeedsApproval === true,
         members: await membersFromDirectory(workspaceId, connection.tid),
         you: viewerTenant === microsoftTenantId(connection.tid),
+        canDisconnect: ownerSignsInWithout(owners, connection.tid),
       }
     }),
   )
   return {offered: microsoftAppConfigured(), directories, requireMicrosoftSignIn: workspace.requireMicrosoftSignIn === true, intuneOffered: intuneApprovalOffered()}
+}
+
+/** Whether one of `owners` has signed in, and not with directory `tid`. */
+function ownerSignsInWithout(owners: readonly ActiveOwner[], tid: string): boolean {
+  return owners.some(owner => owner.tenantId !== null && owner.tenantId !== microsoftTenantId(tid))
 }
 
 /** How many of the workspace's active members sign in with directory `tid`. */
@@ -136,6 +149,10 @@ export async function disconnectDirectory(actor: Actor, workspaceId: string, dir
   const disconnected = await withTransaction(async session => {
     const directories = await disconnectDirectoriesIn(session, actor, workspaceId, {directoryId})
     if (directories.length === 0) fail("not_found", "this directory isn't connected to the workspace")
+    if (!ownerSignsInWithout(await activeOwnersOf([workspaceId], session), directoryId)) {
+      fail("no_other_owner_sign_in", "Make someone who doesn't sign in with this Microsoft an Owner first, or delete the workspace.")
+    }
+    // Every membership change writes the workspace too, so one at the same moment can't take that Owner away.
     // Who acts as a member may change (Require Microsoft sign-in reads the connected directories): a new revision.
     await bumpRevision(session, workspaceId, undefined)
     return directories

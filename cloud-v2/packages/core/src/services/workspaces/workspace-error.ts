@@ -30,6 +30,8 @@ export type WorkspaceErrorCode =
   | "join_not_allowed"
   // The workspace requires Microsoft sign-in (`services/microsoft/company-sign-in.service.ts`).
   | "microsoft_sign_in_required"
+  // Disconnecting a directory every Owner signs in with (same file).
+  | "no_other_owner_sign_in"
   // Licenses (`services/licenses/license.service.ts`).
   | "stale_revision"
   | "owner_not_found"
@@ -62,6 +64,7 @@ const STATUS_BY_CODE: Record<WorkspaceErrorCode, number> = {
   leave_not_allowed: 403,
   join_not_allowed: 403,
   microsoft_sign_in_required: 403,
+  no_other_owner_sign_in: 409,
   stale_revision: 409,
   owner_not_found: 404,
   license_not_found: 404,

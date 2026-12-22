@@ -78,7 +78,7 @@ import {findOrCreateUser} from "../packages/core/src/services/user.service"
 import {authorize} from "../packages/core/src/services/workspaces/authorization.service"
 import {createOperatorKey, validateCredentialToken} from "../packages/core/src/services/workspaces/credential.service"
 import {acceptInvitationById, createInvitation} from "../packages/core/src/services/workspaces/invitation.service"
-import {changeRole, countActiveOwners, createWorkspace, listWorkspacesForUser} from "../packages/core/src/services/workspaces/workspace.service"
+import {changeRole, countActiveOwners, createWorkspace, leaveWorkspace, listWorkspacesForUser, removeMember} from "../packages/core/src/services/workspaces/workspace.service"
 import {installFakeIdp, type FakeIdp} from "./support/fake-idp"
 import {INTUNE_SCOPE, installFakeMicrosoft, type FakeMicrosoft, type MsPerson} from "./support/fake-microsoft"
 import {resetCoreKeyCaches} from "./support/key-caches"
@@ -281,6 +281,13 @@ async function connect(
 /** The connect page's "Check again", from `browser`. */
 function checkAgain(browser: Browser) {
   return browser.request(`${PORTAL_ORIGIN}/api/portal/connect/check`, {method: "POST", headers: {origin: PORTAL_ORIGIN}})
+}
+
+/** An Owner with a Mentra account, without whom the workspace's last directory can't be disconnected. */
+async function addMentraOwner(workspaceId: string, tenantUserId = "supa-backup") {
+  const user = await findOrCreateUser({tenantId: "mentra", tenantUserId})
+  await placeInWorkspace({workspaceId, mentraUserId: user.mentraUserId, email: `${tenantUserId}@example.com`, role: "owner"})
+  return {kind: "user" as const, mentraUserId: user.mentraUserId, email: `${tenantUserId}@example.com`, emailVerified: true, isOrganizationAdmin: false}
 }
 
 const acmeAdmin = (): MsPerson => ({tid: ACME, oid: randomUUID(), name: "Ada Admin", email: "ada@acme.test", roles: [GLOBAL_ADMINISTRATOR]})
@@ -1111,6 +1118,7 @@ describe("a website signs in with Microsoft through Core's sign-in server", () =
     const ada = acmeAdmin()
     const {done} = await connect(ada)
     const workspaceId = done!.searchParams.get("connected")!
+    await addMentraOwner(workspaceId)
     const bob: MsPerson = {tid: ACME, oid: randomUUID(), name: "Bob", email: "bob@acme.test"}
     const {browser, session} = await portalMicrosoftSignIn(bob)
     expect(session).toBeTruthy()
@@ -1592,6 +1600,7 @@ describe("disconnecting a directory", () => {
     const ada = acmeAdmin()
     const {done} = await connect(ada)
     const workspaceId = done!.searchParams.get("connected")!
+    await addMentraOwner(workspaceId)
     const owner = await signInAdminToPortal(ada)
     const bob: MsPerson = {tid: ACME, oid: randomUUID(), name: "Bob", email: "bob@acme.test"}
     const phone = await exchange(await ms.sessionToken(bob))
@@ -1654,6 +1663,7 @@ describe("disconnecting a directory", () => {
     const ada = acmeAdmin()
     const {done} = await connect(ada)
     const workspaceId = done!.searchParams.get("connected")!
+    await addMentraOwner(workspaceId)
     const owner = await signInAdminToPortal(ada)
     const bob: MsPerson = {tid: ACME, oid: randomUUID(), name: "Bob", email: "bob@acme.test"}
     const microsoftToken = await ms.sessionToken(bob)
@@ -1665,6 +1675,116 @@ describe("disconnecting a directory", () => {
     expect(disconnected.status).toBe(200)
     if (signIn.status === 200) expect((await mine(signIn.body.access_token!)).status).toBe(401)
     else expect(signIn.body).toEqual({error: "unauthorized_client", error_description: "organization_not_connected"})
+  })
+
+  const RULE = {error: "no_other_owner_sign_in", error_description: "Make someone who doesn't sign in with this Microsoft an Owner first, or delete the workspace."}
+  const may = async (cookie: string, workspaceId: string) =>
+    ((await (await settings(cookie, workspaceId)).json()) as {directories: Array<{directoryId: string; canDisconnect: boolean}>}).directories.map(d => [d.directoryId, d.canDisconnect])
+
+  test("refused unless an Owner is left who can sign in without it", async () => {
+    const ada = acmeAdmin()
+    const {done} = await connect(ada)
+    const workspaceId = done!.searchParams.get("connected")!
+    const owner = await signInAdminToPortal(ada)
+    const refused = async () => {
+      const answer = await settings(owner, workspaceId, {method: "DELETE", path: `/directories/${ACME}`})
+      expect(answer.status).toBe(409)
+      expect(await answer.json()).toEqual(RULE)
+      expect(await may(owner, workspaceId)).toEqual([[ACME, false]])
+      expect(await CompanyConnectionModel.findOne({tid: ACME}).lean()).toMatchObject({workspaceId, status: "connected"})
+      expect(await WorkspaceAuditEventModel.countDocuments({workspaceId, action: "company_sign_in.disconnected"})).toBe(0)
+    }
+    // The only Owner; then with another from the same directory.
+    await refused()
+    const bob: MsPerson = {tid: ACME, oid: randomUUID(), name: "Bob", email: "bob@acme.test"}
+    await exchange(await ms.sessionToken(bob))
+    const bobUser = await UserModel.findOne({tenantUserId: bob.oid}).lean()
+    await WorkspaceMembershipModel.updateOne({workspaceId, mentraUserId: bobUser!.mentraUserId}, {$set: {role: "owner"}})
+    await refused()
+    // Invited as an Owner, and an Admin with a Mentra account: neither is an Owner who can sign in.
+    const adaUser = await UserModel.findOne({tenantUserId: ada.oid}).lean()
+    const adaActor = {kind: "user" as const, mentraUserId: adaUser!.mentraUserId, email: "ada@acme.test", emailVerified: true, isOrganizationAdmin: false}
+    await createInvitation(adaActor, workspaceId, {email: "later@example.com", role: "owner"})
+    const carol = await findOrCreateUser({tenantId: "mentra", tenantUserId: "supa-carol"})
+    await placeInWorkspace({workspaceId, mentraUserId: carol.mentraUserId, email: "carol@example.com", role: "admin"})
+    await refused()
+    // From a directory no workspace has connected.
+    const gil = await findOrCreateUser({tenantId: `entra:${GLOBEX}`, tenantUserId: randomUUID()})
+    await placeInWorkspace({workspaceId, mentraUserId: gil.mentraUserId, email: "gil@globex.test", role: "owner"})
+    await refused()
+    // A deleted account.
+    const gone = await findOrCreateUser({tenantId: "mentra", tenantUserId: "supa-gone"})
+    await placeInWorkspace({workspaceId, mentraUserId: gone.mentraUserId, email: "gone@example.com", role: "owner"})
+    await UserModel.updateOne({mentraUserId: gone.mentraUserId}, {$set: {supportTelemetryDeletedAt: new Date()}})
+    await refused()
+
+    // Carol becomes an Owner.
+    await WorkspaceMembershipModel.updateOne({workspaceId, mentraUserId: carol.mentraUserId}, {$set: {role: "owner"}})
+    expect(await may(owner, workspaceId)).toEqual([[ACME, true]])
+    expect((await settings(owner, workspaceId, {method: "DELETE", path: `/directories/${ACME}`})).status).toBe(200)
+  })
+
+  test("with two directories, one goes while an Owner signs in with the other, and then the other stays", async () => {
+    const ada = acmeAdmin()
+    const {done} = await connect(ada)
+    const workspaceId = done!.searchParams.get("connected")!
+    const gil: MsPerson = {tid: GLOBEX, oid: randomUUID(), name: "Gil", email: "gil@globex.test", roles: [GLOBAL_ADMINISTRATOR]}
+    await CompanyConnectionModel.create({tid: GLOBEX, workspaceId, status: "connected", domain: "globex.test", connectedByMentraUserId: "mu_gil", connectedAt: new Date()})
+    expect((await exchange(await ms.sessionToken(gil))).status).toBe(200)
+    const gilUser = await UserModel.findOne({tenantUserId: gil.oid}).lean()
+    await WorkspaceMembershipModel.updateOne({workspaceId, mentraUserId: gilUser!.mentraUserId}, {$set: {role: "owner"}})
+    const adaPortal = await signInAdminToPortal(ada)
+    const gilPortal = await signInAdminToPortal(gil)
+    expect(await may(adaPortal, workspaceId)).toEqual([[ACME, true], [GLOBEX, true]])
+    // Both at once: only one can go.
+    const answers = await Promise.all([
+      settings(adaPortal, workspaceId, {method: "DELETE", path: `/directories/${ACME}`}),
+      settings(gilPortal, workspaceId, {method: "DELETE", path: `/directories/${GLOBEX}`}),
+    ])
+    expect(await CompanyConnectionModel.countDocuments({workspaceId, status: "connected"})).toBe(1)
+    expect(answers.filter(answer => answer.status === 200)).toHaveLength(1)
+  })
+
+  test("a demotion of the only other Owner at the same moment: one of the two is refused", async () => {
+    const ada = acmeAdmin()
+    const {done} = await connect(ada)
+    const workspaceId = done!.searchParams.get("connected")!
+    const backup = await addMentraOwner(workspaceId)
+    const owner = await signInAdminToPortal(ada)
+    const adaUser = await UserModel.findOne({tenantUserId: ada.oid}).lean()
+    const adaActor = {kind: "user" as const, mentraUserId: adaUser!.mentraUserId, email: "ada@acme.test", emailVerified: true, isOrganizationAdmin: false}
+    const membership = await WorkspaceMembershipModel.findOne({workspaceId, mentraUserId: backup.mentraUserId}).lean()
+    const revision = (await WorkspaceModel.findOne({workspaceId}).lean())!.authorizationRevision
+    const [disconnected, demoted] = await Promise.allSettled([
+      settings(owner, workspaceId, {method: "DELETE", path: `/directories/${ACME}`}),
+      changeRole(adaActor, workspaceId, membership!.membershipId, "member", revision),
+    ])
+    const gone = disconnected.status === "fulfilled" && disconnected.value.status === 200
+    expect(gone).toBe(demoted.status === "rejected")
+    const backupRole = (await WorkspaceMembershipModel.findOne({workspaceId, mentraUserId: backup.mentraUserId}).lean())!.role
+    expect(backupRole).toBe(gone ? "owner" : "member")
+  })
+
+  test("after it, the last Owner who can sign in can't leave, and the directory's Owners don't count until it's back", async () => {
+    const ada = acmeAdmin()
+    const {done} = await connect(ada)
+    const workspaceId = done!.searchParams.get("connected")!
+    const backup = await addMentraOwner(workspaceId)
+    const owner = await signInAdminToPortal(ada)
+    expect((await settings(owner, workspaceId, {method: "DELETE", path: `/directories/${ACME}`})).status).toBe(200)
+    const membershipOf = async (mentraUserId: string) => (await WorkspaceMembershipModel.findOne({workspaceId, mentraUserId, status: "active"}).lean())!.membershipId
+    const revision = async () => (await WorkspaceModel.findOne({workspaceId}).lean())!.authorizationRevision
+    await expect(leaveWorkspace(backup, workspaceId)).rejects.toMatchObject({code: "last_owner"})
+    await expect(changeRole(backup, workspaceId, await membershipOf(backup.mentraUserId), "admin", await revision())).rejects.toMatchObject({code: "last_owner"})
+    // Connected again, Ada is an Owner who can sign in.
+    await connect(ada, {choice: {workspaceId}})
+    await leaveWorkspace(backup, workspaceId)
+    // The other way round: an Owner of a directory that is gone can be removed while someone else is left.
+    const second = await addMentraOwner(workspaceId, "supa-second")
+    expect((await settings(await signInAdminToPortal(ada), workspaceId, {method: "DELETE", path: `/directories/${ACME}`})).status).toBe(200)
+    const adaUser = await UserModel.findOne({tenantUserId: ada.oid}).lean()
+    await removeMember(second, workspaceId, await membershipOf(adaUser!.mentraUserId), await revision())
+    expect(await WorkspaceMembershipModel.countDocuments({workspaceId, role: "owner", status: "active"})).toBe(1)
   })
 
   test("only an Owner disconnects, and only a directory connected to that workspace", async () => {
@@ -1696,6 +1816,7 @@ describe("disconnecting a directory", () => {
     const ada = acmeAdmin()
     const {done} = await connect(ada)
     const workspaceId = done!.searchParams.get("connected")!
+    await addMentraOwner(workspaceId)
     const owner = await signInAdminToPortal(ada)
     const mentra = await findOrCreateUser({tenantId: "mentra", tenantUserId: "supa-dave"})
     await placeInWorkspace({workspaceId, mentraUserId: mentra.mentraUserId, email: "dave@example.com", role: "member"})
@@ -1970,6 +2091,7 @@ describe("approving Intune app protection", () => {
 
   test("a directory that connects to another workspace after a disconnect is asked there, since the approval was the directory's", async () => {
     const {ada, workspaceId, session} = await connected()
+    await addMentraOwner(workspaceId)
     ms.intune.add(ACME)
     await approveIntune(session, workspaceId)
     expect((await portalApi(session, `/company-sign-in/${workspaceId}/directories/${ACME}`, {method: "DELETE"})).status).toBe(200)
@@ -2060,6 +2182,7 @@ describe("approving Intune app protection", () => {
       expect(to.searchParams.get("intune")).toBe(expected)
       expect(to.searchParams.get("code")).toBe(description.slice(0, description.indexOf(":")))
     }
+    await addMentraOwner(workspaceId)
     // Disconnected while the admin was at Microsoft: the approval isn't this workspace's any more.
     const started = await start(session, workspaceId)
     const {approvalUrl} = (await started.json()) as {approvalUrl: string}

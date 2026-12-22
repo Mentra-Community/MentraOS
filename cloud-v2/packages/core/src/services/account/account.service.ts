@@ -291,7 +291,7 @@ async function assertNotLastOwnerOfConnectedWorkspace(session: ClientSession, me
   if (connected.some(workspaceId => (owners.get(workspaceId) ?? 0) <= 1)) {
     throw new AccountError(
       "last_owner",
-      "you are the only Owner of a workspace a Microsoft directory is connected to: make someone else an Owner, or disconnect the directory, first",
+      "you are the only Owner of a workspace a Microsoft directory is connected to: make someone else an Owner, or delete the workspace, first",
       409,
     )
   }

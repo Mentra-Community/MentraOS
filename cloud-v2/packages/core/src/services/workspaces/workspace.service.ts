@@ -39,6 +39,7 @@ import {
   signedInWithWorkspaceDirectory,
 } from "../microsoft/company-sign-in.service"
 import {isDirectoryId} from "../microsoft/app"
+import {directoryOfTenant} from "../microsoft/tokens"
 import {clearRemoval, recordRemoval, REMOVAL_BLOCKS_COMPANY_SIGN_IN} from "../microsoft/removal.service"
 import {
   canChangeRole,
@@ -61,6 +62,7 @@ import type {ClientSession} from "mongoose"
 import {ulid} from "ulid"
 import {withTransaction} from "../../connections/mongo.connection"
 import {AccessCredentialModel} from "../../models/access-credential.model"
+import {CompanyConnectionModel} from "../../models/company-connection.model"
 import {SigninIdentityModel} from "../../models/signin-identity.model"
 import {UserModel} from "../../models/user.model"
 import {WorkspaceInvitationModel} from "../../models/workspace-invitation.model"
@@ -287,8 +289,9 @@ export async function claimableLegacyUserIds(legacyUserIds: string[], session?: 
 
 /**
  * The workspace's active owners who can still act: a deleted account's owner membership never
- * counts (its deletion ends it, and Core finishes an interrupted deletion itself), so the last-owner
- * guard cannot rest on an owner nobody can sign in as. An imported owner membership still waiting
+ * counts (its deletion ends it, and Core finishes an interrupted deletion itself), and neither does one
+ * from a Microsoft directory that isn't connected to a workspace, whose people can't sign in, so the
+ * last-owner guard cannot rest on an owner nobody can sign in as. An imported owner membership still waiting
  * for its person counts while it can still be taken up (`claimableLegacyUserIds`); otherwise (no
  * identity was exported, the export removed it because the address is no longer verified, or the
  * account that claimed it is deleted) nobody ever will, so it does not count.
@@ -298,41 +301,66 @@ export async function countActiveOwners(workspaceId: string, session?: ClientSes
 }
 
 /**
- * {@link countActiveOwners} for several workspaces at once, in three reads whatever their number: each id's
- * count of live Owners, 0 for one that has none (or that does not exist).
+ * {@link countActiveOwners} for several workspaces at once: each id's count of live Owners, 0 for one that has none
+ * (or that does not exist).
  */
 export async function countActiveOwnersOf(
   workspaceIds: readonly string[],
   session?: ClientSession,
 ): Promise<Map<string, number>> {
   const counts = new Map(workspaceIds.map(workspaceId => [workspaceId, 0]))
-  if (counts.size === 0) return counts
-  const owners = await WorkspaceMembershipModel.find({workspaceId: {$in: [...counts.keys()]}, role: "owner", status: "active"})
-    .select({_id: 0, workspaceId: 1, mentraUserId: 1, pendingWorkosUserId: 1})
+  for (const owner of await activeOwnersOf(workspaceIds, session)) {
+    counts.set(owner.workspaceId, (counts.get(owner.workspaceId) ?? 0) + 1)
+  }
+  return counts
+}
+
+/** An Owner {@link countActiveOwners} counts. */
+export interface ActiveOwner {
+  workspaceId: string
+  membershipId: string
+  /** The tenant they sign in with; null for an imported Owner who has never signed in. */
+  tenantId: string | null
+}
+
+/** The Owners {@link countActiveOwnersOf} counts, in four reads at most whatever the number of workspaces. */
+export async function activeOwnersOf(workspaceIds: readonly string[], session?: ClientSession): Promise<ActiveOwner[]> {
+  if (workspaceIds.length === 0) return []
+  const owners = await WorkspaceMembershipModel.find({workspaceId: {$in: [...workspaceIds]}, role: "owner", status: "active"})
+    .select({_id: 0, workspaceId: 1, membershipId: 1, mentraUserId: 1, pendingWorkosUserId: 1})
     .session(session ?? null)
-    .lean<Array<{workspaceId: string; mentraUserId?: string | null; pendingWorkosUserId?: string | null}>>()
+    .lean<Array<{workspaceId: string; membershipId: string; mentraUserId?: string | null; pendingWorkosUserId?: string | null}>>()
   const userIds = [...new Set(owners.flatMap(owner => (isId(owner.mentraUserId) ? [owner.mentraUserId] : [])))]
   const waitingFor = owners.flatMap(owner =>
     !isId(owner.mentraUserId) && isId(owner.pendingWorkosUserId) ? [owner.pendingWorkosUserId] : [],
   )
-  const deleted = new Set(
+  const users = new Map(
     userIds.length
       ? (
-          await UserModel.find({mentraUserId: {$in: userIds}, supportTelemetryDeletedAt: {$ne: null}})
-            .select({_id: 0, mentraUserId: 1})
+          await UserModel.find({mentraUserId: {$in: userIds}})
+            .select({_id: 0, mentraUserId: 1, tenantId: 1, supportTelemetryDeletedAt: 1})
             .session(session ?? null)
-            .lean<Array<{mentraUserId: string}>>()
-        ).map(user => user.mentraUserId)
+            .lean<Array<{mentraUserId: string; tenantId: string; supportTelemetryDeletedAt?: Date | null}>>()
+        ).map(user => [user.mentraUserId, user])
+      : [],
+  )
+  const directories = [...new Set([...users.values()].flatMap(user => directoryOfTenant(user.tenantId) ?? []))]
+  const connected = new Set<string>(
+    directories.length
+      ? await CompanyConnectionModel.distinct("tid", {tid: {$in: directories}, status: "connected"}).session(session ?? null)
       : [],
   )
   const claimable = await claimableLegacyUserIds(waitingFor, session)
-  for (const owner of owners) {
-    const live = isId(owner.mentraUserId)
-      ? !deleted.has(owner.mentraUserId)
-      : isId(owner.pendingWorkosUserId) && claimable.has(owner.pendingWorkosUserId)
-    if (live) counts.set(owner.workspaceId, (counts.get(owner.workspaceId) ?? 0) + 1)
-  }
-  return counts
+  return owners.flatMap<ActiveOwner>(({workspaceId, membershipId, mentraUserId, pendingWorkosUserId}) => {
+    if (!isId(mentraUserId)) {
+      return isId(pendingWorkosUserId) && claimable.has(pendingWorkosUserId) ? [{workspaceId, membershipId, tenantId: null}] : []
+    }
+    const user = users.get(mentraUserId)
+    if (!user) return [{workspaceId, membershipId, tenantId: null}]
+    if (user.supportTelemetryDeletedAt) return []
+    const directory = directoryOfTenant(user.tenantId)
+    return directory && !connected.has(directory) ? [] : [{workspaceId, membershipId, tenantId: user.tenantId}]
+  })
 }
 
 // --- Lifecycle -------------------------------------------------------------
@@ -1080,7 +1108,9 @@ export async function requireMembershipManager(
 /**
  * Refuse removing or demoting `owner` when it is the workspace's last live owner. A deleted account's
  * owner membership, and an imported one nobody can claim, are no live owners: removing or demoting
- * them is always allowed (and they never count toward the others, `countActiveOwners`).
+ * them is always allowed (and they never count toward the others, `countActiveOwners`). Nor do Owners whose Microsoft
+ * directory isn't connected count toward the others; they come back when it's connected again, so they are kept too
+ * while nobody else is left.
  */
 async function assertNotLastOwner(session: ClientSession, workspaceId: string, owner: MembershipRow): Promise<void> {
   if (await isDeletedAccountId(owner.mentraUserId, session)) return
@@ -1089,9 +1119,8 @@ async function assertNotLastOwner(session: ClientSession, workspaceId: string, o
     const waitingFor = isId(owner.pendingWorkosUserId) ? [owner.pendingWorkosUserId] : []
     if ((await claimableLegacyUserIds(waitingFor, session)).size === 0) return
   }
-  if ((await countActiveOwners(workspaceId, session)) <= 1) {
-    fail("last_owner", "a workspace must keep at least one owner")
-  }
+  const others = (await activeOwnersOf([workspaceId], session)).filter(other => other.membershipId !== owner.membershipId)
+  if (others.length === 0) fail("last_owner", "a workspace must keep at least one owner who can sign in")
 }
 
 /**

@@ -1229,7 +1229,7 @@ const es: LocaleTranslations = {
     deleteCompanyAccountError:
       "No se eliminaron tus datos: Microsoft no pudo confirmar tu identidad o no se pudo conectar con Mentra. Inténtalo de nuevo.",
     deleteCompanyAccountLastOwner:
-      "No se eliminaron tus datos: eres el único Propietario de un espacio de trabajo al que está conectado el directorio de Microsoft de tu empresa. En Mentra Portal, nombra Propietario a otra persona o desconecta el directorio y vuelve a intentarlo.",
+      "No se eliminaron tus datos: eres el único Propietario de un espacio de trabajo al que está conectado el directorio de Microsoft de tu empresa. En Mentra Portal, nombra Propietario a otra persona o elimina el espacio de trabajo y vuelve a intentarlo.",
     deleteCompanyAccountEnded:
       "Es posible que Mentra haya eliminado tus datos, pero su respuesta no llegó al teléfono, y ahora tu sesión está cerrada. Si se eliminaron, al volver a iniciar sesión con tu cuenta de trabajo empezarás de cero, sin nada de lo anterior.",
     deleteCompanyAccountUnknown:
