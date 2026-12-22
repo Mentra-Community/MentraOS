@@ -534,6 +534,16 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
         ) == PackageManager.PERMISSION_GRANTED
     }
 
+    internal fun onBluetoothOff() {
+        // Turning off a radio need not end the glasses session. An explicit Disconnect still does.
+        val live = sgc as? MentraLiveBase
+        if (live != null && live.reachableWithoutBluetooth()) {
+            live.onBluetoothOff()
+            return
+        }
+        disconnect()
+    }
+
     private fun setupBluetoothStateMonitoring() {
         val context = Bridge.getContext()
 
@@ -550,7 +560,7 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
                     when (state) {
                         BluetoothAdapter.STATE_OFF -> {
                             Bridge.log("MAN: Bluetooth turned OFF (control center or settings)")
-                            disconnect()
+                            onBluetoothOff()
                         }
 
                         BluetoothAdapter.STATE_TURNING_OFF -> {

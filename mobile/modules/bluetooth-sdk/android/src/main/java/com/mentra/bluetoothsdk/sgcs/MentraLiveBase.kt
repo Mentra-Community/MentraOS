@@ -1276,7 +1276,7 @@ abstract class MentraLiveBase : SGCManager() {
             WearStore.clear()
             // The ASG client's capabilities belong to these glasses while any link still reaches
             // them: Bluetooth dropping alone leaves Wi-Fi, and its photos, working.
-            if (GlassesTransport.shared.routes(Nodes.ASG).none { it != GlassesTransport.BLUETOOTH }) {
+            if (!reachableWithoutBluetooth()) {
                 DeviceStore.apply("glasses", "hotspotOtaVersion", 0)
                 DeviceStore.remove("glasses", "deferredPhotosVersion")
             }
@@ -2137,8 +2137,17 @@ abstract class MentraLiveBase : SGCManager() {
         }
     }
 
+    internal fun reachableWithoutBluetooth(): Boolean =
+            GlassesTransport.shared.routes(Nodes.ASG).any { it != GlassesTransport.BLUETOOTH }
+
+    /** Retire Bluetooth even when Android sends no GATT callback. Keep the transport and its peer. */
+    internal fun onBluetoothOff() {
+        if (postGattLifecycle { onBluetoothOff() }) return
+        if (!isKilled) leaveGlassesLink(adapterOff = true)
+    }
+
     /** Drop the link and every pending automatic attempt. Bonds and saved identity stay. */
-    private fun leaveGlassesLink() {
+    private fun leaveGlassesLink(adapterOff: Boolean = false) {
         connectionRequestEpoch++
         reconnectRetry.cancel()
         isReconnecting = false
@@ -2154,12 +2163,13 @@ abstract class MentraLiveBase : SGCManager() {
         // Drop A2DP/HFP (keep the Classic bond) so the glasses can serve the new phone.
         // Capture the device first: GATT teardown nulls connectedDevice.
         val leavingDevice = connectedDevice
-        val hadLink = bluetoothGatt != null || isConnected
-        if (leavingDevice != null) disconnectClassicProfiles(leavingDevice)
+        if (!adapterOff && leavingDevice != null) disconnectClassicProfiles(leavingDevice)
         audioConnected = false
-        if (hadLink) {
+        if (bluetoothGatt != null) {
             // beginGattTeardown resets the session state and publishes DISCONNECTED.
             closeGattQuietly(true)
+        } else if (isConnected || adapterOff) {
+            isConnected = false
             updateConnectionState(ConnTypes.DISCONNECTED)
         }
     }

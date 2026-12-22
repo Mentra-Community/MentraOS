@@ -3,7 +3,9 @@ package com.mentra.bluetoothsdk.sgcs
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import com.mentra.bluetoothsdk.Bridge
+import com.mentra.bluetoothsdk.DeviceManager
 import com.mentra.bluetoothsdk.DeviceStore
+import com.mentra.bluetoothsdk.GlassesStatus
 import com.mentra.bluetoothsdk.utils.ConnTypes
 import com.mentra.bluetoothsdk.utils.DeviceTypes
 import com.mentra.bluetoothsdk.transport.GlassesTransport
@@ -11,6 +13,8 @@ import com.mentra.glasses.messages.MessageLink
 import com.mentra.glasses.messages.Nodes
 import java.time.Duration
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -37,6 +41,66 @@ class MentraLiveReachabilityTest {
         override fun send(frame: String): Boolean {
             sent += frame
             return true
+        }
+    }
+
+    @Test fun `adapter off retires Bluetooth but the last working route still carries commands`() = withManager { manager, live, wifi ->
+        manager.onBluetoothOff()
+        assertSame(live, manager.sgc)
+        assertFalse(live.isConnected)
+        val snapshot = GlassesStatus.fromMap(DeviceStore.store.getCategory("glasses")).toMap()
+        assertEquals(mapOf("state" to "connected", "fullyBooted" to false), snapshot["connection"])
+        assertEquals(ConnTypes.DISCONNECTED, live.connectionState)
+        assertEquals(true, DeviceStore.get("glasses", "connected"))
+        assertTrue(manager.shouldReconnectAfterBluetoothOn())
+        live.stopVideoRecording("stop-1", null, null)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(wifi.sent.any { it.contains("stop_video_recording") })
+
+        wifi.up = false
+        GlassesTransport.shared.linkChanged()
+        assertEquals(false, DeviceStore.get("glasses", "connected"))
+        wifi.up = true
+        GlassesTransport.shared.linkChanged()
+        assertEquals(true, DeviceStore.get("glasses", "connected"))
+    }
+
+    @Test fun `adapter off with a closed Wi-Fi socket still disconnects`() = withManager { manager, _, wifi ->
+        wifi.up = false
+        manager.onBluetoothOff()
+        assertEquals(null, manager.sgc)
+        assertEquals(false, DeviceStore.get("glasses", "connected"))
+    }
+
+    @Test fun `a person disconnecting ends the remaining route and prevents automatic reconnect`() = withManager { manager, _, _ ->
+        manager.onBluetoothOff()
+        manager.disconnectByUser()
+        GlassesTransport.shared.linkChanged()
+        assertEquals(null, manager.sgc)
+        assertEquals(false, DeviceStore.get("glasses", "connected"))
+        assertFalse(manager.shouldReconnectAfterBluetoothOn())
+    }
+
+    private fun withManager(check: (DeviceManager, MentraLive2, FakeLink) -> Unit) {
+        Bridge.initialize(ApplicationProvider.getApplicationContext())
+        val manager = DeviceManager(initializeHardware = false)
+        val live = MentraLive2()
+        val wifi = FakeLink()
+        val transport = GlassesTransport.shared
+        try {
+            DeviceStore.set("bluetooth", "default_wearable", "Mentra Live 2")
+            DeviceStore.set("bluetooth", "device_name", "MentraLive2_ABCD")
+            DeviceStore.set("bluetooth", "glasses_user_disconnected", false)
+            manager.sgc = live
+            transport.setLinks(Nodes.ASG, listOf(wifi))
+            live.isConnected = true
+            live.updateConnectionState(ConnTypes.CONNECTED)
+            check(manager, live, wifi)
+        } finally {
+            manager.disconnect()
+            manager.cleanup()
+            transport.setLinks(Nodes.ASG, emptyList())
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2))
         }
     }
 
