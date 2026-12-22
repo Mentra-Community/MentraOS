@@ -3,9 +3,11 @@ import {Stack} from "expo-router"
 // eslint-disable-next-line no-restricted-imports
 import {Text} from "react-native"
 import {act, renderRouter, screen} from "expo-router/testing-library"
+import * as Linking from "expo-linking"
 import {engine} from "@mentra/engine"
 import {result as Res} from "typesafe-ts"
 
+import {redirectSystemPath} from "@/app/+native-intent"
 import InitScreen from "@/app/index"
 import {DeeplinkProvider, useDeeplink} from "@/contexts/DeeplinkContext"
 import {createConsumerDeployment} from "@/services/deployment/officialManifest"
@@ -18,6 +20,7 @@ import {fetchMinimumClientVersion} from "@/utils/cloudVersion"
 const mockDeployment = createConsumerDeployment()
 let mockSignedIn = true
 
+jest.mock("expo-application", () => ({applicationId: "com.mentra.mentra"}))
 jest.mock("@/contexts/AuthContext", () => ({
   useAuth: () =>
     mockSignedIn
@@ -59,6 +62,20 @@ jest.mock("@/components/ignite", () => {
   return {Screen: View, Header: () => null, Icon: () => null, Text: () => null, Button: () => null}
 })
 
+// Every listener for links, as iOS has them: the router's and DeeplinkProvider's. Each reads its own copy of
+// expo-linking's mock: the router's is made from the mock itself, the app's is this file's.
+const linkListeners = new Set<(event: {url: string}) => void>()
+let mockInitialUrl: string | null = null
+for (const linking of [Linking, jest.requireMock("expo-linking")]) {
+  Object.assign(linking, {
+    addEventListener: (_type: "url", listener: (event: {url: string}) => void) => {
+      linkListeners.add(listener)
+      return {remove: () => linkListeners.delete(listener)}
+    },
+    getInitialURL: async () => mockInitialUrl,
+  })
+}
+
 let processUrl: ReturnType<typeof useDeeplink>["processUrl"]
 function Probe() {
   processUrl = useDeeplink().processUrl
@@ -75,6 +92,8 @@ const routes = {
   "index": InitScreen,
   "home": () => <Text>home</Text>,
   "auth/start": () => <Text>sign in</Text>,
+  "auth/company-signin": () => <Text>signing in with Microsoft</Text>,
+  "+native-intent": {redirectSystemPath},
 }
 
 const originalVersion = process.env.EXPO_PUBLIC_MENTRAOS_VERSION
@@ -115,4 +134,44 @@ it("ends an unknown link on sign-in for a signed-out person", async () => {
   const router = await renderRouter(routes, {initialUrl: "/home"})
   await open("com.mentra://no-such-screen")
   expect(router.getPathname()).toBe("/auth/start")
+})
+
+describe("Microsoft's answer to a sign-in, as Authenticator opens it on iOS", () => {
+  const answer = "msauth.com.mentra.mentra://auth?code=made-up"
+
+  /** Delivers a link as iOS does to a running app. */
+  const receive = async (url: string) => {
+    expect(linkListeners.size).toBe(2)
+    await act(async () => {
+      for (const listener of linkListeners) listener({url})
+    })
+    for (let i = 0; i < 10; i++) await act(() => jest.advanceTimersByTimeAsync(500))
+  }
+
+  beforeEach(() => {
+    mockSignedIn = false
+  })
+  afterEach(() => {
+    mockInitialUrl = null
+  })
+
+  it("leaves the person on the screen their sign-in started from", async () => {
+    const router = await renderRouter(routes, {initialUrl: "/auth/company-signin"})
+    await receive(answer)
+    expect(router.getPathname()).toBe("/auth/company-signin")
+    expect(screen.getByText("signing in with Microsoft")).toBeTruthy()
+  })
+
+  it("starts the app as usual when iOS had closed it meanwhile", async () => {
+    mockInitialUrl = answer
+    const router = await renderRouter(routes, {initialUrl: answer})
+    for (let i = 0; i < 10; i++) await act(() => jest.advanceTimersByTimeAsync(500))
+    expect(router.getPathname()).toBe("/auth/start")
+  })
+
+  it("is only this app's: another app's answer is an unknown link", async () => {
+    const router = await renderRouter(routes, {initialUrl: "/auth/company-signin"})
+    await receive("msauth.com.mentra.mentra.dev://auth?code=made-up")
+    expect(router.getPathname()).toBe("/auth/start")
+  })
 })

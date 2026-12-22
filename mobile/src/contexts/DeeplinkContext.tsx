@@ -8,6 +8,7 @@ import {cameraPackageName, settingsPackageName} from "@/constants/miniapps"
 import {useSplashLoader} from "@/contexts/SplashLoaderProvider"
 import mentraAuth from "@/utils/auth/authClient"
 import {confirmLinkSignIn} from "@/utils/auth/confirmLinkSignIn"
+import {isMicrosoftSignInAnswer} from "@/utils/auth/microsoftSignInLink"
 import {BgTimer, engine, glassesMicProbe, parseMicProbeParams} from "@mentra/engine"
 import {useNavigationStore} from "@/stores/navigation"
 import IncidentReportRequest from "@/components/diagnostics/IncidentReportRequest"
@@ -651,6 +652,10 @@ export const DeeplinkProvider: FC<{children: ReactNode}> = ({children}) => {
       // ignore expo-dev-deeplinks: (this was causing android to restart the app after hot-reloads twice)
       if (url.includes("expo-development-client")) {
         console.log("DEEPLINK: Ignoring expo-development-client URL")
+        return
+      }
+      if (isMicrosoftSignInAnswer(url)) {
+        console.log("DEEPLINK: Leaving Microsoft's sign-in answer to MSAL")
         return
       }
 

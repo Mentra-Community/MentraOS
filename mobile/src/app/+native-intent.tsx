@@ -1,4 +1,5 @@
 import {isMiniappInstallLinkPath} from "@/services/miniapps/miniappInstallLinks"
+import {isMicrosoftSignInAnswer} from "@/utils/auth/microsoftSignInLink"
 
 /** The Mentra App's Universal Link and App Link hosts. */
 const LINK_HOSTS = ["apps.mentra.glass", "apps.mentraglass.com"]
@@ -22,11 +23,13 @@ function isResetPasswordLink(path: string): boolean {
   return route.replace(/\/+$/, "") === "/auth/reset-password"
 }
 
-/** Settings, reporting and authoring commands, and miniapp install links, are handled by DeeplinkProvider.
+/** Settings, reporting and authoring commands, and miniapp install links, are handled by DeeplinkProvider, and
+ * Microsoft's sign-in answer by MSAL.
  * Keep Expo Router from separately navigating away from the current screen: a warm app stays where it is
  * (the miniapp's splash opens over it), and a cold app completes its normal boot first.
  */
 export function redirectSystemPath({path, initial}: {path: string; initial: boolean}): string | null {
+  if (isMicrosoftSignInAnswer(path)) return initial ? "/" : null
   if (isResetPasswordLink(path)) return initial ? "/" : null
   if (isMiniappInstallLinkPath(path)) return initial ? "/" : null
   if (path.split(/[?#]/)[0] === "/settings") return initial ? "/" : null

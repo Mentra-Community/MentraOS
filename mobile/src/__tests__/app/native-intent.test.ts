@@ -1,5 +1,7 @@
 import {redirectSystemPath} from "@/app/+native-intent"
 
+jest.mock("expo-application", () => ({applicationId: "com.mentra.mentra"}))
+
 const path = "com.mentra://test/submit-incident-report?alert_id=request-1"
 
 it("leaves the failed screen in place for an incident modal", () => {
@@ -68,5 +70,13 @@ it.each([
 
 it("still opens the reset screen from an unrelated host's path untouched", () => {
   const other = "https://example.com/auth/reset-password"
+  expect(redirectSystemPath({path: other, initial: false})).toBe(other)
+})
+
+it("leaves Microsoft's sign-in answer to MSAL, for this app's own scheme only", () => {
+  const path = "msauth.com.mentra.mentra://auth?code=made-up"
+  expect(redirectSystemPath({path, initial: false})).toBeNull()
+  expect(redirectSystemPath({path, initial: true})).toBe("/")
+  const other = "msauth.com.mentra.mentra.dev://auth?code=made-up"
   expect(redirectSystemPath({path: other, initial: false})).toBe(other)
 })
