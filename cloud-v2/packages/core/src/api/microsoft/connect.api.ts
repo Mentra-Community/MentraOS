@@ -11,7 +11,8 @@
  *                    (Settings, Company sign-in) is remembered, so their
  *                    workspaces can be chosen.
  *   GET  /callback   Microsoft's sign-in answer → 302 to `/connect` (or
- *                    `/connect?error=<reason>`)
+ *                    `/connect?error=<reason>`). An Intune check's answer comes
+ *                    here too, and goes on to where the check came from
  *   GET  /attempt    what the page shows (`describeConnect`, and the Portal
  *                    account this browser is signed in to), or 204 when
  *                    this browser has no attempt (never started, used or
@@ -19,12 +20,15 @@
  *   POST /approve    `{workspaceId}` or `{newWorkspaceName}` → `{approvalUrl}`,
  *                    Microsoft's admin approval page. Same origin only.
  *   GET  /approved   Microsoft's approval answer → 302 to
- *                    `/connect?connected=<workspaceId>` (or `?error=<reason>`).
+ *                    `/connect?connected=<workspaceId>` (or `?error=<reason>`),
+ *                    with `&intune=again` when the directory has to approve
+ *                    Intune again. When it may have to, Microsoft is asked
+ *                    first (`startIntuneCheck`), which shows no page.
  *                    An Intune approval started in Settings
  *                    (`company-sign-in.api.ts`) comes back here too, and goes
  *                    to Settings: `?tab=sign-in&intune=<outcome>`
  *   POST /check      after `?error=approval_pending`: checks the approval again
- *                    → `{workspaceId}`, or `{error}`. Same origin only.
+ *                    → `{workspaceId, intuneNeedsApproval}`, or `{error}`. Same origin only.
  *
  * The attempt's cookie is `connect-cookie.ts`'s. Every redirect goes to the
  * Portal's own origin, from configuration.
@@ -37,6 +41,7 @@ import {microsoftAppConfigured} from "../../services/microsoft/app"
 import {
   approveConnect,
   checkConnectApproval,
+  type ConnectDone,
   connectRedirects,
   ConnectRefused,
   describeConnect,
@@ -45,9 +50,15 @@ import {
   startConnect,
 } from "../../services/microsoft/connect.service"
 import {findCompanyToConnect, isMember, type PortalPerson} from "../../services/microsoft/find-company.service"
-import {finishIntuneApproval, type IntuneApprovalResult} from "../../services/microsoft/intune-approval.service"
+import {
+  finishIntuneApproval,
+  finishIntuneCheck,
+  intuneApprovalOffered,
+  type IntuneApprovalResult,
+  startIntuneCheck,
+} from "../../services/microsoft/intune-approval.service"
 import {IdentityProviderUnavailableError} from "../../services/signin/idp-tokens"
-import {isSameOrigin, portalSite} from "../../services/signin/portal-signin.service"
+import {isSameOrigin, type PortalSite, portalSite} from "../../services/signin/portal-signin.service"
 import {principalFromBearerOrSession} from "../../services/signin/principal.service"
 import {consumeRateLimit} from "../../services/signin/rate-limit.service"
 import {WorkspaceError} from "../../services/workspaces/workspace-error"
@@ -73,7 +84,7 @@ function toPage(c: AppContext, origin: string, params: Record<string, string>): 
 }
 
 /** The workspace's Company sign-in settings, which say how its Intune approval ended. */
-function toSettings(c: AppContext, origin: string, result: IntuneApprovalResult): Response {
+function toSettings(c: AppContext, origin: string, result: Pick<IntuneApprovalResult, "workspaceId" | "outcome" | "microsoftCode">): Response {
   const url = new URL("/settings", origin)
   url.searchParams.set("workspace", result.workspaceId)
   url.searchParams.set("tab", "sign-in")
@@ -81,6 +92,22 @@ function toSettings(c: AppContext, origin: string, result: IntuneApprovalResult)
   if (result.microsoftCode) url.searchParams.set("code", result.microsoftCode)
   c.header("cache-control", "no-store")
   return c.redirect(url.href, 302)
+}
+
+/** The connect page's "connected". */
+function toConnected(c: AppContext, origin: string, done: Pick<ConnectDone, "workspaceId" | "intuneNeedsApproval">): Response {
+  return toPage(c, origin, {
+    connected: done.workspaceId,
+    ...(done.intuneNeedsApproval && intuneApprovalOffered() ? {intune: "again"} : {}),
+  })
+}
+
+/** To Microsoft, which answers at `/callback` without showing a page whether the directory has approved Intune. */
+async function toIntuneCheck(c: AppContext, portal: PortalSite, check: Omit<Parameters<typeof startIntuneCheck>[0], "signInRedirectUri">): Promise<Response> {
+  const {cookieValue, checkUrl} = await startIntuneCheck({...check, signInRedirectUri: connectRedirects(portal.origin).signInRedirectUri})
+  setConnectCookie(c, portal, cookieValue)
+  c.header("cache-control", "no-store")
+  return c.redirect(checkUrl.href, 302)
 }
 
 async function withinLimit(c: AppContext, name: string, limit: number): Promise<boolean> {
@@ -125,8 +152,18 @@ export function createConnectApi(): Hono<AppEnv> {
     if (!portal) return c.json({error: "not_found"}, 404)
     if (!(await withinLimit(c, "callback", CALLBACK_LIMIT_PER_MINUTE))) return toPage(c, portal.origin, {error: "too_many_requests"})
     try {
+      const cookieValue = readConnectCookie(c, portal)
+      const checked = await finishIntuneCheck({
+        cookieValue,
+        query: {code: c.req.query("code"), state: c.req.query("state"), error: c.req.query("error"), error_description: c.req.query("error_description")},
+      })
+      if (checked) {
+        clearConnectCookie(c, portal)
+        if (checked.after === "connect") return toConnected(c, portal.origin, {...checked, intuneNeedsApproval: checked.needsApproval})
+        return toSettings(c, portal.origin, {workspaceId: checked.workspaceId, outcome: checked.approved === false ? "unconfirmed" : "approved", microsoftCode: null})
+      }
       await finishConnectSignIn({
-        cookieValue: readConnectCookie(c, portal),
+        cookieValue,
         redirects: connectRedirects(portal.origin),
         query: {code: c.req.query("code"), state: c.req.query("state"), error: c.req.query("error")},
       })
@@ -192,12 +229,14 @@ export function createConnectApi(): Hono<AppEnv> {
       const query = {state: c.req.query("state"), error: c.req.query("error"), error_description: c.req.query("error_description")}
       const intune = await finishIntuneApproval({cookieValue, query: {...query, admin_consent: c.req.query("admin_consent")}})
       if (intune) {
+        if (intune.outcome === "approved") return await toIntuneCheck(c, portal, {...intune, after: "intune_approval"})
         clearConnectCookie(c, portal)
         return toSettings(c, portal.origin, intune)
       }
       const done = await finishConnectApproval({cookieValue, query})
+      if (done.intuneNeedsApproval && intuneApprovalOffered()) return await toIntuneCheck(c, portal, {...done, after: "connect"})
       clearConnectCookie(c, portal)
-      return toPage(c, portal.origin, {connected: done.workspaceId})
+      return toConnected(c, portal.origin, done)
     } catch (err) {
       return refusedPage(c, portal.origin, err)
     }
@@ -212,7 +251,8 @@ export function createConnectApi(): Hono<AppEnv> {
     try {
       const done = await checkConnectApproval(readConnectCookie(c, portal))
       clearConnectCookie(c, portal)
-      return c.json({workspaceId: done.workspaceId})
+      // The page asked with fetch, so there is no trip to Microsoft to check with: a dropped approval is asked for again.
+      return c.json({workspaceId: done.workspaceId, intuneNeedsApproval: done.intuneNeedsApproval && intuneApprovalOffered()})
     } catch (err) {
       if (err instanceof ConnectRefused) {
         logger.warn({reason: err.reason}, "connect check refused")

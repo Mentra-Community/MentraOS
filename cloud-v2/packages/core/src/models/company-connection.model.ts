@@ -18,8 +18,11 @@
  * directory to reconnect. A connection from before Core recorded it has none:
  * what it approved is unknown, and it is asked to reconnect too. A directory
  * whose admin approved Intune app protection, which is asked for on its own,
- * has `mam/<name>` as well, until its next connect: Microsoft says a new
- * tenant-wide approval may revoke earlier ones, so a connect starts it over.
+ * has `mam/<name>` as well, until its next connect: Microsoft's approval of a
+ * connect drops the separate Intune one. `intuneNeedsApproval` then says that
+ * the directory had it, so Settings and the connect page ask for it again.
+ * Both are the directory's, as Microsoft's approvals and the phones Intune
+ * protects are, so they stay with it when it connects to another workspace.
  */
 
 import {Schema, type InferSchemaType} from "mongoose"
@@ -43,6 +46,8 @@ const CompanyConnectionSchema = new Schema(
     disconnectedAt: {type: Date, default: null},
     /** The permissions approved at the last connect (`graph/<name>`, `acs/<name>`) and since (`mam/<name>`); absent when unknown. */
     approvedPermissions: {type: [String], default: undefined},
+    /** The directory had approved Intune app protection, and Microsoft doesn't have that approval any more. */
+    intuneNeedsApproval: {type: Boolean, default: false},
   },
   {timestamps: true, collection: "company_connections"},
 )

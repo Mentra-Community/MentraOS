@@ -196,6 +196,7 @@ beforeEach(async () => {
   ms.withoutAcs.clear()
   ms.intune.clear()
   ms.intuneApproved.clear()
+  ms.keepsIntune.clear()
   ms.lookups.length = 0
   ms.tokenRequests.length = 0
   ms.teamsUnlicensed.clear()
@@ -236,6 +237,8 @@ async function connect(
     browser?: Browser
     startQuery?: string
     tamperState?: boolean
+    /** Microsoft's answer to the silent Intune check, when the connect asks for one: its own, or this error. */
+    checkError?: string
   } = {},
 ) {
   const browser = opts.browser ?? new Browser(app)
@@ -262,8 +265,15 @@ async function connect(
   back.searchParams.set("tenant", GLOBEX)
   const approved = await browser.request(back)
   expect(approved.status).toBe(302)
-  const done = new URL(approved.headers.get("location")!)
-  return {browser, view, approvalUrl: new URL(approvalUrl), done, error: done.searchParams.get("error")}
+  let done = new URL(approved.headers.get("location")!)
+  // A directory that had approved Intune: Microsoft is asked, without a page, whether it still does.
+  const checkUrl = done.pathname.endsWith("/authorize") ? done : null
+  if (checkUrl) {
+    const checked = await browser.request(ms.silentSignIn(checkUrl, {error: opts.checkError}))
+    expect(checked.status).toBe(302)
+    done = new URL(checked.headers.get("location")!)
+  }
+  return {browser, view, approvalUrl: new URL(approvalUrl), checkUrl, done, error: done.searchParams.get("error")}
 }
 
 /** The connect page's "Check again", from `browser`. */
@@ -1742,7 +1752,11 @@ describe("approving Intune app protection", () => {
     portalApi(session, `/company-sign-in/${workspaceId}/directories/${directoryId}/intune`, {method: "POST"})
 
   /** From Settings to Microsoft's page, and its answer back to the Portal. */
-  async function approveIntune(session: string, workspaceId: string, opts: {approve?: boolean; tamper?: (back: URL) => void} = {}) {
+  async function approveIntune(
+    session: string,
+    workspaceId: string,
+    opts: {approve?: boolean; tamper?: (back: URL) => void; beforeCheck?: () => void; checkError?: string; tamperCheck?: (back: URL) => void} = {},
+  ) {
     const started = await start(session, workspaceId)
     expect(started.status).toBe(200)
     const cookie = started.headers.get("set-cookie")!.split(";")[0]!
@@ -1751,16 +1765,26 @@ describe("approving Intune app protection", () => {
     const back = ms.adminConsent(approvalUrl, {approve: opts.approve !== false})
     opts.tamper?.(back)
     const answer = () => app.request(back.href, {headers: {cookie}})
-    const answered = await answer()
+    let answered = await answer()
     expect(answered.status).toBe(302)
-    return {approvalUrl: new URL(approvalUrl), to: new URL(answered.headers.get("location")!), answer}
+    let to = new URL(answered.headers.get("location")!)
+    // Approved: Microsoft is asked, without a page, whether it has the approval.
+    if (to.pathname.endsWith("/authorize")) {
+      opts.beforeCheck?.()
+      const checked = ms.silentSignIn(to, {error: opts.checkError})
+      opts.tamperCheck?.(checked)
+      answered = await app.request(checked.href, {headers: {cookie: answered.headers.get("set-cookie")!.split(";")[0]!}})
+      expect(answered.status).toBe(302)
+      to = new URL(answered.headers.get("location")!)
+    }
+    return {approvalUrl: new URL(approvalUrl), to, answer}
   }
 
   const directory = async (session: string, workspaceId: string) =>
     ((await (await portalApi(session, `/company-sign-in/${workspaceId}`)).json()) as {directories: Array<Record<string, unknown>>}).directories[0]
 
-  test("connecting never asks for it; an Owner whose company has Intune approves it alone, and a reconnect starts it over", async () => {
-    const {ada, workspaceId, session, connectApproval} = await connected()
+  test("connecting never asks for it; an Owner whose company has Intune approves it alone", async () => {
+    const {workspaceId, session, connectApproval} = await connected()
     expect(connectApproval.pathname).toBe(`/${ACME}/adminconsent`)
     expect(connectApproval.searchParams.has("scope")).toBe(false)
     // Not approved, and nothing asks for it: the connection is complete without it.
@@ -1779,10 +1803,112 @@ describe("approving Intune app protection", () => {
     // The answer is read once.
     expect(new URL((await answer()).headers.get("location")!).searchParams.get("error")).toBe("expired")
     expect(await WorkspaceAuditEventModel.countDocuments({workspaceId, action: "company_sign_in.intune_approved"})).toBe(1)
+  })
 
-    // Microsoft may revoke earlier approvals with a new tenant-wide one, so Settings asks for this one again.
-    expect((await connect(ada, {choice: {workspaceId}})).error).toBeNull()
-    expect(await directory(session, workspaceId)).toMatchObject({approved: true, newPermissions: [], intuneApproved: false})
+  test("a reconnect drops it at Microsoft: Core checks, the connected page and Settings ask for it again, and approving it settles that", async () => {
+    const {ada, workspaceId, session} = await connected()
+    ms.intune.add(ACME)
+    // Never approved: a reconnect asks for nothing and checks nothing.
+    const plain = await connect(ada, {choice: {workspaceId}})
+    expect(plain.checkUrl).toBeNull()
+    expect(plain.done!.searchParams.has("intune")).toBe(false)
+    expect(await directory(session, workspaceId)).toMatchObject({intuneApproved: false, intuneNeedsApproval: false})
+
+    await approveIntune(session, workspaceId)
+    const again = await connect(ada, {choice: {workspaceId}})
+    // The reconnect's own approval names no permission, so a directory without Intune's service is never asked for it.
+    expect(again.approvalUrl!.searchParams.has("scope")).toBe(false)
+    expect(again.checkUrl!.pathname).toBe(`/${ACME}/oauth2/v2.0/authorize`)
+    expect(again.checkUrl!.searchParams.get("prompt")).toBe("none")
+    expect(again.checkUrl!.searchParams.get("login_hint")).toBe("ada@acme.test")
+    expect(again.done!.href).toBe(`${PORTAL_ORIGIN}/connect?connected=${workspaceId}&intune=again`)
+    expect(await directory(session, workspaceId)).toMatchObject({approved: true, newPermissions: [], intuneApproved: false, intuneNeedsApproval: true})
+    // It stays asked for through another reconnect, until it's approved.
+    expect((await connect(ada, {choice: {workspaceId}})).done!.searchParams.get("intune")).toBe("again")
+    expect((await approveIntune(session, workspaceId)).to.searchParams.get("intune")).toBe("approved")
+    expect(await directory(session, workspaceId)).toMatchObject({intuneApproved: true, intuneNeedsApproval: false})
+  })
+
+  test("after a reconnect, Microsoft still having it is approved, and an answer that doesn't say leaves it asked for", async () => {
+    const {ada, workspaceId, session} = await connected()
+    ms.intune.add(ACME)
+    await approveIntune(session, workspaceId)
+    const unsure = await connect(ada, {choice: {workspaceId}, checkError: "interaction_required"})
+    expect(unsure.done!.searchParams.get("intune")).toBe("again")
+    expect(await directory(session, workspaceId)).toMatchObject({intuneApproved: false, intuneNeedsApproval: true})
+
+    ms.intuneApproved.add(ACME)
+    ms.keepsIntune.add(ACME)
+    const kept = await connect(ada, {choice: {workspaceId}})
+    expect(kept.done!.href).toBe(`${PORTAL_ORIGIN}/connect?connected=${workspaceId}`)
+    expect(await directory(session, workspaceId)).toMatchObject({intuneApproved: true, intuneNeedsApproval: false})
+  })
+
+  test("a reconnect Microsoft refused granted nothing, so the Intune approval stands", async () => {
+    const {ada, workspaceId, session} = await connected()
+    ms.intune.add(ACME)
+    await approveIntune(session, workspaceId)
+    const declined = await connect(ada, {choice: {workspaceId}, approve: false})
+    expect(declined.checkUrl).toBeNull()
+    expect(declined.done!.href).toBe(`${PORTAL_ORIGIN}/connect?connected=${workspaceId}`)
+    expect(await directory(session, workspaceId)).toMatchObject({intuneApproved: true, intuneNeedsApproval: false})
+  })
+
+  test("a directory that connects to another workspace after a disconnect is asked there, since the approval was the directory's", async () => {
+    const {ada, workspaceId, session} = await connected()
+    ms.intune.add(ACME)
+    await approveIntune(session, workspaceId)
+    expect((await portalApi(session, `/company-sign-in/${workspaceId}/directories/${ACME}`, {method: "DELETE"})).status).toBe(200)
+    const moved = await connect(ada, {choice: {newWorkspaceName: "Acme again"}})
+    const other = moved.done!.searchParams.get("connected")!
+    expect(other).not.toBe(workspaceId)
+    expect(moved.done!.href).toBe(`${PORTAL_ORIGIN}/connect?connected=${other}&intune=again`)
+    expect(await directory(await signInAdminToPortal(ada), other)).toMatchObject({intuneApproved: false, intuneNeedsApproval: true})
+  })
+
+  test("Check again, after an approval Microsoft's tokens didn't show yet, says so too", async () => {
+    const {ada, workspaceId, session} = await connected()
+    ms.intune.add(ACME)
+    await approveIntune(session, workspaceId)
+    ms.approvalLagging.add(ACME)
+    const {browser, error} = await connect(ada, {choice: {workspaceId}})
+    expect(error).toBe("approval_pending")
+    ms.approvalLagging.clear()
+    expect(await (await checkAgain(browser)).json()).toEqual({workspaceId, intuneNeedsApproval: true})
+    expect(await directory(session, workspaceId)).toMatchObject({intuneApproved: false, intuneNeedsApproval: true})
+  })
+
+  test("Core records what Microsoft has, not only what its approval page answered", async () => {
+    const {workspaceId, session} = await connected()
+    ms.intune.add(ACME)
+    const redeemed = () => ms.tokenRequests.filter(request => request.grantType === "authorization_code").length
+    const before = redeemed()
+    // The page said yes, and Microsoft doesn't have the approval.
+    const missing = await approveIntune(session, workspaceId, {beforeCheck: () => ms.intuneApproved.delete(ACME)})
+    expect(missing.to.searchParams.get("intune")).toBe("unconfirmed")
+    expect(await directory(session, workspaceId)).toMatchObject({intuneApproved: false, intuneNeedsApproval: true})
+    // An answer that doesn't settle it, or isn't this attempt's, changes nothing: the approval page's answer stands.
+    for (const opts of [
+      {checkError: "interaction_required"},
+      {tamperCheck: (back: URL) => back.searchParams.set("state", "forged")},
+      {checkError: "consent_required", tamperCheck: (back: URL) => back.searchParams.set("state", "forged")},
+    ]) {
+      expect((await approveIntune(session, workspaceId, opts)).to.searchParams.get("intune")).toBe("approved")
+      expect(await directory(session, workspaceId)).toMatchObject({intuneApproved: true, intuneNeedsApproval: false})
+    }
+    // Core asked, and redeemed no code: it never holds a token for Intune.
+    expect(await CompanyConnectAttemptModel.countDocuments({step: "checking_intune"})).toBe(0)
+    expect(redeemed()).toBe(before)
+  })
+
+  test("a company that has given up Intune stops being asked", async () => {
+    const {ada, workspaceId, session} = await connected()
+    ms.intune.add(ACME)
+    await approveIntune(session, workspaceId)
+    await connect(ada, {choice: {workspaceId}})
+    ms.intune.delete(ACME)
+    expect((await approveIntune(session, workspaceId)).to.searchParams.get("intune")).toBe("no_intune")
+    expect(await directory(session, workspaceId)).toMatchObject({intuneApproved: false, intuneNeedsApproval: false})
   })
 
   test("without Intune, connecting works, and trying the Intune approval says why it can't and changes nothing", async () => {

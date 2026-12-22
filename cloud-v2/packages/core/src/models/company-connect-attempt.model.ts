@@ -13,13 +13,14 @@
  * An Owner's separate Intune approval (`intune-approval.service.ts`) is an
  * attempt too, in its one step, `approving_intune`: `tid` and `workspaceChoice`
  * are the connected directory and its workspace, `startedByMentraUserId` the
- * Owner. No step of a connect accepts it.
+ * Owner. No step of a connect accepts it. So is the check that follows it, or
+ * follows a reconnect that may have dropped it, in the step `checking_intune`.
  */
 
 import {Schema, type InferSchemaType} from "mongoose"
 import {registerModel} from "./register-model"
 
-export const CONNECT_ATTEMPT_STEPS = ["signing_in", "signed_in", "approving", "approving_intune"] as const
+export const CONNECT_ATTEMPT_STEPS = ["signing_in", "signed_in", "approving", "approving_intune", "checking_intune"] as const
 export type ConnectAttemptStep = (typeof CONNECT_ATTEMPT_STEPS)[number]
 
 const CompanyConnectAttemptSchema = new Schema(
@@ -51,6 +52,8 @@ const CompanyConnectAttemptSchema = new Schema(
      * the page's "Check again" may then finish the connect without another trip to Microsoft.
      */
     approvalAnsweredAt: {type: Date, default: null},
+    /** What an Intune check follows, which is where the browser goes next. */
+    checkAfter: {type: String, enum: ["connect", "intune_approval", null], default: null},
     expiresAt: {type: Date, required: true},
   },
   {timestamps: {createdAt: true, updatedAt: false}, collection: "company_connect_attempts"},

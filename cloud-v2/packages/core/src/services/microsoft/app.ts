@@ -213,6 +213,8 @@ export function adminConsentUrl(args: {tid: string; redirectUri: string; state: 
   return url
 }
 
+const INTUNE_SCOPE = `${INTUNE_MAM_APP_ID}/${COMPANY_INTUNE_PERMISSION}`
+
 /**
  * Microsoft's admin approval page for the Intune permission alone. The v2.0 page asks for the `scope` it is given, not
  * for what the app registration lists, so only a company that uses Intune is ever asked. The answer comes back to
@@ -221,8 +223,29 @@ export function adminConsentUrl(args: {tid: string; redirectUri: string; state: 
 export function intuneConsentUrl(args: {tid: string; redirectUri: string; state: string}): URL {
   const url = new URL(`${MICROSOFT_LOGIN_ORIGIN}/${encodeURIComponent(args.tid)}/v2.0/adminconsent`)
   url.searchParams.set("client_id", microsoftApp().clientId)
-  url.searchParams.set("scope", `${INTUNE_MAM_APP_ID}/${COMPANY_INTUNE_PERMISSION}`)
+  url.searchParams.set("scope", INTUNE_SCOPE)
   url.searchParams.set("redirect_uri", args.redirectUri)
   url.searchParams.set("state", args.state)
+  return url
+}
+
+/**
+ * Asks Microsoft whether directory `tid` has approved the Intune permission: a sign-in for that permission with
+ * `prompt=none`, so Microsoft shows no page and answers at once, with a code when it is approved and `consent_required`
+ * when it isn't. Core never redeems the code, so it never holds a token for Intune.
+ */
+export function intuneCheckUrl(args: {tid: string; redirectUri: string; state: string; nonce: string; codeChallenge: string; loginHint: string | null}): URL {
+  const url = new URL(authorizationEndpoint(args.tid))
+  url.searchParams.set("client_id", microsoftApp().clientId)
+  url.searchParams.set("response_type", "code")
+  url.searchParams.set("response_mode", "query")
+  url.searchParams.set("redirect_uri", args.redirectUri)
+  url.searchParams.set("scope", INTUNE_SCOPE)
+  url.searchParams.set("state", args.state)
+  url.searchParams.set("nonce", args.nonce)
+  url.searchParams.set("code_challenge", args.codeChallenge)
+  url.searchParams.set("code_challenge_method", "S256")
+  url.searchParams.set("prompt", "none")
+  if (args.loginHint) url.searchParams.set("login_hint", args.loginHint)
   return url
 }

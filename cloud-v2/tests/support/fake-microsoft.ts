@@ -18,7 +18,10 @@
  * `signIn` plays the person at Microsoft's sign-in page and `adminConsent` the
  * admin at its approval pages (`/adminconsent`, for all the registration lists,
  * and `/v2.0/adminconsent`, for the `scope` asked for, refused with AADSTS650052
- * in a directory without the service); both answer the redirect back. `sessionToken`
+ * in a directory without the service); both answer the redirect back. As Microsoft
+ * did on Mentra's own directory (Dec 22), `/adminconsent` drops the Intune
+ * approval, and Intune's leaves the others alone. `silentSignIn` answers a
+ * `prompt=none` sign-in for the Intune permission. `sessionToken`
  * mints the phone's access token for `mentra.session`, and `teamsToken` its
  * token for Azure Communication Services' Teams scopes. A person without
  * `email` gets tokens with no `email` claim, as an account with no mailbox does.
@@ -86,6 +89,8 @@ export interface FakeMicrosoft {
   intune: Set<string>
   /** Directories whose admin approved the Intune permission. */
   intuneApproved: Set<string>
+  /** Directories where Microsoft keeps the Intune approval through a new `/adminconsent`. */
+  keepsIntune: Set<string>
   /** Every lookup Microsoft answered (domains). */
   lookups: string[]
   /** Every token request: its tenant, grant and whether its client assertion was valid. */
@@ -94,6 +99,11 @@ export interface FakeMicrosoft {
   signIn(authorizeUrl: string | URL, person: MsPerson): URL
   /** Play an admin at `/adminconsent`: `approve` grants Mentra for the directory. The redirect back. */
   adminConsent(consentUrl: string | URL, opts: {approve: boolean; error?: string}): URL
+  /**
+   * Microsoft's answer, without a page, to a `prompt=none` sign-in for the Intune permission: a code when the directory
+   * approved it, else `consent_required`. `error` is another answer it can give (`interaction_required`...).
+   */
+  silentSignIn(authorizeUrl: string | URL, opts?: {error?: string}): URL
   /** The phone's access token for Mentra's session scope. */
   sessionToken(person: MsPerson, overrides?: Record<string, unknown>): Promise<string>
   /** The phone's access token for ACS's Teams scopes (`Teams.ManageCalls`, `Teams.ManageChats`). */
@@ -138,6 +148,7 @@ export async function installFakeMicrosoft(opts: {clientId?: string} = {}): Prom
     withoutAcs: new Set(),
     intune: new Set(),
     intuneApproved: new Set(),
+    keepsIntune: new Set(),
     lookups: [],
     tokenRequests: [],
     signIn(authorizeUrl, person) {
@@ -179,11 +190,30 @@ export async function installFakeMicrosoft(opts: {clientId?: string} = {}): Prom
         back.searchParams.set("error_description", `AADSTS650052: The app is trying to access a service '1fd5118e-2576-4263-8130-9503064c837a'(Azure Communication Services) that your organization '${tid}' lacks a service principal for.`)
       } else if (approve) {
         fake.approved.add(tid)
+        if (!fake.keepsIntune.has(tid)) fake.intuneApproved.delete(tid)
         back.searchParams.set("admin_consent", "True")
         back.searchParams.set("tenant", tid)
       } else {
         back.searchParams.set("error", error ?? "access_denied")
         back.searchParams.set("error_description", "AADSTS65004: User declined to consent to access the app.")
+      }
+      return back
+    },
+    silentSignIn(authorizeUrl, {error} = {}) {
+      const url = new URL(authorizeUrl)
+      const [, tid, ...endpoint] = url.pathname.split("/")
+      if (endpoint.join("/") !== "oauth2/v2.0/authorize" || url.searchParams.get("prompt") !== "none") throw new Error("not a silent sign-in")
+      if (url.searchParams.get("client_id") !== clientId) throw new Error("unknown client")
+      if (url.searchParams.get("scope") !== INTUNE_SCOPE) throw new Error("unknown scope")
+      const back = new URL(url.searchParams.get("redirect_uri")!)
+      back.searchParams.set("state", url.searchParams.get("state")!)
+      if (error) {
+        back.searchParams.set("error", error)
+      } else if (fake.intuneApproved.has(tid!)) {
+        back.searchParams.set("code", randomBytes(16).toString("hex"))
+      } else {
+        back.searchParams.set("error", "consent_required")
+        back.searchParams.set("error_description", "AADSTS65001: The user or administrator has not consented to use the application.")
       }
       return back
     },

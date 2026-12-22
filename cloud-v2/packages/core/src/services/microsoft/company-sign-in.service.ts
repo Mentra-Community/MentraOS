@@ -68,6 +68,8 @@ export interface CompanySignInStatus {
     newPermissions: string[]
     /** The directory's admin approved Intune app protection since its last connect. Never needed without Intune. */
     intuneApproved: boolean
+    /** It had approved Intune, and a connect since dropped that: its admin has to approve it again. */
+    intuneNeedsApproval: boolean
     /** The workspace's active members who sign in with this directory: who loses access if it's disconnected. */
     members: number
     /** The person asking signs in with this directory (and would lose access with the rest). */
@@ -103,6 +105,7 @@ export async function companySignInStatus(workspaceId: string, viewer?: Actor): 
         approved,
         newPermissions: newCompanyPermissions(connection.approvedPermissions?.length ? connection.approvedPermissions : null),
         intuneApproved: connection.approvedPermissions?.includes(COMPANY_INTUNE_APPROVED_PERMISSION) === true,
+        intuneNeedsApproval: connection.intuneNeedsApproval === true,
         members: await membersFromDirectory(workspaceId, connection.tid),
         you: viewerTenant === microsoftTenantId(connection.tid),
       }

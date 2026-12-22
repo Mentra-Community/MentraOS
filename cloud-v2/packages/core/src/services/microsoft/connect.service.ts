@@ -43,7 +43,7 @@
  * is used once.
  */
 
-import {ACS_APP_ID, COMPANY_APPROVED_PERMISSIONS} from "@mentra/cloud-protocol/company-sign-in"
+import {ACS_APP_ID, COMPANY_APPROVED_PERMISSIONS, COMPANY_INTUNE_APPROVED_PERMISSION} from "@mentra/cloud-protocol/company-sign-in"
 import {createLogger} from "@mentra/cloud-shared"
 import {ulid} from "ulid"
 
@@ -325,6 +325,14 @@ export interface ConnectDone {
   workspaceId: string
   workspaceName: string
   created: boolean
+  /**
+   * The directory had approved Intune app protection, which this connect's approval dropped: the admin approves it
+   * again (`intune-approval.service.ts`), unless a check finds that Microsoft kept it.
+   */
+  intuneNeedsApproval: boolean
+  /** The admin's directory and sign-in name, for that check. */
+  directoryId: string
+  signInName: string | null
 }
 
 /** Whether Mentra's app is approved in a directory, and when it isn't, what Microsoft's answer said. Never the token. */
@@ -474,6 +482,8 @@ async function completeConnect(attempt: CompanyConnectAttemptRow, {granted}: {gr
     const existing = await CompanyConnectionModel.findOne({tid}).session(session).lean()
     if (existing?.status === "connected" && existing.workspaceId !== workspaceId) throw new ConnectRefused("already_connected")
     const domain = emailDomain(displayAddress(attempt))
+    const hadIntune = existing?.intuneNeedsApproval === true || existing?.approvedPermissions?.includes(COMPANY_INTUNE_APPROVED_PERMISSION) === true
+    const intuneNeedsApproval = granted ? hadIntune : existing?.intuneNeedsApproval === true
     await CompanyConnectionModel.updateOne(
       {tid},
       {
@@ -485,9 +495,10 @@ async function completeConnect(attempt: CompanyConnectAttemptRow, {granted}: {gr
           connectedAt: existing?.status === "connected" ? existing.connectedAt : now,
           approvalCheckedAt: now,
           disconnectedAt: null,
-          // Microsoft's approval page granted everything the registration lists now. A separate Intune approval starts
-          // over: Microsoft says a new tenant-wide approval may revoke earlier ones.
-          ...(granted ? {approvedPermissions: [...COMPANY_APPROVED_PERMISSIONS]} : {}),
+          // Microsoft's approval page granted everything the registration lists now, and dropped a separate Intune
+          // approval. It can't ask for that one too: the Connect role needs the registration's whole list, which
+          // Microsoft doesn't combine with a permission outside it.
+          ...(granted ? {approvedPermissions: [...COMPANY_APPROVED_PERMISSIONS], intuneNeedsApproval} : {}),
         },
       },
       {upsert: true, session},
@@ -500,7 +511,7 @@ async function completeConnect(attempt: CompanyConnectAttemptRow, {granted}: {gr
       before: existing ? {status: existing.status} : {status: null},
       after: {status: "connected", ...(domain ? {domain} : {})},
     })
-    return {workspaceId, workspaceName, created}
+    return {workspaceId, workspaceName, created, intuneNeedsApproval, directoryId: tid, signInName: attempt.username ?? null}
   })
   await recordSignIn({
     mentraUserId: admin.mentraUserId,
