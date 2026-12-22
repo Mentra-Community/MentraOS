@@ -31,7 +31,9 @@ Errors carry a code: `ENTRA_CANCELLED` (the person closed Microsoft's page),
 `ENTRA_NO_ACCOUNT` (no account signed in), `ENTRA_CONSENT_REQUIRED` (the
 directory hasn't approved the scopes), `ENTRA_INTERACTION_REQUIRED` (a silent
 request Microsoft answers only with the person present: a revoked or expired
-sign-in, a password change, Conditional Access asking again). Anything else,
+sign-in, a password change, Conditional Access asking again),
+`ENTRA_APP_PROTECTION_REQUIRED` (Conditional Access requires app protection and
+the app isn't compliant; on Android only in a build with Intune's SDK). Anything else,
 such as no network, carries MSAL's own code on Android and `ENTRA_ERROR` on
 iOS, with MSAL's description in the message on both.
 
@@ -58,8 +60,36 @@ declare MSAL's `protapp` capability, so Conditional Access that requires app pro
 Sign-out always reaches MSAL's: a failed account lookup or Intune unregistration is only logged (`SignOutFlow`). When Conditional Access requires app protection, the module has the SDK enroll the
 app and then retries the token silently; it answers `ENTRA_APP_PROTECTION_REQUIRED` when that fails.
 
-The SDK enforces copy and paste, screen capture, the PIN and sharing to other apps by itself: the build plugin
-rewrites the classes that do them, `react-native-share`'s intents included. The checks it leaves to the app are in
+## Intune app protection (iOS)
+
+The same flag builds in Microsoft's Intune App SDK for iOS: `plugin/withIntuneIos.js` fetches the commit
+`intune-sdk.json` pins into `mobile/.intune-sdk/`, links its two frameworks as a local pod, writes the Info.plist
+settings, `-intunemam` URL schemes and keychain group Microsoft's guide asks for, and tells the podspec to build
+`ios/Intune` instead of the stub in `ios/NoIntune`. SDK 22, the line for Xcode 27, needs iOS 18, so only a build with the
+flag does; every other build needs iOS 17, MSAL's minimum. The SDK and Xcode move together: see the
+[spec](../../../../../design_docs/mobile/intune/spec.md#the-sdk-in-a-react-native-app) before changing either.
+
+It works as on Android, with these differences:
+
+- The SDK gets its own tokens from MSAL's cache, with the configuration the module gives it (`IntuneMAMSettings`):
+  there is no token callback and no Company Portal.
+- Sign-out unenrolls the account first, while MSAL still has the tokens the SDK needs for it, then signs out of MSAL.
+- The wipe (`wipeDataForAccountId`, `AppDataWipe`) deletes the app's files, web storage, preferences and the
+  keychain items in the app's own access group, and keeps what device management set, the Fleet phone ID and the SDK's
+  state. That is kept by its exact place (`Library/.IntuneMAM`, the SDK's preference keys), never by a name elsewhere: a
+  person's file can have any name. Once the SDK says it has finished, the module removes the Microsoft account and ends the app.
+- Microsoft's sign-in page opens in a web view inside the app, since the SDK blocks the system's browser sheet that
+  MSAL uses by default. Without the flag nothing changes.
+- The first policy, or a remediation for Conditional Access, can make the SDK restart the app; then the person signs in
+  again.
+
+The rules that need no SDK (`ios/EntraAuthKit`) are a Swift package: `swift test --package-path
+modules/entra-auth/ios/EntraAuthKit` on a Mac.
+
+## The checks the SDK leaves to the app
+
+The SDK enforces copy and paste, screen capture, the PIN and sharing to other apps by itself: on Android the build plugin
+rewrites the classes that do them, `react-native-share`'s intents included; on iOS the SDK hooks the system's. The checks it leaves to the app are in
 JavaScript, and the app asks them through `src/services/dataProtection.ts`, which it hands the engine as
 `engine.configure({dataProtection})`:
 
@@ -68,5 +98,6 @@ JavaScript, and the app asks them through `src/services/dataProtection.ts`, whic
   as when automatic saving is off, and the gallery's setting says why. It is asked again at each resume, the app
   coming to the foreground included, so a relaxed policy saves what was kept out.
 - `isOpenFromAllowed("files" | "camera")` ("Open data into org documents"): a miniapp's `blob.importFile` and phone
-  photos ask before the picker or the camera opens. Refused, they answer as a cancel.
+  photos ask before the picker or the camera opens. Refused, they answer as a cancel. On iOS `files` is Microsoft's
+  "other" location: its local storage means the app's own sandbox.
 - `showSharingBlockedDialog()`: Microsoft's message, shown whenever one of those is refused.

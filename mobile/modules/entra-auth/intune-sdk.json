@@ -1,9 +1,21 @@
 {
-  "version": "12.4.0",
-  "source": "https://raw.githubusercontent.com/microsoftconnect/ms-intune-app-sdk-android/12.4.0",
-  "javassist": "org.javassist:javassist:3.29.2-GA",
-  "files": {
-    "Microsoft.Intune.MAM.SDK.aar": "0a252da3e8274acab35964da2d5a2073c54b98bc7defa00537d2ddba1ca81707",
-    "GradlePlugin/com.microsoft.intune.mam.build.jar": "dea6b8015453bf21b747338bb9e84770036054a20559a7a4c6a2709fa69cc83f"
+  "android": {
+    "version": "12.4.0",
+    "source": "https://raw.githubusercontent.com/microsoftconnect/ms-intune-app-sdk-android/12.4.0",
+    "javassist": "org.javassist:javassist:3.29.2-GA",
+    "files": {
+      "Microsoft.Intune.MAM.SDK.aar": "0a252da3e8274acab35964da2d5a2073c54b98bc7defa00537d2ddba1ca81707",
+      "GradlePlugin/com.microsoft.intune.mam.build.jar": "dea6b8015453bf21b747338bb9e84770036054a20559a7a4c6a2709fa69cc83f"
+    }
+  },
+  "ios": {
+    "version": "22.2.0",
+    "repository": "https://github.com/microsoftconnect/ms-intune-app-sdk-ios.git",
+    "commit": "a0960d009755489b0abef82590c08b71a7e79847",
+    "frameworks": [
+      "IntuneMAMSwift.xcframework",
+      "IntuneMAMSwiftStub.xcframework"
+    ],
+    "deploymentTarget": "18.0"
   }
 }

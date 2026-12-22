@@ -5,7 +5,8 @@ const path = require("path")
 const {withAppBuildGradle, withGradleProperties, withProjectBuildGradle} = require("expo/config-plugins")
 const {createGeneratedHeaderComment, removeGeneratedContents} = require("@expo/config-plugins/build/utils/generateCode")
 
-const pin = require("../intune-sdk.json")
+const pin = require("../intune-sdk.json").android
+const {withIntuneIos} = require("./withIntuneIos")
 
 /**
  * Microsoft's Intune App SDK (app protection) is built in only when `MENTRA_INTUNE_SDK=1` at prebuild, while it is
@@ -157,6 +158,7 @@ function gradleProperties(properties, enabled) {
 
 function withIntune(config, {env = process.env, download = curl} = {}) {
   const enabled = intuneEnabled(env)
+  config = withIntuneIos(config, enabled)
   config = withProjectBuildGradle(config, (config) => {
     if (config.modResults.language !== "groovy") {
       throw new Error("@mentra/entra-auth requires a Groovy android/build.gradle")

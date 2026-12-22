@@ -14,7 +14,7 @@ const {
   intuneEnabled,
   projectBuildGradle,
 } = require("../modules/entra-auth/plugin/withIntune.js")
-const pin = require("../modules/entra-auth/intune-sdk.json")
+const {android: pin} = require("../modules/entra-auth/intune-sdk.json")
 
 const ROOT_BUILD = `buildscript {
   repositories {
@@ -109,4 +109,10 @@ test("a download whose hash differs from the pin is refused and not kept", () =>
     /has sha256 [0-9a-f]{64}, expected 0{64}/,
   )
   assert.equal(fs.existsSync(path.join(project, ".intune-sdk/1.0/files/Microsoft.Intune.MAM.SDK.aar")), false)
+})
+
+test("the module's own Gradle build depends on the pinned version the prebuild publishes", () => {
+  const gradle = fs.readFileSync(new URL("../modules/entra-auth/android/build.gradle", import.meta.url), "utf8")
+  assert.match(gradle, /def intuneSdk = new groovy\.json\.JsonSlurper\(\)\.parse\(file\("\.\.\/intune-sdk\.json"\)\)\.android\n/)
+  assert.match(gradle, /intune-mam-sdk:\$\{intuneSdk\.version\}/)
 })

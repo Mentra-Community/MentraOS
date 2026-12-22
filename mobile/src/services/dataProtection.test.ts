@@ -3,12 +3,11 @@ import {appDataProtection} from "@/services/dataProtection"
 jest.mock("@mentra/entra-auth", () => ({__esModule: true, default: null}))
 
 describe("appDataProtection", () => {
-  it("allows everything where the build has no Intune checks (iOS, no module)", async () => {
-    for (const protection of [appDataProtection(null), appDataProtection({})]) {
-      await expect(protection.canSaveToPhotoLibrary()).resolves.toBe(true)
-      await expect(protection.canOpenFrom("files")).resolves.toBe(true)
-      await expect(Promise.resolve(protection.showBlocked())).resolves.toBeUndefined()
-    }
+  it("allows everything where the build has no Microsoft module", async () => {
+    const protection = appDataProtection(null)
+    await expect(protection.canSaveToPhotoLibrary()).resolves.toBe(true)
+    await expect(protection.canOpenFrom("files")).resolves.toBe(true)
+    await expect(Promise.resolve(protection.showBlocked())).resolves.toBeUndefined()
   })
 
   it("asks the SDK each time, so the policy as it is now decides", async () => {
@@ -34,6 +33,8 @@ describe("appDataProtection", () => {
       isSaveToPhotoLibraryAllowed: async () => {
         throw new Error("SDK unavailable")
       },
+      isOpenFromAllowed: async () => true,
+      showSharingBlockedDialog: async () => {},
     })
     await expect(protection.canSaveToPhotoLibrary()).rejects.toThrow("SDK unavailable")
   })
