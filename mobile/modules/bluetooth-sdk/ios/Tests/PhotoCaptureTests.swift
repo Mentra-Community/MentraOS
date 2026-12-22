@@ -98,29 +98,35 @@ final class PhotoCaptureTests: XCTestCase {
         XCTAssertEqual(preview, "PREVIEW_FAILED")
     }
 
-    func testWithoutAPreviewALostCaptureIsAskedOnlyForAPhotoAlreadyAskedFor() async throws {
+    func testAPhotoWithoutAPreviewComesByItselfAndIsFetchedOnlyWhenItWasCutOff() async throws {
         let capture = capture(preview: false)
-        capture.onStatus(status("queued"))
-        capture.resume()
+        capture.onStatus(status("captured"))
         XCTAssertEqual(calls, [])
-        let photo = Task { try await capture.photo() }
-        while calls.isEmpty {
-            await Task.yield()
-        }
+        capture.onResponse(failed("BLE_TRANSFER_FAILED"))
+        XCTAssertEqual(calls, ["fetch"])
+        // The glasses came back after a lost link.
         capture.resume()
         XCTAssertEqual(calls, ["fetch", "fetch"])
         capture.onResponse(PhotoResponseEvent(values: [
             "requestId": "p1", "state": "success", "photoUrl": "file:///cache/photo.jpg", "timestamp": 1,
         ]))
-        _ = try await photo.value
-        try await capture.captured()
+        _ = try await capture.photo()
+        XCTAssertEqual(calls, ["fetch", "fetch"])
+    }
+
+    func testAPhotoCutOffTwiceFails() async {
+        let capture = capture(preview: false)
+        capture.onStatus(status("captured"))
+        capture.onResponse(failed("BLE_TRANSFER_FAILED"))
+        capture.onResponse(failed("BLE_TRANSFER_FAILED"))
+        XCTAssertEqual(calls, ["fetch"])
+        let photo = await errorCode { try await capture.photo() }
+        XCTAssertEqual(photo, "BLE_TRANSFER_FAILED")
     }
 
     func testWithoutAPreviewAskedForThereIsNone() async {
         let capture = capture(preview: false)
         capture.onStatus(PhotoStatusEvent(values: ["requestId": "p1", "status": "captured"]))
-        capture.resume()
-        XCTAssertEqual(calls, [])
         do {
             _ = try await capture.preview()
             XCTFail("preview() should throw")

@@ -3,7 +3,9 @@ package com.mentra.bluetoothsdk
 import android.graphics.BitmapFactory
 import android.net.Uri
 import com.mentra.glasses.messages.Codes
+import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -14,8 +16,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 /**
  * One photo kept on the phone, in stages. [captured]: the camera is done and free for the next
  * one. [preview]: the glasses' at most 500 px preview, when the request asked for one
- * ([PhotoRequest.preview]). [photo]: the full photo as a file; the first
- * call asks the glasses to send it, and until then it waits on the glasses ("deferred delivery").
+ * ([PhotoRequest.preview]). [photo]: the full photo as a file. Without a preview, the glasses send
+ * it as soon as it is taken; with one, it waits on the glasses until the first call asks for it.
  * [release]: the full photo isn't needed, and the glasses delete it. Glasses without deferred
  * photos send the whole photo at once; it is then also the preview, if one was asked for.
  * The full photo comes with its [PhotoResponseEvent.thumbnail], made on the phone.
@@ -39,7 +41,14 @@ class PhotoCapture internal constructor(
     private val capturedStage = CompletableDeferred<Unit>()
     private val previewStage = CompletableDeferred<PhotoPreview>()
     private val photoStage = CompletableDeferred<PhotoResponseEvent>()
-    private val photoAsked = AtomicBoolean(!deferred)
+    /** The glasses were asked for the full photo: with the capture, unless it asked for a preview first. */
+    private val photoAsked = AtomicBoolean(!deferred || !request.preview)
+
+    /** A full photo sent without being fetched, and cut off, is fetched once. */
+    private val mayRefetch = AtomicBoolean(deferred && !request.preview)
+
+    /** The photo that arrived, until [photo] hands it out. */
+    private val arrived = AtomicReference<PhotoResponseEvent>()
 
     /** The glasses answered for it (a status, its preview or a response): they have its take_photo. */
     @Volatile private var answered = false
@@ -67,6 +76,7 @@ class PhotoCapture internal constructor(
     suspend fun photo(): PhotoResponseEvent {
         if (photoAsked.compareAndSet(false, true)) glasses.fetch(request, preview = false)
         val event = await(photoStage, STAGE_TIMEOUT_MS, "photo")
+        arrived.set(null)
         // Made once, when the photo is first asked for: later calls return the same one.
         return thumbnailLock.withLock {
             withThumbnail ?: run {
@@ -83,6 +93,9 @@ class PhotoCapture internal constructor(
         // The glasses keep the photo after sending it, so a released one goes even once fetched.
         if (deferred) glasses.release(requestId)
         fail(BluetoothSdkException("photo_released", "The photo was released."))
+        // One that arrived and nobody took.
+        val unused = (arrived.getAndSet(null)?.response as? PhotoResponse.Success)?.photoUrl
+        unused?.takeIf { it.startsWith("file:") }?.let { url -> Uri.parse(url).path?.let { File(it).delete() } }
     }
 
     internal val done: Boolean
@@ -106,6 +119,7 @@ class PhotoCapture internal constructor(
             is PhotoResponse.Success -> {
                 capturedStage.complete(Unit)
                 if (!deferred) previewStage.complete(previewOf(response))
+                arrived.set(event)
                 photoStage.complete(event)
             }
             is PhotoResponse.Error -> {
@@ -117,6 +131,8 @@ class PhotoCapture internal constructor(
                         previewStage.completeExceptionally(error)
                     }
                     !capturedStage.isCompleted -> fail(error)
+                    response.errorCode == TRANSFER_FAILED && mayRefetch.compareAndSet(true, false) ->
+                        glasses.fetch(request, preview = false)
                     else -> photoStage.completeExceptionally(error)
                 }
             }
@@ -130,8 +146,8 @@ class PhotoCapture internal constructor(
      * Its preview also says it was written; one the glasses never wrote is answered
      * `PHOTO_NOT_PENDING` and fails. One the glasses haven't answered for isn't asked: its
      * take_photo may still be on its way, and a fetch that overtook it would be answered
-     * `PHOTO_NOT_PENDING`, failing a photo about to be taken. Without a preview asked for, nothing
-     * is asked before [photo]: [captured] waits for its status.
+     * `PHOTO_NOT_PENDING`, failing a photo about to be taken. Without a preview asked for, the full
+     * photo is.
      */
     internal fun resume() {
         if (!deferred || !answered) return
@@ -164,8 +180,11 @@ class PhotoCapture internal constructor(
     }
 
     internal companion object {
-        /** Glasses from this `deferred_photos` version on keep the full photo and send a preview only when asked. */
-        const val DEFERRED_PHOTOS_VERSION = 2
+        /** Glasses from this `deferred_photos` version on keep each photo and send what `delivery` asks for once it is taken. */
+        const val DEFERRED_PHOTOS_VERSION = 3
+
+        /** The glasses' code for a full photo that did not reach the phone. */
+        private const val TRANSFER_FAILED = "BLE_TRANSFER_FAILED"
         private const val CAPTURED_TIMEOUT_MS = 45_000L
         // Capture, preview ACK and retries, then the send queue's wait behind other photos.
         private const val STAGE_TIMEOUT_MS = 110_000L

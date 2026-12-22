@@ -316,7 +316,7 @@ final class MentraLive2RequestTests: XCTestCase {
             else { DeviceStore.shared.remove("glasses", "deferredPhotosVersion") }
         }
         DeviceStore.shared.apply("glasses", "deferredPhotosVersion", PhotoCapture.deferredPhotosVersion)
-        let capture = try await sdk.capturePhoto(PhotoRequest(requestId: "deferred", size: .medium, sound: false))
+        let capture = try await sdk.capturePhoto(PhotoRequest(requestId: "deferred", size: .medium, sound: false, preview: true))
         defer { capture.release() }
         live.reply = MessageNode.Answer(body: nil, code: "PHOTO_NOT_PENDING", message: "No photo")
         do {

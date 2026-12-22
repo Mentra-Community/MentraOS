@@ -135,11 +135,11 @@ glasses for a preview (`preview: true`, below), which comes over Bluetooth befor
 
 ## Take photos in stages
 
-`capture` returns at once with the photo's stages. Use it to take photos back to
-back and fetch only the ones you keep: the full photo waits on the glasses until
-you ask for it. With `preview: true` the glasses also send a small preview right
-after the capture, which you can show before the full photo comes; without it
-they send none, and the capture has no `preview`.
+`capture` returns at once with the photo's stages. The glasses send the full
+photo as soon as it is taken. With `preview: true` they send a small preview
+instead, and the full photo waits on the glasses until you ask for it: use it to
+show something sooner, or to take photos back to back and fetch only the ones
+you keep. Without it, the capture has no `preview`.
 
 ```typescript
 const capture = session.camera.capture({ size: "high", preview: true });
@@ -158,9 +158,9 @@ it stays warm. If you ask for a preview and the photo under way was taken
 without one, yours is made from the photo once it arrives. A capture of your own
 while yours is still being taken, or a queued one, rejects with `CAMERA_BUSY`
 instead. `preview.url`
-is a `data:image/jpeg;base64,` URL. The full photo stays on the glasses for 30
-minutes at most; `photo()` asks for it the first time and returns the same photo
-after that. For a preview only, await `preview` and `release()` without calling
+is a `data:image/jpeg;base64,` URL. After a preview, the full photo stays on
+the glasses for 30 minutes at most; `photo()` asks for it the first time and
+returns the same photo after that. For a preview only, await `preview` and `release()` without calling
 `photo()`. `takePhoto(options)` is `capture(options).photo()` with no preview,
 releasing the glasses' copy once the photo is on the phone.
 

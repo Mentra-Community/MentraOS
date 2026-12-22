@@ -34,19 +34,19 @@ class PhotoCaptureTest {
         )
 
     @Test
-    fun `a fetched photo is still deleted from the glasses on release`(): Unit = runBlocking {
+    fun `a photo that arrived is still deleted from the glasses on release`(): Unit = runBlocking {
         val capture = PhotoCapture(PhotoRequest(requestId = "p1", size = PhotoSize.MEDIUM), deferred = true, glasses)
         capture.onStatus(PhotoStatusEvent(mapOf("requestId" to "p1", "status" to "captured")))
         capture.onResponse(saved("p1"))
         assertThat(capture.photo().requestId).isEqualTo("p1")
         capture.release()
-        assertThat(calls).containsExactly("fetch", "forget", "release")
+        assertThat(calls).containsExactly("forget", "release")
     }
 
     @Test
     fun `fetch survives a peer restart and an unavailable link until the next session`(): Unit = runBlocking {
-        val capture = capture(preview = false)
-        capture.onStatus(status("captured"))
+        val capture = capture()
+        capture.onPreview(PhotoPreview("data:image/jpeg;base64,AA==", 500, 375))
         val photo = async { capture.photo() }
         yield()
         for (code in listOf("peer_restarted", "unreachable")) {
@@ -60,8 +60,8 @@ class PhotoCaptureTest {
 
     @Test
     fun `a terminal fetch rejection fails the stage and is not retried on reconnect`(): Unit = runBlocking {
-        val capture = capture(preview = false)
-        capture.onStatus(status("captured"))
+        val capture = capture()
+        capture.onPreview(PhotoPreview("data:image/jpeg;base64,AA==", 500, 375))
         val photo = async { errorCode { capture.photo() } }
         yield()
         capture.onFetchRejected(BluetoothSdkException("photo_not_pending", "-"))
@@ -136,26 +136,46 @@ class PhotoCaptureTest {
     }
 
     @Test
-    fun `without a preview a lost capture is asked only for a photo already asked for`(): Unit = runBlocking {
+    fun `a photo without a preview comes by itself, and is fetched only when it was cut off`(): Unit = runBlocking {
         val capture = capture(preview = false)
-        capture.onStatus(status("queued"))
-        capture.resume()
-        assertThat(calls).isEmpty()
         val photo = async { capture.photo() }
         yield()
+        capture.onStatus(status("captured"))
+        assertThat(calls).isEmpty()
+        capture.onResponse(failed("BLE_TRANSFER_FAILED"))
+        assertThat(calls).containsExactly("fetch")
+        // The glasses came back after a lost link.
         capture.resume()
         assertThat(calls).containsExactly("fetch", "fetch")
         capture.onResponse(saved("p1"))
         assertThat(photo.await().requestId).isEqualTo("p1")
-        capture.captured()
+    }
+
+    @Test
+    fun `a photo cut off twice fails`(): Unit = runBlocking {
+        val capture = capture(preview = false)
+        capture.onStatus(status("captured"))
+        repeat(2) { capture.onResponse(failed("BLE_TRANSFER_FAILED")) }
+        assertThat(calls).containsExactly("fetch")
+        assertThat(errorCode { capture.photo() }).isEqualTo("BLE_TRANSFER_FAILED")
+    }
+
+    @Test
+    fun `after a preview the full photo waits until it is asked for`(): Unit = runBlocking {
+        val capture = capture()
+        capture.onPreview(PhotoPreview("data:image/jpeg;base64,AA==", 500, 375))
+        assertThat(calls).isEmpty()
+        val photo = async { capture.photo() }
+        yield()
+        assertThat(calls).containsExactly("fetch")
+        capture.onResponse(saved("p1"))
+        assertThat(photo.await().requestId).isEqualTo("p1")
     }
 
     @Test
     fun `without a preview asked for there is none`(): Unit = runBlocking {
         val capture = PhotoCapture(PhotoRequest(requestId = "p1", size = PhotoSize.MEDIUM), deferred = true, glasses)
         capture.onStatus(PhotoStatusEvent(mapOf("requestId" to "p1", "status" to "captured")))
-        capture.resume()
-        assertThat(calls).isEmpty()
         val error = runCatching { capture.preview() }.exceptionOrNull() as BluetoothSdkException
         assertThat(error.code).isEqualTo("preview_not_requested")
     }

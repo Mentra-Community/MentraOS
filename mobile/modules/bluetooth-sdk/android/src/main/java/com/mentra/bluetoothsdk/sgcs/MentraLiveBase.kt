@@ -11,6 +11,7 @@ import com.mentra.glasses.messages.Nodes
 import com.mentra.bluetoothsdk.transport.BluetoothFileLink
 import com.mentra.bluetoothsdk.transport.GlassesTransport
 import com.mentra.bluetoothsdk.transport.TransportWifiLink
+import com.mentra.bluetoothsdk.PhotoCapture
 import com.mentra.bluetoothsdk.PhotoCompression
 import com.mentra.bluetoothsdk.hotspot.GlassesWifiDirect
 import com.mentra.bluetoothsdk.glasseswifi.LanLease
@@ -5335,7 +5336,7 @@ abstract class MentraLiveBase : SGCManager() {
         fields["version_info_type"] = "version_info"
         GlassesTransport.shared.messages.session(Nodes.ASG)?.let { fields["sid"] = live2Sid(it) }
         // Deferred capture and OTA are part of the Live 2 API. Only radio support varies by release.
-        DeviceStore.apply("glasses", "deferredPhotosVersion", 2)
+        DeviceStore.apply("glasses", "deferredPhotosVersion", PhotoCapture.DEFERRED_PHOTOS_VERSION)
         DeviceStore.apply("glasses", "hotspotOtaVersion", 1)
         fields["hotspot_ota_version"] = 1
         GlassesWifiDirect.live2(json.optInt("wifi_lan_version", 0))
@@ -7055,7 +7056,7 @@ abstract class MentraLiveBase : SGCManager() {
 
     /**
      * A photo kept on the phone. On glasses with deferred photos ([deferred]) the glasses keep it
-     * and send only its preview, then the full photo on [fetchPhoto]; on older glasses it comes
+     * and send it once taken, or its preview first and the photo on [fetchPhoto]; on older glasses it comes
      * whole now, as a file.
      */
     fun capturePhoto(request: PhotoRequest, deferred: Boolean) = sendTakePhoto(request, localFile = !deferred, deferred)
@@ -7153,8 +7154,7 @@ abstract class MentraLiveBase : SGCManager() {
             PhotoRequest.appendScanFields(json, request)
             if (deferred) {
                 // The glasses keep it and name the files they send (preview if asked, then full photo).
-                json.put("deferred", true)
-                if (request.preview) json.put("preview", true)
+                json.put("delivery", if (request.preview) "preview" else "full")
                 if (request.queue) json.put("queue", true)
                 Bridge.log("LIVE: PHOTO PIPELINE [6/6] Dispatching deferred take_photo " + requestId)
                 sendJson(json, true)

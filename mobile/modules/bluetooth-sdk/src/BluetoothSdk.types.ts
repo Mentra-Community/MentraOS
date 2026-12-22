@@ -992,8 +992,8 @@ export interface PhotoCapture {
   /** Resolves once the glasses wrote the photo: the camera takes the next one. */
   readonly captured: Promise<void>
   /**
-   * The full photo. The first call asks the glasses to send it; until then it waits on the
-   * glasses (deferred delivery), for 30 minutes at most. It comes over the glasses Wi-Fi link
+   * The full photo. Without a preview, the glasses send it as soon as it is taken; with one, it waits
+   * on the glasses until the first call asks for it, for 30 minutes at most. It comes over the glasses Wi-Fi link
    * when that link is up (`link.openFast()`), else over Bluetooth: Mentra Live 2 sends it as a
    * transport file on its file route.
    * Later calls return the same photo.
@@ -2196,8 +2196,8 @@ export interface GlassesStatus {
   /** Phone-served hotspot OTA protocol version; 0 means unsupported/legacy glasses. */
   hotspotOtaVersion: number
   /**
-   * Deferred photos (`capturePhoto` keeps the full photo on the glasses until asked); 0 without. From 2
-   * the glasses send a preview only when the capture asks for one; the SDK keeps photos deferred from 2.
+   * Photos in stages (`capturePhoto`: the glasses keep each photo until it is released); 0 without. The
+   * SDK uses them from 3, where the glasses send a photo once taken, or its preview first when asked.
    */
   deferredPhotosVersion?: number
   bluetoothName: string

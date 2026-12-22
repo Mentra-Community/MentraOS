@@ -3,9 +3,9 @@ import ImageIO
 
 /// One photo kept on the phone, in stages. `captured()`: the camera is done and free for the next
 /// one. `preview()`: the glasses' at most 500 px preview, when the request asked for one
-/// (`PhotoRequest.preview`). `photo()`: the full photo as a file; the
-/// first call asks the glasses to send it, and until then it waits on the glasses ("deferred
-/// delivery"). `release()`: the full photo isn't needed, and the glasses delete it. Glasses without
+/// (`PhotoRequest.preview`). `photo()`: the full photo as a file. Without a preview, the glasses
+/// send it as soon as it is taken; with one, it waits on the glasses until the first call asks for
+/// it. `release()`: the full photo isn't needed, and the glasses delete it. Glasses without
 /// deferred photos send the whole photo at once; it is then also the preview, if one was asked for.
 /// The full photo comes with its `PhotoResponseEvent.thumbnail`, made on the phone.
 @MainActor
@@ -26,12 +26,19 @@ public final class PhotoCapture {
     private let capturedStage = PendingResponse<Void>(operation: "photo capture")
     private let previewStage = PendingResponse<PhotoPreview>(operation: "photo preview")
     private let photoStage = PendingResponse<PhotoResponseEvent>(operation: "photo")
+    /// The glasses were asked for the full photo: with the capture, unless it asked for a preview first.
     private var photoAsked: Bool
+    /// A full photo sent without being fetched, and cut off, is fetched once.
+    private var mayRefetch: Bool
+    /// The file of the photo that arrived, until `photo()` hands it out.
+    private var arrived: String?
     /// The glasses answered for it (a status, its preview or a response): they have its take_photo.
     private var answered = false
 
-    /// Glasses from this `deferred_photos` version on keep the full photo and send a preview only when asked.
-    static let deferredPhotosVersion = 2
+    /// Glasses from this `deferred_photos` version on keep each photo and send what `delivery` asks for once it is taken.
+    static let deferredPhotosVersion = 3
+    /// The glasses' code for a full photo that did not reach the phone.
+    private static let transferFailed = "BLE_TRANSFER_FAILED"
     private static let capturedTimeoutMs = 45000
     // Capture, preview ACK and retries, then the send queue's wait behind other photos.
     private static let stageTimeoutMs = 110_000
@@ -46,7 +53,8 @@ public final class PhotoCapture {
         self.deferred = deferred
         self.glasses = glasses
         self.makeThumbnail = makeThumbnail
-        photoAsked = !deferred
+        photoAsked = !deferred || !request.preview
+        mayRefetch = deferred && !request.preview
         if !request.preview {
             previewStage.reject(BluetoothSdkError(
                 code: "preview_not_requested",
@@ -73,6 +81,7 @@ public final class PhotoCapture {
             glasses.fetch(request, false)
         }
         var event = try await photoStage.wait(timeoutMs: Self.stageTimeoutMs)
+        arrived = nil
         guard case let .success(_, _, photoUrl, _, _, _, _) = event.response, let photoUrl, !photoUrl.isEmpty
         else { return event }
         // Made once, off the main actor, when the photo is first asked for: later calls get the same one.
@@ -90,6 +99,9 @@ public final class PhotoCapture {
         // The glasses keep the photo after sending it, so a released one goes even once fetched.
         if deferred { glasses.release(requestId) }
         fail(BluetoothSdkError(code: "photo_released", message: "The photo was released."))
+        // One that arrived and nobody took.
+        if let arrived, let url = URL(string: arrived), url.isFileURL { try? FileManager.default.removeItem(at: url) }
+        arrived = nil
     }
 
     var done: Bool { capturedStage.isCompleted && previewStage.isCompleted && photoStage.isCompleted }
@@ -112,6 +124,7 @@ public final class PhotoCapture {
         case let .success(_, _, photoUrl, _, _, _, _):
             capturedStage.resolve(())
             if !deferred { previewStage.resolve(Self.previewOf(photoUrl ?? "")) }
+            arrived = photoUrl
             photoStage.resolve(event)
         case let .error(_, errorCode, errorMessage, _):
             let error = BluetoothSdkError(code: errorCode ?? "photo_request_failed", message: errorMessage)
@@ -121,6 +134,9 @@ public final class PhotoCapture {
                 previewStage.reject(error)
             } else if !capturedStage.isCompleted {
                 fail(error)
+            } else if errorCode == Self.transferFailed, mayRefetch {
+                mayRefetch = false
+                glasses.fetch(request, false)
             } else {
                 photoStage.reject(error)
             }
@@ -133,8 +149,8 @@ public final class PhotoCapture {
     /// Its preview also says it was written; one the glasses never wrote is answered
     /// `PHOTO_NOT_PENDING` and fails. One the glasses haven't answered for isn't asked: its
     /// take_photo may still be on its way, and a fetch that overtook it would be answered
-    /// `PHOTO_NOT_PENDING`, failing a photo about to be taken. Without a preview asked for, nothing
-    /// is asked before `photo()`: `captured()` waits for its status.
+    /// `PHOTO_NOT_PENDING`, failing a photo about to be taken. Without a preview asked for, the full
+    /// photo is.
     func resume() {
         guard deferred, answered else { return }
         if !previewStage.isCompleted { glasses.fetch(request, true) }

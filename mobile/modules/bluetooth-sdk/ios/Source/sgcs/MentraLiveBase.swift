@@ -2101,7 +2101,7 @@ class MentraLiveBase: NSObject, SGCManager {
     }
 
     /// A photo kept on the phone. On glasses with deferred photos (`deferred`) the glasses keep it
-    /// and send only its preview, then the full photo on `fetchPhoto`; on older glasses it comes
+    /// and send it once taken, or its preview first and the photo on `fetchPhoto`; on older glasses it comes
     /// whole now, as a file.
     func capturePhoto(_ request: PhotoRequest, deferred: Bool) {
         sendTakePhoto(request, localFile: !deferred, deferred: deferred)
@@ -2138,8 +2138,7 @@ class MentraLiveBase: NSObject, SGCManager {
 
         if deferred {
             // The glasses' files name their request.
-            json["deferred"] = true
-            if request.preview { json["preview"] = true }
+            json["delivery"] = request.preview ? "preview" : "full"
             if request.queue { json["queue"] = true }
         } else if localFile {
             var transfer = BlePhotoTransfer(

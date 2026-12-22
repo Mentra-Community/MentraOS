@@ -171,9 +171,9 @@ export interface PhotoCapture {
   /** Resolves once the glasses took the photo: the camera is free for the next one. */
   readonly captured: Promise<void>
   /**
-   * The full photo, kept on the phone as {@link CameraModule.takePhoto}'s is. The first call asks
-   * the glasses to send it; until then it waits on the glasses (deferred delivery), for 30 minutes
-   * at most. Later calls return the same photo.
+   * The full photo, kept on the phone as {@link CameraModule.takePhoto}'s is. Without a preview, the
+   * glasses send it as soon as it is taken; with one, it waits on the glasses until the first call
+   * asks for it, for 30 minutes at most. Later calls return the same photo.
    */
   photo(): Promise<PhotoTaken>
   /** The full photo isn't needed: the glasses delete it. Stages not reached yet reject. */

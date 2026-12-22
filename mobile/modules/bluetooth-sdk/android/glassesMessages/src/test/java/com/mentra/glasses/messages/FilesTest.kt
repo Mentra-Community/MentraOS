@@ -71,6 +71,26 @@ class FilesTest {
     }
 
     @Test
+    fun aCancelledFileStopsAndEndsCancelled() {
+        val file = tmp.newFile().apply { writeBytes(ByteArray(5000)) }
+        val written = mutableListOf<ByteArray>()
+        val ends = mutableListOf<String?>()
+        val link =
+            object : OutgoingFiles.Link {
+                override val maxRecord = 1000
+
+                override fun write(record: ByteArray): Boolean {
+                    written += record
+                    if (written.size == 2) outgoing.cancel("photo/r1")
+                    return true
+                }
+            }
+        outgoing.send(link, "photo/r1", file, 1000) { ends += it }
+        assertEquals(2, written.size)
+        assertEquals(listOf<String?>(OutgoingFiles.CANCELLED), ends)
+    }
+
+    @Test
     fun theHeaderGoesFirstAndNothingWaitsForAnAnswer() {
         val records = recordsOf(ByteArray(3000))
         assertEquals(FileRecords.HEADER, records.first()[0])

@@ -31,7 +31,7 @@ class OutgoingFiles(private val clock: MessageClock) {
         fun end(whole: Boolean): Boolean = true
     }
 
-    private class Sending(val link: Link, val done: (String?) -> Unit) {
+    private class Sending(val link: Link, val name: String, val done: (String?) -> Unit) {
         @Volatile var cancelTimeout: (() -> Unit)? = null
     }
 
@@ -66,7 +66,7 @@ class OutgoingFiles(private val clock: MessageClock) {
 
     private fun send(link: Link, name: String, timeoutMs: Long, done: (String?) -> Unit, write: (String) -> Boolean) {
         val id = UUID.randomUUID().toString()
-        val entry = Sending(link, done)
+        val entry = Sending(link, name, done)
         sending[id] = entry
         entry.cancelTimeout = clock.schedule(timeoutMs) { end(id, Codes.TIMEOUT) }
         if (!link.begin(id, name)) return end(id, Codes.UNREACHABLE)
@@ -93,6 +93,11 @@ class OutgoingFiles(private val clock: MessageClock) {
             onProgress(sent, size)
         }
         return true
+    }
+
+    /** The file [name] is no longer wanted: it ends as [CANCELLED], and its link takes no more of it. */
+    fun cancel(name: String) {
+        sending.filterValues { it.name == name }.keys.forEach { end(it, CANCELLED) }
     }
 
     /** The receiver's `file_result`. */
@@ -125,6 +130,8 @@ class OutgoingFiles(private val clock: MessageClock) {
     }
 
     companion object {
+        const val CANCELLED = "cancelled"
+
         @JvmStatic
         fun sha256Hex(bytes: ByteArray): String =
             MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
