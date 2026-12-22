@@ -388,6 +388,7 @@ export function fakeSession<TChannels extends object = any>(options: FakeSession
       state: {state: "idle", muted: false},
       join: unscripted("meeting.join"),
       call: unscripted("meeting.call"),
+      addContact: unscripted("meeting.addContact"),
       getConfiguration: unscripted("meeting.getConfiguration"),
       getIdentity: unscripted("meeting.getIdentity"),
       create: unscripted("meeting.create"),

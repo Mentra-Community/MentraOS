@@ -11,6 +11,7 @@ import BluetoothSdk from "@mentra/bluetooth-sdk/internal"
 import audioPlaybackService from "./AudioPlaybackService"
 import {getCallGainSweep} from "./CallGainSweep"
 import micStateCoordinator from "./MicStateCoordinator"
+import workDirectory from "./WorkDirectory"
 import micSessionManager, {type MicSession} from "./MicSessionManager"
 import {ENGINE_OWNER_PREFIX} from "./micPolicy"
 import {SETTINGS, useSettingsStore} from "../stores/settings"
@@ -79,6 +80,14 @@ export function unansweredReason(
   }
 }
 
+/** What became of a person rung into a call (the SDK's `MeetingAddContactResult`). */
+export type AddedPersonResult = {joined: true} | {joined: false; unanswered?: MeetingUnansweredReason}
+
+/** The directory user behind an ACS raw ID (`8:orgid:<object ID>`; `gcch` and `dod` in Microsoft's government clouds). */
+export function teamsUserObjectId(rawId: string): string | null {
+  return /^8:(?:orgid|gcch|dod):([0-9a-f-]{36})$/i.exec(rawId)?.[1]?.toLowerCase() ?? null
+}
+
 export type AudioSafety = "safe" | "degraded" | "unsafe"
 export type ActiveStream = "none" | "virtual" | "local"
 /**
@@ -105,6 +114,8 @@ export type MeetingParticipantState = "idle" | "connecting" | "connected" | "lob
 
 export interface MeetingParticipant {
   id: string
+  /** The contact they are to the miniapp that placed this call to a person. */
+  contactId?: string
   displayName: string | null
   state: MeetingParticipantState
   isMuted: boolean
@@ -193,6 +204,8 @@ export interface MeetingState {
   callEndReason?: {code: number; subcode: number}
   /** A call to a person that ended without being answered, on its `disconnected` state. */
   unanswered?: MeetingUnansweredReason
+  /** A connected call to a person, on a native that can ring more people into it. */
+  canAddContact?: true
   participants?: MeetingParticipant[]
   /** Runtime capabilities. Omitted by natives that predate them; read that as unknown. */
   capabilities?: MeetingCapabilities
@@ -451,6 +464,13 @@ type NativeModule = {
    */
   endForEveryone?(): Promise<MeetingState>
   admitParticipant?(participantId: string): Promise<void>
+  /**
+   * Ring one more Teams user into a connected call to a person. Resolves when they join, or with ACS's end code when
+   * they don't. Absent on natives whose ACS SDK can't.
+   */
+  addTeamsUser?(
+    teamsUserId: string,
+  ): Promise<{joined: boolean; endReason_code?: number; endReason_subcode?: number}>
   setMuted(muted: boolean): Promise<MeetingState>
   /** Stop or resume ACS outgoing video; the call and glasses stream stay up. Absent on older natives. */
   setVideoEnabled?(enabled: boolean): Promise<MeetingState>
@@ -1115,13 +1135,13 @@ class AcsMeetingService {
       }
       this.ingestUrl = typeof state.ingestUrl === "string" ? state.ingestUrl : null
       const {ingestUrl: _ingestUrl, ...meetingState} = state
-      this.lastState = {
+      this.lastState = this.withContacts(packageName, {
         ...meetingState,
         ...this.identity,
         audioSource: resolved.source,
         audioSourceReason: resolved.reason,
         micTransport: this.micTransport,
-      }
+      })
       console.log("[AcsMeeting] phase=join-native-ok", {state: state.state, muted: state.muted})
       this.startGlassesMicUplink(generation)
     } catch (error) {
@@ -1340,6 +1360,57 @@ class AcsMeetingService {
     const generation = this.callGeneration
     await native.admitParticipant(participantId)
     if (generation !== this.callGeneration) throw new Error("The meeting changed during admission")
+  }
+
+  /**
+   * Ring one more directory user into the call to a person this miniapp placed, which becomes a group call. Resolves
+   * once they join or don't; the call goes on either way.
+   */
+  async addTeamsUser(packageName: string, objectId: string): Promise<AddedPersonResult> {
+    if (this.owner !== packageName) throw new Error("This miniapp does not own the active call")
+    const native = getNative()
+    if (!this.canAddContact(native, this.lastState.state)) throw new Error("People can't be added to this call")
+    if (this.lastState.participants?.some((person) => teamsUserObjectId(person.id) === objectId.toLowerCase())) {
+      throw new Error("They're already in this call")
+    }
+    const result = await native.addTeamsUser(objectId)
+    if (result.joined) return {joined: true}
+    const unanswered = unansweredReason(result.endReason_code, result.endReason_subcode)
+    // As for a call's own: a live test records from this line how each way of not answering ends.
+    console.log("[AcsMeeting] phase=added-person-unanswered", {
+      code: result.endReason_code,
+      subcode: result.endReason_subcode,
+      unanswered: unanswered ?? "none",
+    })
+    return {joined: false, ...(unanswered ? {unanswered} : {})}
+  }
+
+  private canAddContact(
+    native: NativeModule | null,
+    phase: MeetingPhase,
+  ): native is NativeModule & Required<Pick<NativeModule, "addTeamsUser">> {
+    return this.target?.kind === "teams-user" && phase === "connected" && typeof native?.addTeamsUser === "function"
+  }
+
+  /**
+   * What a native snapshot can't say, on every one the miniapp gets: whether people can be added, and in a call to a
+   * person, who each participant is among the miniapp's contacts, so it doesn't offer to add someone already there.
+   * While they ring it is also where their name comes from, which Teams gives only once they answer.
+   */
+  private withContacts(packageName: string, snapshot: MeetingState): MeetingState {
+    const {canAddContact: _stale, ...state} = snapshot
+    if (this.target?.kind !== "teams-user") return state
+    const participants = state.participants?.map((participant) => {
+      const objectId = teamsUserObjectId(participant.id)
+      const contact = objectId ? workDirectory.contactFor(packageName, objectId, participant.displayName || null) : null
+      if (!contact) return participant
+      return {...participant, contactId: contact.id, displayName: participant.displayName || contact.name}
+    })
+    return {
+      ...state,
+      ...(participants ? {participants} : {}),
+      ...(this.canAddContact(getNative(), state.state) ? {canAddContact: true as const} : {}),
+    }
   }
 
   /**
@@ -1735,14 +1806,14 @@ class AcsMeetingService {
     const native = getNative()
     if (!native) throw new Error("ACS meeting module is not available on this host")
     const state = await native.setMuted(muted)
-    this.lastState = {
+    this.lastState = this.withContacts(packageName, {
       ...this.lastState,
       ...state,
       audioSourceReason: this.lastState.audioSourceReason,
       // Mute is an ACS-side gate. It does not change which microphone the call is using, and it
       // deliberately does not turn the glasses microphone off — see the mute chain in native.
       micTransport: this.micTransport,
-    }
+    })
     return this.lastState
   }
 
@@ -1751,12 +1822,12 @@ class AcsMeetingService {
     const native = getNative()
     if (!native?.setVideoEnabled) throw new Error("Turning the camera off needs a newer Mentra App")
     const state = await native.setVideoEnabled(enabled)
-    this.lastState = {
+    this.lastState = this.withContacts(packageName, {
       ...this.lastState,
       ...state,
       audioSourceReason: this.lastState.audioSourceReason,
       micTransport: this.micTransport,
-    }
+    })
     return this.lastState
   }
 
@@ -1780,7 +1851,7 @@ class AcsMeetingService {
     const native = getNative()
     if (!native) return {state: "idle", muted: false}
     const state = await native.getState()
-    this.lastState = {...state, ...this.identity, micTransport: this.micTransport}
+    this.lastState = this.withContacts(packageName, {...state, ...this.identity, micTransport: this.micTransport})
     return this.lastState
   }
 
@@ -1849,7 +1920,7 @@ class AcsMeetingService {
             unanswered: unanswered ?? "none",
           })
         }
-        const state: MeetingState = {
+        const state = this.withContacts(packageName, {
           ...this.identity,
           state: phase,
           muted: Boolean(event.muted),
@@ -1872,7 +1943,7 @@ class AcsMeetingService {
           ...((capabilities ?? this.lastState.capabilities)
             ? {capabilities: capabilities ?? this.lastState.capabilities}
             : {}),
-        }
+        })
         const previous = this.lastState.state
         this.lastState = state
         if (state.state !== previous) {

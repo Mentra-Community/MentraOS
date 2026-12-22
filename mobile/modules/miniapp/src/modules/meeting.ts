@@ -152,6 +152,12 @@ export function parseMeetingUnansweredReason(raw: unknown): MeetingUnansweredRea
   return UNANSWERED_REASONS.has(String(raw)) ? (raw as MeetingUnansweredReason) : undefined
 }
 
+/**
+ * What became of a contact {@link MeetingModule.addContact} rang: they joined the call, or didn't, with why when Teams
+ * says. The call goes on either way.
+ */
+export type MeetingAddContactResult = {joined: true} | {joined: false; unanswered?: MeetingUnansweredReason}
+
 /** A Teams sign-in ahead of {@link MeetingModule.join}. Same credential and name as the join it is for. */
 export interface MeetingSignInOptions {
   provider: MeetingProvider
@@ -181,6 +187,11 @@ export type MeetingParticipantState = "idle" | "connecting" | "connected" | "lob
 export interface MeetingParticipant {
   /** Stable provider identifier (ACS raw id). */
   id: string
+  /**
+   * The contact they are, in a call placed with {@link MeetingModule.call}: the same ID as in `session.contacts`.
+   * Omitted by older hosts, and for someone who isn't a contact.
+   */
+  contactId?: string
   displayName: string | null
   state: MeetingParticipantState
   isMuted: boolean
@@ -229,6 +240,11 @@ export interface MeetingState {
   endReason?: MeetingEndReason
   /** On a call's `disconnected` state, when it ended without being answered. */
   unanswered?: MeetingUnansweredReason
+  /**
+   * Whether {@link MeetingModule.addContact} works now: a connected call placed with {@link MeetingModule.call}, on a
+   * Mentra App that can add to it. Omitted by hosts that can't.
+   */
+  canAddContact?: boolean
   meetingUrl?: string
   provider?: MeetingProvider
   audioSource?: "glasses" | "phone"
@@ -442,6 +458,7 @@ export function parseMeetingParticipants(raw: unknown): MeetingParticipant[] | u
     if (typeof value.id !== "string" || !value.id) continue
     result.push({
       id: value.id,
+      ...(typeof value.contactId === "string" && value.contactId ? {contactId: value.contactId} : {}),
       displayName: typeof value.displayName === "string" && value.displayName ? value.displayName : null,
       state: PARTICIPANT_STATES.has(String(value.state)) ? (value.state as MeetingParticipantState) : "idle",
       isMuted: Boolean(value.isMuted),
@@ -609,6 +626,29 @@ export class MeetingModule {
       )
       if (result) this._applyState(result)
       return this.state
+    } catch (error) {
+      mapHostError(error)
+    }
+  }
+
+  /**
+   * Ring one more contact into the connected call {@link call} placed, which becomes a group call. Offer it only while
+   * {@link MeetingState.canAddContact} is true. While their Teams rings they are in `participants` as `connecting`.
+   * Resolves once they join or don't; rejects with `CALL_REFUSED` (`unknown-contact`), or when they can't be rung or
+   * the call ends first.
+   */
+  async addContact(options: {contactId: string}): Promise<MeetingAddContactResult> {
+    if (typeof options.contactId !== "string" || !options.contactId) {
+      throw {code: MiniappErrorCode.INVALID_ARGUMENT, message: "contactId is required"}
+    }
+    try {
+      const result = await this.session.sendRequest<{joined?: unknown; unanswered?: unknown}>(
+        {type: MiniappRequestType.MEETING_ADD_CONTACT, contactId: options.contactId},
+        {timeoutMs: 0},
+      )
+      if (result.joined === true) return {joined: true}
+      const unanswered = parseMeetingUnansweredReason(result.unanswered)
+      return {joined: false, ...(unanswered ? {unanswered} : {})}
     } catch (error) {
       mapHostError(error)
     }
@@ -946,6 +986,7 @@ export class MeetingModule {
       error: event.error,
       endReason: parseMeetingEndReason(event.endReason),
       unanswered: parseMeetingUnansweredReason(event.unanswered),
+      canAddContact: event.canAddContact === true ? true : undefined,
       meetingUrl: event.meetingUrl,
       provider: event.provider,
       audioSource: event.audioSource,

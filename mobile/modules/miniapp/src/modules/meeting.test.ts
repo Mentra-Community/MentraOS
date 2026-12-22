@@ -78,6 +78,37 @@ describe("MeetingModule", () => {
       new MeetingModule(session).call({provider: "acs-teams", contactId: "c1", videoSource: {type: "softap"}}),
     ).rejects.toEqual({code: "CALL_REFUSED", message: "No Teams license", reason: "no-teams-license"})
   })
+  test("adding a contact says whether they joined, or why not", async () => {
+    const requests: unknown[] = []
+    let answer: unknown = {joined: true}
+    const {session} = mockSession(async (payload) => {
+      requests.push(payload)
+      return answer as never
+    })
+    const meeting = new MeetingModule(session)
+    expect(await meeting.addContact({contactId: "c2"})).toEqual({joined: true})
+    expect(requests).toEqual([{type: MiniappRequestType.MEETING_ADD_CONTACT, contactId: "c2"}])
+    answer = {joined: false, unanswered: "declined"}
+    expect(await meeting.addContact({contactId: "c2"})).toEqual({joined: false, unanswered: "declined"})
+    answer = {joined: false, unanswered: "a reason from a newer host"}
+    expect(await meeting.addContact({contactId: "c2"})).toEqual({joined: false})
+    await expect(meeting.addContact({contactId: ""})).rejects.toMatchObject({code: MiniappErrorCode.INVALID_ARGUMENT})
+  })
+  test("a state says whether contacts can be added and who is one, and an older host's doesn't", () => {
+    const {session} = mockSession(async () => null as never)
+    const meeting = new MeetingModule(session)
+    const person = {id: "8:orgid:x", displayName: "Alex", state: "connected" as const, isMuted: false, isSpeaking: false}
+    meeting._applyState({
+      state: "connected",
+      muted: false,
+      canAddContact: true,
+      participants: [{...person, contactId: "c1"}, person],
+    })
+    expect(meeting.state.canAddContact).toBe(true)
+    expect(meeting.state.participants).toEqual([{...person, contactId: "c1"}, person])
+    meeting._applyState({state: "connected", muted: false})
+    expect(meeting.state.canAddContact).toBeUndefined()
+  })
   test("a call's answer and getState keep why it went unanswered", async () => {
     const {session} = mockSession(async (payload) =>
       (payload as {type: string}).type === MiniappRequestType.MEETING_CALL

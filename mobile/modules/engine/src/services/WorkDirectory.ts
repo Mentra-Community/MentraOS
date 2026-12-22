@@ -276,6 +276,19 @@ export class WorkDirectory {
     return this.ids.get(packageName)?.byId.get(contactId) ?? null
   }
 
+  /**
+   * The contact a directory user is to this miniapp, for someone in a call it placed. One it hasn't met yet, whom a
+   * colleague added to the call, gets the ID a later search or list will give them; null while their name isn't known.
+   */
+  contactFor(packageName: string, objectId: string, name: string | null): {id: string; name: string} | null {
+    // Without an account there are no IDs to give; and the next one would drop them.
+    if (!this.account) return null
+    const ids = this.idsFor(packageName)
+    const known = ids.byObjectId.get(objectId)
+    if (known) return {id: known, name: ids.byId.get(known)?.name ?? name ?? "Unknown"}
+    return name ? {id: this.mint(ids, objectId, name), name} : null
+  }
+
   /** The miniapp's session ended: its IDs and cursors go with it. */
   forget(packageName: string): void {
     this.ids.delete(packageName)

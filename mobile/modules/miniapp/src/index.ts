@@ -310,6 +310,7 @@ export type {
   MeetingCallRefusal,
   MeetingCallRefusedError,
   MeetingUnansweredReason,
+  MeetingAddContactResult,
 } from "./modules/meeting"
 export {
   MEETING_HOST_UPDATE_MESSAGE,

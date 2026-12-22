@@ -380,6 +380,8 @@ export enum MiniappRequestType {
   MEETING_JOIN = "miniapp_meeting_join",
   /** Call a contact from `contacts.search` as the person's own Teams user: it rings them in Teams. */
   MEETING_CALL = "miniapp_meeting_call",
+  /** Ring one more contact into a call MEETING_CALL placed: it becomes a group call. */
+  MEETING_ADD_CONTACT = "miniapp_meeting_add_contact",
   /**
    * Bring the glasses Wi-Fi link up ahead of a join, for a person on the way to a call. Free: no
    * meeting, no Teams minutes. A join takes the link as it is.

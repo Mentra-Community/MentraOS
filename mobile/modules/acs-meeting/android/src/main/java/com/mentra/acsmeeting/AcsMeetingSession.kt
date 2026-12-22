@@ -14,6 +14,8 @@ import com.azure.android.communication.calling.CapabilitiesCallFeature
 import com.azure.android.communication.calling.CapabilitiesChangedListener
 import com.azure.android.communication.calling.CommonCall
 import com.azure.android.communication.calling.CommonCallAgent
+import com.azure.android.communication.calling.AddTeamsParticipantOptions
+import com.azure.android.communication.calling.TeamsCall
 import com.azure.android.communication.calling.TeamsCallAgent
 import com.azure.android.communication.calling.TeamsCallAgentOptions
 import com.azure.android.communication.calling.JoinTeamsCallOptions
@@ -201,6 +203,7 @@ class AcsMeetingSession(
     if (rosterPushPending.compareAndSet(false, true)) {
       executor.schedule({
         rosterPushPending.set(false)
+        addedUsers.forEach { it.refresh() }
         if (call != null) onState(snapshot())
       }, ROSTER_COALESCE_MS, TimeUnit.MILLISECONDS)
     }
@@ -264,6 +267,9 @@ class AcsMeetingSession(
   @Volatile private var callOrigin = "unknown"
   /** This call rings one Teams user (startCall) rather than joining a meeting. */
   @Volatile private var personCall = false
+  /** People being rung into this call, and the chat ID that makes it a group call. Executor only. */
+  private val addedUsers = mutableListOf<AddedTeamsUser>()
+  private var groupThreadId: String? = null
 
   /** ACS call id once the SDK has one; the only key that ties these lines to a Teams-side record. */
   @Volatile private var callId = ""
@@ -1145,6 +1151,42 @@ class AcsMeetingSession(
     }
   }
 
+  /**
+   * Ring one more Teams user into this call to a person. Completes once they join, or with Teams' end code once they
+   * don't; the call itself goes on either way.
+   */
+  fun addTeamsUser(teamsUserId: String, complete: (Result<Map<String, Any>>) -> Unit) {
+    val generation = joinGeneration.get()
+    executor.execute {
+      val active = call as? TeamsCall
+      if (active == null || !personCall || joinGeneration.get() != generation) {
+        complete(Result.failure(IllegalStateException("No connected call to add a person to")))
+        return@execute
+      }
+      val threadId = groupThreadId
+        ?: groupCallThreadId(runCatching { active.callInfo?.meetingThreadId }.getOrNull()).also { groupThreadId = it }
+      val added = AddedTeamsUser(active, { executor.execute(it) }) { result ->
+        result.fold(
+          { Log.i(TAG, "added person settled $it") },
+          { Log.e(TAG, "adding a person failed", it) },
+        )
+        complete(result)
+      }
+      addedUsers.removeAll { it.settled }
+      addedUsers += added
+      added.ring {
+        it.addParticipant(MicrosoftTeamsUserIdentifier(teamsUserId), AddTeamsParticipantOptions(threadId))
+      }
+    }
+  }
+
+  /** Nobody is being rung into a call that is over. */
+  private fun endAddedUsers() {
+    addedUsers.forEach { it.callEnded() }
+    addedUsers.clear()
+    groupThreadId = null
+  }
+
   private fun desiredKind(): AudioSourceKind =
     if (audioSource == "phone") AudioSourceKind.PHONE else AudioSourceKind.GLASSES
 
@@ -1259,6 +1301,7 @@ class AcsMeetingSession(
       CallState.DISCONNECTED -> "disconnected"
       else -> phase
     }
+    if (state == CallState.DISCONNECTED) executor.execute { endAddedUsers() }
     val end = describeEndReason(call)
     // A failed connection is recoverable; do not tell the wearer the remote meeting ended.
     // Wait for DISCONNECTED because DISCONNECTING may not yet carry the final reason.
@@ -2076,6 +2119,7 @@ class AcsMeetingSession(
       detachMediaStats()
       detachCapabilities()
       roster.detach()
+      endAddedUsers()
       releasing = "audio"
       phoneMic.setEnabled(false)
       stopUplink()

@@ -36,6 +36,8 @@ describe("MiniappRequestType wire values", () => {
     expect(MiniappRequestType.CONTACTS_GET_PRESENCE).toBe("miniapp_contacts_get_presence"))
   test("PROFILE_GET", () => expect(MiniappRequestType.PROFILE_GET).toBe("miniapp_profile_get"))
   test("MEETING_CALL", () => expect(MiniappRequestType.MEETING_CALL).toBe("miniapp_meeting_call"))
+  test("MEETING_ADD_CONTACT", () =>
+    expect(MiniappRequestType.MEETING_ADD_CONTACT).toBe("miniapp_meeting_add_contact"))
   test("STORAGE_GET", () => expect(MiniappRequestType.STORAGE_GET).toBe("miniapp_storage_get"))
   test("STORAGE_SET", () => expect(MiniappRequestType.STORAGE_SET).toBe("miniapp_storage_set"))
   test("STORAGE_DELETE", () => expect(MiniappRequestType.STORAGE_DELETE).toBe("miniapp_storage_delete"))

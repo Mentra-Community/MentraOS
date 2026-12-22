@@ -112,6 +112,29 @@ as a policy does, can resolve `call()` already `disconnected`, with its
 `unanswered`. Once answered, it's a call like any meeting: mute, video and
 `leave()` work the same.
 
+### Adding people to the call
+
+While a call to a contact is `connected`, `session.meeting.addContact()` rings
+another contact's Teams and brings them into the same call. Offer it only when
+the state has `canAddContact`: older Mentra Apps, and phones that can't do it
+yet, leave it out.
+
+```typescript
+const result = await session.meeting.addContact({contactId: contact.id})
+if (!result.joined) {
+  // result.unanswered: "declined", "no-answer", "busy", … when Teams says why
+}
+```
+
+It resolves once they join or don't, which takes as long as their Teams rings.
+The call goes on either way. In a call to a contact, each of the state's
+`participants` who is a contact has their `contactId`, so you can leave out the
+people already in the call. `addContact()` rejects with `CALL_REFUSED` and
+`unknown-contact` as `call()` does, and with `NOT_IMPLEMENTED` on a Mentra App
+that can't add people.
+
+### When a call can't be placed
+
 A call has no guest version. When none can be placed, `call()` rejects with
 `CALL_REFUSED` and a `reason`:
 

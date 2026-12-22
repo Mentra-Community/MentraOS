@@ -21,6 +21,9 @@ export type AcsMeetingParticipant = {
   isSpeaking: boolean
 }
 
+/** What became of a person `addTeamsUser` rang. */
+export type AcsAddedTeamsUser = {joined: boolean; endReason_code?: number; endReason_subcode?: number}
+
 export type AcsMeetingState = {
   state: MeetingPhase
   muted: boolean

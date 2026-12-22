@@ -1856,6 +1856,9 @@ class LocalMiniappRuntime {
       case MiniappRequestType.MEETING_CALL:
         void this.handleMeetingCall(packageName, payload, requestId)
         break
+      case MiniappRequestType.MEETING_ADD_CONTACT:
+        void this.handleMeetingAddContact(packageName, payload, requestId)
+        break
       case MiniappRequestType.MEETING_LEAVE:
         void this.handleMeetingLeave(packageName, requestId)
         break
@@ -5429,6 +5432,46 @@ class LocalMiniappRuntime {
       {kind: "teams-user", objectId: contact.objectId},
       credentialRequest,
     )
+  }
+
+  /** `meeting.addContact`: ring one more contact into the call `meeting.call` placed. Answered once they join or don't. */
+  private async handleMeetingAddContact(
+    packageName: string,
+    payload: Record<string, unknown>,
+    requestId?: string,
+  ): Promise<void> {
+    if (typeof payload.contactId !== "string" || !payload.contactId) {
+      this.sendResult(packageName, requestId, false, undefined, {
+        code: MiniappErrorCode.INVALID_ARGUMENT,
+        message: "meeting.addContact needs a contactId",
+      })
+      return
+    }
+    if (!this.requireContactsPermission(packageName, requestId, "to add a contact to a call")) return
+    let contact: Awaited<ReturnType<typeof workDirectory.resolve>>
+    try {
+      contact = await workDirectory.resolve(packageName, payload.contactId)
+    } catch (error) {
+      this.sendContactsFailure(packageName, requestId, error)
+      return
+    }
+    if (!contact) {
+      this.sendResult(packageName, requestId, false, undefined, {
+        code: MiniappErrorCode.CALL_REFUSED,
+        message: "That contact isn't one this sign-in's search returned",
+        reason: "unknown-contact",
+      })
+      return
+    }
+    try {
+      this.sendResult(packageName, requestId, true, await acsMeetingService.addTeamsUser(packageName, contact.objectId))
+    } catch (error) {
+      console.warn(`${LOG_TAG}: adding a person to the call failed for ${packageName}`, error)
+      this.sendResult(packageName, requestId, false, undefined, {
+        code: MiniappErrorCode.INTERNAL,
+        message: error instanceof Error ? error.message : "Could not add this person to the call",
+      })
+    }
   }
 
   private async handleMeetingJoin(

@@ -1,6 +1,6 @@
 /// <reference types="bun-types" />
 
-import {afterEach, beforeEach, describe, expect, mock, test} from "bun:test"
+import {afterEach, beforeEach, describe, expect, mock, spyOn, test} from "bun:test"
 
 const settingsSubscribe = mock(() => () => {})
 const coreSubscribe = mock(() => () => {})
@@ -63,9 +63,11 @@ const {
   setAcsMeetingNativeForTests,
   setAcsMeetingPhoneNetworkForTests,
   setSoftapBleLc3UplinkForTests,
+  teamsUserObjectId,
   unansweredReason,
 } = require("../AcsMeetingService") as typeof import("../AcsMeetingService")
 
+const workDirectory = require("../WorkDirectory").default as typeof import("../WorkDirectory").default
 const micSessionManager = require("../MicSessionManager").default as typeof import("../MicSessionManager").default
 
 type PhoneNetworkInfo = import("../AcsMeetingService").PhoneNetworkInfo
@@ -278,6 +280,138 @@ describe("AcsMeetingService", () => {
       expect(seen.at(-1)).not.toHaveProperty("unanswered")
       acsMeetingService.setStateHandler(() => {})
       await acsMeetingService.leave("com.mentra.call")
+    })
+  })
+
+  describe("adding a person to a call", () => {
+    const COLLEAGUE = "9b1e0000-0000-0000-0000-000000000001"
+    const ADDED = "9b1e0000-0000-0000-0000-000000000002"
+    const whep = {type: "whep" as const, url: "https://example.com/whep"}
+    const person = (id: string, state: string, displayName: string | null = null) => ({
+      id: `8:orgid:${id}`, displayName, state, isMuted: false, isSpeaking: false,
+    })
+
+    async function inCall(
+      extra: Record<string, unknown>,
+      target: Parameters<typeof acsMeetingService.join>[1]["target"] = {kind: "teams-user", objectId: COLLEAGUE},
+    ) {
+      const native = {...fakeNative(), supportsTeamsIdentity: () => true, ...extra}
+      setAcsMeetingNativeForTests(native as never)
+      const seen: Array<Record<string, any>> = []
+      acsMeetingService.setStateHandler((_pkg, state) => seen.push(state as never))
+      await acsMeetingService.join("com.mentra.call", {
+        target, token: "t", identity: {identityMode: "teams-user"}, videoSource: whep,
+      })
+      native.emit("onState", {
+        state: "connected", muted: false, participants: [person(COLLEAGUE, "connected", "Alex Kim")],
+      })
+      return {native, last: () => seen.at(-1)!}
+    }
+
+    afterEach(async () => {
+      acsMeetingService.setStateHandler(() => {})
+      await acsMeetingService.leave("com.mentra.call")
+    })
+
+    test("is offered only in a connected call to a person, on a native that can", async () => {
+      const addTeamsUser = mock(async () => ({joined: true}))
+      const call = await inCall({addTeamsUser})
+      expect(call.last().canAddContact).toBe(true)
+      call.native.emit("onState", {state: "disconnected", muted: false})
+      expect(call.last()).not.toHaveProperty("canAddContact")
+      await acsMeetingService.leave("com.mentra.call")
+
+      expect((await inCall({})).last()).not.toHaveProperty("canAddContact")
+      await acsMeetingService.leave("com.mentra.call")
+
+      const meeting = {kind: "meeting" as const, meetingUrl: "https://teams.microsoft.com/l/meetup-join/x"}
+      expect((await inCall({addTeamsUser}, meeting)).last()).not.toHaveProperty("canAddContact")
+      await expect(acsMeetingService.addTeamsUser("com.mentra.call", ADDED)).rejects.toThrow("can't be added")
+      expect(addTeamsUser).not.toHaveBeenCalled()
+    })
+
+    test("says whether they joined, or why they didn't", async () => {
+      const addTeamsUser = mock(async (_id: string): Promise<Record<string, unknown>> => ({joined: true}))
+      await inCall({addTeamsUser})
+      expect(await acsMeetingService.addTeamsUser("com.mentra.call", ADDED)).toEqual({joined: true})
+      expect(addTeamsUser).toHaveBeenCalledWith(ADDED)
+      // What Teams gave when a person added to a live call pressed Decline (Dec 22).
+      addTeamsUser.mockImplementation(async () => ({joined: false, endReason_code: 603, endReason_subcode: 0}))
+      expect(await acsMeetingService.addTeamsUser("com.mentra.call", ADDED)).toEqual({
+        joined: false,
+        unanswered: "declined",
+      })
+      addTeamsUser.mockImplementation(async () => ({joined: false}))
+      expect(await acsMeetingService.addTeamsUser("com.mentra.call", ADDED)).toEqual({joined: false})
+    })
+
+    test("rings no one for another miniapp, or someone already in the call", async () => {
+      const addTeamsUser = mock(async () => ({joined: true}))
+      await inCall({addTeamsUser})
+      await expect(acsMeetingService.addTeamsUser("com.other.app", ADDED)).rejects.toThrow("does not own")
+      await expect(acsMeetingService.addTeamsUser("com.mentra.call", COLLEAGUE.toUpperCase())).rejects.toThrow(
+        "already in this call",
+      )
+      expect(addTeamsUser).not.toHaveBeenCalled()
+    })
+
+    test("gives each person their contact ID, and their name while they ring", async () => {
+      const contactFor = spyOn(workDirectory, "contactFor").mockImplementation((_pkg, objectId, name) =>
+        objectId === ADDED ? {id: "c_added", name: "Jordan Lee"} : name ? {id: "c_other", name} : null,
+      )
+      try {
+        const call = await inCall({})
+        call.native.emit("onState", {
+          state: "connected",
+          muted: false,
+          participants: [
+            person(COLLEAGUE, "connected", "Alex Kim"),
+            person(ADDED, "connecting"),
+            {...person("x", "connected", "Guest"), id: "8:acs:guest"},
+          ],
+        })
+        expect(
+          call.last().participants.map(({contactId, displayName}: Record<string, unknown>) => [contactId, displayName]),
+        ).toEqual([
+          ["c_other", "Alex Kim"],
+          ["c_added", "Jordan Lee"],
+          [undefined, "Guest"],
+        ])
+      } finally {
+        contactFor.mockRestore()
+      }
+    })
+
+    test("muting, the camera and getState keep the contact IDs and that people can be added", async () => {
+      const contactFor = spyOn(workDirectory, "contactFor").mockImplementation((_pkg, _id, name) =>
+        name ? {id: "c_other", name} : null,
+      )
+      try {
+        // Each native answer is a raw snapshot: ACS IDs, and nothing about contacts.
+        const raw = (extra: Record<string, unknown> = {}) => ({
+          state: "connected", muted: false, participants: [person(COLLEAGUE, "connected", "Alex Kim")], ...extra,
+        })
+        await inCall({
+          addTeamsUser: mock(async () => ({joined: true})),
+          setMuted: mock(async (muted: boolean) => raw({muted})),
+          setVideoEnabled: mock(async (videoEnabled: boolean) => raw({videoEnabled})),
+          getState: mock(async () => raw()),
+        })
+        const kept = {canAddContact: true, participants: [{contactId: "c_other", displayName: "Alex Kim"}]}
+        expect(await acsMeetingService.setMuted("com.mentra.call", true)).toMatchObject({...kept, muted: true})
+        expect(await acsMeetingService.setVideoEnabled("com.mentra.call", false)).toMatchObject(kept)
+        expect(await acsMeetingService.readState("com.mentra.call")).toMatchObject(kept)
+      } finally {
+        contactFor.mockRestore()
+      }
+    })
+
+    test("reads the directory user out of an ACS ID", () => {
+      expect(teamsUserObjectId(`8:orgid:${ADDED}`)).toBe(ADDED)
+      expect(teamsUserObjectId(`8:gcch:${ADDED.toUpperCase()}`)).toBe(ADDED)
+      for (const other of ["8:acs:guest", "8:teamsvisitor:abc", "4:+15550100", "28:orgid:x", ""]) {
+        expect(teamsUserObjectId(other)).toBeNull()
+      }
     })
   })
 

@@ -492,6 +492,20 @@ describe("opaque contact IDs", () => {
     await expect(presenceA).rejects.toBeInstanceOf(WorkDirectoryError)
   })
 
+  test("are the same for someone in the miniapp's call as in a search, before or after it", async () => {
+    const directory = new WorkDirectory(fakeGraph().fetchImpl)
+    // Nobody signed in has asked anything yet: there are no IDs to give.
+    expect(directory.contactFor("com.example.call", "u1", "Alex Kim")).toBeNull()
+    const id = (await directory.search("com.example.call", "alex kim")).contacts[0].id
+    // While they ring, Teams doesn't say their name; the directory did.
+    expect(directory.contactFor("com.example.call", "u1", null)).toEqual({id, name: "Alex Kim"})
+    // Someone a colleague added, whom no search has returned yet.
+    expect(directory.contactFor("com.example.call", "u4", null)).toBeNull()
+    const added = directory.contactFor("com.example.call", "u4", "Jordan Lee")
+    expect(added?.name).toBe("Jordan Lee")
+    expect((await directory.search("com.example.call", "jordan")).contacts[0].id).toBe(added!.id)
+  })
+
   test("are dropped when the person signs out or the miniapp's session ends", async () => {
     const directory = new WorkDirectory(fakeGraph().fetchImpl)
     const id = (await directory.search("com.example.call", "alex kim")).contacts[0].id

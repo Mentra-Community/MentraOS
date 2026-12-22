@@ -1051,6 +1051,7 @@ export class MiniappSession<TChannels extends object = any> {
           mediaSource: parseMeetingMediaSource(payload.mediaSource),
           endReason: parseMeetingEndReason(payload.endReason),
           unanswered: parseMeetingUnansweredReason(payload.unanswered),
+          canAddContact: payload.canAddContact === true ? true : undefined,
           participants: parseMeetingParticipants(payload.participants),
           capabilities: parseMeetingCapabilities(payload.capabilities),
           softap: parseMeetingSoftApProgress(payload.softap),

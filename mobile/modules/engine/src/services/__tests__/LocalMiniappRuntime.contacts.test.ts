@@ -11,6 +11,7 @@ const methods = [
   "handleContactsGetSources",
   "handleContactsPresence",
   "handleMeetingCall",
+  "handleMeetingAddContact",
   "handleMeetingJoin",
 ]
   .map((name) => {
@@ -37,9 +38,11 @@ function fixture(options: {
   noDirectory?: boolean
   /** Holds `resolve` until the test lets it answer. */
   resolveGate?: Promise<void>
+  addFails?: boolean
 }) {
   const results: unknown[][] = []
   const joined: unknown[] = []
+  const added: unknown[][] = []
   const searches: unknown[][] = []
   const lists: unknown[][] = []
   const scope = {
@@ -91,6 +94,11 @@ function fixture(options: {
         joined.push(args)
         return {state: "connecting"}
       },
+      addTeamsUser: async (...args: unknown[]) => {
+        if (options.addFails) throw new Error("People can't be added to this call")
+        added.push(args)
+        return {joined: false, unanswered: "declined"}
+      },
     },
   }
   const Host = new Function(...Object.keys(scope), `${compiled}; return Host`)(...Object.values(scope))
@@ -122,7 +130,9 @@ function fixture(options: {
       },
       "req",
     ) as Promise<void>
-  return {host, call, results, joined, searches, lists}
+  const add = (payload: Record<string, unknown> = {contactId: "c_1"}) =>
+    host.handleMeetingAddContact("com.mentra.call", payload, "req") as Promise<void>
+  return {host, call, add, results, joined, added, searches, lists}
 }
 
 test("contacts need CONTACTS declared", async () => {
@@ -248,4 +258,27 @@ test("a call without CONTACTS, or without a contact ID, places nothing", async (
   await missing.call({contactId: ""})
   expect(missing.results[0]).toMatchObject({2: false, 4: {code: "INVALID_ARGUMENT"}})
   expect([...undeclared.joined, ...missing.joined]).toEqual([])
+})
+
+test("adding a contact rings their directory user, and answers with what became of them", async () => {
+  const f = fixture({})
+  await f.add()
+  expect(f.added).toEqual([["com.mentra.call", "oid-1"]])
+  expect(f.results).toEqual([["com.mentra.call", "req", true, {joined: false, unanswered: "declined"}]])
+})
+
+test("adding needs CONTACTS and a contact this sign-in's search returned, and says when the call can't", async () => {
+  const undeclared = fixture({permissions: []})
+  await undeclared.add()
+  expect(undeclared.results[0]).toMatchObject({2: false, 4: {code: "PERMISSION_NOT_DECLARED"}})
+  const missing = fixture({})
+  await missing.add({})
+  expect(missing.results[0]).toMatchObject({2: false, 4: {code: "INVALID_ARGUMENT"}})
+  const unknown = fixture({contact: null})
+  await unknown.add()
+  expect(unknown.results[0]).toMatchObject({2: false, 4: {code: "CALL_REFUSED", reason: "unknown-contact"}})
+  expect([...undeclared.added, ...missing.added, ...unknown.added]).toEqual([])
+  const refused = fixture({addFails: true})
+  await refused.add()
+  expect(refused.results[0]).toMatchObject({2: false, 4: {message: "People can't be added to this call"}})
 })

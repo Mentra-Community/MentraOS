@@ -229,6 +229,17 @@ class AcsMeetingModule : Module() {
       }
     }
 
+    AsyncFunction("addTeamsUser") { teamsUserId: String, promise: Promise ->
+      val meeting = session
+      if (meeting == null) {
+        promise.reject("ADD_FAILED", "No connected call to add a person to", null)
+      } else {
+        meeting.addTeamsUser(teamsUserId) { result ->
+          result.fold({ promise.resolve(it) }, { promise.reject("ADD_FAILED", it.message, it) })
+        }
+      }
+    }
+
     AsyncFunction("setMuted") { muted: Boolean ->
       session?.setMuted(muted) ?: mapOf("state" to "idle", "muted" to muted)
     }

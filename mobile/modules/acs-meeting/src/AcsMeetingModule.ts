@@ -1,6 +1,6 @@
 import {NativeModule, requireNativeModule} from "expo"
 
-import type {AcsMeetingJoinOptions, AcsMeetingModuleEvents, AcsMeetingState} from "./AcsMeeting.types"
+import type {AcsAddedTeamsUser, AcsMeetingJoinOptions, AcsMeetingModuleEvents, AcsMeetingState} from "./AcsMeeting.types"
 
 declare class AcsMeetingNativeModule extends NativeModule<AcsMeetingModuleEvents> {
   supportsTeamsIdentity(): boolean
@@ -13,6 +13,12 @@ declare class AcsMeetingNativeModule extends NativeModule<AcsMeetingModuleEvents
   }): Promise<AcsMeetingState>
   leave(): Promise<void>
   admitParticipant?(participantId: string): Promise<void>
+  /**
+   * Ring one more Teams user, by directory object ID, into a connected call to a person (`join` with `callee`), which
+   * becomes a group call. Resolves when they join, or with ACS's end code when they don't. Rejects when ACS doesn't
+   * place the ring, or the call ends first. Android only, until iOS ships an ACS SDK that can add a Teams user.
+   */
+  addTeamsUser?(teamsUserId: string): Promise<AcsAddedTeamsUser>
   /**
    * Leave, and resolve only once the hang-up, the agent disposal, and the network releases have
    * finished. Use this explicit barrier across platforms; Android `leave()` only queues cleanup.
