@@ -64,11 +64,11 @@ App id: `com.mentra.qc`.
 
 ## Factory firmware compatibility
 
-QC uses the published Engine and Bluetooth SDK from `3.6.0-dev.2185`. They speak the Wi-Fi scan,
-Direct, photo and gallery protocols on factory software 306000765 and the packaged update 306000767.
-Later SDKs reserve Wi-Fi on these glasses for updates, which prevents testing with updates off.
-Keep both dependencies pinned together in `package.json` and the examples lockfile. Before moving them,
-run the update-off and recheck routines on both firmware versions.
+QC uses the published Engine and Bluetooth SDK from `3.6.0-dev.2254`. They send the Wi-Fi scan and
+the updates as the flashing package's glasses app answers them. The glasses app of the packages before it
+(306000765, 306000767) doesn't answer them: QC only updates such a unit, and its Wi-Fi checks fail with
+the updates off. Keep both dependencies pinned together in `package.json` and the examples lockfile. Before
+moving them, run the update-off and recheck routines on the flashing package's software and on the update's.
 
 ## Download
 

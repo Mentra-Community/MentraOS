@@ -1,23 +1,23 @@
 {
   "product": "mentra-live-2",
   "bes_firmware": {
-    "version": "3.6.0.777",
-    "url": "https://firmwarecdn.mentraglass.com/live2/bes/live2_bes_firmware_3.6.0.777.bin",
-    "sha256": "cb1d67eaeee8d8570c5343d67e36374e85e00c9cdf85882c6f092a860ef2af40"
+    "version": "3.6.0.911",
+    "url": "https://firmwarecdn.mentraglass.com/live2/bes/live2_bes_firmware_3.6.0.911.bin",
+    "sha256": "4d47ff8929253345f977f4479c95eb0519f0b9bc6024386141e1254365bbf8d3"
   },
   "sw5100_patches": [
     {
-      "start_firmware": "306000765",
-      "end_firmware": "306000767",
-      "url": "https://firmwarecdn.mentraglass.com/live2/system/patches/28317252be6915d0369d71d3eaff0f219d047fc904b7712db94378c2baa2b3a9.zip",
-      "sha256": "28317252be6915d0369d71d3eaff0f219d047fc904b7712db94378c2baa2b3a9",
-      "size": 253781
+      "start_firmware": "306000909",
+      "end_firmware": "306000911",
+      "url": "https://firmwarecdn.mentraglass.com/live2/system/patches/d647690df12fc1ed7f8111088c166d4b4594ec536337ace6a49325b9f1b4c490.zip",
+      "sha256": "d647690df12fc1ed7f8111088c166d4b4594ec536337ace6a49325b9f1b4c490",
+      "size": 276139
     }
   ],
   "sw5100_full_ota": {
-    "end_firmware": "306000767",
-    "url": "https://firmwarecdn.mentraglass.com/live2/system/live2_system_306000767.zip",
-    "sha256": "9424b276450e072cbfb4cbd0a923f00ec7c1e6d8cda1e172560e79ceb85bef43",
-    "size": 402712404
+    "end_firmware": "306000911",
+    "url": "https://firmwarecdn.mentraglass.com/live2/system/live2_system_306000911.zip",
+    "sha256": "07c7154652e8a01d8aac1ab0ff65c85f090cd8c7615a133144818d97c80cac4c",
+    "size": 402759116
   }
 }

@@ -163,7 +163,7 @@ const WEAR_QUERY_MS = 1000;
 
 /** The wear sensor's worn or unworn, asked every second. */
 function watchWear(seen: (state: string) => void): () => void {
-  const sub = InternalSdk.addListener('wear_state', event => seen(event.worn ? 'worn' : 'unworn'));
+  const sub = InternalSdk.addListener('wear_diagnostics', event => seen(event.worn ? 'worn' : 'unworn'));
   const ask = () => void InternalSdk.queryWearState().catch(() => undefined);
   ask();
   const poll = setInterval(ask, WEAR_QUERY_MS);

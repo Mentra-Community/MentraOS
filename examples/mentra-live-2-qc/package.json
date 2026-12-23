@@ -15,8 +15,8 @@
   "dependencies": {
     "@craftzdog/react-native-buffer": "^6.1.2",
     "@dr.pogodin/react-native-fs": "^2.37.0",
-    "@mentra/bluetooth-sdk": "3.6.0-dev.2185",
-    "@mentra/engine": "3.6.0-dev.2185",
+    "@mentra/bluetooth-sdk": "3.6.0-dev.2254",
+    "@mentra/engine": "3.6.0-dev.2254",
     "@react-native-community/netinfo": "12.0.1",
     "axios": "^1.13.6",
     "expo": "~58.1.1",
