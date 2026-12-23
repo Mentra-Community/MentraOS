@@ -122,8 +122,18 @@ internal class RootEncoderIngest(
     }
 
     companion object {
+      /**
+       * SRT runs over UDP, where sending to a server that is gone still succeeds. A server that is there
+       * sends something every second, even with nothing to acknowledge. 5 s is libsrt's own limit.
+       */
+      private const val SRT_SERVER_SILENCE_MS = 5_000L
+
       fun forUrl(url: String, checker: ConnectChecker): Client =
-        if (url.startsWith("srt://")) Srt(SrtClient(checker)) else Rtmp(RtmpClient(checker))
+        if (url.startsWith("srt://")) {
+          Srt(SrtClient(checker).apply { setServerSilenceTimeout(SRT_SERVER_SILENCE_MS) })
+        } else {
+          Rtmp(RtmpClient(checker))
+        }
     }
   }
 }
