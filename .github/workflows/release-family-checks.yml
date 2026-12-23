@@ -81,10 +81,8 @@ jobs:
       - name: Validate generated deployment configurations
         run: |
           set -euo pipefail
-          for environment in dev staging prod; do
-            bun .github/scripts/render-cloud-v2-config.mjs --source-root . --environment "$environment"
-            (cd cloud-v2 && porter apply validate -f "porter.$environment.yaml")
-          done
+          bun .github/scripts/render-cloud-v2-config.mjs --source-root . --environment prod
+          (cd cloud-v2 && porter apply validate -f porter.prod.yaml)
           node .github/scripts/porter-doppler-source.mjs
       - name: Test coordinated Apple package identity
         run: python3 mobile/ci/coordinated-downloads-test.py

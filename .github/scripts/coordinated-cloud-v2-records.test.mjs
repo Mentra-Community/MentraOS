@@ -81,12 +81,12 @@ function checks(environment) {
 
 test("resolves the existing branch-associated Cloud V2 targets", () => {
   assert.equal(
-    resolveCloudV2Target({plan: plan("dev", "3.1.0-dev.1"), environment: "dev", sourceCommit}).porterApp,
+    resolveCloudV2Target({plan: plan("dev", "3.1.0-dev.1"), environment: "dev", sourceCommit}).helm.namespace,
     "cloud-dev",
   )
   assert.equal(
-    resolveCloudV2Target({plan: plan("beta", "3.1.0-beta.1"), environment: "staging", sourceCommit}).porterConfig,
-    "cloud-v2/porter.staging.yaml",
+    resolveCloudV2Target({plan: plan("beta", "3.1.0-beta.1"), environment: "staging", sourceCommit}).helm.namespace,
+    "cloud-staging",
   )
   assert.equal(
     resolveCloudV2Target({plan: plan("production", "3.1.0"), environment: "prod", sourceCommit}).porterApp,
@@ -106,15 +106,15 @@ test("rejects a release channel targeting another cloud", () => {
 })
 
 test("records observed image digests, Porter revision, and every public readiness probe", () => {
-  const releasePlan = plan("beta", "3.1.0-beta.1")
+  const releasePlan = plan("production", "3.1.0")
   const record = createCloudV2DeploymentRecord({
     plan: releasePlan,
-    environment: "staging",
+    environment: "prod",
     sourceCommit,
     requestedTag: sourceCommit,
     status: "deployed",
     pods: pods(),
-    checks: checks("staging"),
+    checks: checks("prod"),
     completedAt: "2026-08-27T20:00:00.000Z",
     provenanceUrl,
   })
@@ -124,25 +124,25 @@ test("records observed image digests, Porter revision, and every public readines
     ["core", "runtime"],
   )
   assert.equal(record.observedServices[0].digest, `sha256:${"b".repeat(64)}`)
-  // Staging's Core answers on its own host and on the Mentra MCP's; Runtime on one.
-  assert.equal(record.checks.length, 6)
+  // Prod's Core answers on its two hosts and on the Mentra MCP's; Runtime on two.
+  assert.equal(record.checks.length, 10)
   assert.equal(validateCloudV2DeploymentRecord({plan: releasePlan, record}), record)
 })
 
 test("fails closed on unready pods, mutable image observations, and missing public checks", () => {
-  const releasePlan = plan("dev", "3.1.0-dev.1")
+  const releasePlan = plan("production", "3.1.0")
   const unready = pods()
   unready.items[0].status.conditions[0].status = "False"
   assert.throws(
     () =>
       createCloudV2DeploymentRecord({
         plan: releasePlan,
-        environment: "dev",
+        environment: "prod",
         sourceCommit,
         requestedTag: sourceCommit,
         status: "deployed",
         pods: unready,
-        checks: checks("dev"),
+        checks: checks("prod"),
         completedAt: "2026-08-27T20:00:00.000Z",
         provenanceUrl,
       }),
@@ -155,12 +155,12 @@ test("fails closed on unready pods, mutable image observations, and missing publ
     () =>
       createCloudV2DeploymentRecord({
         plan: releasePlan,
-        environment: "dev",
+        environment: "prod",
         sourceCommit,
         requestedTag: sourceCommit,
         status: "deployed",
         pods: mutable,
-        checks: checks("dev"),
+        checks: checks("prod"),
         completedAt: "2026-08-27T20:00:00.000Z",
         provenanceUrl,
       }),
@@ -173,12 +173,12 @@ test("fails closed on unready pods, mutable image observations, and missing publ
     () =>
       createCloudV2DeploymentRecord({
         plan: releasePlan,
-        environment: "dev",
+        environment: "prod",
         sourceCommit,
         requestedTag: sourceCommit,
         status: "deployed",
         pods: wrongSource,
-        checks: checks("dev"),
+        checks: checks("prod"),
         completedAt: "2026-08-27T20:00:00.000Z",
         provenanceUrl,
       }),
@@ -189,16 +189,53 @@ test("fails closed on unready pods, mutable image observations, and missing publ
     () =>
       createCloudV2DeploymentRecord({
         plan: releasePlan,
-        environment: "dev",
+        environment: "prod",
         sourceCommit,
         requestedTag: sourceCommit,
         status: "deployed",
         pods: pods(),
-        checks: checks("dev").slice(1),
+        checks: checks("prod").slice(1),
         completedAt: "2026-08-27T20:00:00.000Z",
         provenanceUrl,
       }),
     /missing or duplicated/,
+  )
+})
+
+test("dev's Helm releases are recorded by their pods in the namespace, tagged with the deploying commit", () => {
+  const releasePlan = plan("dev", "3.1.0-dev.1")
+  const requestedTag = "d".repeat(40)
+  const observed = pods()
+  for (const pod of observed.items) {
+    const release = pod.metadata.labels["porter.run/service-name"]
+    pod.metadata.labels = {"app.kubernetes.io/instance": release, "app.kubernetes.io/name": "miniapp-backend"}
+    pod.spec.containers[0] = {name: release, image: `registry.example.com/cloud-dev/${release}:${requestedTag}`}
+  }
+  // The namespace runs the Store too.
+  observed.items.push({metadata: {labels: {"app.kubernetes.io/instance": "store"}}, status: {phase: "Pending"}})
+  const record = createCloudV2DeploymentRecord({
+    plan: releasePlan,
+    environment: "dev",
+    sourceCommit,
+    requestedTag,
+    status: "deployed",
+    pods: observed,
+    checks: checks("dev"),
+    completedAt: "2026-08-27T20:00:00.000Z",
+    provenanceUrl,
+  })
+  assert.deepEqual(record.helm, {cluster: "aws-us-west-2", namespace: "cloud-dev", requestedTag})
+  assert.equal(record.porter, undefined)
+  assert.match(record.deploymentId, /^kubernetes-sha256:/)
+  const stored = JSON.parse(JSON.stringify(record))
+  assert.equal(validateCloudV2DeploymentRecord({plan: releasePlan, record: stored}), stored)
+  assert.throws(
+    () => validateCloudV2DeploymentRecord({plan: releasePlan, record: {...stored, helm: {...stored.helm, namespace: "default"}}}),
+    /does not match the release plan and target/,
+  )
+  assert.throws(
+    () => validateCloudV2DeploymentRecord({plan: releasePlan, record: {...stored, helm: {...stored.helm, requestedTag: "e".repeat(40)}}}),
+    /does not identify the requested source tag/,
   )
 })
 

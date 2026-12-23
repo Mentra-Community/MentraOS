@@ -8,11 +8,13 @@ import {verifyRuntimeDeploymentPolicy} from './verify-runtime-deployment-policy.
 
 const observedAt = '2026-10-15T00:30:00.000Z'
 function fixture(environment = 'dev', replicas = 1) {
+  // Dev's and staging's Helm releases, and prod's Porter app.
   const app = `cloud-${environment}`
-  const name = `${app}-runtime`
-  const labels = {'app.kubernetes.io/instance': app, 'app.kubernetes.io/name': name}
-  const metadata = uid => ({name, namespace: 'default', uid, generation: 4,
-    labels: {'porter.run/app-name': app, 'porter.run/service-name': 'runtime'}})
+  const helm = environment !== 'prod'
+  const name = helm ? 'runtime' : `${app}-runtime`
+  const labels = {'app.kubernetes.io/instance': helm ? 'runtime' : app, 'app.kubernetes.io/name': helm ? 'miniapp-backend' : name}
+  const metadata = uid => ({name, namespace: helm ? app : 'default', uid, generation: 4,
+    labels: helm ? {...labels} : {'porter.run/app-name': app, 'porter.run/service-name': 'runtime'}})
   return {kind: 'List', items: [
     {kind: 'Deployment', metadata: metadata('deployment-uid'), spec: {replicas,
       strategy: {type: 'RollingUpdate', rollingUpdate: {maxUnavailable: 0, maxSurge: 1}},
@@ -39,7 +41,7 @@ test('verifies generated replica count and exact policy for each guarded environ
 test('ignores Core and another environment but refuses missing or duplicate Runtime policy objects', () => {
   const observation = fixture()
   observation.items.push({...observation.items[0], metadata: {...observation.items[0].metadata,
-    name: 'cloud-dev-core', labels: {'porter.run/app-name': 'cloud-dev', 'porter.run/service-name': 'core'}}})
+    name: 'core', labels: {'app.kubernetes.io/instance': 'core', 'app.kubernetes.io/name': 'miniapp-backend'}}})
   observation.items.push(...fixture('staging').items)
   assert.equal(verify(observation).app, 'cloud-dev')
   const missing = fixture(); missing.items.pop()

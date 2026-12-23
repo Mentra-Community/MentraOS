@@ -25,7 +25,7 @@ concurrency:
 
 jobs:
   test:
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
@@ -35,11 +35,8 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: "1.3.14"
-      - name: Render every deployment environment
-        run: |
-          for environment in dev staging prod; do
-            bun .github/scripts/render-cloud-v2-config.mjs --source-root . --environment "$environment"
-          done
+      - name: Render prod's deployment
+        run: bun .github/scripts/render-cloud-v2-config.mjs --source-root . --environment prod
       - name: Test audit failure detection
         run: node --test .github/scripts/porter-doppler-{health,source}.test.mjs
       - name: Reject deployment source overrides
@@ -49,7 +46,7 @@ jobs:
     # Pull requests run the uncredentialed tests/source guard above.
     needs: test
     if: github.event_name != 'pull_request' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
       PORTER_TOKEN: ${{ secrets.PORTER_TOKEN }}
