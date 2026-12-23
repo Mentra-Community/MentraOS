@@ -2,7 +2,9 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { Hono } from "hono";
 
 import * as shared from "@mentra/cloud-shared";
+import * as redisClient from "../clients/redis.client";
 import * as camera from "../services/camera/camera.service";
+import { createLocalProvider } from "../services/storage/providers/local.provider";
 import { cameraApi, publicOrigin } from "./camera.api";
 
 async function originFor(url: string, headers: Record<string, string> = {}): Promise<string> {
@@ -98,5 +100,27 @@ describe("photo URL allocation", () => {
     });
     expect(response.status).toBe(401);
     expect(allocate).not.toHaveBeenCalled();
+  });
+});
+
+describe("photos the runtime stores itself", () => {
+  test("only a requested photo can be uploaded, and only photo names are served", async () => {
+    const waiting = new Set(["photo-request:photo_01ARZ3NDEKTSV4RRFFQ69G5FAV"]);
+    const redis = spyOn(redisClient, "getRedis").mockReturnValue({
+      exists: async (key: string) => Number(waiting.has(key)),
+      get: async () => null,
+    } as unknown as ReturnType<typeof redisClient.getRedis>);
+    const put = (name: string) => cameraApi.request(`/blob/photos/${name}`, { method: "PUT", body: "jpeg" });
+    const get = (name: string) => cameraApi.request(`/blob/photos/${name}`);
+
+    expect((await put("photo_01ARZ3NDEKTSV4RRFFQ69G5FAV")).status).toBe(204);
+    waiting.clear();
+    expect((await put("photo_01ARZ3NDEKTSV4RRFFQ69G5FAV")).status).toBe(204);
+    expect(await (await get("photo_01ARZ3NDEKTSV4RRFFQ69G5FAV")).text()).toBe("jpeg");
+    expect((await put("photo_01ARZ3NDEKTSV4RRFFQ69G5FAW")).status).toBe(404);
+    expect((await get("photo_01ARZ3NDEKTSV4RRFFQ69G5FAV.type")).status).toBe(404);
+
+    await createLocalProvider().delete("photos/photo_01ARZ3NDEKTSV4RRFFQ69G5FAV");
+    redis.mockRestore();
   });
 });

@@ -28,10 +28,13 @@ const BLOB_DIR = process.env.CAMERA_LOCAL_DIR ?? join(tmpdir(), "mentra-camera-b
 /** The runtime path that serves local blobs. Kept in sync with camera.api.ts. */
 const BLOB_ROUTE = "/api/camera/blob";
 
-/** A tiny per-key content-type sidecar so `get` can return the right type. */
+/** The names camera.service gives photos: the only ones this provider stores. */
+const PHOTO_KEY = /^photos\/photo_[0-9A-HJKMNP-TV-Z]{26}$/;
+
+/** A photo's file, and a tiny content-type sidecar so `get` can return the right type. */
 function paths(key: string): { blob: string; meta: string } {
-  const safe = key.replace(/\.\.(\/|\\)/g, ""); // defense-in-depth against traversal
-  const blob = join(BLOB_DIR, safe);
+  if (!PHOTO_KEY.test(key)) throw new Error("unknown photo name");
+  const blob = join(BLOB_DIR, key);
   return { blob, meta: `${blob}.type` };
 }
 
@@ -79,8 +82,8 @@ export function createLocalProvider(): StorageProvider {
     },
 
     async get(key: string): Promise<StoredObject | null> {
-      const { blob, meta } = paths(key);
       try {
+        const { blob, meta } = paths(key);
         const bytes = await readFile(blob);
         const contentType = await readFile(meta, "utf8").catch(
           () => "application/octet-stream",

@@ -127,8 +127,8 @@ cameraApi.delete("/stream/:id", async (c) => {
 // --- Local provider blob serving (the runtime IS the upload endpoint) -------
 //
 // These exist only for the local provider; the r2/s3 byte path goes straight to
-// the provider. They are unauthenticated dev endpoints (the "presigned" local
-// URL is not actually signed), which is acceptable for local dev / CI.
+// the provider. They take no token: an upload needs a photo request that is
+// still waiting for it, and a photo's random name is what gives access to it.
 
 async function readUploadBody(c: Context): Promise<{
   bytes: Uint8Array;
@@ -156,6 +156,9 @@ async function handleBlobUpload(c: Context) {
   }
   const key = c.req.param("key");
   if (!key) return c.json({ error: "missing key" }, 400);
+  // The glasses sometimes send a photo twice.
+  if (await provider.exists(key)) return c.body(null, 204);
+  if (!(await camera.isUploadExpected(key))) return c.json({ error: "not found" }, 404);
   const { bytes, contentType } = await readUploadBody(c);
   await provider.put(key, bytes, contentType);
   // The runtime served the upload, so completion is known now.
