@@ -15,6 +15,7 @@ const RESTORE_GLASSES_VOLUME_AFTER_PLAYBACK = false
 
 interface AudioPlayRequest {
   startPositionMs?: number
+  /** How long it may take until it is heard, loading and seeking included, before it fails. No limit when left out. */
   startupTimeoutMs?: number
   requestId: string
   audioUrl: string
@@ -547,6 +548,7 @@ class AudioPlaybackService {
         : audioUrl
     console.log(`AUDIO: Play request ${requestId}${appId ? ` from ${appId}` : ""}: ${loggedUrl}`)
 
+    let loading: PlaybackState | null = null
     try {
       // Ensure audio mode is configured for background playback
       await this.ensureAudioModeConfigured()
@@ -596,10 +598,20 @@ class AudioPlaybackService {
         suppressCloudUplink,
         onComplete,
       }
+      loading = playback
       this.currentPlayback = playback
       this.pendingPlaybacks.delete(requestId)
       if (playback.suppressCloudUplink) {
         setAudioCloudUplinkSuppressed(playback.uplinkSuppressionId, true)
+      }
+
+      const startupTimeoutMs = request.startupTimeoutMs
+      if (startupTimeoutMs !== undefined && Number.isFinite(startupTimeoutMs) && startupTimeoutMs > 0) {
+        playback.startupTimer = BgTimer.setTimeout(() => {
+          playback.startupTimer = null
+          if (playback.hasStarted) return
+          this.failPlayback(playback, `Playback did not start within ${startupTimeoutMs}ms`)
+        }, startupTimeoutMs)
       }
 
       // Replace the source and play
@@ -630,22 +642,9 @@ class AudioPlaybackService {
       })
 
       console.log(`AUDIO: Requested native playback for ${requestId}`)
-      const startupTimeoutMs = request.startupTimeoutMs
-      if (
-        this.currentPlayback === playback &&
-        !playback.completed &&
-        !playback.hasStarted &&
-        startupTimeoutMs !== undefined &&
-        Number.isFinite(startupTimeoutMs) &&
-        startupTimeoutMs > 0
-      ) {
-        playback.startupTimer = BgTimer.setTimeout(() => {
-          playback.startupTimer = null
-          if (playback.hasStarted) return
-          this.failPlayback(playback, `Playback did not start within ${startupTimeoutMs}ms`)
-        }, startupTimeoutMs)
-      }
     } catch (error) {
+      // Its end was already reported: it took too long to start, or was stopped, while seeking.
+      if (loading?.completed) return
       if (suppressCloudUplink) {
         setAudioCloudUplinkSuppressed(`url:${requestId}`, false)
       }

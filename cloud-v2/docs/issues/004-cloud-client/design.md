@@ -422,6 +422,17 @@ without configuring Core at all.
    keeps the credentials and notifies no one, and the next call tries again. An answer that arrives after `clearSession()`
    notifies no one and restores nothing. `onExpired` fires once until a sign-in
    works again.
+7. Every token request, and the host's `getSubjectToken`, has 120 s. Then every
+   caller sharing it gets an `AuthUnavailableError`, the credentials stay as they
+   were, and the next caller starts one new request. The limit is per step: a
+   refresh that Core refuses, a new subject token and its exchange can take 360 s
+   together. An answer that comes later is ignored. If it carried a new refresh
+   token, Core still takes the one kept, with one exception: when two refreshes
+   were given up on and Core handles both only after a third succeeded, the token
+   kept is dead, because Core remembers one displaced replacement. Step 4 then
+   applies: a host with `getSubjectToken()` stays signed in, others sign in again.
+   A static subject token may not survive an exchange given up on, since Core
+   marks its `jti` as used first.
 
 **`getMiniappToken(packageName)`:** calls `POST /api/client/auth/miniapp-token` with
 the Core token as the Bearer, and caches the result per packageName with its

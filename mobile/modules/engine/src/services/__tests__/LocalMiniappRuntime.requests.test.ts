@@ -31,7 +31,7 @@ const code = new Bun.Transpiler({loader: "ts"}).transformSync(`class LocalMiniap
   ${["accountForWrite", "handleStorageSet", "handleStorageDelete", "handleStorageClear", "handleStorageSetMultiple"]
     .map(method)
     .join("\n")}
-  ${["handleScanCode", "handleStreamPreviewStart"].map(method).join("\n")}
+  ${["handleScanCode", "handleStreamPreviewStart", "handleMeetingCreate"].map(method).join("\n")}
 }`)
 
 const APP = "com.a"
@@ -62,6 +62,8 @@ function runtime(overrides: Record<string, unknown> = {}, seams: Record<string, 
     holdWarmUp: async () => {},
     holdLight: async () => {},
     startPreview: async () => ({handleId: "h-1"}),
+    createMeeting: async () => ({meetingRef: "m-1"}),
+    retireMeeting: close("meeting"),
     resolveMentraUserId: async () => "mu_1",
     scanCode: async () => ({data: "code"}),
     ...seams,
@@ -81,6 +83,8 @@ function runtime(overrides: Record<string, unknown> = {}, seams: Record<string, 
     phoneCameraLightCoordinator: {hold: native.holdLight, release: close("light")},
     acsMeetingService: {photoPauseHeld: () => false},
     getStreamPreviewHost: () => ({start: native.startPreview, stop: close("preview")}),
+    createMeeting: native.createMeeting,
+    retireMeeting: native.retireMeeting,
     getUiSeams: () => ({scanCode: native.scanCode}),
     invokeScanCodeSeam: (scan: () => Promise<unknown>) => scan(),
     cloudClientService: {resolveMentraUserId: native.resolveMentraUserId},
@@ -184,6 +188,13 @@ test("long work has no limit on the whole", async () => {
   expect(h.answers).toEqual([{id: "r1", ok: true}])
 })
 
+test("a meeting that is never retired: the miniapp is told after 60 seconds", async () => {
+  const h = runtime({handleMeetingRetire: never})
+  h.send(MiniappRequestType.MEETING_RETIRE)
+  await passes(MINUTE)
+  expect(h.answers).toEqual([timedOut("miniapp_meeting_retire")])
+})
+
 test("a photo shared into a call ends after its longest hold and the 75 seconds it needs before that", async () => {
   const h = runtime({handleMeetingCaptureStill: never})
   h.send(MiniappRequestType.MEETING_CAPTURE_STILL, {durationMs: 30_000})
@@ -266,6 +277,13 @@ test.each([
     {startPreview: () => later({handleId: "h-1"}, TWO_MINUTES)},
     ["preview", {packageName: APP, runtimeId: "rt-1", handleId: "h-1"}],
   ],
+  [
+    "meeting",
+    MiniappRequestType.MEETING_CREATE,
+    {},
+    {createMeeting: () => later({meetingRef: "m-1"}, TWO_MINUTES)},
+    ["meeting", "m-1"],
+  ],
 ] as const)("a %s that opens too late is closed again", async (_name, type, payload, seams, expected) => {
   const h = runtime({}, seams)
   h.send(type, payload)
@@ -276,6 +294,36 @@ test.each([
   expect(h.answers).toHaveLength(1)
   expect(h.closed).toEqual([[...expected]])
   expect(h.host.connectedApps.get(APP).activeSpeakerStreamId).toBeUndefined()
+})
+
+test("a meeting created after its miniapp stopped is retired, and a retirement that fails is logged", async () => {
+  const warned = mock(() => {})
+  console.warn = warned
+  let retires: () => Promise<void> = async () => {}
+  const retired: string[] = []
+  const h = runtime(
+    {},
+    {
+      createMeeting: () => later({meetingRef: "m-1"}, MINUTE / 2),
+      retireMeeting: (ref: string) => {
+        retired.push(ref)
+        return retires()
+      },
+    },
+  )
+  h.send(MiniappRequestType.MEETING_CREATE)
+  h.host.requests.drop(APP)
+  await passes(MINUTE / 2)
+  expect(retired).toEqual(["m-1"])
+  expect(warned).not.toHaveBeenCalled()
+
+  retires = () => Promise.reject(new Error("offline"))
+  h.send(MiniappRequestType.MEETING_CREATE)
+  h.host.requests.drop(APP)
+  await passes(MINUTE / 2)
+  expect(retired).toEqual(["m-1", "m-1"])
+  expect(warned).toHaveBeenCalledTimes(1)
+  expect(h.answers).toEqual([])
 })
 
 test.each([
@@ -316,8 +364,9 @@ test("one that opens in time stays open", async () => {
   h.send(MiniappRequestType.SPEAKER_STREAM_OPEN, {}, "a")
   h.send(MiniappRequestType.VIDEO_RECORDING_START, {}, "b")
   h.send(MiniappRequestType.CAMERA_LIGHT_HOLD, {holdId: "l-1"}, "c")
+  h.send(MiniappRequestType.MEETING_CREATE, {}, "d")
   await passes(TWO_MINUTES)
-  expect(h.answers.map(({ok}) => ok)).toEqual([true, true, true])
+  expect(h.answers.map(({ok}) => ok)).toEqual([true, true, true, true])
   expect(h.closed).toEqual([])
 })
 

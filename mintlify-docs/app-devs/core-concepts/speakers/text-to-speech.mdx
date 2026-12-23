@@ -38,7 +38,11 @@ registerMiniapp((session) => {
 ## Playing a URL
 
 `play` streams an audio URL through the phone's playback service and resolves
-when it finishes.
+when it finishes. It rejects if the sound hasn't started 60 seconds after the
+phone's audio is ready for it; there is no limit on how long it plays. On Android
+a sound can't start during a phone call, so one you ask for then is rejected if
+the call goes on for longer than that, rather than played minutes late. The same
+goes for speech in the on-device voice.
 
 ```typescript
 await session.speaker.play({

@@ -21,12 +21,14 @@ const start = source.search(/^ {2}private handlePlayAudio\(/m)
 if (start < 0) throw new Error("Missing runtime method handlePlayAudio")
 const rest = source.slice(start)
 const method = rest.slice(0, rest.search(/^ {2}\}$/m) + 3)
-const compiled = new Bun.Transpiler({loader: "ts"}).transformSync(`class Host { ${method} }`)
+const startLimit = source.match(/^const AUDIO_START_LIMIT_MS = .*$/m)?.[0]
+const compiled = new Bun.Transpiler({loader: "ts"}).transformSync(`${startLimit}\nclass Host { ${method} }`)
 
 const pkg = "com.mentra.recorder"
 let root: string
 let ownDir: string
 let plays: string[]
+let startLimits: Array<number | undefined>
 let host: {
   handlePlayAudio: (packageName: string, payload: Record<string, unknown>, requestId?: string) => void
   sendResult: ReturnType<typeof mock>
@@ -38,7 +40,13 @@ beforeEach(() => {
   ownDir = path.join(FakePaths.document.path, "mentra_blobs", "p", pkg)
   fs.mkdirSync(ownDir, {recursive: true})
   plays = []
-  const audioPlaybackService = {play: (request: {audioUrl: string}) => plays.push(request.audioUrl)}
+  startLimits = []
+  const audioPlaybackService = {
+    play: (request: {audioUrl: string; startupTimeoutMs?: number}) => {
+      plays.push(request.audioUrl)
+      startLimits.push(request.startupTimeoutMs)
+    },
+  }
   const Host = new Function("audioPlaybackService", "MiniappErrorCode", `${compiled}; return Host`)(
     audioPlaybackService,
     {
@@ -70,6 +78,11 @@ describe("play_audio", () => {
       host.handlePlayAudio(pkg, {audioUrl}, "r")
     }
     expect(plays).toEqual(["https://cdn.example.com/a.mp3", "data:audio/wav;base64,UklGRg==", uriOf(recording)])
+  })
+
+  test("a sound has 60 seconds to start", () => {
+    host.handlePlayAudio(pkg, {audioUrl: "https://cdn.example.com/a.mp3"}, "r")
+    expect(startLimits).toEqual([60_000])
   })
 
   test("never opens another file on the phone", () => {

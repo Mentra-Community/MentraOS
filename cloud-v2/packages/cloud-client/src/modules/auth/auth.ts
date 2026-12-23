@@ -24,6 +24,16 @@
  *    that is not Core's) says nothing about the token. It is kept, `onExpired`
  *    does not fire, no exchange is attempted, and `AuthUnavailableError` is
  *    thrown so the caller retries later with the same refresh token.
+ *  - A token request, or the host's `getSubjectToken`, that gets no answer in
+ *    two minutes (`TOKEN_TIMEOUT_MS`) is such a failure, so one that hangs can't
+ *    hold every later caller. An answer that comes late is ignored. The retry
+ *    works even if Core had rotated the refresh token we kept, since Core takes
+ *    it until one that replaced it is used. One case loses the session: two
+ *    refreshes given up on that Core handles only after a third succeeded, as
+ *    Core keeps a single displaced replacement. The next refresh is then
+ *    refused, and only a host with `getSubjectToken` stays signed in.
+ *  - A static subject token may not survive an exchange given up on: Core marks
+ *    its `jti` as used before it answers, and refuses it from then on.
  *  - Exchange failures are classified the same way: only Core's own refusal of
  *    the subject token (`EXCHANGE_REFUSAL_ERRORS`) is an `AuthExpiredError`, whose
  *    `code` is Core's OAuth error (a host can tell its refusals apart), and it
@@ -127,6 +137,13 @@ const REVOKE_ATTEMPTS = 3
 const REVOKE_RETRY_BASE_MS = 250
 /** Whole remote logout operation, including refresh and retries. */
 const REVOKE_TIMEOUT_MS = 10_000
+
+/**
+ * How long one token request, or the host's `getSubjectToken`, may take. The
+ * Mentra App's Android HTTP client already ends a request after this long; on
+ * iOS, and in the host's own sign-in, nothing does.
+ */
+const TOKEN_TIMEOUT_MS = 120_000
 
 /** The cloud's token endpoints, relative to the core base URL. */
 const EXCHANGE_PATH = "/api/client/auth/exchange"
@@ -269,6 +286,11 @@ function isCoreRefusal(err: unknown, codes: ReadonlySet<string>): err is TokenEn
     err.code !== undefined &&
     codes.has(err.code)
   )
+}
+
+/** The error for a token that didn't come in `TOKEN_TIMEOUT_MS`: the credentials are kept, and the next call asks again. */
+function tokenTimeout(label: string): AuthUnavailableError {
+  return new AuthUnavailableError(`${label} request timed out; try again later`)
 }
 
 /** The caller or the transport cancelled the request. */
@@ -458,7 +480,9 @@ export class Auth implements AuthModule {
       // Core marks the token. An installed miniapp's request names only the
       // package, as it always has.
       const body = localBuild ? {packageName, localBuild: true} : {packageName}
-      const res = await http.post<MiniappTokenEntry>(MINIAPP_TOKEN_PATH, body, {bearer: accessToken})
+      const res = await this.withinLimit(TOKEN_TIMEOUT_MS, tokenTimeout("miniapp token"), (signal) =>
+        http.post<MiniappTokenEntry>(MINIAPP_TOKEN_PATH, body, {bearer: accessToken, signal}),
+      )
 
       this.assertSessionActive(generation)
       const entry: MiniappTokenEntry = {token: res.token, expiresAt: res.expiresAt}
@@ -512,23 +536,36 @@ export class Auth implements AuthModule {
     // only local storage work may precede it, never a network operation.
     const localClear = this.store.clear()
     const [refreshToken] = await Promise.all([refreshSnapshot, localClear])
-    const controller = new AbortController()
-    let timeout: unknown
     try {
-      await Promise.race([
-        this.revokeCoreSession(current, refreshToken, controller.signal),
-        new Promise<never>((_, reject) => {
-          timeout = this.timers.setTimeout(() => {
-            controller.abort()
-            reject(new Error("Core session revocation timed out"))
-          }, REVOKE_TIMEOUT_MS)
-        }),
-      ])
+      await this.withinLimit(REVOKE_TIMEOUT_MS, new Error("Core session revocation timed out"), (signal) =>
+        this.revokeCoreSession(current, refreshToken, signal),
+      )
     } catch (error) {
       this.logger.warn("Core session revocation failed during local logout", {
         error: (error as Error)?.message,
       })
       throw new SessionRevocationError("Core session revocation failed; local credentials were cleared", {cause: error})
+    }
+  }
+
+  /**
+   * `work`'s own result, or a rejection with `error` once `limitMs` pass. Its
+   * requests are aborted then, and whatever it still comes to is ignored.
+   */
+  private async withinLimit<T>(limitMs: number, error: Error, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    const controller = new AbortController()
+    let timeout: unknown
+    try {
+      return await Promise.race([
+        work(controller.signal),
+        new Promise<never>((_, reject) => {
+          timeout = this.timers.setTimeout(() => {
+            // First, so that callers get this error and not the abort's.
+            reject(error)
+            controller.abort()
+          }, limitMs)
+        }),
+      ])
     } finally {
       this.timers.clearTimeout(timeout)
     }
@@ -791,7 +828,7 @@ export class Auth implements AuthModule {
       return {token: config.subjectToken, type: config.subjectTokenType}
     }
     if ("getSubjectToken" in config) {
-      return config.getSubjectToken()
+      return this.withinLimit(TOKEN_TIMEOUT_MS, tokenTimeout("subject token"), () => config.getSubjectToken())
     }
     throw new AuthExpiredError("no subject token available to exchange")
   }
@@ -817,14 +854,18 @@ export class Auth implements AuthModule {
     }
 
     const http = this.requireCoreHttp()
+    const request = (bearer: string) =>
+      this.withinLimit(TOKEN_TIMEOUT_MS, tokenTimeout("runtime token"), (signal) =>
+        http.post<RuntimeTokenResponse>(RUNTIME_TOKEN_PATH, {}, {bearer, signal}),
+      )
     let res: RuntimeTokenResponse
     try {
-      res = await http.post<RuntimeTokenResponse>(RUNTIME_TOKEN_PATH, {}, {bearer: await this.getCoreToken()})
+      res = await request(await this.getCoreToken())
     } catch (error) {
       // Core refused the session itself, as it does a company person's once their directory is disconnected: renew
       // the Core token once, as every Core call does on a 401. If Core refuses the renewal too, `onExpired` fires.
       if (!(error instanceof HttpError && error.status === 401)) throw error
-      res = await http.post<RuntimeTokenResponse>(RUNTIME_TOKEN_PATH, {}, {bearer: await this.getCoreToken({forceRefresh: true})})
+      res = await request(await this.getCoreToken({forceRefresh: true}))
     }
     if (res.token_type !== "Bearer" || !res.access_token) {
       throw new AuthExpiredError("core returned an invalid runtime token response")
@@ -870,7 +911,9 @@ export class Auth implements AuthModule {
     refusals: ReadonlySet<string>,
   ): Promise<TokenResponse> {
     try {
-      return await this.postForm(path, body, label)
+      return await this.withinLimit(TOKEN_TIMEOUT_MS, new Error(`${label} timed out`), (signal) =>
+        this.postForm(path, body, label, signal),
+      )
     } catch (err) {
       if (isAbortError(err) || isCoreRefusal(err, refusals)) throw err
       if (err instanceof AuthExpiredError && !(err instanceof TokenEndpointError)) throw err
@@ -899,16 +942,16 @@ export class Auth implements AuthModule {
     path: string,
     body: URLSearchParams,
     label: string,
-    signal?: AbortSignal,
+    signal: AbortSignal,
   ): Promise<TokenResponse> {
     const url = this.joinUrl(path)
     const res = await this.httpTransport(url, {
       method: "POST",
       headers: {"Content-Type": "application/x-www-form-urlencoded"},
       body: body.toString(),
-      ...(signal ? {signal} : {}),
+      signal,
     })
-    if (signal?.aborted) throw new Error("Core session revocation timed out")
+    if (signal.aborted) throw new Error(`${label} timed out`)
 
     if (!res.ok) {
       // The body may carry an RFC `{ error, error_description }`. We keep only

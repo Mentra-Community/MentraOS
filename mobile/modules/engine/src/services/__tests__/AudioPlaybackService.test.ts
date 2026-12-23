@@ -212,6 +212,24 @@ describe("AudioPlaybackService live PCM streams", () => {
     expect(audioPlaybackService.isPlaying()).toBe(true)
   })
 
+  test("the startup deadline covers seeking, and a seek that fails after it reports nothing more", async () => {
+    let failSeek!: (error: Error) => void
+    audioPlayer.seekTo.mockImplementation(() => new Promise<void>((_resolve, reject) => (failSeek = reject)))
+    const completed = mock(() => {})
+    const playing = audioPlaybackService.play(
+      {requestId: "seeking", audioUrl: "https://example.test/seek", startPositionMs: 9000, startupTimeoutMs: 5000},
+      completed,
+    )
+    for (let i = 0; i < 20; i++) await Promise.resolve()
+    expect(startupTimerCallbacks.size).toBe(1)
+    ;[...startupTimerCallbacks.values()][0]()
+    expect(completed).toHaveBeenCalledWith("seeking", false, "Playback did not start within 5000ms", null, "error")
+    failSeek(new Error("no source"))
+    await playing
+    expect(completed).toHaveBeenCalledTimes(1)
+    expect(audioPlayer.play).not.toHaveBeenCalled()
+  })
+
   test("ordinary audio does not receive a speech startup deadline", async () => {
     await audioPlaybackService.play({requestId: "ordinary", audioUrl: "https://example.test/music"}, () => {})
     expect(startupTimerCallbacks.size).toBe(0)

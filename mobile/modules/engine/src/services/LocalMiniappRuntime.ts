@@ -373,6 +373,11 @@ const CLOUD_SPEECH_JITTER_MS = 250
  * supports the same opt-in; flip this to arm it for all cloud speech.
  */
 const SUPPRESS_CLOUD_UPLINK_DURING_SPEECH = false
+/**
+ * How long a miniapp's sound may take to start: loading its URL, then seeking. How long it plays isn't limited. Cloud
+ * speech has the native player's own limits (15 s to connect, 20 s without data).
+ */
+const AUDIO_START_LIMIT_MS = 60_000
 
 /**
  * True when cloud speech failed before any audio played: no response came
@@ -1776,7 +1781,7 @@ class LocalMiniappRuntime {
       case MiniappRequestType.CAMERA_LIGHT_HOLD:
         if (!this.cameraPermitted(packageName, requestId, requestType)) break
         return phoneCameraLightCoordinator.hold(packageName, String(payload.holdId ?? "")).finally(() => {
-          if (this.sendResult(packageName, requestId, true) !== false) return
+          if (this.sendResult(packageName, requestId, true) !== "late") return
           return phoneCameraLightCoordinator.release(packageName, String(payload.holdId ?? ""))
         })
       case MiniappRequestType.CAMERA_LIGHT_RELEASE:
@@ -2876,6 +2881,7 @@ class LocalMiniappRuntime {
         appId: packageName,
         volume,
         stopOtherAudio,
+        startupTimeoutMs: AUDIO_START_LIMIT_MS,
         startPositionMs: typeof payload.startPositionMs === "number" ? payload.startPositionMs : 0,
       },
       (_respId, success, error, duration) => {
@@ -3042,7 +3048,7 @@ class LocalMiniappRuntime {
       return
     }
     // The miniapp was told the stream didn't open: it has no id to close it with.
-    if (this.sendResult(packageName, requestId, true, {streamId}) === false) {
+    if (this.sendResult(packageName, requestId, true, {streamId}) === "late") {
       if (!prewarm && !otherStreamPlays()) this.setSpeakerState(packageName, "stopped")
       await audioPlaybackService.abortStream(streamId)
       return
@@ -3310,6 +3316,7 @@ class LocalMiniappRuntime {
                     appId: packageName,
                     volume,
                     stopOtherAudio,
+                    startupTimeoutMs: AUDIO_START_LIMIT_MS,
                   },
                   (_responseId, success, error, duration, completionReason) => {
                     if (run.playbackRequestId === sentenceRequestId) run.playbackRequestId = undefined
@@ -3358,6 +3365,7 @@ class LocalMiniappRuntime {
             appId: packageName,
             volume,
             stopOtherAudio,
+            startupTimeoutMs: AUDIO_START_LIMIT_MS,
           },
           (_respId, success, error, duration, completionReason) => {
             if (run.playbackRequestId === audioRequestId) run.playbackRequestId = undefined
@@ -4931,7 +4939,7 @@ class LocalMiniappRuntime {
           mfnr: payload.mfnr as boolean | undefined,
           streamFrame: !acsMeetingService.photoPauseHeld(),
         })
-        if (this.sendResult(packageName, requestId, true) === false) {
+        if (this.sendResult(packageName, requestId, true) === "late") {
           await phonePhotoCoordinator.releaseWarmUp(packageName, payload.warmUpId)
         }
         return
@@ -4983,7 +4991,7 @@ class LocalMiniappRuntime {
         sound: payload.sound as boolean | undefined,
         save: payload.save as boolean | undefined,
       })
-      if (this.sendResult(packageName, requestId, true, result) === false) {
+      if (this.sendResult(packageName, requestId, true, result) === "late") {
         await phoneVideoCoordinator.stopRecording(packageName, result.recordingId)
       }
     } catch (err) {
@@ -5183,7 +5191,7 @@ class LocalMiniappRuntime {
           this.sendToMiniapp(packageName, {type: MiniappResponseType.STREAM_PREVIEW_STATUS, ...event})
         },
       )
-      if (this.sendResult(packageName, requestId, true, result) === false) {
+      if (this.sendResult(packageName, requestId, true, result) === "late") {
         await previewHost.stop({packageName, runtimeId, handleId: result.handleId})
       }
     } catch (err) {
@@ -5328,7 +5336,11 @@ class LocalMiniappRuntime {
         subject: payload.subject as string | undefined,
         durationMinutes: payload.durationMinutes as number | undefined,
       })
-      this.sendResult(packageName, requestId, true, result)
+      if (this.sendResult(packageName, requestId, true, result) === "send") return
+      // The miniapp was told there is no meeting, or is gone: nobody has a reference to retire this one with.
+      await retireMeeting(result.meetingRef).catch((error) =>
+        console.warn(`${LOG_TAG}: ${packageName} left a meeting that couldn't be retired`, error),
+      )
     } catch (error) {
       this.sendResult(packageName, requestId, false, undefined, {
         code: MiniappErrorCode.INTERNAL,
@@ -8634,8 +8646,8 @@ class LocalMiniappRuntime {
   })
 
   /**
-   * Answer a request, once: a second answer goes nowhere. False when the miniapp was already told that the request
-   * took too long, so a handler that opened something for it closes that again.
+   * Answer a request, once: a second answer goes nowhere. `late` when the miniapp was already told that the request
+   * took too long, so a handler that opened something for it closes that again. `closed` when the miniapp is gone.
    */
   private sendResult(
     packageName: string,
@@ -8643,11 +8655,11 @@ class LocalMiniappRuntime {
     ok: boolean,
     data?: unknown,
     error?: {code: string; message: string} & Record<string, unknown>,
-  ): boolean {
-    if (!requestId) return true
+  ): "send" | "late" | "closed" {
+    if (!requestId) return "send"
     const outcome = this.requests.finish(packageName, requestId)
     if (outcome === "send") this.sendRequestResult(packageName, requestId, ok, data, error)
-    return outcome !== "late"
+    return outcome
   }
 
   private sendRequestResult(

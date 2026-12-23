@@ -27,7 +27,7 @@ const unlimited = (because: string): RequestLimit => ({limitMs: null, because})
 const PHOTO = unlimited(
   "The Bluetooth SDK limits each step of a glasses photo (up to 110 s), and the phone's camera waits on the person",
 )
-const PLAYBACK = unlimited("Answered when the sound ends")
+const PLAYBACK = unlimited("Answered when the sound ends; starting it has its own limit")
 const MEETING = unlimited("Asks for permissions, signs in, and waits for the glasses' video or for people to answer")
 const STREAM = unlimited(
   "Asks for permissions, then each step has a limit: joining the glasses' Wi-Fi, cloud, playback",
@@ -62,8 +62,6 @@ export const REQUEST_LIMITS: Record<MiniappRequestType, RequestLimit> = {
   [MiniappRequestType.PLAY_AUDIO]: PLAYBACK,
   [MiniappRequestType.SPEAK]: PLAYBACK,
   [MiniappRequestType.SPEAKER_STREAM_CLOSE]: PLAYBACK,
-  [MiniappRequestType.MEETING_CREATE]: MEETING,
-  [MiniappRequestType.MEETING_RETIRE]: MEETING,
   [MiniappRequestType.MEETING_SIGN_IN]: MEETING,
   [MiniappRequestType.MEETING_JOIN]: MEETING,
   [MiniappRequestType.MEETING_CALL]: MEETING,
@@ -72,7 +70,9 @@ export const REQUEST_LIMITS: Record<MiniappRequestType, RequestLimit> = {
   [MiniappRequestType.STREAM_START]: STREAM,
   [MiniappRequestType.MANAGED_STREAM_START]: STREAM,
   [MiniappRequestType.LINK_OPEN_FAST]: unlimited("May ask for the phone's Wi-Fi; joining the link has its own limit"),
-  [MiniappRequestType.DOWNLOAD]: unlimited("Downloads a file of any size, then shows the share sheet"),
+  [MiniappRequestType.DOWNLOAD]: unlimited(
+    "A file of any size, but a stalled transfer ends by itself (10 s without data on Android, 60 s on iOS); then the share sheet",
+  ),
   [MiniappRequestType.INTENT_WATCH]: unlimited("Downloads the model first; a stalled download ends by itself"),
   [MiniappRequestType.MINIAPPS_INSTALL]: unlimited("Each download has its own limit"),
   [MiniappRequestType.VIDEO_RECORDING_STOP]: unlimited("Uploads the recording; a stalled transfer ends by itself"),
@@ -172,6 +172,8 @@ export const REQUEST_LIMITS: Record<MiniappRequestType, RequestLimit> = {
   [MiniappRequestType.MINIAPPS_PERMISSIONS]: TIMED,
   [MiniappRequestType.MEETING_GET_IDENTITY]: TIMED,
   [MiniappRequestType.MEETING_GET_CONFIGURATION]: TIMED,
+  [MiniappRequestType.MEETING_CREATE]: TIMED,
+  [MiniappRequestType.MEETING_RETIRE]: TIMED,
   [MiniappRequestType.MEETING_PREPARE]: TIMED,
   [MiniappRequestType.MEETING_PREPARE_RELEASE]: TIMED,
   [MiniappRequestType.MEETING_SIGN_OUT]: TIMED,

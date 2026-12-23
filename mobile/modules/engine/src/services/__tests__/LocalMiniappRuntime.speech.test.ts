@@ -3,6 +3,7 @@
 import {describe, expect, mock, test} from "bun:test"
 import {readFileSync} from "node:fs"
 
+import {runSentenceTtsPipeline} from "../SentenceTtsPipeline"
 import {readSpeechProcessing} from "../TranscriptionRouting"
 import {prepareTtsSentences} from "../TtsTextSanitizer"
 
@@ -31,7 +32,7 @@ type Completion = (
   duration: number | null,
   reason: "completed" | "interrupted" | "error",
 ) => void
-type PlayRequest = {requestId: string; audioUrl: string}
+type PlayRequest = {requestId: string; audioUrl: string; startupTimeoutMs?: number}
 type PcmUrlRequest = {
   requestId: string
   appId: string
@@ -75,6 +76,7 @@ function createHost(
     "MiniappErrorCode",
     "LOG_TAG",
     "preferredLanguage",
+    "runSentenceTtsPipeline",
     `${compiled}; return Host`,
   )(
     prepareTtsSentences,
@@ -86,6 +88,7 @@ function createHost(
     {INTERNAL: "INTERNAL", TTS_UPSTREAM_ERROR: "TTS_UPSTREAM_ERROR", TTS_LOCAL_UNAVAILABLE: "TTS_LOCAL_UNAVAILABLE"},
     "TEST",
     () => person,
+    runSentenceTtsPipeline,
   )
   const host = new Host()
   host.speechRuns = new Map()
@@ -333,3 +336,22 @@ describe("processing", () => {
     expect(plays).toHaveLength(0)
   })
 })
+
+test.each([
+  ["one sentence", "Hello there."],
+  ["several sentences", ["Hello there.", "How are you?"]],
+] as const)(
+  "on-device speech of %s has 60 seconds to start each sound, and a stuck one lets the next speech go",
+  async (_name, text) => {
+    const {host, plays} = createHost()
+    await host.handleSpeak("com.a", {text, processing: "localOnly"}, "first")
+    void host.handleSpeak("com.a", {text: "Next.", processing: "localOnly"}, "second")
+    await settle()
+    expect(plays.map(({request}) => request.startupTimeoutMs)).toEqual([60_000])
+
+    plays[0].complete(plays[0].request.requestId, false, "Playback did not start within 60000ms", null, "error")
+    await settle()
+    expect(host.sendResult.mock.calls.map((call: unknown[]) => call.slice(1, 3))).toEqual([["first", false]])
+    expect(plays[1].request.requestId).toBe("second")
+  },
+)

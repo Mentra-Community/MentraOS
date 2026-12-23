@@ -63,7 +63,10 @@ function fixture() {
     ensureMeetingStateBridge: () => {},
     requireManifestPermission: () => true,
     requireOsPermission: async () => true,
-    sendResult: (...args: unknown[]) => results.push(args),
+    sendResult: (...args: unknown[]) => {
+      results.push(args)
+      return "send"
+    },
     joinGlassesVideoMeeting: async (_pkg: string, args: unknown) => {
       joined.push(args)
       return {state: "connected"}
