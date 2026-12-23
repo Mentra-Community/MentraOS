@@ -203,15 +203,13 @@ export async function requestPhoneWifiEnable(
         ...(photos ? {cancelLabel: translate("phoneWifi:notNow")} : {}),
         tone: stillOff ? "still-off" : "ask",
       })
-      // Glasses photos are waiting: Wi-Fi turned on from the quick settings closes the sheet by itself.
+      // Wi-Fi turned on from the quick settings, or by the system, closes the sheet by itself.
       const promptId = getPhoneWifiPrompt()?.id
       let cameOn = false
-      const stopWatching = photos
-        ? watchWifiOn(() => {
-            cameOn = true
-            completePhoneWifiPrompt(false, promptId)
-          })
-        : () => {}
+      const stopWatching = watchWifiOn(() => {
+        cameOn = true
+        completePhoneWifiPrompt(false, promptId)
+      })
       const confirmed = await prompted.finally(stopWatching)
       if (cameOn) return {enabled: true, cancelled: false}
       if (!confirmed) return {enabled: false, cancelled: true}

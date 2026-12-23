@@ -307,6 +307,18 @@ test("Wi-Fi turned on from the quick settings closes the sheet by itself", async
   expect(Linking.sendIntent).not.toHaveBeenCalled()
 })
 
+test("a sheet up during an update or call also closes once Wi-Fi is back on", async () => {
+  const pending = requestPhoneWifiEnable()
+  await jest.advanceTimersByTimeAsync(1000)
+  expect(getPhoneWifiPrompt()?.title).toBe("phoneWifi:title")
+  ;(WifiManager.isEnabled as jest.Mock).mockResolvedValue(true)
+  await jest.advanceTimersByTimeAsync(500)
+  await expect(pending).resolves.toEqual({enabled: true, cancelled: false})
+  expect(getPhoneWifiPrompt()).toBeNull()
+  expect(Linking.sendIntent).not.toHaveBeenCalled()
+  expect(jest.getTimerCount()).toBe(0)
+})
+
 test("Wi-Fi turned on in the panel goes on before the panel closes", async () => {
   const pending = requestPhoneWifiEnable(undefined, {purpose: "glasses-photos"})
   await acceptPrompt()
