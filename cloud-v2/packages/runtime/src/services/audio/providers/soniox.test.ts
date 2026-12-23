@@ -11,7 +11,7 @@
  * We inject a fake Soniox client/session so we can drive `result` / `endpoint`
  * events deterministically without a network or API key.
  */
-import { describe, test, expect } from "bun:test";
+import { afterEach, beforeEach, describe, expect, jest, setSystemTime, test } from "bun:test";
 
 // Shrink the self-heal backoff so reconnect tests run in milliseconds. Read
 // per-provider inside createSonioxProvider, so setting it here (before any
@@ -139,9 +139,74 @@ function multiSessionClient(): { client: any; sessions: FakeSession[] } {
   return { client, sessions };
 }
 
-/** Resolve after `ms` of real time (kept small so tests stay fast). */
-function wait(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+// Every test runs on a fake clock: the provider's backoff, cooldown, gap and
+// idle timers, its Date.now() checks, and the tests' own pumps all move only
+// when `wait` moves them (or a test sets the time), so a slow or loaded CI
+// machine runs the same sequence as a fast one. (They used real milliseconds,
+// and a stalled event loop let an idle close fire, or a pump stop, before the
+// check that needed it.)
+beforeEach(() => {
+  jest.useFakeTimers();
+});
+afterEach(() => {
+  jest.clearAllTimers();
+  jest.useRealTimers();
+});
+
+/**
+ * Run every promise continuation already queued. setImmediate is not faked,
+ * and it runs only once the microtask queue is empty, so the provider's
+ * awaited connects and replays have all finished when this resolves.
+ */
+function settle(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
+/**
+ * Let `ms` of fake time pass, one millisecond at a time, settling after each
+ * so a timer's async work (a reconnect's connect()) finishes before the next
+ * timer is due, as it would on an idle machine.
+ */
+async function wait(ms: number): Promise<void> {
+  await settle();
+  for (let i = 0; i < ms; i++) {
+    jest.advanceTimersByTime(1);
+    await settle();
+  }
+}
+
+/**
+ * Let fake time pass until `cond` holds, one millisecond per turn. Bounded by
+ * turns, not by elapsed time, so a slow machine only makes it slower.
+ */
+async function until(cond: () => boolean, turns = 1000): Promise<void> {
+  for (let i = 0; i < turns && !cond(); i++) await wait(1);
+}
+
+const gaveUpMessage = "could not reconnect";
+
+/**
+ * Kill a provider's sessions one at a time, each once it is open and has its
+ * frame, until SONIOX_RECONNECT_MAX_ATTEMPTS=5 have died before turning
+ * healthy: the initial session and four replacements. Each connects, so a bare
+ * connect must not reset the count. Checks that the provider gives up on the
+ * fifth drop and not before.
+ */
+async function killUnhealthySessionsUntilGiveUp(
+  provider: { writeAudio(pcm: Int16Array): void },
+  sessions: FakeSession[],
+  errors: Error[],
+): Promise<void> {
+  for (let i = 0; i < 5; i++) {
+    expect(errors.some((e) => e.message.includes(gaveUpMessage))).toBe(false);
+    provider.writeAudio(new Int16Array([1]));
+    await until(() => (sessions[i]?.sendAudioCount ?? 0) > 0);
+    expect(sessions.length).toBe(i + 1);
+    expect(sessions[i]!.sendAudioCount).toBe(1);
+    sessions[i]!.disconnect();
+  }
+  expect(errors.filter((e) => e.message.includes(gaveUpMessage)).length).toBe(1);
+  expect(sessions.length).toBe(5);
 }
 
 async function withFastGapConfig<T>(fn: () => Promise<T>): Promise<T> {
@@ -783,7 +848,7 @@ describe("SonioxProvider self-heal reconnect", () => {
     // The upstream session dies unexpectedly while audio is flowing: the
     // provider reopens at once.
     first.disconnect();
-    await wait(30);
+    await until(() => sessions.length >= 2);
     expect(sessions.length).toBe(2);
     const second = sessions[1]!;
     expect(second.connectCount).toBe(1);
@@ -814,12 +879,12 @@ describe("SonioxProvider self-heal reconnect", () => {
     sessions[0]!.disconnect();
     provider.writeAudio(new Int16Array([2]));
     provider.writeAudio(new Int16Array([3]));
-    await wait(10);
+    await until(() => sessions.length >= 2);
     expect(sessions.length).toBe(2);
     expect(sent.get(sessions[1]!) ?? []).toEqual([]);
 
     releaseConnect();
-    await wait(10);
+    await until(() => (sent.get(sessions[1]!)?.length ?? 0) >= 2);
     provider.writeAudio(new Int16Array([4]));
     // Nothing is lost and nothing is reordered: the dead session took [1], the
     // new one the buffered [2, 3] and then live [4].
@@ -845,7 +910,7 @@ describe("SonioxProvider self-heal reconnect", () => {
     sessions[0]!.disconnect();
     provider.writeAudio(new Int16Array([2]));
     provider.writeAudio(new Int16Array([3]));
-    await wait(10);
+    await until(() => sessions.length >= 2);
     expect(sessions.length).toBe(2);
     // The replacement connects, then its socket dies on the first replayed frame.
     const record = sessions[1]!.sendAudio;
@@ -854,7 +919,7 @@ describe("SonioxProvider self-heal reconnect", () => {
     };
 
     releaseConnect();
-    await wait(20);
+    await until(() => (sent.get(sessions[2]!)?.length ?? 0) >= 2);
     expect(sessions.length).toBe(3);
     sessions[1]!.sendAudio = record;
     provider.writeAudio(new Int16Array([4]));
@@ -883,7 +948,7 @@ describe("SonioxProvider self-heal reconnect", () => {
 
     // The next frame opens a session, and gets there.
     provider.writeAudio(new Int16Array([7]));
-    await wait(20);
+    await until(() => (sessions[1]?.sendAudioCount ?? 0) > 0);
     expect(sessions.length).toBe(2);
     expect(sessions[1]!.sendAudioCount).toBe(1);
 
@@ -924,7 +989,7 @@ describe("SonioxProvider self-heal reconnect", () => {
     first.disconnect();
     provider.writeAudio(new Int16Array([3]));
 
-    await wait(80);
+    await until(() => (sessions[2]?.sendAudioCount ?? 0) > 0);
 
     expect(sessions.length).toBe(3);
     expect(errors.length).toBe(0);
@@ -949,17 +1014,9 @@ describe("SonioxProvider self-heal reconnect", () => {
       onError: (e) => errors.push(e),
     });
 
-    const pump = setInterval(() => {
-      provider.writeAudio(new Int16Array([1]));
-      sessions.at(-1)!.disconnect();
-    }, 2);
-    await wait(150);
-    clearInterval(pump);
+    await killUnhealthySessionsUntilGiveUp(provider, sessions, errors);
 
-    // SONIOX_RECONNECT_MAX_ATTEMPTS=5: the initial session and four
-    // replacements die, then it stops, and stays stopped through the cooldown.
-    expect(sessions.length).toBe(5);
-    expect(errors.some((e) => e.message.includes("could not reconnect"))).toBe(true);
+    // It stays stopped through the cooldown (300 s by default): a frame opens nothing.
     provider.writeAudio(new Int16Array([1]));
     await wait(20);
     expect(sessions.length).toBe(5);
@@ -968,39 +1025,46 @@ describe("SonioxProvider self-heal reconnect", () => {
   });
 
   test("tries again once the cooldown after giving up has passed", async () => {
+    // The cooldown runs on Date.now(), so the test sets the clock instead of
+    // sleeping through it: a busy CI machine can then neither stall past the
+    // cooldown before the check inside it, nor leave the give-up unreached.
     const prev = process.env.SONIOX_RECONNECT_COOLDOWN_MS;
-    process.env.SONIOX_RECONNECT_COOLDOWN_MS = "30";
+    const cooldownMs = 300_000;
+    process.env.SONIOX_RECONNECT_COOLDOWN_MS = String(cooldownMs);
+    const start = new Date("2026-01-01T00:00:00Z").getTime();
+    setSystemTime(new Date(start));
+    let provider: Awaited<ReturnType<typeof createSonioxProvider>> | undefined;
     try {
       const { client, sessions } = multiSessionClient();
-      const provider = await createSonioxProvider({
+      const errors: Error[] = [];
+      provider = await createSonioxProvider({
         scope: "user_cooldown",
         language: "auto",
         client: client as never,
         onTranscript: () => {},
-        onError: () => {},
+        onError: (e) => errors.push(e),
       });
-      const pump = setInterval(() => {
-        provider.writeAudio(new Int16Array([1]));
-        sessions.at(-1)!.disconnect();
-      }, 2);
-      const deadline = Date.now() + 500;
-      while (sessions.length < 5 && Date.now() < deadline) await wait(1);
-      clearInterval(pump);
-      await wait(5);
-      expect(sessions.length).toBe(5);
-      // Inside the cooldown, a frame opens nothing.
-      provider.writeAudio(new Int16Array([1]));
-      await wait(5);
-      expect(sessions.length).toBe(5);
 
-      await wait(40);
+      await killUnhealthySessionsUntilGiveUp(provider, sessions, errors);
+      // The backoff between those sessions moved the fake clock on from
+      // `start`; the cooldown counts from the give-up, at the fifth drop.
+      const gaveUpAt = Date.now();
+
+      // Until the last millisecond of the cooldown, a frame opens nothing.
+      setSystemTime(new Date(gaveUpAt + cooldownMs - 1));
       provider.writeAudio(new Int16Array([1]));
       await wait(20);
+      expect(sessions.length).toBe(5);
+
+      // Once it has passed, the next frame opens a session and reaches it.
+      setSystemTime(new Date(gaveUpAt + cooldownMs));
+      provider.writeAudio(new Int16Array([1]));
+      await until(() => sessions.length > 5 && sessions[5]!.sendAudioCount > 0);
       expect(sessions.length).toBe(6);
       expect(sessions[5]!.sendAudioCount).toBe(1);
-
-      await provider.close();
     } finally {
+      await provider?.close();
+      setSystemTime();
       if (prev == null) delete process.env.SONIOX_RECONNECT_COOLDOWN_MS;
       else process.env.SONIOX_RECONNECT_COOLDOWN_MS = prev;
     }
@@ -1021,7 +1085,7 @@ describe("SonioxProvider self-heal reconnect", () => {
       provider.writeAudio(new Int16Array([1]));
       sessions.at(-1)!.result([{ text: "hi", confidence: 0.9, is_final: false }]);
       sessions.at(-1)!.disconnect();
-      await wait(5);
+      await until(() => sessions.length >= i + 2);
     }
     expect(sessions.length).toBe(13);
     expect(errors.length).toBe(0);

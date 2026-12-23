@@ -3,7 +3,8 @@
 Production is the third channel of the monorepo's release
 (`.github/workflows/release.yml` in Mentra-Community/Mentra), after dev and
 staging. It promotes a beta that staging already released and that people
-already tested: it never ships a source staging didn't release.
+already tested: it never ships a source staging didn't release. A change to
+Cloud V2 alone ships without a release (see "Deploy Cloud V2 alone").
 
 ## Promote a beta
 
@@ -54,6 +55,37 @@ already tested: it never ships a source staging didn't release.
 
 A failed job is rerun in place: every upload is immutable and a rerun reuses
 what it published. A published `X.Y.Z` is never replaced.
+
+## Deploy Cloud V2 alone
+
+A push to `main` that changes nothing that ships but Cloud V2 since main's last
+run that counts deploys Cloud V2 prod from that commit, then the websites
+and the miniapps that changed, and releases nothing: no version, build number,
+app, OTA set, package or store submission.
+
+1. Merge the change to staging, which deploys it to Cloud V2 staging, and
+   check it there.
+2. Cherry-pick it onto a branch from `main` and open a pull request. Its
+   `promotion` job runs the gate and says what the merge will do.
+3. Merge. `release.yml` deploys Cloud V2 prod with a release's own checks: the
+   environment group against `cloud-config-contract.json`, the rendered policy,
+   public health and the settled deployment.
+
+No beta vouches for the change, so the gate requires each Cloud V2 file it
+changes to be, byte for byte, a version `staging` has had, except the scripts
+that check it (`.github/scripts`), which aren't deployed. It refuses anything
+else, a cherry-pick whose conflicts were resolved differently included. The
+files may come from different times on staging: the pull request's Cloud V2
+checks and your review cover the combination. The pull request gets no lab
+check.
+
+A change that also touches what the app, the glasses, the SDKs or the public
+miniapps are built from, such as Cloud V2's protocol packages, still needs a
+beta. The gate can't see a dependency on newer app behavior that shares no
+code: production's Cloud must work with the app people have.
+
+To roll back, revert the change on `main`: that deploys the earlier code the
+same way. A failed deploy doesn't count, so the next push deploys again.
 
 ## Submit the same version again
 
