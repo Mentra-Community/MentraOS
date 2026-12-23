@@ -9,21 +9,19 @@ import {base64ToBytes} from "./base64"
 
 function mockSession(results: unknown[] | ((payload: Record<string, unknown>) => unknown)) {
   const requestCalls: Record<string, unknown>[] = []
-  const requestOptions: unknown[] = []
   const resolveResult =
     typeof results === "function" ? results : () => (results.length > 1 ? results.shift() : results[0])
   const session = {
     sendOneShot: () => {
       throw new Error("stream requests should use sendRequest")
     },
-    sendRequest: (payload: Record<string, unknown>, options?: unknown) => {
+    sendRequest: (payload: Record<string, unknown>) => {
       requestCalls.push(payload)
-      requestOptions.push(options)
       return Promise.resolve(resolveResult(payload))
     },
   } as unknown as MiniappSession
 
-  return {session, requestCalls, requestOptions}
+  return {session, requestCalls}
 }
 
 describe("SpeakerModule.play", () => {
@@ -46,7 +44,7 @@ describe("SpeakerModule.play", () => {
 
 describe("SpeakerModule.speak", () => {
   test("uses one SPEAK request and forwards local routing and barge-in options", async () => {
-    const {session, requestCalls, requestOptions} = mockSession([{completed: false}])
+    const {session, requestCalls} = mockSession([{completed: false}])
     const speaker = new SpeakerModule(session)
 
     const result = await speaker.speak("First sentence. Second sentence.", {
@@ -70,7 +68,6 @@ describe("SpeakerModule.speak", () => {
         forceLocal: true,
       },
     ])
-    expect(requestOptions).toEqual([{timeoutMs: 0}])
   })
 
   test("defaults to preferCloud, and the deprecated forceLocal means localOnly", async () => {
@@ -217,24 +214,14 @@ describe("SpeakerStreamWriter", () => {
     expect(w2.write(new Uint8Array(2))).rejects.toThrow("already closed")
   })
 
-  test("close() sends CLOSE with no timeout and returns durationMs", async () => {
+  test("close() sends CLOSE and returns durationMs", async () => {
     const {session, requestCalls} = mockSession([{durationMs: 5400}])
-    let closeOpts: unknown
-    const orig = session.sendRequest.bind(session)
-    ;(session as unknown as {sendRequest: typeof orig}).sendRequest = (
-      payload: Record<string, unknown>,
-      opts?: unknown,
-    ) => {
-      closeOpts = opts
-      return orig(payload)
-    }
     const writer = new SpeakerStreamWriter(session, "spk-1")
 
     const res = await writer.close()
 
     expect(res).toEqual({durationMs: 5400})
     expect(requestCalls[0]).toEqual({type: MiniappRequestType.SPEAKER_STREAM_CLOSE, streamId: "spk-1"})
-    expect(closeOpts).toEqual({timeoutMs: 0})
   })
 
   test("abort() is idempotent", async () => {

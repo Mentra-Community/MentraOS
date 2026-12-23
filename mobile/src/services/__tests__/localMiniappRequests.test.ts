@@ -145,7 +145,8 @@ describe("LocalMiniappRuntime prompts", () => {
     return new Promise<any>((resolve) => (answer = resolve))
   }
   const own = localMiniappRuntime as any
-  const settings = {packageName: "com.mentra.settings", name: "Settings", local: true}
+  const action = {id: "run", description: "Run", audience: "system", lifecycle: "persistent"}
+  const settings = {packageName: "com.mentra.settings", name: "Settings", local: true, actions: [action]}
   const launch = () => {
     jest.spyOn(own, "isSystemPackage").mockReturnValue(true)
     jest.spyOn(own, "interopApps").mockReturnValue([settings])
@@ -228,6 +229,13 @@ describe("LocalMiniappRuntime prompts", () => {
       undefined,
     ],
     ["the age question", MiniappRequestType.MINIAPPS_START, {packageName: settings.packageName}, launch, undefined],
+    [
+      "the age question",
+      MiniappRequestType.ACTION_INVOKE,
+      {targetPackageName: settings.packageName, actionId: action.id},
+      launch,
+      undefined,
+    ],
     ["the age question", MiniappRequestType.HOST_SCREEN_OPEN, {screen: "settings"}, launch, undefined],
     [
       "the age question",
@@ -285,5 +293,116 @@ describe("LocalMiniappRuntime prompts", () => {
     await jest.advanceTimersByTimeAsync(0)
     expect(results).toHaveLength(1)
     expect((results[0]!.error as {code?: string} | undefined)?.code).not.toBe(MiniappErrorCode.ACTION_TIMEOUT)
+  })
+})
+
+/** The app limits what comes before the action; the action itself has the limit the calling miniapp chose. */
+describe("LocalMiniappRuntime actions.invoke", () => {
+  const caller = "com.example.caller"
+  const target = "com.example.target"
+  const own = localMiniappRuntime as any
+  let woken: () => void
+  let results: Array<Record<string, any>>
+  let calls: Array<Record<string, unknown>>
+
+  const send = (from: string, message: object, requestId?: string) =>
+    localMiniappRuntime.handleRawMessage(from, serializeEnvelope({payload: message, requestId} as never))
+  /** The target answers its host, as any running miniapp does. */
+  const passes = async (ms: number) => {
+    for (let left = ms; left > 0; left -= 20_000) {
+      await jest.advanceTimersByTimeAsync(Math.min(left, 20_000))
+      for (const running of [caller, target]) send(running, {type: MiniappResponseType.PONG})
+    }
+  }
+  const invoke = (lifecycle: "persistent" | "transient", timeoutMs: number) => {
+    const action = {id: "run", description: "Run", audience: "system", lifecycle}
+    jest.spyOn(own, "interopApps").mockReturnValue([{packageName: target, local: true, actions: [action]}])
+    send(caller, {type: MiniappRequestType.ACTION_INVOKE, targetPackageName: target, actionId: "run", timeoutMs}, "r1")
+  }
+
+  beforeEach(() => {
+    jest.useFakeTimers()
+    results = []
+    calls = []
+    jest.spyOn(console, "warn").mockImplementation(() => {})
+    jest.spyOn(own, "isSystemPackage").mockReturnValue(true)
+    jest.spyOn(miniappLauncher, "ensureConnected").mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          woken = () => {
+            localMiniappRuntime.registerApp(target, (raw) => {
+              const sent = parseEnvelope(raw)?.payload as Record<string, unknown> | undefined
+              if (sent?.type === MiniappResponseType.ACTION_CALL) calls.push(sent)
+            })
+            resolve()
+          }
+        }),
+    )
+    localMiniappRuntime.registerApp(caller, (raw) => {
+      const sent = parseEnvelope(raw)?.payload as Record<string, unknown> | undefined
+      if (sent?.type === MiniappResponseType.REQUEST_RESULT) results.push(sent)
+    })
+  })
+
+  afterEach(async () => {
+    localMiniappRuntime.unregisterApp(caller)
+    localMiniappRuntime.unregisterApp(target)
+    await jest.runOnlyPendingTimersAsync()
+    jest.restoreAllMocks()
+    jest.useRealTimers()
+  })
+
+  it.each(["persistent", "transient"] as const)(
+    "a miniapp that doesn't start fails the call after 60 seconds, and never runs its %s action",
+    async (lifecycle) => {
+      const stop = jest.spyOn(miniappLauncher, "stop").mockResolvedValue()
+      jest.spyOn(miniappLauncher, "isRunning").mockImplementation(() => own.connectedApps.has(target))
+      invoke(lifecycle, 120_000)
+      await passes(59_000)
+      expect(results).toEqual([])
+      await passes(1_000)
+      expect(results.map(({error}) => error.code)).toEqual([MiniappErrorCode.ACTION_TIMEOUT])
+      woken()
+      await passes(1_000)
+      expect(calls).toEqual([])
+      expect(results).toHaveLength(1)
+      // The one started for this call alone stops again.
+      expect(stop).toHaveBeenCalledTimes(lifecycle === "transient" ? 1 : 0)
+    },
+  )
+
+  it("an action takes the time the caller gave it, after a slow start", async () => {
+    invoke("persistent", 120_000)
+    await passes(50_000)
+    woken()
+    await passes(110_000)
+    expect(results).toEqual([])
+    send(target, {type: MiniappRequestType.ACTION_RESULT, callId: calls[0]!.callId, ok: true, result: "done"})
+    await passes(1_000)
+    expect(results).toEqual([expect.objectContaining({requestId: "r1", ok: true, data: "done"})])
+  })
+
+  it("the action's answer doesn't wait for its target to stop", async () => {
+    jest.spyOn(miniappLauncher, "isRunning").mockImplementation(() => own.connectedApps.has(target))
+    const stop = jest.spyOn(miniappLauncher, "stop").mockReturnValue(new Promise(() => {}))
+    invoke("transient", 6_000)
+    // It wasn't running when the call came, so it is this call's to stop.
+    woken()
+    await passes(1_000)
+    send(target, {type: MiniappRequestType.ACTION_RESULT, callId: calls[0]!.callId, ok: true, result: "done"})
+    await passes(1_000)
+    expect(stop).toHaveBeenCalledTimes(1)
+    expect(results).toEqual([expect.objectContaining({requestId: "r1", ok: true, data: "done"})])
+    await passes(60_000)
+    expect(results).toHaveLength(1)
+  })
+
+  it("an action that takes longer fails at the caller's limit", async () => {
+    invoke("persistent", 120_000)
+    woken()
+    await passes(119_000)
+    expect(results).toEqual([])
+    await passes(1_000)
+    expect(results.map(({error}) => error.message)).toEqual(['action "run" timed out after 120000ms'])
   })
 })

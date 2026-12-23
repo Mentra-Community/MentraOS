@@ -245,16 +245,11 @@ export class MiniappsModule {
    * install rejects with INSTALL_FAILED, whose `reason` is an {@link InstallMiniappFailureReason}.
    */
   async install(request: InstallMiniappRequest): Promise<InstallMiniappResult> {
-    return this.session.sendRequest<InstallMiniappResult>(
-      {
-        type: MiniappRequestType.MINIAPPS_INSTALL,
-        url: request.url,
-        ...(request.packageName !== undefined ? {packageName: request.packageName} : {}),
-      },
-      // Fetching, registering, downloading and installing can legitimately outlast the SDK's default request
-      // timeout. The request still settles on the host response or session disconnect.
-      {timeoutMs: 0},
-    )
+    return this.session.sendRequest<InstallMiniappResult>({
+      type: MiniappRequestType.MINIAPPS_INSTALL,
+      url: request.url,
+      ...(request.packageName !== undefined ? {packageName: request.packageName} : {}),
+    })
   }
 
   /** Check a release's Mentra App and glasses requirements against this phone. System-list miniapps only. */

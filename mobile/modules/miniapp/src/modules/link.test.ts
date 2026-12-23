@@ -7,11 +7,11 @@ import type {MiniappSession} from "../session"
 import {LinkModule} from "./link"
 
 function mockSession() {
-  const requests: Array<{payload: object; options?: object}> = []
+  const requests: Array<{payload: object}> = []
   const subscribed: string[] = []
   const session = {
-    sendRequest: (payload: object, options?: object) => {
-      requests.push({payload, options})
+    sendRequest: (payload: object) => {
+      requests.push({payload})
       return Promise.resolve(undefined)
     },
     _subscribe: (stream: string) => {
@@ -22,14 +22,14 @@ function mockSession() {
   return {session, requests, subscribed}
 }
 
-test("openFast waits as long as the link takes, prompt included, and closeFast gives it back", async () => {
+test("openFast asks for the fast link, and closeFast gives it back", async () => {
   const {session, requests} = mockSession()
   const link = new LinkModule(session)
   await link.openFast()
   await link.closeFast()
   expect(requests).toEqual([
-    {payload: {type: MiniappRequestType.LINK_OPEN_FAST}, options: {timeoutMs: 0}},
-    {payload: {type: MiniappRequestType.LINK_CLOSE_FAST}, options: undefined},
+    {payload: {type: MiniappRequestType.LINK_OPEN_FAST}},
+    {payload: {type: MiniappRequestType.LINK_CLOSE_FAST}},
   ])
 })
 

@@ -47,7 +47,7 @@ export class GlassesModule {
    * line shown in the setup prompt (e.g. "Streaming needs your glasses on Wi-Fi").
    */
   async requestWifiSetup(reason?: string): Promise<void> {
-    await this.session.sendRequest<void>({type: MiniappRequestType.REQUEST_WIFI_SETUP, reason}, {timeoutMs: 0})
+    await this.session.sendRequest<void>({type: MiniappRequestType.REQUEST_WIFI_SETUP, reason})
   }
 
   /**

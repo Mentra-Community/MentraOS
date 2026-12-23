@@ -101,14 +101,15 @@ half-written `dist/`) cost more in confusion than the manual `build` saves.
 
 A miniapp and the Mentra App that runs it agree in two steps.
 
-**At install, the release.** The SDK's version follows the Mentra App release
-(`@mentra/miniapp` 3.5.x goes with app 3.5). `mentra-miniapp pack` and `dev`
-write that release's `x.y.0` into every built `miniapp.json` as
+**At install, update and launch, the release.** The SDK's version follows the
+Mentra App release (`@mentra/miniapp` 3.5.x goes with app 3.5). `mentra-miniapp
+pack` and `dev` write that release's `x.y.0` into every built `miniapp.json` as
 `minHostVersion`, unless the miniapp sets a higher one by hand. Every build of a
 release line says the same, so rebuilding a miniapp against a newer SDK of the
 same line never asks for a newer app. The Mentra App refuses, before
-downloading it, a miniapp built for a newer release ("needs a newer Mentra
-App"), and one built for a release older than `OLDEST_MINIAPP_RELEASE`
+downloading it and again at every launch, a miniapp built for a newer release
+("needs a newer Mentra App"), and one built for a release older than
+`OLDEST_MINIAPP_RELEASE`
 (`mobile/modules/engine/src/services/manifestVersionGate.ts`) ("needs an
 update"). Raise that constant only in a release that removes or renames a
 request older miniapps call.
@@ -125,6 +126,15 @@ arguments, fields or answer change gets a new name** (`miniapp_camera_capture`
 → `miniapp_camera_capture_v2`); the app keeps the old name only while it still
 runs it. Adding a new request needs nothing more: an app without it doesn't
 list it.
+
+**Time limits.** The Mentra App limits every request it answers, and tells the
+miniapp with `ACTION_TIMEOUT`. `REQUEST_LIMITS`
+(`mobile/modules/engine/src/services/MiniappRequests.ts`) has the limit of each
+request type. Time a person takes over a picker or a prompt doesn't count, which
+only the app can tell. So the SDK has no limit of its own: it waits for the
+app's answer, and rejects with `NOT_CONNECTED` as soon as the app can't be
+reached. `timeoutMs` on a photo is the miniapp's own deadline, for a photo that
+is worthless after a while. Changing a limit changes the app, not the miniapps.
 
 **Streams.** A subscription to an event stream the Mentra App doesn't know
 (`session.glasses.onWearState` on an app older than `glasses_wear`) is

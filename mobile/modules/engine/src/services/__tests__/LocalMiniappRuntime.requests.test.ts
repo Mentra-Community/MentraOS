@@ -184,6 +184,15 @@ test("long work has no limit on the whole", async () => {
   expect(h.answers).toEqual([{id: "r1", ok: true}])
 })
 
+test("a photo shared into a call ends after its longest hold and the 75 seconds it needs before that", async () => {
+  const h = runtime({handleMeetingCaptureStill: never})
+  h.send(MiniappRequestType.MEETING_CAPTURE_STILL, {durationMs: 30_000})
+  await passes(105_000 - 1)
+  expect(h.answers).toEqual([])
+  await passes(1)
+  expect(h.answers.map(({error}) => error!.code)).toEqual([MiniappErrorCode.ACTION_TIMEOUT])
+})
+
 test("a prompt answered after ten minutes gets its answer", async () => {
   const h = runtime({}, {scanCode: () => later({data: "code"}, 10 * MINUTE)})
   h.send(MiniappRequestType.SCAN_CODE)

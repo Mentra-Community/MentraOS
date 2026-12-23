@@ -77,7 +77,8 @@ Wrap calls in `try`/`catch` and read `code`.
 |---|---|
 | `PERMISSION_NOT_DECLARED` | The miniapp didn't declare the `CAMERA` permission. |
 | `VIDEO_UPLOAD_FAILED` | The recording stopped but the transfer or upload failed. |
-| `REQUEST_ABORTED` | The request timed out, or the session was torn down before it completed. |
+| `ACTION_TIMEOUT` | The recording did not start within 60 seconds. |
+| `REQUEST_ABORTED` | The session was torn down before the request completed. |
 | `too_hot` | The glasses are too hot for camera work. They refuse to record until they cool down; try again later. |
 | `INTERNAL` | The phone-side handler threw. The glasses have no camera, or another device error occurred. Read `message`. |
 

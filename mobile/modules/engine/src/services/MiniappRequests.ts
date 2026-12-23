@@ -5,6 +5,7 @@
 import {MiniappRequestType} from "@mentra/miniapp"
 
 import {BgTimer} from "../utils/timers"
+import {STILL_MAX_DURATION_MS} from "./MeetingStillController"
 
 interface RequestLimit {
   /** How long the app works on it before the miniapp is told it took too long; null for no limit on the whole. */
@@ -24,7 +25,7 @@ const ONE_WAY: RequestLimit = {limitMs: null, oneWay: true}
 const unlimited = (because: string): RequestLimit => ({limitMs: null, because})
 
 const PHOTO = unlimited(
-  "The miniapp may allow a photo any time (`timeoutMs`), and the phone's camera waits on the person",
+  "The Bluetooth SDK limits each step of a glasses photo (up to 110 s), and the phone's camera waits on the person",
 )
 const PLAYBACK = unlimited("Answered when the sound ends")
 const MEETING = unlimited("Asks for permissions, signs in, and waits for the glasses' video or for people to answer")
@@ -67,7 +68,6 @@ export const REQUEST_LIMITS: Record<MiniappRequestType, RequestLimit> = {
   [MiniappRequestType.MEETING_JOIN]: MEETING,
   [MiniappRequestType.MEETING_CALL]: MEETING,
   [MiniappRequestType.MEETING_ADD_CONTACT]: MEETING,
-  [MiniappRequestType.MEETING_CAPTURE_STILL]: MEETING,
   [MiniappRequestType.MEETING_END]: MEETING,
   [MiniappRequestType.STREAM_START]: STREAM,
   [MiniappRequestType.MANAGED_STREAM_START]: STREAM,
@@ -77,7 +77,11 @@ export const REQUEST_LIMITS: Record<MiniappRequestType, RequestLimit> = {
   [MiniappRequestType.MINIAPPS_INSTALL]: unlimited("Each download has its own limit"),
   [MiniappRequestType.VIDEO_RECORDING_STOP]: unlimited("Uploads the recording; a stalled transfer ends by itself"),
   [MiniappRequestType.CAMERA_SESSION_READY]: unlimited("Waits for the camera, also while the glasses are away"),
-  [MiniappRequestType.ACTION_INVOKE]: unlimited("The action call has its own limit, which the miniapp chooses"),
+  // Starting the action's miniapp, which may ask the person's age. The action itself has its own limit, which the
+  // calling miniapp chooses, and isn't counted.
+  [MiniappRequestType.ACTION_INVOKE]: ASKS_PERSON,
+  // Taking and sharing the photo, then holding it for as long as the miniapp asked.
+  [MiniappRequestType.MEETING_CAPTURE_STILL]: {limitMs: STILL_MAX_DURATION_MS + 75_000},
   // Waits for the session's photos.
   [MiniappRequestType.CAMERA_CLOSE]: {limitMs: 180_000},
 
@@ -191,8 +195,8 @@ interface OpenRequest {
   type: string
   limitMs: number | null
   timer: number | null
-  /** Questions the person hasn't answered yet; the clock runs only with none. */
-  asking: number
+  /** Steps under way that don't count, such as a question the person hasn't answered; the clock runs only with none. */
+  uncounted: number
   /** The miniapp was told it took too long. Kept until its handler finishes, whose answer comes too late. */
   timedOut: boolean
 }
@@ -210,7 +214,7 @@ export class MiniappRequests {
     this.open.set(packageName, requests)
     // The answer to the first settles both.
     if (requests.has(requestId)) return
-    const request: OpenRequest = {type, limitMs: limit.limitMs, timer: null, asking: 0, timedOut: false}
+    const request: OpenRequest = {type, limitMs: limit.limitMs, timer: null, uncounted: 0, timedOut: false}
     requests.set(requestId, request)
     this.startClock(packageName, requestId, request)
   }
@@ -236,7 +240,7 @@ export class MiniappRequests {
     return this.finish(packageName, requestId) === "late"
   }
 
-  /** See {@link WaitForPerson}. Once every question is answered, the work after it gets the whole limit. */
+  /** See {@link WaitForPerson}. */
   waitForPerson: WaitForPerson = async (packageName, requestId, ask) => {
     const request = requestId ? this.open.get(packageName)?.get(requestId) : undefined
     if (!requestId || !request) return ask()
@@ -244,14 +248,24 @@ export class MiniappRequests {
     if (request.limitMs !== null && !REQUEST_LIMITS[request.type as MiniappRequestType]?.asksPerson) {
       console.error(`MiniappRequests: ${request.type} asks the person something; say so in REQUEST_LIMITS`)
     }
-    request.asking++
+    return this.uncounted(packageName, requestId, ask)
+  }
+
+  /**
+   * Runs `step`, which ends by itself or with a limit of its own, without counting its time against the request. Once
+   * no such step is left, the work after it gets the whole limit.
+   */
+  async uncounted<T>(packageName: string, requestId: string | undefined, step: () => Promise<T>): Promise<T> {
+    const request = requestId ? this.open.get(packageName)?.get(requestId) : undefined
+    if (!requestId || !request) return step()
+    request.uncounted++
     this.stopClock(request)
     try {
-      return await ask()
+      return await step()
     } finally {
-      request.asking--
+      request.uncounted--
       const waiting = this.open.get(packageName)?.get(requestId) === request && !request.timedOut
-      if (waiting && request.asking === 0) this.startClock(packageName, requestId, request)
+      if (waiting && request.uncounted === 0) this.startClock(packageName, requestId, request)
     }
   }
 

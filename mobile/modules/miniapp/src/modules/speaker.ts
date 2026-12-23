@@ -185,7 +185,10 @@ export class SpeakerStreamWriter {
    * buffer is above the backpressure ceiling, so a producer that awaits each
    * write self-throttles to realtime.
    */
-  async write(chunk: Uint8Array | ArrayBuffer, options: SpeakerStreamWriteOptions = {}): Promise<SpeakerStreamWriteResult> {
+  async write(
+    chunk: Uint8Array | ArrayBuffer,
+    options: SpeakerStreamWriteOptions = {},
+  ): Promise<SpeakerStreamWriteResult> {
     this.assertOpen()
     const bytes = toUint8Array(chunk)
     if (bytes.byteLength === 0) throw new Error("PCM chunk cannot be empty")
@@ -223,12 +226,10 @@ export class SpeakerStreamWriter {
     this.assertOpen()
     this.settled = true
     await this.writeChain
-    // Draining takes as long as the buffered audio — opt out of the default
-    // request timeout like play()/speak() do.
-    const res = await this.session.sendRequest<{durationMs?: number} | null>(
-      {type: MiniappRequestType.SPEAKER_STREAM_CLOSE, streamId: this.streamId},
-      {timeoutMs: 0},
-    )
+    const res = await this.session.sendRequest<{durationMs?: number} | null>({
+      type: MiniappRequestType.SPEAKER_STREAM_CLOSE,
+      streamId: this.streamId,
+    })
     return res ?? {}
   }
 
@@ -302,20 +303,13 @@ export class SpeakerModule {
     ) {
       throw new RangeError("startPositionMs must be a finite, non-negative number")
     }
-    // Playback length is unbounded (a clip can run for minutes), and the host
-    // only sends its REQUEST_RESULT when playback finishes or is interrupted, so
-    // opt out of the default request timeout — otherwise a long clip would reject
-    // with ACTION_TIMEOUT mid-playback. A `stop()` or disconnect still settles it.
-    await this.session.sendRequest<void>(
-      {
-        type: MiniappRequestType.PLAY_AUDIO,
-        audioUrl: options.audioUrl,
-        ...(options.startPositionMs !== undefined ? {startPositionMs: options.startPositionMs} : {}),
-        volume: options.volume,
-        stopOtherAudio: options.stopOtherAudio ?? false,
-      },
-      {timeoutMs: 0},
-    )
+    await this.session.sendRequest<void>({
+      type: MiniappRequestType.PLAY_AUDIO,
+      audioUrl: options.audioUrl,
+      ...(options.startPositionMs !== undefined ? {startPositionMs: options.startPositionMs} : {}),
+      volume: options.volume,
+      stopOtherAudio: options.stopOtherAudio ?? false,
+    })
   }
 
   /**
@@ -336,25 +330,19 @@ export class SpeakerModule {
     }
     const processing = resolveSpeechProcessing(options, "speaker.speak(options)")
     try {
-      // Like play(): resolves only when TTS playback completes, so opt out of the
-      // default request timeout (long text can outlast it). Settled by the host
-      // result, a stop(), or disconnect.
-      const result = await this.session.sendRequest<SpeakResult | null>(
-        {
-          type: MiniappRequestType.SPEAK,
-          text: normalized,
-          voice_id: options.voice_id,
-          voice_settings: options.voice_settings,
-          volume: options.volume,
-          stopOtherAudio: options.stopOtherAudio ?? false,
-          enableSanitization: options.enableSanitization ?? true,
-          processing,
-          language: options.language,
-          // Hosts before `processing` (Mentra App 3.4.0) read only this flag.
-          forceLocal: processing === "localOnly",
-        },
-        {timeoutMs: 0},
-      )
+      const result = await this.session.sendRequest<SpeakResult | null>({
+        type: MiniappRequestType.SPEAK,
+        text: normalized,
+        voice_id: options.voice_id,
+        voice_settings: options.voice_settings,
+        volume: options.volume,
+        stopOtherAudio: options.stopOtherAudio ?? false,
+        enableSanitization: options.enableSanitization ?? true,
+        processing,
+        language: options.language,
+        // Hosts before `processing` (Mentra App 3.4.0) read only this flag.
+        forceLocal: processing === "localOnly",
+      })
       return result ?? {completed: true}
     } catch (err) {
       // Normalize so callers can `catch (e) { if (e.code === "TTS_TEXT_TOO_LONG") ...`

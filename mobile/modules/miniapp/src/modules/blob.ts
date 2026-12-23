@@ -261,16 +261,13 @@ export class BlobModule {
    * long as the picker is open.
    */
   importFile(opts: BlobImportOptions = {}): Promise<BlobMeta | null> {
-    return this.session.sendRequest<BlobMeta | null>(
-      {
-        type: MiniappRequestType.BLOB_IMPORT,
-        key: opts.key,
-        mimeType: opts.mimeType,
-        meta: opts.meta,
-        cache: opts.cache,
-      },
-      {timeoutMs: 0},
-    )
+    return this.session.sendRequest<BlobMeta | null>({
+      type: MiniappRequestType.BLOB_IMPORT,
+      key: opts.key,
+      mimeType: opts.mimeType,
+      meta: opts.meta,
+      cache: opts.cache,
+    })
   }
 
   /** Open a streaming writer for `key` (for large/streamed payloads). */
@@ -400,10 +397,10 @@ export class BlobModule {
 
   /** Share the blob via the OS share sheet (host shares from disk — no bytes cross the bridge). */
   async share(key: string): Promise<{success: boolean; cancelled?: boolean}> {
-    const res = await this.session.sendRequest<{success: boolean; cancelled?: boolean}>(
-      {type: MiniappRequestType.BLOB_SHARE, key},
-      {timeoutMs: 0},
-    )
+    const res = await this.session.sendRequest<{success: boolean; cancelled?: boolean}>({
+      type: MiniappRequestType.BLOB_SHARE,
+      key,
+    })
     return res ?? {success: false}
   }
 }

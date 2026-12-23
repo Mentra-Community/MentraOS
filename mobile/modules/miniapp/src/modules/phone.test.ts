@@ -12,14 +12,14 @@ describe("phone Wi-Fi requests", () => {
     expect(sendRequest).toHaveBeenCalledWith({type: MiniappRequestType.PHONE_IS_WIFI_ENABLED})
   })
 
-  test("waits for the host prompt without the ordinary request deadline", async () => {
+  test("asks the host to show its prompt, with the reason", async () => {
     const sendRequest = mock(async () => ({enabled: false, cancelled: true}))
     const phone = new PhoneModule({sendRequest} as unknown as MiniappSession)
     expect(await phone.requestWifiEnable("Wi-Fi carries glasses video")).toEqual({enabled: false, cancelled: true})
-    expect(sendRequest).toHaveBeenCalledWith(
-      {type: MiniappRequestType.PHONE_REQUEST_WIFI_ENABLE, reason: "Wi-Fi carries glasses video"},
-      {timeoutMs: 0},
-    )
+    expect(sendRequest).toHaveBeenCalledWith({
+      type: MiniappRequestType.PHONE_REQUEST_WIFI_ENABLE,
+      reason: "Wi-Fi carries glasses video",
+    })
   })
 
   test("propagates old-host errors for callers to handle", async () => {

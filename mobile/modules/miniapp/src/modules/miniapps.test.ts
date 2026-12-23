@@ -8,27 +8,24 @@ import {type InstallMiniappResult, MiniappsModule} from "./miniapps"
 
 function mockSession(result?: unknown) {
   const requests: Array<Record<string, unknown>> = []
-  const requestOptions: Array<{timeoutMs?: number} | undefined> = []
   const session = {
-    sendRequest: (payload: Record<string, unknown>, options?: {timeoutMs?: number}) => {
+    sendRequest: (payload: Record<string, unknown>) => {
       requests.push(payload)
-      requestOptions.push(options)
       return Promise.resolve(result)
     },
   } as unknown as MiniappSession
-  return {session, requests, requestOptions}
+  return {session, requests}
 }
 
 describe("MiniappsModule installs", () => {
-  test("installs a miniapp URL, with no request timeout", async () => {
+  test("installs a miniapp URL", async () => {
     const result = {status: "installed", packageName: "com.example.weather", version: "1.2.0"}
-    const {session, requests, requestOptions} = mockSession(result)
+    const {session, requests} = mockSession(result)
     const installed: InstallMiniappResult = await new MiniappsModule(session).install({
       url: "https://weather.example.com/",
     })
     expect(installed).toEqual(result)
     expect(requests).toEqual([{type: MiniappRequestType.MINIAPPS_INSTALL, url: "https://weather.example.com/"}])
-    expect(requestOptions).toEqual([{timeoutMs: 0}])
   })
 
   test("sends only the URL, whatever else the caller passes", async () => {
@@ -42,7 +39,11 @@ describe("MiniappsModule installs", () => {
     const {session, requests} = mockSession({status: "installed", packageName: "com.example.weather", version: "1.2.0"})
     await new MiniappsModule(session).install({url: "https://weather.example.com/", packageName: "com.example.weather"})
     expect(requests).toEqual([
-      {type: MiniappRequestType.MINIAPPS_INSTALL, url: "https://weather.example.com/", packageName: "com.example.weather"},
+      {
+        type: MiniappRequestType.MINIAPPS_INSTALL,
+        url: "https://weather.example.com/",
+        packageName: "com.example.weather",
+      },
     ])
   })
 

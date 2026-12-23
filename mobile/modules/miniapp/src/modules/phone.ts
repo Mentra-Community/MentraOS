@@ -170,10 +170,7 @@ export class PhoneModule {
    * Older hosts reject with NOT_IMPLEMENTED. Call from a user-initiated flow.
    */
   requestWifiEnable(reason?: string): Promise<PhoneWifiEnableResult> {
-    return this.session.sendRequest<PhoneWifiEnableResult>(
-      {type: MiniappRequestType.PHONE_REQUEST_WIFI_ENABLE, reason},
-      {timeoutMs: 0},
-    )
+    return this.session.sendRequest<PhoneWifiEnableResult>({type: MiniappRequestType.PHONE_REQUEST_WIFI_ENABLE, reason})
   }
 
   /**

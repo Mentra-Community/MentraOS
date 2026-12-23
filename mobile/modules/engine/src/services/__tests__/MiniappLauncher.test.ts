@@ -661,6 +661,26 @@ describe("MiniappLauncher", () => {
     expect(miniappLauncher.isRunning("com.x")).toBe(false)
   })
 
+  test("a start while the last context is still being torn down keeps its dev server connection", async () => {
+    activeVersion = "dev-1234"
+    releaseSource = "local"
+    releaseReloadUrl = "ws://192.168.1.20:8081/__mentra_dev"
+    await miniappLauncher.ensureRunning("com.x@dev")
+    let tornDown!: () => void
+    const unregister = mockRouter.router.unregister
+    // The router forgets the context at once, then waits for native to tear it down.
+    mockRouter.router.unregister = async (packageName) => {
+      await unregister(packageName)
+      await new Promise<void>((resolve) => (tornDown = resolve))
+    }
+    const stopped = miniappLauncher.stop("com.x@dev")
+    await Promise.resolve()
+    await miniappLauncher.ensureRunning("com.x@dev")
+    tornDown()
+    await stopped
+    expect(bridgeCalls.at(-1)).toBe(`connect com.x@dev ${releaseReloadUrl}`)
+  })
+
   test("isRunning is false for an unconfigured / unknown package", () => {
     expect(miniappLauncher.isRunning("com.unknown")).toBe(false)
   })

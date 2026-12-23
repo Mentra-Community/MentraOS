@@ -57,7 +57,7 @@ export class LinkModule {
    * person kept the Wi-Fi off or refused the permission. Opening it while open waits for the same link.
    */
   async openFast(): Promise<void> {
-    await this.session.sendRequest<void>({type: MiniappRequestType.LINK_OPEN_FAST}, {timeoutMs: 0})
+    await this.session.sendRequest<void>({type: MiniappRequestType.LINK_OPEN_FAST})
   }
 
   /** Close this miniapp's fast link; it goes down once nothing else holds it. Idempotent. */

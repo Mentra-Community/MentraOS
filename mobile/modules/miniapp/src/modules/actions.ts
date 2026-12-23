@@ -25,7 +25,10 @@ export interface ActionContext {
 export type ActionHandler = (params: Record<string, unknown>, ctx: ActionContext) => unknown | Promise<unknown>
 
 export interface InvokeOptions {
-  /** Overall timeout in ms (default 30s, max 120s — host-enforced). */
+  /**
+   * How long the action's handler may take, in ms (default 30 s, at most 120 s), kept by the Mentra App. Starting the
+   * miniapp that has it isn't counted: that has a limit of its own.
+   */
   timeoutMs?: number
 }
 

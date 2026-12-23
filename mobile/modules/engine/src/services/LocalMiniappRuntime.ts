@@ -7687,7 +7687,6 @@ class LocalMiniappRuntime {
       timer: number
       resolve: (value: unknown) => void
       reject: (error: Error & {code?: string}) => void
-      releaseWake?: () => Promise<void>
     }
   >()
   private actionCallSeq = 0
@@ -8330,6 +8329,8 @@ class LocalMiniappRuntime {
     params: Record<string, unknown>,
     timeoutMs: number,
     allowHostAudience: boolean,
+    /** The calling miniapp's request, whose clock covers everything before the action itself. */
+    requestId?: string,
   ): Promise<unknown> {
     const target = this.resolveInteropTarget(requestedTarget)
     if (this.actionPayloadTooLarge(params)) {
@@ -8370,7 +8371,9 @@ class LocalMiniappRuntime {
     }
 
     // A routed action runs on the miniapp's backend: nothing on the phone needs to wake.
-    if (action.route) return this.invokeRoutedAction(target, actionId, action.route, params, timeoutMs)
+    if (action.route) {
+      return this.invokeRoutedAction(target, actionId, action.route, params, timeoutMs, callerPackageName, requestId)
+    }
 
     let releaseWake: (() => Promise<void>) | undefined
     try {
@@ -8382,7 +8385,11 @@ class LocalMiniappRuntime {
           )
         }
         releaseWake = await this.transientActionWakes.acquire(target)
-      } else if (!(await this.startInteropApp(target))) {
+      } else if (
+        !(await this.startInteropApp(target, undefined, (ask) =>
+          this.requests.waitForPerson(callerPackageName, requestId, ask),
+        ))
+      ) {
         throw this.actionError(MiniappErrorCode.WAKE_FAILED, `failed to start ${target}`)
       }
     } catch (error) {
@@ -8390,36 +8397,47 @@ class LocalMiniappRuntime {
       throw this.actionError(MiniappErrorCode.WAKE_FAILED, (error as Error)?.message ?? `failed to wake ${target}`)
     }
 
-    // The wake waited for CONNECT, but the target could have dropped in the gap
-    // before delivery — fail fast rather than arming a timer for a call that
-    // sendToMiniapp would silently drop.
-    if (!this.connectedApps.has(target)) {
-      await releaseWake?.()
-      throw this.actionError(
-        MiniappErrorCode.WAKE_FAILED,
-        `${target} disconnected before the action could be delivered`,
-      )
-    }
+    try {
+      // The caller was already told it took too long, so the action must not run.
+      if (this.requests.skipLate(callerPackageName, requestId)) {
+        throw this.actionError(MiniappErrorCode.ACTION_TIMEOUT, `${target} started too late for action "${actionId}"`)
+      }
 
-    const callId = `act-${Date.now().toString(36)}-${this.actionCallSeq++}`
-    return new Promise<unknown>((resolve, reject) => {
-      const timer = BgTimer.setTimeout(() => {
-        void this.finalizeActionCall(
-          callId,
-          false,
-          undefined,
-          this.actionError(MiniappErrorCode.ACTION_TIMEOUT, `action "${actionId}" timed out after ${timeoutMs}ms`),
+      // The wake waited for CONNECT, but the target could have dropped in the gap
+      // before delivery — fail fast rather than arming a timer for a call that
+      // sendToMiniapp would silently drop.
+      if (!this.connectedApps.has(target)) {
+        throw this.actionError(
+          MiniappErrorCode.WAKE_FAILED,
+          `${target} disconnected before the action could be delivered`,
         )
-      }, timeoutMs)
-      this.actionCalls.set(callId, {targetPackageName: target, timer, resolve, reject, releaseWake})
-      this.sendToMiniapp(target, {
-        type: MiniappResponseType.ACTION_CALL,
-        callId,
-        actionId,
-        params,
-        callerPackageName,
-      })
-    })
+      }
+
+      const callId = `act-${Date.now().toString(36)}-${this.actionCallSeq++}`
+      const run = () =>
+        new Promise<unknown>((resolve, reject) => {
+          const timer = BgTimer.setTimeout(() => {
+            this.finalizeActionCall(
+              callId,
+              false,
+              undefined,
+              this.actionError(MiniappErrorCode.ACTION_TIMEOUT, `action "${actionId}" timed out after ${timeoutMs}ms`),
+            )
+          }, timeoutMs)
+          this.actionCalls.set(callId, {targetPackageName: target, timer, resolve, reject})
+          this.sendToMiniapp(target, {
+            type: MiniappResponseType.ACTION_CALL,
+            callId,
+            actionId,
+            params,
+            callerPackageName,
+          })
+        })
+      return await this.requests.uncounted(callerPackageName, requestId, run)
+    } finally {
+      // The caller has its answer: it doesn't wait for the target to stop.
+      releaseWake?.().catch((error) => console.warn(`${LOG_TAG}: failed to release transient action wake`, error))
+    }
   }
 
   /**
@@ -8433,6 +8451,8 @@ class LocalMiniappRuntime {
     route: string,
     params: Record<string, unknown>,
     timeoutMs: number,
+    callerPackageName: string,
+    requestId: string | undefined,
   ): Promise<unknown> {
     const version = await appRegistry.getActiveVersion(target)
     if (!version) throw this.actionError(MiniappErrorCode.APP_NOT_FOUND, `Miniapp not found: ${target}`)
@@ -8445,16 +8465,21 @@ class LocalMiniappRuntime {
     // context of it ever ran.
     const auth = await this.requestMiniappAuth(target)
     if (!auth) throw this.actionError(MiniappErrorCode.NOT_CONNECTED, `no Mentra sign-in to call ${target}'s backend`)
+    if (this.requests.skipLate(callerPackageName, requestId)) {
+      throw this.actionError(MiniappErrorCode.ACTION_TIMEOUT, `sign-in came too late for action "${actionId}"`)
+    }
     const controller = new AbortController()
     const timer = BgTimer.setTimeout(() => controller.abort(), timeoutMs)
     let response: Response
     try {
-      response = await fetch(`${backendUrl.trim().replace(/\/+$/, "")}${route}`, {
-        method: "POST",
-        headers: {"Content-Type": "application/json", "Authorization": `Bearer ${auth.token}`},
-        body: JSON.stringify(params ?? {}),
-        signal: controller.signal,
-      })
+      response = await this.requests.uncounted(callerPackageName, requestId, () =>
+        fetch(`${backendUrl.trim().replace(/\/+$/, "")}${route}`, {
+          method: "POST",
+          headers: {"Content-Type": "application/json", "Authorization": `Bearer ${auth.token}`},
+          body: JSON.stringify(params ?? {}),
+          signal: controller.signal,
+        }),
+      )
     } catch (error) {
       if (controller.signal.aborted) {
         throw this.actionError(MiniappErrorCode.ACTION_TIMEOUT, `action "${actionId}" timed out after ${timeoutMs}ms`)
@@ -8518,7 +8543,15 @@ class LocalMiniappRuntime {
     const timeoutMs = Math.min(Math.max(Number(payload.timeoutMs) || 30_000, 6_000), 120_000)
     const params = (payload.params as Record<string, unknown> | undefined) ?? {}
     try {
-      const result = await this.invokeDeclaredAction(callerPackageName, target, actionId, params, timeoutMs, false)
+      const result = await this.invokeDeclaredAction(
+        callerPackageName,
+        target,
+        actionId,
+        params,
+        timeoutMs,
+        false,
+        requestId,
+      )
       this.sendResult(callerPackageName, requestId, true, result ?? null)
       this.auditInterop({caller: callerPackageName, op: "invoke", target, actionId, ok: true})
     } catch (error) {
@@ -8538,7 +8571,7 @@ class LocalMiniappRuntime {
     this.transientActionWakes.forget(packageName)
     for (const [callId, pending] of this.actionCalls) {
       if (pending.targetPackageName !== packageName) continue
-      void this.finalizeActionCall(
+      this.finalizeActionCall(
         callId,
         false,
         undefined,
@@ -8547,21 +8580,11 @@ class LocalMiniappRuntime {
     }
   }
 
-  private async finalizeActionCall(
-    callId: string,
-    ok: boolean,
-    result?: unknown,
-    error?: Error & {code?: string},
-  ): Promise<void> {
+  private finalizeActionCall(callId: string, ok: boolean, result?: unknown, error?: Error & {code?: string}): void {
     const pending = this.actionCalls.get(callId)
     if (!pending) return
     this.actionCalls.delete(callId)
     BgTimer.clearTimeout(pending.timer)
-    try {
-      await pending.releaseWake?.()
-    } catch (releaseError) {
-      console.warn(`${LOG_TAG}: failed to release transient action wake`, releaseError)
-    }
     if (ok) pending.resolve(result ?? null)
     else pending.reject(error ?? this.actionError(MiniappErrorCode.INTERNAL, "action handler error"))
   }
@@ -8579,7 +8602,7 @@ class LocalMiniappRuntime {
     if (payload.ok === true) {
       const result = payload.result
       if (this.actionPayloadTooLarge(result)) {
-        void this.finalizeActionCall(
+        this.finalizeActionCall(
           callId,
           false,
           undefined,
@@ -8587,12 +8610,12 @@ class LocalMiniappRuntime {
         )
         return
       }
-      void this.finalizeActionCall(callId, true, result)
+      this.finalizeActionCall(callId, true, result)
       return
     }
 
     const payloadError = payload.error as ({code?: string; message?: string} & Record<string, unknown>) | undefined
-    void this.finalizeActionCall(
+    this.finalizeActionCall(
       callId,
       false,
       undefined,

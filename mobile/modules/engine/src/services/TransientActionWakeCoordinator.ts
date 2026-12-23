@@ -46,7 +46,9 @@ export class TransientActionWakeCoordinator {
     try {
       await this.deps.ensureConnectedHidden(packageName)
     } catch (error) {
-      await this.release(packageName, token)
+      this.release(packageName, token).catch((stopError) =>
+        console.warn(`TransientActionWakeCoordinator: failed to stop ${packageName}`, stopError),
+      )
       throw error
     }
 

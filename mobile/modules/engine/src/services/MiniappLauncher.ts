@@ -841,8 +841,9 @@ class MiniappLauncher {
         // Launch failed — nothing got registered, so nothing to tear down.
       }
     }
-    await this.deps?.router.unregister(packageName)
+    // Before the wait for native: a start during it opens a connection of its own.
     devServerBridge.disconnect(packageName)
+    await this.deps?.router.unregister(packageName)
     console.log(`MiniappLauncher: stopped ${packageName}`)
   }
 }

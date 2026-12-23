@@ -90,7 +90,7 @@ describe("CameraModule", () => {
     ])
   })
 
-  test("takePhoto names the camera it asks for, and a phone photo waits for the person", async () => {
+  test("takePhoto names the camera it asks for, and passes on only the miniapp's own deadline", async () => {
     const {session, requestCalls, requestOptions} = mockSession(PHOTO)
     const camera = new CameraModule(session)
 
@@ -99,7 +99,7 @@ describe("CameraModule", () => {
     await camera.takePhoto({source: "phone", timeoutMs: 5_000})
 
     expect(requestCalls.map((call) => (call as {source?: string}).source)).toEqual(["phone", "glasses", "phone"])
-    expect(requestOptions).toEqual([{timeoutMs: 0}, undefined, {timeoutMs: 5_000}])
+    expect(requestOptions).toEqual([undefined, undefined, {timeoutMs: 5_000}])
   })
 
   test("takePhoto forwards text mode", async () => {
@@ -129,16 +129,6 @@ describe("CameraModule", () => {
     expect(requestCalls[0]).toMatchObject({zsl: true, mfnr: false})
   })
 
-  test("stopVideoRecording with an upload has no deadline: it ends when the upload does", async () => {
-    const {session, requestOptions} = mockSession(undefined)
-    const camera = new CameraModule(session)
-
-    await camera.stopVideoRecording("rec-1")
-    await camera.stopVideoRecording("rec-1", {uploadUrl: "https://x.test/v"})
-
-    expect(requestOptions).toEqual([undefined, {timeoutMs: 0}])
-  })
-
   test("takePhoto forwards timeoutMs as the sendRequest options argument", async () => {
     const {session, requestOptions} = mockSession(PHOTO)
     const camera = new CameraModule(session)
@@ -148,14 +138,13 @@ describe("CameraModule", () => {
     expect(requestOptions).toEqual([{timeoutMs: 1_200}])
   })
 
-  test("takePhoto without a source or timeoutMs waits long enough for a phone photo", async () => {
-    const {session, requestCalls, requestOptions} = mockSession(PHOTO)
+  test("takePhoto without a source names none", async () => {
+    const {session, requestCalls} = mockSession(PHOTO)
     const camera = new CameraModule(session)
 
     await camera.takePhoto({})
 
     expect("source" in requestCalls[0]!).toBe(false)
-    expect(requestOptions).toEqual([{timeoutMs: 600_000}])
   })
 
   test("warmUp holds the camera warm until released, once", async () => {
@@ -293,16 +282,14 @@ describe("CameraModule.capture", () => {
 describe("CameraModule camera session", () => {
   function hostSession() {
     const requests: Array<Record<string, unknown>> = []
-    const timeouts: unknown[] = []
     const session = {
       _hasManifestPermission: () => true,
-      sendRequest: (payload: Record<string, unknown>, opts?: {timeoutMs?: number}) => {
+      sendRequest: (payload: Record<string, unknown>) => {
         requests.push(payload)
-        timeouts.push(opts?.timeoutMs)
         return Promise.resolve(undefined)
       },
     } as unknown as MiniappSession
-    return {session, requests, timeouts}
+    return {session, requests}
   }
 
   test("opens a session with its settings; a tap is taken in its turn with only its own options", async () => {
@@ -329,13 +316,12 @@ describe("CameraModule camera session", () => {
     expect(requests.at(-1)).toEqual({type: MiniappRequestType.CAMERA_CLOSE, cameraId})
   })
 
-  test("ready() waits on the host with no timeout; a queued capture asks the camera's queue", async () => {
-    const {session, requests, timeouts} = hostSession()
+  test("ready() waits on the host; a queued capture asks the camera's queue", async () => {
+    const {session, requests} = hostSession()
     const camera = new CameraModule(session).open({sound: false})
     const cameraId = requests[0].cameraId as string
     await camera.ready()
     expect(requests.at(-1)).toEqual({type: MiniappRequestType.CAMERA_SESSION_READY, cameraId})
-    expect(timeouts.at(-1)).toBe(0)
     const photo = await camera.capture({queue: true})
     expect(requests.at(-1)).toEqual({
       type: MiniappRequestType.CAMERA_SESSION_CAPTURE,
@@ -362,10 +348,13 @@ describe("CameraModule.onButtonPhoto", () => {
     const ids: string[] = []
 
     camera.onButtonPhoto(() => ids.push("replaced"), {size: "low"})
-    const stop = camera.onButtonPhoto((capture) => {
-      ids.push(capture.photoId)
-      void capture.photo()
-    }, {size: "high", sound: false})
+    const stop = camera.onButtonPhoto(
+      (capture) => {
+        ids.push(capture.photoId)
+        void capture.photo()
+      },
+      {size: "high", sound: false},
+    )
     expect(subscriptions.at(-1)).toEqual([
       {stream: "button_photo", options: expect.objectContaining({size: "high", sound: false})},
     ])

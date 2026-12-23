@@ -35,6 +35,6 @@ export class LocationModule {
    * rejects with `ACTION_TIMEOUT` when the phone finds no fix within 60 seconds.
    */
   getOnce(): Promise<LocationData> {
-    return this.session.sendRequest<LocationData>({type: MiniappRequestType.LOCATION_POLL}, {timeoutMs: 0})
+    return this.session.sendRequest<LocationData>({type: MiniappRequestType.LOCATION_POLL})
   }
 }

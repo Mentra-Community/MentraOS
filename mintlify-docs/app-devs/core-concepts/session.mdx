@@ -32,7 +32,9 @@ registerMiniapp((session) => {
 You don't create or connect the session yourself. The host does it and runs your
 handler. Everything you do with the glasses goes through `session`. (For advanced
 use you can `new MiniappSession()` and call `connect()` directly, but a normal
-miniapp never needs to. To test, use a fake session: see below.)
+miniapp never needs to. After a `connect()` that failed, requests reject with
+`NOT_CONNECTED` rather than wait, until you call `connect()` again or the host's
+answer arrives late. To test, use a fake session: see below.)
 
 ## Modules
 

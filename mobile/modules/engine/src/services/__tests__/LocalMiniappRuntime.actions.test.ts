@@ -10,6 +10,9 @@ import {preferDevCopy} from "../devCopyRouting"
 import type localMiniappRuntime from "../LocalMiniappRuntime"
 import type {ClientApp} from "../../types"
 
+mock.module("../../utils/timers", () => ({BgTimer: {setTimeout, clearTimeout}}))
+const {MiniappRequests} = await import("../MiniappRequests")
+
 // Exercise the actual broker methods without booting native audio/Bluetooth,
 // following the runtime's other isolated handler suites.
 const source = readFileSync(new URL("../LocalMiniappRuntime.ts", import.meta.url), "utf8")
@@ -38,6 +41,7 @@ const compiled = new Bun.Transpiler({loader: "ts"}).transformSync(`class Host { 
 
 type Action = NonNullable<ClientApp["actions"]>[number]
 interface Host {
+  requests: InstanceType<typeof MiniappRequests>
   actionPayloadTooLarge: () => boolean
   interopApps: () => ClientApp[]
   connectedApps: Map<string, object>
@@ -59,7 +63,7 @@ interface Host {
     timeout: number,
     host: boolean,
   ) => Promise<unknown>
-  finalizeActionCall: (callId: string, ok: boolean, result: unknown) => Promise<void>
+  finalizeActionCall: (callId: string, ok: boolean, result: unknown) => void
 }
 
 const packageName = "com.mentra.store"
@@ -132,6 +136,7 @@ function harness(action = maintenance, deploymentAllows = true, available = fals
     preferDevCopy,
   ) as new () => Host
   const host = new HostClass()
+  host.requests = new MiniappRequests(() => {})
   host.actionPayloadTooLarge = () => false
   host.interopApps = () => (available ? [app] : [])
   host.connectedApps = new Map()
@@ -150,7 +155,7 @@ function harness(action = maintenance, deploymentAllows = true, available = fals
     stopContext: stop,
   })
   const delivered = mock((_target: string, message: {callId: string; actionId: string}) => {
-    void host.finalizeActionCall(message.callId, true, {updated: 1})
+    host.finalizeActionCall(message.callId, true, {updated: 1})
   })
   host.sendToMiniapp = delivered
   return {host, installed, wake, stop, delivered}
@@ -274,6 +279,43 @@ describe("background-only miniapp actions", () => {
     expect(h.wake).not.toHaveBeenCalled()
   })
 
+  test("a target whose teardown hangs still answers, and takes the next call", async () => {
+    const {host} = harness()
+    const spawn = mock(() => true)
+    const kill = mock(() => new Promise<void>(() => {}))
+    host.unregisterApp = (pkg) => {
+      host.clearActionState(pkg)
+      host.connectedApps.delete(pkg)
+    }
+    Object.assign(host, {
+      registerApp: (pkg: string) => host.connectedApps.set(pkg, {unansweredPingRounds: 0}),
+      resetHandshake: () => {},
+    })
+    const router = new MentraJSRouter(
+      host as unknown as typeof localMiniappRuntime,
+      {
+        mentraJsSpawn: spawn,
+        mentraJsKill: kill,
+        mentraJsLoadPolyfillBundle: () => "polyfill",
+        mentraJsDispatchToJs: () => {},
+        addListener: () => ({remove: () => {}}),
+      } as unknown as MentraJSCrustBinding,
+    )
+    host.transientActionWakes = new TransientActionWakeCoordinator({
+      isContextRunning: (pkg) => router.registeredPackages().includes(pkg),
+      isProjectedRunning: (pkg) => router.isProjectedRunning(pkg),
+      ensureConnectedHidden: async (pkg) => {
+        await router.spawnAndRegister(pkg, "worker", {projectRunning: false})
+      },
+      stopContext: (pkg) => router.unregister(pkg),
+    })
+    expect(await host.invokeActionFromHost(packageName, maintenance.id)).toEqual({updated: 1})
+    expect(await host.invokeActionFromHost(packageName, maintenance.id)).toEqual({updated: 1})
+    expect(spawn).toHaveBeenCalledTimes(2)
+    expect(kill).toHaveBeenCalledTimes(2)
+    expect(router.registeredPackages()).toEqual([])
+  })
+
   test.each([false, true])(
     "a missed-ping worker is torn down and the next invocation cleans up (promoted=%s)",
     async (promoted) => {
@@ -334,7 +376,7 @@ describe("background-only miniapp actions", () => {
         if (promoted) return
 
         host.sendToMiniapp = (_pkg, message) => {
-          if (message.actionId) void host.finalizeActionCall(message.callId, true, {updated: 1})
+          if (message.actionId) host.finalizeActionCall(message.callId, true, {updated: 1})
         }
         expect(await host.invokeActionFromHost(packageName, maintenance.id)).toEqual({updated: 1})
         expect(spawn).toHaveBeenCalledTimes(2)
@@ -399,6 +441,19 @@ describe("routed actions", () => {
       expect(h.wake).not.toHaveBeenCalled()
       expect(h.delivered).not.toHaveBeenCalled()
       expect(minted).toEqual([{packageName, opts: undefined}])
+    } finally {
+      h.restore()
+    }
+  })
+
+  test("isn't sent once the caller was told the call took too long", async () => {
+    const h = routedHarness(Response.json({result: 1}))
+    h.host.requests.skipLate = () => true
+    try {
+      await expect(
+        h.host.invokeDeclaredAction("com.mentra.ai", packageName, "get_notes", {}, 6000, false),
+      ).rejects.toMatchObject({code: "ACTION_TIMEOUT"})
+      expect(h.fetch).not.toHaveBeenCalled()
     } finally {
       h.restore()
     }

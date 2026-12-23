@@ -97,7 +97,13 @@ describe("MeetingModule", () => {
   test("a state says whether contacts can be added and who is one, and an older host's doesn't", () => {
     const {session} = mockSession(async () => null as never)
     const meeting = new MeetingModule(session)
-    const person = {id: "8:orgid:x", displayName: "Alex", state: "connected" as const, isMuted: false, isSpeaking: false}
+    const person = {
+      id: "8:orgid:x",
+      displayName: "Alex",
+      state: "connected" as const,
+      isMuted: false,
+      isSpeaking: false,
+    }
     meeting._applyState({
       state: "connected",
       muted: false,
@@ -592,8 +598,8 @@ describe("host-owned meeting identity", () => {
     expect(sent).toEqual([{type: MiniappRequestType.MEETING_GET_CONFIGURATION}])
   })
 
-  test("captureStill is one host request that outlives the default timeout by the hold", async () => {
-    const sent: Array<{payload: unknown; opts: unknown}> = []
+  test("captureStill is one host request", async () => {
+    const sent: unknown[] = []
     const result = {
       ok: true,
       requestId: "st1",
@@ -601,16 +607,13 @@ describe("host-owned meeting identity", () => {
       shownAt: 42,
       timings: {cardMs: 90, stillMs: 3_100, heldMs: 4_000, totalMs: 7_190},
     }
-    const {session} = mockSession((async (payload: unknown, opts: unknown) => {
-      sent.push({payload, opts})
+    const {session} = mockSession((async (payload: unknown) => {
+      sent.push(payload)
       return result
     }) as MiniappSession["sendRequest"])
     expect(await new MeetingModule(session).captureStill({durationMs: 4_000})).toEqual(result)
     expect(sent).toEqual([
-      {
-        payload: {type: MiniappRequestType.MEETING_CAPTURE_STILL, durationMs: 4_000, stillId: expect.any(String)},
-        opts: {timeoutMs: 79_000},
-      },
+      {type: MiniappRequestType.MEETING_CAPTURE_STILL, durationMs: 4_000, stillId: expect.any(String)},
     ])
   })
 

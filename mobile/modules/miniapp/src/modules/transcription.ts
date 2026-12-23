@@ -286,15 +286,12 @@ export class TranscriptionModule {
     // The first watch may wait for the model's download (about 135 MB). One the phone refuses (an older Mentra App,
     // the model unavailable) stops listening: the microphone stays off for an intent that can never match.
     const watch = () => {
-      const watched = this.session.sendRequest<void>(
-        {
-          type: MiniappRequestType.INTENT_WATCH,
-          intentId,
-          examples: [...options.examples],
-          counterExamples: [...options.counterExamples],
-        },
-        {timeoutMs: 0},
-      )
+      const watched = this.session.sendRequest<void>({
+        type: MiniappRequestType.INTENT_WATCH,
+        intentId,
+        examples: [...options.examples],
+        counterExamples: [...options.counterExamples],
+      })
       watched.catch((error: Error) => {
         console.warn("[transcription] onIntent:", error.message)
         end()

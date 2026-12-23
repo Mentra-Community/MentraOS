@@ -169,8 +169,7 @@ Wi-Fi panel, falling back to Wi-Fi settings. On iOS it opens the app's Settings
 page and explains how to reach Settings → Wi-Fi. No private Settings URLs are used.
 The miniapp stays mounted; the promise resolves after the user returns and the
 host rechecks Wi-Fi. Already-enabled Wi-Fi skips the prompt. Cancellation, or a
-Settings visit exceeding five minutes, returns `cancelled: true`. The normal
-short SDK request timeout does not apply while waiting for the user.
+Settings visit exceeding five minutes, returns `cancelled: true`.
 
 A `null` result after returning on iOS lets you attempt the normal system hotspot
 join; it does not verify the radio is enabled. Call from a user-initiated flow

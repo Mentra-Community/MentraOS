@@ -246,22 +246,13 @@ interface PendingRequest {
   requestId: string
   resolve: (value: unknown) => void
   reject: (error: MiniappRequestError) => void
-  /** Timeout handle; cleared when the response (or a transport failure) settles the request. */
+  /** The caller's own deadline, if it set one; cleared when the request settles. */
   timer?: ReturnType<typeof setTimeout>
 }
 
 const DEFAULT_CONNECT_TIMEOUT_MS = 10_000
 /** Pause before a `registerMiniapp` session sends CONNECT again after a CONNECT_ACK timeout. */
 const CONNECT_RETRY_MS = 1_000
-
-// Hard ceiling on how long a single bridge request waits for the host's
-// REQUEST_RESULT. Without it, a host that never responds (a hung cloud call, a
-// GPS fix that never arrives, a native handler that stalls) leaves the request
-// promise pending FOREVER — which is what stalled navigation at "Starting…"
-// (the controller's `starting` guard never reset because start() never settled).
-// 60s is generous: it covers a slow route computation while still guaranteeing
-// the promise eventually rejects so callers can roll back / surface an error.
-const DEFAULT_REQUEST_TIMEOUT_MS = 60_000
 
 type SessionEmitterEvents = {
   ready: () => void
@@ -414,6 +405,11 @@ export class MiniappSession<TChannels extends object = any> {
    * `ready`, this survives a transport drop, which a session does not recover from.
    */
   private handshakeComplete = false
+  /**
+   * Why nothing can reach the host, from a failed handshake or a transport drop until the next `connect()` or a late
+   * CONNECT_ACK.
+   */
+  private connectionLost: string | null = null
   /** Rejects the handshake in flight. Set only while waiting for CONNECT_ACK. */
   private failHandshake: ((error: Error) => void) | null = null
   /** Set by `registerMiniapp`: a CONNECT_ACK timeout sends CONNECT again instead of failing `connect()`. */
@@ -597,6 +593,7 @@ export class MiniappSession<TChannels extends object = any> {
       return this.connectPromise
     }
 
+    this.connectionLost = null
     const attempt = this.retryHandshake ? this.connectUntilAcknowledged() : this.sendConnect()
     this.connectPromise = attempt
     attempt.catch(() => {
@@ -681,9 +678,9 @@ export class MiniappSession<TChannels extends object = any> {
           : new Error("MiniappSession: transport did not open before the CONNECT_ACK timeout")
         // Settled before the public emit, so a throwing "error" listener cannot leave it pending.
         settle(err)
-        // Requests queued for a retried handshake wait for it, bounded by their own timeouts.
+        // Requests queued for a retried handshake wait for it.
         if (connectSent && this.retryHandshake) return
-        this.failAllPending({code: MiniappErrorCode.NOT_CONNECTED, message: err.message})
+        this.loseConnection(err.message)
         this.emitter.emit("error", err)
       }, this.connectTimeoutMs)
       this.emitter.on("ready", onReady)
@@ -723,7 +720,7 @@ export class MiniappSession<TChannels extends object = any> {
         // Already reported through readyPromise; a newer attempt may own the session now.
         if (attemptSettled) return
         const error = err instanceof Error ? err : new Error(String(err))
-        if (!this.disposed) this.failAllPending({code: MiniappErrorCode.NOT_CONNECTED, message: error.message})
+        if (!this.disposed) this.loseConnection(error.message)
         failAttempt(error)
         throw error
       }
@@ -813,39 +810,31 @@ export class MiniappSession<TChannels extends object = any> {
    * Send a request and get a Promise that resolves with the REQUEST_RESULT payload.
    * Rejects with a MiniappRequestError if the phone returns an error result.
    *
-   * `opts.timeoutMs` overrides the default request timeout. Pass `0` to disable
-   * it entirely for inherently long-running requests whose duration is unbounded
-   * (e.g. audio playback that resolves only when the clip finishes, or a picker,
-   * share sheet or permission prompt that waits for the person; work that follows a
-   * prompt is limited by the host, which knows when it was answered) — those still
-   * settle via REQUEST_RESULT or `failAllPending` on disconnect, so they can't
-   * leak. Most requests should keep the default ceiling.
+   * It waits as long as the Mentra App takes: the app limits its own work, knows when a person is still choosing, and
+   * always answers. Without a connection to the app it rejects at once with `NOT_CONNECTED`. `opts.timeoutMs` is only
+   * for a caller that wants to give up sooner: it then rejects with `ACTION_TIMEOUT`, and the answer goes nowhere.
    */
   sendRequest<TResult = unknown>(payload: object, opts?: {timeoutMs?: number}): Promise<TResult> {
     if (this.disposed) {
       return Promise.reject(new NotConnectedError())
     }
+    if (this.connectionLost !== null) return Promise.reject(new NotConnectedError(this.connectionLost))
     const type = (payload as {type?: unknown}).type
     if (!this.hostImplements(type)) return Promise.reject(needsNewerMentraApp(String(type)))
     const requestId = makeRequestId()
     const envelope: MiniappEnvelope = {payload, requestId}
-    const timeoutMs = opts?.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS
+    const timeoutMs = opts?.timeoutMs ?? 0
     return new Promise<TResult>((resolve, reject) => {
-      // Reject (and drop) the request if the host never sends a REQUEST_RESULT,
-      // so the promise can't hang forever. The REQUEST_RESULT / failAllPending
-      // paths clear this timer before settling. A non-positive timeout opts out
-      // (long-running requests rely on the host result / disconnect to settle).
       const timer =
         timeoutMs > 0
-          ? setTimeout(() => {
-              const pending = this.pendingRequests.get(requestId)
-              if (!pending) return
-              this.pendingRequests.delete(requestId)
-              pending.reject({
-                code: MiniappErrorCode.ACTION_TIMEOUT,
-                message: "Request timed out waiting for a response from the host",
-              })
-            }, timeoutMs)
+          ? setTimeout(
+              () =>
+                this.failRequest(requestId, {
+                  code: MiniappErrorCode.ACTION_TIMEOUT,
+                  message: `No answer within the ${timeoutMs} ms this request allowed`,
+                }),
+              timeoutMs,
+            )
           : undefined
       this.pendingRequests.set(requestId, {
         requestId,
@@ -907,40 +896,33 @@ export class MiniappSession<TChannels extends object = any> {
   // -------------------------------------------------------------------------
 
   private enqueueOrSend(raw: string, requestId?: string, type?: unknown): void {
-    if (this.ready) {
-      try {
-        this.transport.send(raw)
-      } catch (err) {
-        // If send fails post-ready, treat as transport error.
-        this.emitter.emit("error", err as Error)
-      }
-      return
-    }
+    if (this.ready) return this.send(raw, requestId)
     this.outboundQueue.push(requestId === undefined ? {raw, type} : {raw, requestId, type})
+  }
+
+  /** Send now. The host never sees what the transport refuses, so nothing else would end that request. */
+  private send(raw: string, requestId?: string): void {
+    try {
+      this.transport.send(raw)
+    } catch (err) {
+      const error = err instanceof Error ? err : new Error(String(err))
+      this.failRequest(requestId, {code: MiniappErrorCode.NOT_CONNECTED, message: error.message})
+      this.emitter.emit("error", error)
+    }
   }
 
   private flushQueue(): void {
     const queue = this.outboundQueue.splice(0)
     for (const {raw, requestId, type} of queue) {
-      // Rejected while waiting for the handshake (a CONNECT_ACK timeout or its own
-      // timeout). Its caller has seen the failure, so the host must not run it.
+      // Rejected while waiting for the handshake (a CONNECT_ACK timeout or its caller's
+      // deadline). Its caller has seen the failure, so the host must not run it.
       if (requestId !== undefined && !this.pendingRequests.has(requestId)) continue
       // Queued before CONNECT_ACK named what the host implements.
       if (!this.hostImplements(type)) {
-        const error = needsNewerMentraApp(String(type))
-        const pending = requestId === undefined ? undefined : this.pendingRequests.get(requestId)
-        if (pending) {
-          clearTimeout(pending.timer)
-          this.pendingRequests.delete(pending.requestId)
-          pending.reject(error)
-        }
+        this.failRequest(requestId, needsNewerMentraApp(String(type)))
         continue
       }
-      try {
-        this.transport.send(raw)
-      } catch (err) {
-        this.emitter.emit("error", err as Error)
-      }
+      this.send(raw, requestId)
     }
   }
 
@@ -981,6 +963,7 @@ export class MiniappSession<TChannels extends object = any> {
         // — `hasPermission` getters will simply return false.
         if (ack.permissions) this.applyPermissions(ack.permissions)
         this.handshakeComplete = true
+        this.connectionLost = null
         this.ready = true
         this.flushQueue()
         this.emitter.emit("ready")
@@ -1207,8 +1190,25 @@ export class MiniappSession<TChannels extends object = any> {
     const failure = new Error(`MiniappSession: transport disconnected: ${reason}`)
     this.failHandshake?.(failure)
     this.endRetryPause?.(failure)
-    this.failAllPending({code: MiniappErrorCode.NOT_CONNECTED, message: `Transport disconnected: ${reason}`})
+    this.loseConnection(`Transport disconnected: ${reason}`)
     this.emitter.emit("disconnect", reason)
+  }
+
+  /**
+   * Nothing can reach the host until another `connect()` or a late CONNECT_ACK, if ever: every request fails, now and
+   * as it is made.
+   */
+  private loseConnection(message: string): void {
+    this.connectionLost = message
+    this.failAllPending({code: MiniappErrorCode.NOT_CONNECTED, message})
+  }
+
+  private failRequest(requestId: string | undefined, error: MiniappRequestError): void {
+    const pending = requestId === undefined ? undefined : this.pendingRequests.get(requestId)
+    if (!pending) return
+    clearTimeout(pending.timer)
+    this.pendingRequests.delete(pending.requestId)
+    pending.reject(error)
   }
 
   private failAllPending(error: MiniappRequestError): void {

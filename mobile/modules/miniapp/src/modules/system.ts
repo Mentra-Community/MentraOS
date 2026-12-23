@@ -4,8 +4,8 @@
  * These bridge to native phone capabilities via LocalMiniappRuntime.
  */
 
-import { MiniappRequestType } from "../protocol"
-import { MiniappSession } from "../session"
+import {MiniappRequestType} from "../protocol"
+import {MiniappSession} from "../session"
 
 export interface ShareOptions {
   text?: string
@@ -97,11 +97,8 @@ export class SystemModule {
 
   /** Open the OS share sheet with the given content. */
   async share(options: ShareOptions): Promise<ShareResult> {
-    const result = await this.session.sendRequest<ShareResult>(
-      {type: MiniappRequestType.SHARE, ...options},
-      {timeoutMs: 0},
-    )
-    return result ?? { success: false }
+    const result = await this.session.sendRequest<ShareResult>({type: MiniappRequestType.SHARE, ...options})
+    return result ?? {success: false}
   }
 
   /** Open a URL in the system browser. Never opens local files or scripts (file:, content:, javascript:, data:). */
@@ -122,11 +119,8 @@ export class SystemModule {
 
   /** Download a file. Opens the OS share sheet so user can choose save location. */
   async download(options: DownloadOptions): Promise<DownloadResult> {
-    const result = await this.session.sendRequest<DownloadResult>(
-      {type: MiniappRequestType.DOWNLOAD, ...options},
-      {timeoutMs: 0},
-    )
-    return result ?? { success: false }
+    const result = await this.session.sendRequest<DownloadResult>({type: MiniappRequestType.DOWNLOAD, ...options})
+    return result ?? {success: false}
   }
 
   /**
@@ -135,14 +129,11 @@ export class SystemModule {
    * read, or `{cancelled: true}` if the person closes the scanner.
    */
   async scanCode(options: ScanCodeOptions = {}): Promise<ScanCodeResult> {
-    const result = await this.session.sendRequest<ScanCodeResult>(
-      {
-        type: MiniappRequestType.SCAN_CODE,
-        ...options,
-        types: [...(options.types ?? CODE_TYPES)],
-      },
-      {timeoutMs: 0},
-    )
+    const result = await this.session.sendRequest<ScanCodeResult>({
+      type: MiniappRequestType.SCAN_CODE,
+      ...options,
+      types: [...(options.types ?? CODE_TYPES)],
+    })
     return result ?? {cancelled: true}
   }
 }

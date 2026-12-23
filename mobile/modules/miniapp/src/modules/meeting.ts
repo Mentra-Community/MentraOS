@@ -579,19 +579,16 @@ export class MeetingModule {
     const videoSource = validateMeetingVideoSource(options.videoSource)
 
     try {
-      const result = await this.session.sendRequest<MeetingState | null>(
-        {
-          type: MiniappRequestType.MEETING_JOIN,
-          provider: options.provider,
-          meetingUrl: options.meetingUrl,
-          videoSource,
-          ...(options.token ? {token: options.token} : {}),
-          displayName: options.displayName,
-          ...(options.origin ? {origin: options.origin} : {}),
-          ...(options.video ? {video: options.video} : {}),
-        },
-        {timeoutMs: 0},
-      )
+      const result = await this.session.sendRequest<MeetingState | null>({
+        type: MiniappRequestType.MEETING_JOIN,
+        provider: options.provider,
+        meetingUrl: options.meetingUrl,
+        videoSource,
+        ...(options.token ? {token: options.token} : {}),
+        displayName: options.displayName,
+        ...(options.origin ? {origin: options.origin} : {}),
+        ...(options.video ? {video: options.video} : {}),
+      })
       if (result) this._applyState(result)
       return this.state
     } catch (error) {
@@ -614,16 +611,13 @@ export class MeetingModule {
     }
     const videoSource = validateMeetingVideoSource(options.videoSource)
     try {
-      const result = await this.session.sendRequest<MeetingState | null>(
-        {
-          type: MiniappRequestType.MEETING_CALL,
-          provider: options.provider,
-          contactId: options.contactId,
-          videoSource,
-          ...(options.video ? {video: options.video} : {}),
-        },
-        {timeoutMs: 0},
-      )
+      const result = await this.session.sendRequest<MeetingState | null>({
+        type: MiniappRequestType.MEETING_CALL,
+        provider: options.provider,
+        contactId: options.contactId,
+        videoSource,
+        ...(options.video ? {video: options.video} : {}),
+      })
       if (result) this._applyState(result)
       return this.state
     } catch (error) {
@@ -642,10 +636,10 @@ export class MeetingModule {
       throw {code: MiniappErrorCode.INVALID_ARGUMENT, message: "contactId is required"}
     }
     try {
-      const result = await this.session.sendRequest<{joined?: unknown; unanswered?: unknown}>(
-        {type: MiniappRequestType.MEETING_ADD_CONTACT, contactId: options.contactId},
-        {timeoutMs: 0},
-      )
+      const result = await this.session.sendRequest<{joined?: unknown; unanswered?: unknown}>({
+        type: MiniappRequestType.MEETING_ADD_CONTACT,
+        contactId: options.contactId,
+      })
       if (result.joined === true) return {joined: true}
       const unanswered = parseMeetingUnansweredReason(result.unanswered)
       return {joined: false, ...(unanswered ? {unanswered} : {})}
@@ -679,15 +673,12 @@ export class MeetingModule {
       throw {code: MiniappErrorCode.INVALID_ARGUMENT, message: `Unsupported meeting provider: ${options.provider}`}
     }
     try {
-      await this.session.sendRequest<void>(
-        {
-          type: MiniappRequestType.MEETING_SIGN_IN,
-          provider: options.provider,
-          ...(options.token ? {token: options.token} : {}),
-          displayName: options.displayName,
-        },
-        {timeoutMs: 0},
-      )
+      await this.session.sendRequest<void>({
+        type: MiniappRequestType.MEETING_SIGN_IN,
+        provider: options.provider,
+        ...(options.token ? {token: options.token} : {}),
+        displayName: options.displayName,
+      })
     } catch (error) {
       mapHostError(error)
     }
@@ -719,10 +710,7 @@ export class MeetingModule {
   /** Resolve the current calling identity without creating or joining a meeting. */
   async getIdentity(): Promise<MeetingIdentity> {
     try {
-      return await this.session.sendRequest<MeetingIdentity>(
-        {type: MiniappRequestType.MEETING_GET_IDENTITY},
-        {timeoutMs: 30_000},
-      )
+      return await this.session.sendRequest<MeetingIdentity>({type: MiniappRequestType.MEETING_GET_IDENTITY})
     } catch (error) {
       mapHostError(error)
     }
@@ -734,15 +722,12 @@ export class MeetingModule {
       throw {code: MiniappErrorCode.INVALID_ARGUMENT, message: "Unsupported meeting provider"}
     }
     try {
-      return await this.session.sendRequest<CreatedMeeting>(
-        {
-          type: MiniappRequestType.MEETING_CREATE,
-          provider: options.provider,
-          subject: options.subject,
-          durationMinutes: options.durationMinutes,
-        },
-        {timeoutMs: 0},
-      )
+      return await this.session.sendRequest<CreatedMeeting>({
+        type: MiniappRequestType.MEETING_CREATE,
+        provider: options.provider,
+        subject: options.subject,
+        durationMinutes: options.durationMinutes,
+      })
     } catch (error) {
       mapHostError(error)
     }
@@ -751,7 +736,7 @@ export class MeetingModule {
   /** Delete a meeting created by this caller. Does not hang up an active call. */
   async retire(meetingRef: string): Promise<void> {
     try {
-      await this.session.sendRequest<void>({type: MiniappRequestType.MEETING_RETIRE, meetingRef}, {timeoutMs: 0})
+      await this.session.sendRequest<void>({type: MiniappRequestType.MEETING_RETIRE, meetingRef})
     } catch (error) {
       mapHostError(error)
     }
@@ -852,11 +837,11 @@ export class MeetingModule {
         })
       : undefined
     try {
-      return await this.session.sendRequest<MeetingStillResult>(
-        {type: MiniappRequestType.MEETING_CAPTURE_STILL, durationMs: options.durationMs, stillId},
-        // Capture, upload, and the hold itself; the host bounds each step.
-        {timeoutMs: options.durationMs + 75_000},
-      )
+      return await this.session.sendRequest<MeetingStillResult>({
+        type: MiniappRequestType.MEETING_CAPTURE_STILL,
+        durationMs: options.durationMs,
+        stillId,
+      })
     } catch (error) {
       throw toStillError(error)
     } finally {
@@ -877,7 +862,7 @@ export class MeetingModule {
    */
   async end(): Promise<void> {
     try {
-      await this.session.sendRequest<void>({type: MiniappRequestType.MEETING_END}, {timeoutMs: 0})
+      await this.session.sendRequest<void>({type: MiniappRequestType.MEETING_END})
     } catch (error) {
       mapHostError(error)
     }

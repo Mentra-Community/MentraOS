@@ -75,6 +75,21 @@ describe("TransientActionWakeCoordinator", () => {
     expect(h.stopCalls).toBe(0)
   })
 
+  test("a wake that fails says so without waiting for the context to stop", async () => {
+    let running = false
+    const coordinator = new TransientActionWakeCoordinator({
+      isContextRunning: () => running,
+      isProjectedRunning: () => false,
+      ensureConnectedHidden: async () => {
+        running = true
+        throw new Error("no CONNECT")
+      },
+      stopContext: () => new Promise(() => {}),
+    })
+    const failure = await coordinator.acquire("com.example.target").catch((error: Error) => error.message)
+    expect(failure).toBe("no CONNECT")
+  })
+
   test("a new invocation waits for an in-flight final teardown", async () => {
     let running = false
     let ensureCalls = 0

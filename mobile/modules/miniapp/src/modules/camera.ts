@@ -78,13 +78,10 @@ export interface TakePhotoOptions {
   /** ISP analog gain hint. */
   ispAnalogGain?: string
   /**
-   * Override the SDK's default 60s request timeout for this capture only.
-   * Leave unset for a normal user-triggered capture (the full 60s ceiling is
-   * appropriate there). Callers that speculatively fire a capture and may
-   * abandon it if the result isn't needed (e.g. a short-lived non-visual
-   * assistant turn racing a capture against a ~1s latency cap) should pass a
-   * short value here so the abandoned `takePhoto()` promise settles quickly
-   * instead of sitting on the default 60s ceiling.
+   * How long this miniapp waits for the photo (for a `capture`, for each of its stages) before it gives up with
+   * `ACTION_TIMEOUT`, in ms. It can only shorten the wait: the Mentra App ends a photo the glasses don't send by
+   * itself with `request_timeout`, usually within two minutes and at most a little over three. Leave it unset unless
+   * the photo is worthless after a while, as in an assistant's answer that goes on without it.
    */
   timeoutMs?: number
 }
@@ -357,8 +354,8 @@ export interface CameraTransportData {
   timestamp: number
 }
 
-/** How long `takePhoto` without a source waits: long enough for a person framing a phone photo. */
-const PHOTO_ANY_SOURCE_TIMEOUT_MS = 10 * 60_000
+/** The miniapp's own deadline for a photo, if it set one. */
+const deadline = ({timeoutMs}: TakePhotoOptions) => (timeoutMs == null ? undefined : {timeoutMs})
 
 export class CameraModule {
   /** The camera light: hold it on as a recording indicator ({@link CameraLight.hold}). */
@@ -412,19 +409,13 @@ export class CameraModule {
    * wherever the miniapp needs it. The phone deletes it after 30 minutes.
    */
   async takePhoto(options: PhotoOptions = {}): Promise<PhotoTaken> {
-    // A photo the person takes with the phone has no deadline: they frame it as long as they need.
-    // The glasses' camera answers on its own clock and keeps the default ceiling. Without a source
-    // either may answer, so the ceiling is a long one.
-    const timeoutMs =
-      options.timeoutMs ??
-      (options.source === "phone" ? 0 : options.source === undefined ? PHOTO_ANY_SOURCE_TIMEOUT_MS : undefined)
     return this.session.sendRequest<PhotoTaken>(
       {
         ...this.photoRequest(options),
         type: MiniappRequestType.PHOTO_V2,
         ...(options.source !== undefined ? {source: options.source} : {}),
       },
-      timeoutMs != null ? {timeoutMs} : undefined,
+      deadline(options),
     )
   }
 
@@ -440,7 +431,7 @@ export class CameraModule {
   capture(options?: CaptureOptions): PhotoCapture
   capture(options: CaptureOptions = {}): PhotoCapture {
     const photoId = mintPhotoId()
-    const timeout = options.timeoutMs != null ? {timeoutMs: options.timeoutMs} : undefined
+    const timeout = deadline(options)
     const started = quiet(
       this.session.sendRequest<void>(
         {...this.photoRequest(options), type: MiniappRequestType.PHOTO_CAPTURE, photoId},
@@ -468,7 +459,7 @@ export class CameraModule {
     this.stopButtonPhotos?.()
     const {type: _type, ...photo} = this.photoRequest(options)
     this.session.events._buttonPhotoOptions = photo
-    const timeout = options.timeoutMs != null ? {timeoutMs: options.timeoutMs} : undefined
+    const timeout = deadline(options)
     const unsubscribe = this.session._subscribe(MiniappStreamType.BUTTON_PHOTO, (data) => {
       const {photoId} = data as {photoId: string}
       handler(this.captureOf(photoId, Promise.resolve(), options.preview === true, timeout) as PhotoCaptureWithPreview)
@@ -491,7 +482,7 @@ export class CameraModule {
   open(options: CaptureOptions = {}): CameraSession {
     const preview = options.preview === true
     const cameraId = mintPhotoId()
-    const timeout = options.timeoutMs != null ? {timeoutMs: options.timeoutMs} : undefined
+    const timeout = deadline(options)
     const opened = quiet(
       this.session.sendRequest<void>({
         ...this.photoRequest(options),
@@ -506,10 +497,12 @@ export class CameraModule {
         const photoId = mintPhotoId()
         // The session takes it in its turn, after the photo the camera is taking now.
         const taken = quiet(
-          this.session.sendRequest<void>(
-            {...photoOverrides(extra), type: MiniappRequestType.CAMERA_SESSION_CAPTURE, cameraId, photoId},
-            {timeoutMs: 60_000},
-          ),
+          this.session.sendRequest<void>({
+            ...photoOverrides(extra),
+            type: MiniappRequestType.CAMERA_SESSION_CAPTURE,
+            cameraId,
+            photoId,
+          }),
         )
         await taken
         return this.captureOf(photoId, taken, preview, timeout)
@@ -517,16 +510,14 @@ export class CameraModule {
       ready: async () => {
         await opened
         // It waits as long as the glasses are away; the host answers once there is room, or rejects at close.
-        await this.session.sendRequest<void>({type: MiniappRequestType.CAMERA_SESSION_READY, cameraId}, {timeoutMs: 0})
+        await this.session.sendRequest<void>({type: MiniappRequestType.CAMERA_SESSION_READY, cameraId})
       },
       close: () => {
         if (closing) return closing
         // The host answers once the session's photos are released, which can take a while on Bluetooth.
         closing = opened
           .catch(() => undefined)
-          .then(() =>
-            this.session.sendRequest<void>({type: MiniappRequestType.CAMERA_CLOSE, cameraId}, {timeoutMs: 180_000}),
-          )
+          .then(() => this.session.sendRequest<void>({type: MiniappRequestType.CAMERA_CLOSE, cameraId}))
         return closing
       },
     }
@@ -649,17 +640,12 @@ export class CameraModule {
    * @param options     Optional upload destination for the finished recording.
    */
   async stopVideoRecording(recordingId: string, options: StopVideoRecordingOptions = {}): Promise<void> {
-    await this.session.sendRequest<void>(
-      {
-        type: MiniappRequestType.VIDEO_RECORDING_STOP,
-        recordingId,
-        uploadUrl: options.uploadUrl,
-        uploadAuthToken: options.uploadAuthToken,
-      },
-      // An upload takes as long as the clip's size and the network make it: no deadline, the phone's
-      // transfer settles it.
-      options.uploadUrl ? {timeoutMs: 0} : undefined,
-    )
+    await this.session.sendRequest<void>({
+      type: MiniappRequestType.VIDEO_RECORDING_STOP,
+      recordingId,
+      uploadUrl: options.uploadUrl,
+      uploadAuthToken: options.uploadAuthToken,
+    })
   }
 }
 

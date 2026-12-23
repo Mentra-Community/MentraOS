@@ -342,32 +342,26 @@ export class StreamModule {
    */
   async startStream(options: StartStreamOptions = {}): Promise<StreamResult> {
     if (options.direct !== undefined) {
-      return this.session.sendRequest<StreamResult>(
-        {
-          type: MiniappRequestType.STREAM_START,
-          streamUrl: options.direct,
-          video: options.video,
-          audio: options.audio,
-          sound: options.sound ?? true,
-          ...(options.authToken ? {authToken: options.authToken} : {}),
-          ...(typeof options.captureAudio === "boolean" ? {captureAudio: options.captureAudio} : {}),
-        },
-        {timeoutMs: 0},
-      )
-    }
-    return this.session.sendRequest<StreamResult>(
-      {
-        type: MiniappRequestType.MANAGED_STREAM_START,
-        restreamDestinations: options.destinations,
+      return this.session.sendRequest<StreamResult>({
+        type: MiniappRequestType.STREAM_START,
+        streamUrl: options.direct,
         video: options.video,
         audio: options.audio,
         sound: options.sound ?? true,
-        ingest: options.ingest,
+        ...(options.authToken ? {authToken: options.authToken} : {}),
         ...(typeof options.captureAudio === "boolean" ? {captureAudio: options.captureAudio} : {}),
-        ...(options.videoPassthrough === true ? {videoPassthrough: true} : {}),
-      },
-      {timeoutMs: 0},
-    )
+      })
+    }
+    return this.session.sendRequest<StreamResult>({
+      type: MiniappRequestType.MANAGED_STREAM_START,
+      restreamDestinations: options.destinations,
+      video: options.video,
+      audio: options.audio,
+      sound: options.sound ?? true,
+      ingest: options.ingest,
+      ...(typeof options.captureAudio === "boolean" ? {captureAudio: options.captureAudio} : {}),
+      ...(options.videoPassthrough === true ? {videoPassthrough: true} : {}),
+    })
   }
 
   /**
