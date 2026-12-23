@@ -1,14 +1,6 @@
 import Foundation
 import WebRTC
 
-/// One H.264 access unit as the glasses sent it: Annex B, never decoded on the phone.
-struct EncodedAccessUnit {
-    let annexB: Data
-    let isKeyFrame: Bool
-    let width: Int32
-    let height: Int32
-}
-
 /// A decoder that does not decode: it hands each H.264 access unit to [onFrame] as it came off
 /// the wire, for a publisher that repackages it (RTMP, SRT). The same rules as Android's
 /// `PassthroughH264Decoder` keep the forwarded stream decodable downstream: a delta frame after

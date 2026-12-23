@@ -4,18 +4,21 @@ import Foundation
 import HaishinKit
 import RTMPHaishinKit
 
-/// Sends the glasses' stream on as RTMP(S) without touching its video: each H.264 access unit goes
-/// into FLV as the glasses encoded it. Only the audio is encoded, PCM to AAC, because RTMP ingest
-/// does not take the glasses' Opus. The iPhone doesn't send SRT yet: it would need OpenSSL.
+// Its C library, libsrt, is on this pod's search path only: pods that import GlassesMedia must not look for it.
+@_implementationOnly import SRTHaishinKit
+
+/// Sends the glasses' stream on as RTMP(S) or SRT without touching its video: each H.264 access unit
+/// goes into FLV or MPEG-TS as the glasses encoded it. Only the audio is encoded, PCM to AAC, because
+/// RTMP and SRT ingest do not take the glasses' Opus.
 ///
 /// The connection opens on the first key frame, whose SPS and PPS describe the video.
 final class RepackagingPublisher {
-    private let endpoint: URL
+    private let endpoint: String
     private let captureAudio: Bool
     private let onState: (String, String) -> Void
     /// Every HaishinKit call, in order: they are actor calls, and frames must not overtake each other.
     private var chain: Task<Void, Never>?
-    private var output: Output?
+    private var output: IngestOutput?
     /// Waits for the connection to drop after it opened, so a lost ingest rebuilds the relay as a failed start does.
     private var watch: Task<Void, Never>?
     private var format: CMVideoFormatDescription?
@@ -23,7 +26,7 @@ final class RepackagingPublisher {
     private var closed = false
     private let clock = CMClockGetHostTimeClock()
 
-    init(endpoint: URL, captureAudio: Bool, onState: @escaping (String, String) -> Void) {
+    init(endpoint: String, captureAudio: Bool, onState: @escaping (String, String) -> Void) {
         self.endpoint = endpoint
         self.captureAudio = captureAudio
         self.onState = onState
@@ -85,52 +88,130 @@ final class RepackagingPublisher {
 
     private func connect() async {
         do {
-            let opened = try await Output.open(endpoint)
+            let opened: IngestOutput = endpoint.hasPrefix("srt://")
+                ? try await SrtOutput.open(endpoint, captureAudio: captureAudio)
+                : try await RtmpOutput.open(endpoint)
             output = opened
             onState("connected", "")
             watch = Task { [onState] in
                 await opened.dropped()
                 if !Task.isCancelled { onState("failed", "Ingest disconnected") }
             }
+        } catch let SRTConnection.Error.failedToConnect(reason) {
+            onState("failed", "Ingest connection failed: \(reason)")
         } catch {
             onState("failed", "Ingest connection failed: \(error.localizedDescription)")
         }
     }
+}
 
-    private struct Output {
-        let connection: RTMPConnection
-        let stream: RTMPStream
+/// An open connection to the destination.
+private protocol IngestOutput: Sendable {
+    /// Returns once the connection is down.
+    func dropped() async
+    func append(_ sample: CMSampleBuffer) async
+    func append(_ buffer: AVAudioPCMBuffer, when: AVAudioTime) async
+    func close() async
+}
 
-        /// rtmp(s)://host/app/streamKey: the connection takes the app, the stream the key.
-        static func open(_ url: URL) async throws -> Output {
-            let key = url.lastPathComponent
-            let app = url.deletingLastPathComponent().absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            let connection = RTMPConnection()
-            let stream = RTMPStream(connection: connection)
-            _ = try await connection.connect(app)
-            _ = try await stream.publish(key)
-            return Output(connection: connection, stream: stream)
+private struct RtmpOutput: IngestOutput {
+    let connection: RTMPConnection
+    let stream: RTMPStream
+
+    /// rtmp(s)://host/app/streamKey: the connection takes the app, the stream the key.
+    static func open(_ endpoint: String) async throws -> RtmpOutput {
+        guard let url = URL(string: endpoint) else { throw URLError(.badURL) }
+        let key = url.lastPathComponent
+        let app = url.deletingLastPathComponent().absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let connection = RTMPConnection()
+        let stream = RTMPStream(connection: connection)
+        _ = try await connection.connect(app)
+        _ = try await stream.publish(key)
+        return RtmpOutput(connection: connection, stream: stream)
+    }
+
+    /// HaishinKit clears `connected` when the socket closes.
+    func dropped() async {
+        for await up in await connection.$connected.values where !up {
+            return
         }
+    }
 
-        /// Returns once the connection is down: HaishinKit clears `connected` when the socket closes.
-        func dropped() async {
-            for await up in await connection.$connected.values where !up {
-                return
+    func append(_ sample: CMSampleBuffer) async {
+        await stream.append(sample)
+    }
+
+    func append(_ buffer: AVAudioPCMBuffer, when: AVAudioTime) async {
+        await stream.append(buffer, when: when)
+    }
+
+    func close() async {
+        _ = try? await stream.close()
+        try? await connection.close()
+    }
+}
+
+private struct SrtOutput: IngestOutput {
+    let connection: SRTConnection
+    let stream: SRTStream
+
+    /// srt://host:port?streamid=…&passphrase=…&latency=…: the stream ID and the passphrase go to the
+    /// server exactly as written, as on Android, so they never pass through URL, which escapes some
+    /// characters. HaishinKit reads the other options from the URL.
+    static func open(_ endpoint: String, captureAudio: Bool) async throws -> SrtOutput {
+        let connection = SRTConnection()
+        let parts = endpoint.split(separator: "?", maxSplits: 1)
+        var options: [Substring] = []
+        for option in parts.dropFirst().first?.split(separator: "&") ?? [] {
+            let pair = option.split(separator: "=", maxSplits: 1)
+            switch (pair.first, pair.last) {
+            case let ("streamid", value?):
+                try await connection.setSocketOption(SRTSocketOption(name: .streamid, value: String(value)))
+            case let ("passphrase", value?):
+                try await connection.setSocketOption(SRTSocketOption(name: .passphrase, value: String(value)))
+            default:
+                options.append(option)
             }
         }
-
-        func append(_ sample: CMSampleBuffer) async {
-            await stream.append(sample)
+        // HaishinKit crashes on a bare "?".
+        let query = options.isEmpty ? "" : "?" + options.joined(separator: "&")
+        try await connection.connect(URL(string: parts[0] + query))
+        let stream = SRTStream(connection: connection)
+        // The track list goes out with the first key frame, and some servers read only that one, so it
+        // must already have the audio: HaishinKit learns a track from its first buffer. This one is empty.
+        await stream.setExpectedMedias(captureAudio ? [.video, .audio] : [.video])
+        if captureAudio {
+            var aac = AudioStreamBasicDescription(
+                mSampleRate: 48000, mFormatID: kAudioFormatMPEG4AAC, mFormatFlags: 0, mBytesPerPacket: 0,
+                mFramesPerPacket: 1024, mBytesPerFrame: 0, mChannelsPerFrame: 1, mBitsPerChannel: 0, mReserved: 0
+            )
+            if let format = AVAudioFormat(streamDescription: &aac) {
+                await stream.append(AVAudioCompressedBuffer(format: format, packetCapacity: 1, maximumPacketSize: 1),
+                                    when: AVAudioTime(hostTime: mach_absolute_time()))
+            }
         }
+        await stream.publish()
+        return SrtOutput(connection: connection, stream: stream)
+    }
 
-        func append(_ buffer: AVAudioPCMBuffer, when: AVAudioTime) async {
-            await stream.append(buffer, when: when)
+    /// HaishinKit clears `connected` on the first send after the socket breaks.
+    func dropped() async {
+        for await up in await connection.$connected.values where !up {
+            return
         }
+    }
 
-        func close() async {
-            _ = try? await stream.close()
-            try? await connection.close()
-        }
+    func append(_ sample: CMSampleBuffer) async {
+        await stream.append(sample)
+    }
+
+    func append(_ buffer: AVAudioPCMBuffer, when: AVAudioTime) async {
+        await stream.append(buffer, when: when)
+    }
+
+    func close() async {
+        await stream.close()
+        await connection.close()
     }
 }
 

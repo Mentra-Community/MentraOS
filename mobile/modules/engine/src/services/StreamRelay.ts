@@ -275,12 +275,6 @@ function asError(error: unknown): Error {
   return error instanceof Error ? error : new Error(String(error))
 }
 
-/** Whether this phone's relay sends SRT: the iPhone sends WHIP and RTMP(S) only, for now. */
-export function relaySendsSrt(): boolean {
-  const {Platform} = require("react-native") as typeof import("react-native")
-  return Platform.OS !== "ios"
-}
-
 export function createStreamRelay(
   options: RelayOptions,
   onStatus: (status: string, reason: string) => void,

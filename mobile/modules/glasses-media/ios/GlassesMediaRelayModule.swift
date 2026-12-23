@@ -27,12 +27,9 @@ public final class GlassesMediaRelayModule: Module {
         }
 
         AsyncFunction("prepare") { (options: [String: Any], promise: Promise) in
-            if (options["ingestUrl"] as? String)?.lowercased().hasPrefix("srt:") == true {
-                throw LocalMediaError("SRT destinations aren't supported on iPhone yet: use RTMP(S) or WHIP")
-            }
             guard let id = options["attemptId"] as? String,
                   let ingest = options["ingestUrl"] as? String, let url = URL(string: ingest),
-                  ["https", "rtmp", "rtmps"].contains(url.scheme ?? ""),
+                  ["https", "rtmp", "rtmps", "srt"].contains(url.scheme ?? ""),
                   let address = options["bindAddress"] as? String
             else {
                 throw LocalMediaError("Invalid relay options")
@@ -44,7 +41,7 @@ public final class GlassesMediaRelayModule: Module {
                 let session = ManagedRelaySession(id: id, queue: self.queue, hotspot: self.localHotspot, pcmInput: self.pcmInput)
                 self.session = session
                 MediaLog.log("ManagedRelay Audio transport=\(captureAudio ? audioTransport.rawValue : "none") attempt=\(id)")
-                session.start(address: address, endpoint: url,
+                session.start(address: address, ingest: ingest, endpoint: url,
                               captureAudio: captureAudio,
                               audioTransport: audioTransport,
                               bitrate: options["bitrate"] as? Int ?? 2_000_000,
@@ -123,7 +120,7 @@ private final class ManagedRelaySession {
     private let hotspot: GlassesHotspotNetwork
     private var receiver: LocalWhipIngestSource?
     private var publisher: PhoneWhipPublisher?
-    /// RTMP(S): the glasses' H.264 goes on undecoded.
+    /// RTMP(S) and SRT: the glasses' H.264 goes on undecoded.
     private var repackager: RepackagingPublisher?
     private var stopped = false
     private var stopFinished = false
@@ -135,7 +132,7 @@ private final class ManagedRelaySession {
         self.id = id; self.queue = queue; self.hotspot = hotspot; self.pcmInput = pcmInput
     }
 
-    func start(address: String, endpoint: URL, captureAudio: Bool, audioTransport: RelayAudioTransport, bitrate: Int,
+    func start(address: String, ingest: String, endpoint: URL, captureAudio: Bool, audioTransport: RelayAudioTransport, bitrate: Int,
                authToken: String?, onState: @escaping (String, String) -> Void, completion: @escaping (Result<String, Error>) -> Void)
     {
         ready = completion
@@ -165,7 +162,7 @@ private final class ManagedRelaySession {
                         DecodedFrameTap.shared.relay(buffer) { publisher?.onFrame($0) }
                     }
                 } else {
-                    let repackager = RepackagingPublisher(endpoint: endpoint, captureAudio: captureAudio, onState: onState)
+                    let repackager = RepackagingPublisher(endpoint: ingest, captureAudio: captureAudio, onState: onState)
                     self.repackager = repackager
                     onPcm = { [weak repackager] data, rate, channels in
                         self.queue.async { repackager?.onPcm(data, rate: rate, channels: channels) }

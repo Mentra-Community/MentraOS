@@ -160,7 +160,6 @@ class PhoneStreamCoordinator extends BaseCoordinator {
           sleep: async () => {},
           now: Date.now,
         }),
-      relaySendsSrt: () => true,
       ...deps,
     })
   }
@@ -805,16 +804,6 @@ describe("PhoneStreamCoordinator", () => {
       })
       const result = await coord.startManaged("com.a", {ingest: "rtmp"})
       expect(result.mode).toBe("hls")
-      expect((relayPrepare.mock.calls.at(-1)![0] as {ingestUrl: string}).ingestUrl).toBe("rtmp://ingest.test/abc")
-      await coord.stop("com.a")
-    })
-
-    test("a phone whose relay can't send SRT takes the RTMPS ingest", async () => {
-      const coord = new PhoneStreamCoordinator(
-        {hlsReadinessInitialDelayMs: 5, hlsReadinessPollMs: 5, cloudflareStatusPollMs: 1000},
-        {relaySendsSrt: () => false},
-      )
-      await coord.startManaged("com.a", {})
       expect((relayPrepare.mock.calls.at(-1)![0] as {ingestUrl: string}).ingestUrl).toBe("rtmp://ingest.test/abc")
       await coord.stop("com.a")
     })

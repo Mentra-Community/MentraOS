@@ -89,8 +89,7 @@ sends it on over whatever internet connection it has. So:
 
 Pass `direct` with your own ingest URL (rtmp/rtmps/srt/whip) and the phone
 sends the stream straight to it, without Mentra's cloud. You manage the
-endpoint, and no playback URLs come back. An iPhone can't send SRT yet: on
-iPhone, use an rtmp, rtmps or whip URL.
+endpoint, and no playback URLs come back.
 
 ```typescript src/background/index.ts
 const stream = await session.stream.startStream({

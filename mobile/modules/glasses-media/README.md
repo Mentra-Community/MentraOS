@@ -47,7 +47,7 @@ Glasses -- video-only WebRTC over local Wi-Fi --> shared receiver --> phone publ
 Glasses MCU -- BLE LC3 --> phone PCM decoder ------------------------^
 ```
 
-The destination URL's scheme picks the publisher: `https` is `PhoneWhipPublisher`, `rtmp(s)` and `srt` are `RepackagingPublisher` (RootEncoder on Android, HaishinKit on iOS). The iPhone doesn't send SRT yet (HaishinKit's SRT needs OpenSSL embedded in the app): it refuses an `srt://` destination, and managed streams there take Cloudflare's RTMPS ingest. The glasses publish local WebRTC to the phone, and need no internet Wi-Fi credentials; the phone needs its own internet.
+The destination URL's scheme picks the publisher: `https` is `PhoneWhipPublisher`, `rtmp(s)` and `srt` are `RepackagingPublisher` (RootEncoder on Android, HaishinKit on iOS). On iOS, SRT's encryption is OpenSSL, a dynamic framework: the `OpenSSL-Universal` pod embeds and signs it in the app, at the version of the Swift package HaishinKit compiles against. The glasses publish local WebRTC to the phone, and need no internet Wi-Fi credentials; the phone needs its own internet.
 
 `MentraGlassesMediaRelay.prepare` checks the active Wi-Fi address, prepares both native peers, and returns a local receiver URI for the BLE start command. Cloudflare credentials stay on the phone. Video queues hold at most one frame; decoded PCM is downmixed/resampled into a bounded 200ms, 48kHz mono queue. Unless the caller asks for video passthrough (below), WebRTC re-encodes both tracks. No phone microphone is captured. Android uses the WebRTC library's external AudioRecord buffer mode; iOS uses a custom `RTCAudioDevice`.
 

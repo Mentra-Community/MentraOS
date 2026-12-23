@@ -62,7 +62,6 @@ export interface StartStreamOptions {
   /**
    * Publish straight to your own ingest URL (rtmp/rtmps/srt/whip). The phone
    * sends the stream to it without Mentra's cloud, so no playback URLs come back.
-   * An iPhone can't send SRT yet.
    * Omit this to use the managed relay (the default, best for most apps).
    */
   direct?: string

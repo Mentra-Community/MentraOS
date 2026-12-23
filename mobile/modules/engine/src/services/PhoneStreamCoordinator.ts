@@ -34,7 +34,7 @@
 
 import BluetoothSdk from "@mentra/bluetooth-sdk/internal"
 import type {StreamResolvedConfig, StreamStartRequest, StreamStatusEvent} from "@mentra/bluetooth-sdk/internal"
-import {createStreamRelay, relaySendsSrt, type Relay} from "./StreamRelay"
+import {createStreamRelay, type Relay} from "./StreamRelay"
 import {isGlassesConnected} from "./GlassesReadiness"
 import {phoneCameraFovCoordinator} from "./PhoneCameraFovCoordinator"
 import {useGlassesStore} from "../stores/glasses"
@@ -273,7 +273,6 @@ export class PhoneStreamCoordinator {
   private idCounter = 0
   private readonly timings: TimingConfig
   private readonly relayFactory: typeof createStreamRelay
-  private readonly relaySendsSrt: () => boolean
   private readonly linkSource: GlassesLinkSource
   private readonly pendingCameraChanges: () => Promise<void>
   /** The connected glasses' camera, for the limits every stream request meets in [startGlasses]. */
@@ -316,12 +315,10 @@ export class PhoneStreamCoordinator {
       linkSource?: GlassesLinkSource
       pendingCameraChanges?: () => Promise<void>
       relayFactory?: typeof createStreamRelay
-      relaySendsSrt?: () => boolean
       glassesCamera?: () => CameraCapabilities | null | undefined
     } = {},
   ) {
     this.relayFactory = deps.relayFactory ?? createStreamRelay
-    this.relaySendsSrt = deps.relaySendsSrt ?? relaySendsSrt
     this.timings = {...DEFAULT_TIMINGS, ...timings}
     this.linkSource = deps.linkSource ?? storeLinkSource
     this.pendingCameraChanges = deps.pendingCameraChanges ?? (() => phoneCameraFovCoordinator.whenSettled())
@@ -668,7 +665,7 @@ export class PhoneStreamCoordinator {
       ++this.publisherGeneration
       let ingestUrl: string
       try {
-        ingestUrl = pickIngestUrl(provision, opts.ingest, this.relaySendsSrt())
+        ingestUrl = pickIngestUrl(provision, opts.ingest)
       } catch (error) {
         await teardownManagedStream(provision.liveInputId).catch(() => undefined)
         throw error
@@ -1305,7 +1302,7 @@ function isRequestTimeout(err: unknown): boolean {
   return typeof err === "object" && err !== null && (err as {code?: unknown}).code === "request_timeout"
 }
 
-function pickIngestUrl(p: ProvisionResult, preference: "srt" | "whip" | "rtmp" | undefined, sendsSrt: boolean): string {
+function pickIngestUrl(p: ProvisionResult, preference: "srt" | "whip" | "rtmp" | undefined): string {
   // Glasses' StreamCommandHandler detects protocol from URL prefix.
   //
   // Default priority: SRT > RTMP. WHIP is explicit. SRT first: Cloudflare's WebRTC (WHIP)
@@ -1320,12 +1317,9 @@ function pickIngestUrl(p: ProvisionResult, preference: "srt" | "whip" | "rtmp" |
   // get HLS playback. Callers must request it explicitly; WHIP starts do not
   // fall back to RTMP.
   //
-  // A phone whose relay can't send SRT (iPhone, for now) takes RTMPS, which feeds the same HLS.
-  //
   // Throw if none resolved so the caller's Promise rejects with a clear
   // message rather than the glasses' "unknown protocol" error.
-  const srt = sendsSrt ? p.srtUrl : undefined
-  const url = preference === "whip" ? p.webrtcPublishUrl : preference === "rtmp" ? p.rtmpUrl || srt : srt || p.rtmpUrl
+  const url = preference === "whip" ? p.webrtcPublishUrl : preference === "rtmp" ? p.rtmpUrl || p.srtUrl : p.srtUrl || p.rtmpUrl
   if (!url) {
     throw new Error("Cloudflare provision returned no usable ingest URL")
   }

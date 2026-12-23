@@ -23,6 +23,8 @@ jobs:
       # Physical SoftAP routing and WebRTC media still require an iPhone and glasses.
       - name: Test local WHIP protocol and lifecycle
         run: swift test --package-path mobile/modules/glasses-media/ios/CoreKit
+      - name: Test RTMP and SRT repackaging against an SRT listener
+        run: swift test --package-path mobile/modules/glasses-media/ios/Tests/Repackaging
       - name: Test ACS audio policy
         run: swift test --package-path mobile/modules/acs-meeting/ios/PolicyKit
       - name: Test local WHIP when the internet path omits Wi-Fi
