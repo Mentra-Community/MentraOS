@@ -354,9 +354,10 @@ export async function createR2Store(env = process.env) {
       } while (token)
       return objects
     },
-    async head(key) {
+    // `source` is another bucket of the same account (a copy's source).
+    async head(key, source) {
       try {
-        return await send("HeadObjectCommand", {Key: key})
+        return await send("HeadObjectCommand", {Key: key, ...(source ? {Bucket: source} : {})})
       } catch (error) {
         if (error.$metadata?.httpStatusCode === 404) return null
         throw error
@@ -393,6 +394,18 @@ export async function createR2Store(env = process.env) {
       })
       return upload.done()
     },
+    // Within R2: the bytes never pass through the runner. `source` is {bucket, key}, `bucket` defaulting
+    // to this store's. CopyObject ignores If-None-Match on R2, so this is no atomic create: the caller
+    // copies only to a name no other writer can give different bytes (publishR2Artifact).
+    copy(key, source, file, digest, {fingerprint} = {}) {
+      const {ContentLength, ...headers} = artifactHeaders(file, digest, fingerprint)
+      return send("CopyObjectCommand", {
+        Key: key,
+        CopySource: [source.bucket || bucket, ...source.key.split("/")].map(encodeURIComponent).join("/"),
+        MetadataDirective: "REPLACE",
+        ...headers,
+      })
+    },
     remove: (key) => send("DeleteObjectCommand", {Key: key}),
   }
 }
@@ -413,6 +426,47 @@ export function artifactHeaders(file, digest, fingerprint) {
 }
 
 const preconditionFailed = (error) => [409, 412].includes(error.$metadata?.httpStatusCode)
+
+// The smallest PR artifact worth copying within R2 rather than uploading. Smaller files are records and
+// manifests, which concurrent writers may race to create: they keep the upload's atomic If-None-Match.
+const COPY_MIN_BYTES = 1024 * 1024
+
+/**
+ * Copy the bytes of `file` to `key` from where R2 already holds them, instead of uploading them from the
+ * runner, whose uplink AWS bills: `copyFrom` ({bucket, key}, the shadow bucket's handoff of the iOS
+ * build), else an earlier publication in the same folder with the same SHA-256 and size (a reused ASG
+ * client, the same BES firmware). Returns the source copied, or null to upload: a missing or different
+ * source, or a refused copy, is never an error. The caller's public verification hashes the copy.
+ */
+async function copyWithinR2({store, key, file, digest, size, fingerprint, copyFrom, repository, tag, name, log}) {
+  async function* sources() {
+    if (copyFrom) yield copyFrom
+    const index = await store.read(artifactPrefix(repository, tag) + INDEX_NAME)
+    if (!index) return
+    const same = validateIndex(JSON.parse(index.body), repository, tag).assets
+      .filter((asset) => asset.name !== name && asset.digest === `sha256:${digest}` && asset.size === size)
+      .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
+    for (const asset of same.slice(0, 3)) yield {key: artifactKey(repository, tag, asset.name), indexed: true}
+  }
+  try {
+    for await (const source of sources()) {
+      const head = await store.head(source.key, source.bucket)
+      // An indexed object must still hold the bytes its record names: the sweep deletes them. A handoff
+      // carries no checksum metadata; its size must match, and verification hashes the copy.
+      if (!head || head.ContentLength !== size || (source.indexed && head.Metadata?.sha256 !== digest)) continue
+      try {
+        await store.copy(key, source, file, digest, {fingerprint})
+        return source
+      } catch {
+        // Not the SDK's error: it may carry request details.
+        log(`Could not copy ${name} within R2 from ${source.bucket ? `${source.bucket}/` : ""}${source.key}`)
+      }
+    }
+  } catch {
+    log(`Could not look for ${name} in R2: uploading it`)
+  }
+  return null
+}
 
 export async function updateIndex(store, repository, tag, change, wait = sleep) {
   const key = artifactPrefix(repository, tag) + INDEX_NAME
@@ -490,6 +544,8 @@ export async function publishR2Artifact({
   // there is refused, and the upload's ETag condition makes that check atomic: a compare-and-swap.
   replaces,
   fingerprint,
+  // {bucket, key}: where R2 already holds these bytes (copyWithinR2).
+  copyFrom,
   verify = downloadAsset,
   log = console.log,
   phaseLog = console.error,
@@ -517,7 +573,44 @@ export async function publishR2Artifact({
     throw new Error(`Refusing to overwrite immutable R2 artifact ${name} with different bytes`)
   if (replaces !== undefined && (existing?.Metadata?.sha256 ?? "none") !== replaces && !matches(existing))
     throw new Error(`${name} changed since it was read: read it again`)
-  if (!matches(existing) || replace) {
+  const verifyPublic = async (asset) => {
+    const verificationFile = `${file}.${randomUUID()}.verify`
+    try {
+      for (let attempt = 0; ; attempt++) {
+        try {
+          await phase(`verify public bytes attempt ${attempt + 1}`, () => verify(repository, asset, verificationFile))
+          break
+        } catch (error) {
+          if (attempt === 2) throw error
+          log(`Retrying public verification of ${name}: ${error.message}`)
+          await wait(1000 * 2 ** attempt)
+        }
+      }
+    } finally {
+      await rm(verificationFile, {force: true})
+    }
+  }
+  // Only a new PR artifact: its name is this run's or its digest's, so no other writer gives it other bytes.
+  let verified = false
+  if (!existing && !replace && release.tag_name === "pr-builds" && size >= COPY_MIN_BYTES && store.copy) {
+    const source = await phase("copy object within R2", () =>
+      copyWithinR2({store, key, file, digest, size, fingerprint, copyFrom, repository, tag: release.tag_name, name, log}),
+    )
+    if (source) {
+      const copied = await phase("inspect copied object", () => store.head(key))
+      try {
+        if (!matches(copied)) throw new Error(`The copy of ${name} is not the bytes it names`)
+        await verifyPublic(recordFromObject(repository, release.tag_name, name, copied))
+        verified = true
+        log(`Copied ${name} within R2 from ${source.bucket ? `${source.bucket}/` : ""}${source.key}`)
+      } catch (error) {
+        // Never leave other bytes under this name: remove the copy and upload the file.
+        log(`Uploading ${name} instead of its copy: ${error.message}`)
+        await phase("remove copied object", () => store.remove(key))
+      }
+    }
+  }
+  if (!verified && (!matches(existing) || replace)) {
     try {
       await phase("upload object", () => store.upload(key, file, digest, {replace, etag: existing?.ETag, fingerprint}))
     } catch (error) {
@@ -529,21 +622,7 @@ export async function publishR2Artifact({
   const committed = await phase("inspect committed object", () => store.head(key))
   if (!matches(committed)) throw new Error(`Committed R2 artifact ${name} changed during publication`)
   const asset = recordFromObject(repository, release.tag_name, name, committed)
-  const verificationFile = `${file}.${randomUUID()}.verify`
-  try {
-    for (let attempt = 0; ; attempt++) {
-      try {
-        await phase(`verify public bytes attempt ${attempt + 1}`, () => verify(repository, asset, verificationFile))
-        break
-      } catch (error) {
-        if (attempt === 2) throw error
-        log(`Retrying public verification of ${name}: ${error.message}`)
-        await wait(1000 * 2 ** attempt)
-      }
-    }
-  } finally {
-    await rm(verificationFile, {force: true})
-  }
+  if (!verified) await verifyPublic(asset)
   await phase("commit index", () =>
     updateIndex(store, repository, release.tag_name, (assets) => [...assets.filter((a) => a.name !== name), asset]),
   )

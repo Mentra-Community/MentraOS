@@ -241,9 +241,11 @@ test("publishes installation files before receipt and preserves their bytes on p
     GITHUB_REPOSITORY: "Mentra-Community/MentraOS",
   }
   const uploaded = []
+  let copying = false
   const exec = (command, args) => {
     if (command === "gh") return "999\n"
     const assetName = args[args.indexOf("--name") + 1]
+    if (!copying) assert.equal(args.includes("--copy-from"), false)
     if (assetName.endsWith(".ipa")) assert.equal(args[args.indexOf("--fingerprint") + 1], input.app.mobileFingerprint)
     else assert.equal(args.includes("--fingerprint"), false)
     uploaded.push(assetName)
@@ -288,6 +290,16 @@ test("publishes installation files before receipt and preserves their bytes on p
     /Manifest upload failed/,
   )
   assert.ok(!uploaded.includes(name(3)))
+  // With the Mac's handoff named, the IPA and the Mac ZIP are copied from it; the files made here are not.
+  const copies = {}
+  copying = true
+  await publishIosArtifacts(directory, {...env, GITHUB_RUN_ATTEMPT: "4", PR_IOS_HANDOFF: "shadow/pr-ios-handoff/100-1"}, {
+    exec(command, args) {
+      if (args.includes("--copy-from")) copies[args[args.indexOf("--name") + 1]] = args[args.indexOf("--copy-from") + 1]
+      return exec(command, args)
+    },
+  })
+  assert.deepEqual(copies, Object.fromEntries([input.artifacts.iphone, input.artifacts.mac].map(({name}) => [name, `shadow/pr-ios-handoff/100-1/${name}`])))
   uploaded.length = 0
   await writeFile(path.join(directory, input.artifacts.iphone.name), "corrupt")
   await assert.rejects(publishIosArtifacts(directory, env, {exec}), /Handoff bytes/)

@@ -130,6 +130,11 @@ export async function publishIosArtifacts(directory, env = process.env, {exec = 
     )
       throw new Error(`Handoff bytes do not match receipt: ${asset.name}`)
   }
+  // The IPA and the Mac ZIP as the Mac handed them off (PR_IOS_HANDOFF, <bucket>/<prefix>): copied
+  // from there within R2 rather than uploaded again from this runner.
+  const handoff = new Map(
+    env.PR_IOS_HANDOFF ? [assets.iphone, assets.mac].map(({name}) => [name, `${env.PR_IOS_HANDOFF}/${name}`]) : [],
+  )
   // A failed-jobs rerun republishes the original build bytes, but gets a new
   // receipt for this publication attempt so the notifier cannot pick an old run.
   receipt.buildAttempt = coordinates.attempt
@@ -161,6 +166,7 @@ export async function publishIosArtifacts(directory, env = process.env, {exec = 
         ...(name === assets.iphone.name && receipt.app.mobileFingerprint
           ? ["--fingerprint", receipt.app.mobileFingerprint]
           : []),
+        ...(handoff.has(name) ? ["--copy-from", handoff.get(name)] : []),
       ],
       {stdio: "inherit", env},
     )

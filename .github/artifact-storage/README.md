@@ -36,6 +36,16 @@ parts, and up to five SDK attempts per request. Failed multipart uploads are
 aborted. Publication verifies the complete file through the public CDN before
 adding it to the index.
 
+A new `pr-builds` file of 1 MiB or more whose bytes R2 already holds is copied
+within R2 instead of uploaded, because AWS bills the runners' uploads: from
+`--copy-from <bucket>/<key>` (the iOS publish jobs name the Mac's handoff in the
+shadow bucket), else from an indexed file of that folder with the same SHA-256
+and size (a later push's reused ASG client, the same BES firmware). R2 ignores
+If-None-Match on a copy, so only those names, which are a run's or a digest's,
+are copied; smaller records keep the atomic conditional upload. The copy is
+verified like an upload, and one that fails verification is removed and the file
+uploaded.
+
 ## Commands
 
 ```sh

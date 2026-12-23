@@ -383,6 +383,15 @@ export async function publishReleaseAsset({
   throw new Error(`Could not publish ${name} after ${maxAttempts} attempts: ${lastError.message}`, {cause: lastError})
 }
 
+/** `--copy-from <bucket>/<key>`: where R2 already holds the file's bytes, to copy them from instead of uploading. */
+export function copySource(value) {
+  if (value === undefined) return undefined
+  const match = /^([a-z0-9][a-z0-9-]{1,61}[a-z0-9])\/(.+)$/.exec(value)
+  if (!match || match[2].split("/").some((part) => !part || part === "." || part === ".."))
+    throw new Error("--copy-from must be <bucket>/<key>")
+  return {bucket: match[1], key: match[2]}
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2))
   if (!args.file || !args.name || !args["release-id"] || !args.repository) {
@@ -401,6 +410,7 @@ async function main() {
       replace: args.replace === "true",
       replaces: args.replaces,
       fingerprint: args.fingerprint,
+      copyFrom: copySource(args["copy-from"]),
     })
     return
   }

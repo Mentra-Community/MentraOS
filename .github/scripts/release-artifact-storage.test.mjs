@@ -24,6 +24,7 @@ import {
   validateIndex,
 } from "./release-artifact-storage.mjs"
 import {matchesPattern, parseArgs, removeAsset} from "./release-assets.mjs"
+import {copySource} from "./publish-immutable-release-asset.mjs"
 
 const repository = "Mentra-Community/MentraOS"
 const release = {id: 123, tag_name: "mentra-builds-v3.2.0", draft: false}
@@ -46,14 +47,17 @@ function memoryStore() {
   let sequence = 0
   return {
     values,
+    // Other buckets of the account: name -> Map(key -> {body, metadata}).
+    buckets: {},
     uploads: 0,
+    copies: 0,
     async list(prefix) {
       return [...values]
         .filter(([key]) => key.startsWith(prefix))
         .map(([Key, value]) => ({Key, ETag: value.etag, LastModified: value.modified}))
     },
-    async head(key) {
-      const value = values.get(key)
+    async head(key, bucket) {
+      const value = (bucket ? this.buckets[bucket] : values)?.get(key)
       return value
         ? {ContentLength: value.body.length, Metadata: value.metadata, ETag: value.etag, LastModified: value.modified}
         : null
@@ -81,6 +85,13 @@ function memoryStore() {
         ...artifactHeaders(file, hash, options.fingerprint),
         ...(options.etag ? {IfMatch: options.etag} : {IfNoneMatch: "*"}),
       })
+    },
+    async copy(key, source, file, hash, options = {}) {
+      this.copies++
+      const from = (source.bucket ? this.buckets[source.bucket] : values).get(source.key)
+      const {ContentLength, ...headers} = artifactHeaders(file, hash, options.fingerprint)
+      values.set(key, {body: from.body, etag: `etag-${++sequence}`, metadata: headers.Metadata, modified: new Date(),
+        cacheControl: headers.CacheControl})
     },
     async remove(key) {
       values.delete(key)
@@ -663,4 +674,69 @@ test("download patterns support multiple exact/glob selections without interpret
   ])
   assert.equal(matchesPattern("app-1.apk", "app-*.apk"), true)
   assert.equal(matchesPattern("app-1Xapk", "app-*.apk"), false)
+})
+
+// A PR build's file, big enough to copy within R2 rather than upload.
+async function prBuild(t, bytes = Buffer.alloc(1536 * 1024, "a")) {
+  const options = await fixture(t)
+  await writeFile(options.file, bytes)
+  // The public bytes are the store's: verification hashes what the name holds.
+  options.verify = async (_repository, asset) => {
+    const body = options.store.values.get(asset.id.slice(3)).body
+    if (`sha256:${createHash("sha256").update(body).digest("hex")}` !== asset.digest)
+      throw new Error("Downloaded artifact SHA-256 mismatch")
+  }
+  return {...options, release: {...release, tag_name: "pr-builds"}}
+}
+
+test("a PR file the folder already holds is copied within R2, not uploaded again", async (t) => {
+  const options = await prBuild(t)
+  await publishR2Artifact({...options, name: `asg-pr-1-${"a".repeat(40)}-x.apk`})
+  const asset = await publishR2Artifact({...options, name: `asg-pr-2-${"b".repeat(40)}-x.apk`})
+  assert.equal(options.store.uploads, 1)
+  assert.equal(options.store.copies, 1)
+  assert.equal(asset.digest, `sha256:${await sha256File(options.file)}`)
+  const index = JSON.parse((await options.store.read(`${repository}/releases/pr-builds/_assets.json`)).body)
+  assert.deepEqual(index.assets.map((a) => a.name), [`asg-pr-1-${"a".repeat(40)}-x.apk`, `asg-pr-2-${"b".repeat(40)}-x.apk`])
+})
+
+test("a PR file is copied from the bucket the build handed it off in", async (t) => {
+  const options = await prBuild(t)
+  options.store.buckets["mentra-ci-shadow"] = new Map([["pr-ios-handoff/9-1/app.ipa", {body: await readFile(options.file)}]])
+  const asset = await publishR2Artifact({...options, name: "app.ipa", fingerprint: "f".repeat(64),
+    copyFrom: {bucket: "mentra-ci-shadow", key: "pr-ios-handoff/9-1/app.ipa"}})
+  assert.equal(options.store.uploads, 0)
+  assert.equal(options.store.copies, 1)
+  assert.equal(asset.label, `mobile-v1:${"f".repeat(64)}:${await sha256File(options.file)}`)
+})
+
+test("a copy of other bytes is removed and the file uploaded", async (t) => {
+  const options = await prBuild(t)
+  options.store.buckets.shadow = new Map([["handoff/app.ipa", {body: Buffer.alloc(1536 * 1024, "b")}]])
+  const asset = await publishR2Artifact({...options, name: "app.ipa", copyFrom: {bucket: "shadow", key: "handoff/app.ipa"}})
+  assert.equal(options.store.copies, 1)
+  assert.equal(options.store.uploads, 1)
+  assert.equal(asset.digest, `sha256:${await sha256File(options.file)}`)
+  assert.deepEqual(options.store.values.get(asset.id.slice(3)).body, await readFile(options.file))
+})
+
+test("a missing source, a small file or a release's file is uploaded", async (t) => {
+  const options = await prBuild(t)
+  await publishR2Artifact({...options, name: "one.ipa", copyFrom: {bucket: "shadow", key: "gone.ipa"}})
+  assert.deepEqual([options.store.uploads, options.store.copies], [1, 0])
+  await publishR2Artifact({...options, release, name: "one.ipa"})
+  await publishR2Artifact({...options, release, name: "two.ipa"})
+  assert.deepEqual([options.store.uploads, options.store.copies], [3, 0])
+  await writeFile(options.file, "a small record")
+  await publishR2Artifact({...options, name: "record.json"})
+  await publishR2Artifact({...options, name: "record-again.json"})
+  assert.deepEqual([options.store.uploads, options.store.copies], [5, 0])
+})
+
+test("--copy-from names a bucket and a key", () => {
+  assert.equal(copySource(undefined), undefined)
+  assert.deepEqual(copySource("mentra-ci-shadow/pr-ios-handoff/9-1/app.ipa"),
+    {bucket: "mentra-ci-shadow", key: "pr-ios-handoff/9-1/app.ipa"})
+  for (const value of ["", "bucket", "bucket/", "Bucket/key", "bucket/../key", "bucket/a//b"])
+    assert.throws(() => copySource(value), /--copy-from/)
 })
