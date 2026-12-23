@@ -87,7 +87,7 @@ Reference: https://docs.mentraglass.com/app-devs/core-concepts/webviews/back-nav
   paste it into the search bar on the Mentra App's Home. It opens there and
   stays on their Home. There is no store upload and no approval for this.
 - To be found by name in that search, the user submits the same URL once at
-  https://console.mentraglass.com (My miniapps, Submit a miniapp). Mentra
-  reviews it; new code after that needs no review.
+  https://console.mentraglass.com (Submit miniapp). Mentra reviews
+  it; new code after that needs no review.
 
 Reference: https://docs.mentraglass.com/app-devs/getting-started/publish

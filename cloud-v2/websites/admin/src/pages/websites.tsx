@@ -21,7 +21,7 @@ export interface WebsiteClient {
   environment: "production" | "development";
   redirectUris: string[];
   packageName: string;
-  /** The developer who registered it in the Developer Console; null for one registered here. */
+  /** The developer who registered it in Mentra Console; null for one registered here. */
   ownerUserId: string | null;
   access: "public" | "private";
   accessWorkspaceIds: string[];
@@ -179,7 +179,7 @@ export function WebsitesPage() {
           <p className="mt-1 text-sm text-[#68746d]">
             A registered website can offer Sign in with Mentra. The person is asked to allow it, and the site then
             reaches their data in one miniapp, through that miniapp's own backend. It never receives a token for
-            Mentra itself. Developers register their own in the Developer Console, for a miniapp on their own
+            Mentra itself. Developers register their own in Mentra Console, for a miniapp on their own
             domain; here you can register one for any miniapp at any address, and see and switch off them all.
           </p>
         </div>

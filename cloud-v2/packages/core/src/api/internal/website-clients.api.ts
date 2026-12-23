@@ -1,6 +1,6 @@
 /**
  * @fileoverview The Store's signed service API for a developer's own miniapp websites, mounted at
- * `/api/internal/website-clients` (`services/oidc/website-clients.service.ts`). The Developer Console
+ * `/api/internal/website-clients` (`services/oidc/website-clients.service.ts`). Mentra Console
  * registers and changes them through it; Core never calls the Store.
  *
  * `serviceAuth` authenticates every route and each is the Store's (403 `forbidden` for any other service).

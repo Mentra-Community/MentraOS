@@ -3,7 +3,7 @@
 Each Core runs its own sign-in server, an OpenID Connect provider built on
 panva's [`oidc-provider`](https://github.com/panva/node-oidc-provider). It is the
 one place Mentra's websites and the `mentra` CLI sign in: the admin portal, the
-workspace portal, the Developer Console and the CLI. Every token a website or the
+workspace portal, Mentra Console and the CLI. Every token a website or the
 CLI holds is issued by Core.
 
 Behind the sign-in server, one identity provider checks who the person is:
@@ -155,7 +155,7 @@ registration.
 | --- | --- | --- | --- |
 | `admin_portal` | The admin portal | `client_secret_post` | No |
 | `workspace_portal` | The workspace portal | `client_secret_post` | No |
-| `console` | The Developer Console | `client_secret_post` | Yes |
+| `console` | Mentra Console | `client_secret_post` | Yes |
 | `cli` | The `mentra` CLI | Public (`none`), loopback redirects on `127.0.0.1` | Yes |
 
 - At most one client of each kind. Client IDs are 1–64 letters, digits, `_` or
@@ -185,8 +185,8 @@ not in `CLOUD_CORE_OIDC_CLIENTS`, and take effect at once.
 | `browser` | Public (`none`) | A single-page site with no server session |
 
 - **Who registers one.**
-  - *A developer, for their own miniapp*, on the Developer Console's
-    **Websites** page (through Core's service API; see
+  - *A developer, for their own miniapp*, on Mentra Console's
+    **Sign in with Mentra** page (through Core's service API; see
     [Store integration](store-integration.md#miniapp-websites)). A package name
     belongs to the domain it is served from ([the registry's domain rule](registry.md)),
     and a website's redirect URIs say where a sign-in is delivered, so a
@@ -323,9 +323,9 @@ issuer, and the `cli` client's ID. It answers 404
 `{error: "not_configured"}` when the sign-in server is off or no `cli` client is
 registered. Both answers are `no-store`.
 
-### The Developer Console
+### Mentra Console
 
-The Developer Console is a confidential client of the Core whose Store runs it;
+Mentra Console is a confidential client of the Core whose Store runs it;
 the Store backend is its server side. Register it with the Console's callback:
 
 ```json
@@ -393,7 +393,7 @@ with that sign-in, for the site the person came from. Without a `signOutUrl` (or
 fails) the portal shows its own signed-out page with **Sign in again**. When the
 client registers other post-logout URIs but not `<portal origin>/`, the URL
 names the client alone and the sign-in server asks to confirm. Other sites the
-person is signed in to (the other portal, the Developer Console) stay signed in
+person is signed in to (the other portal, Mentra Console) stay signed in
 until they sign out there.
 
 ### Sessions and cookies

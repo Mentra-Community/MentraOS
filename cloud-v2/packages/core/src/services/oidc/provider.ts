@@ -14,7 +14,7 @@
  *   with the grant's ID as `mentra_grant`), never for Core's API, and every
  *   other client the reverse. Their consent screen runs at every authorization,
  *   so a person can add or remove miniapps each time they connect.
- * - Refresh tokens go to clients registered for them (the Developer Console
+ * - Refresh tokens go to clients registered for them (Mentra Console
  *   and the CLI). They rotate; reusing a spent one fails and ends its grant.
  *   They do not end with the sign-in site's session.
  * - A company person (`entra:<tid>`, signed in with Microsoft) is accepted

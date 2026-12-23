@@ -134,7 +134,7 @@ An invitation link lands on `/invitation`, which reads the token from the tab's 
 A link Core reports as no longer valid is shown as such once and then forgotten. Pending
 invitations are the link's and those addressed to your verified email, each shown once;
 **Dismiss** hides one in this browser only (Core does not record a refusal, and its link keeps
-working). The sidebar has no link to the Developer Console. Company sign-in
+working). The sidebar has no link to Mentra Console. Company sign-in
 (enterprise orgs and trusted issuers) is not in the navigation; its pages stay reachable
 at `/enterprise` until it returns as workspace settings.
 

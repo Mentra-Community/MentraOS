@@ -9,7 +9,7 @@ MentraOS deploys the admin console and the sign-in site:
 Production hostnames omit the environment label (`admin.mentraglass.com`).
 
 The workspace portal (`portal.mentraglass.com`, the `mentra-enterprise-portal-<env>`
-projects), the Developer Console and the Store website are separate, closed-source
+projects), Mentra Console and the Store website are separate, closed-source
 sites, deployed outside MentraOS.
 
 Use one Pages project per surface per environment. That keeps each website's

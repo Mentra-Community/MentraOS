@@ -23,7 +23,7 @@
  *   redirect URIs' origins, which is where the portals return after sign-out.
  *   A configured list, empty included, is used as it is. The CLI registers
  *   none unless configured.
- * - The Developer Console and the CLI get refresh tokens; the portals do not.
+ * - Mentra Console and the CLI get refresh tokens; the portals do not.
  *
  * `findClient` is the one lookup the provider and Core's token checks use. It
  * answers:
@@ -51,7 +51,7 @@ export type ClientKind = (typeof CLIENT_KINDS)[number]
 const DEFAULT_NAMES: Record<ClientKind, string> = {
   admin_portal: "Mentra admin portal",
   workspace_portal: "Mentra Portal",
-  console: "Mentra Developer Console",
+  console: "Mentra Console",
   cli: "Mentra CLI",
 }
 

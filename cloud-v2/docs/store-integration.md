@@ -56,8 +56,8 @@ The license routes, for the Store only, sit beside these at `/api/internal/licen
 | `GET /api/internal/licenses?ownerType=workspace&ownerId=` | `{licenses}`: one workspace's licenses, with seats used. |
 
 - **Principals.** A bearer credential is what a person or a key presented to the
-  Store: a Core access token from the Core's sign-in server (issued to the
-  Developer Console or the CLI, first-party clients in
+  Store: a Core access token from the Core's sign-in server (issued to
+  Mentra Console or the CLI, first-party clients in
   `CLOUD_CORE_OIDC_CLIENTS`; see [`signin.md`](signin.md)) or a Core key. Phone
   Core tokens, ID tokens, Supabase tokens and another environment's tokens are
   refused. A `mentra_user` credential is the Store vouching for a
@@ -79,7 +79,7 @@ be cached for up to five minutes; a cached answer never authorizes a write.
 
 ## Miniapp websites
 
-The Developer Console's **Websites** page lets a developer register their
+Mentra Console's **Sign in with Mentra** page lets a developer register their
 miniapp's website for Sign in with Mentra
 ([Miniapp websites](signin.md#miniapp-websites)). The Store relays each call to
 `/api/internal/website-clients`, for the Store only, with `token`, the acting
@@ -263,7 +263,7 @@ types and the client methods (`getRegistryEntry`, `archiveRegistry`,
 
 ## Signing people in to the Store
 
-The Developer Console signs in through the Core the Store belongs to
+Mentra Console signs in through the Core the Store belongs to
 ([`signin.md`](signin.md)):
 
 - **The Console** is that Core's `console` client. The Store's

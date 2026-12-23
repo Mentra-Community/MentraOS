@@ -3,7 +3,7 @@
  * of an account-wide revocation.
  *
  * For a Mentra account (tenant `mentra`), every Supabase session of the person
- * ends (`signOutAllSessions`), so the sign-in page, the Developer Console and
+ * ends (`signOutAllSessions`), so the sign-in page, Mentra Console and
  * the CLI cannot refresh their way back in. A Private Cloud provider's
  * sessions belong to the customer, so Core does nothing there; Core still
  * refuses that provider's earlier tokens through `webSignInsRevokedAt`.
