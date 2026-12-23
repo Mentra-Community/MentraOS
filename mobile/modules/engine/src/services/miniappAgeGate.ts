@@ -55,11 +55,44 @@ export interface MiniappAgeGateDependencies {
   warn(message: string, error?: unknown): void
 }
 
+export type WhileAsking = <T>(ask: () => Promise<T>) => Promise<T>
+
+/** A question several callers may wait on: each one's `whileAsking` runs while it is open, whenever it joined. */
+export class SharedQuestion {
+  private readonly callers: WhileAsking[] = []
+  private open: Promise<unknown> | null = null
+
+  join(whileAsking?: WhileAsking): void {
+    if (!whileAsking) return
+    this.callers.push(whileAsking)
+    if (this.open) this.tell(whileAsking, this.open)
+  }
+
+  ask: WhileAsking = async (ask) => {
+    const open = ask()
+    this.open = open
+    for (const whileAsking of this.callers) this.tell(whileAsking, open)
+    try {
+      return await open
+    } finally {
+      this.open = null
+    }
+  }
+
+  private tell(whileAsking: WhileAsking, open: Promise<unknown>): void {
+    // Whoever asked handles a question that fails.
+    void whileAsking(() => open).catch(() => {})
+  }
+}
+
 export interface MiniappAgeGate {
   /** The age needed to install or open a miniapp with this rating here, or null when it isn't gated. */
   requiredAge(ageRating: unknown): number | null
-  /** Check the person against the miniapp's rating. `ask`: they're in front of the app and may be asked their age. */
-  check(miniapp: AgeRatedMiniapp, options: {ask: boolean}): Promise<AgeGateVerdict>
+  /**
+   * Check the person against the miniapp's rating. `ask`: they're in front of the app and may be asked their age,
+   * which `whileAsking` runs, for a caller with a time limit to leave it out.
+   */
+  check(miniapp: AgeRatedMiniapp, options: {ask: boolean; whileAsking?: WhileAsking}): Promise<AgeGateVerdict>
 }
 
 const LOWEST_AGE = 4
@@ -92,7 +125,10 @@ function isDeclared(declared: DeclaredAge | null): declared is {declaredAge: num
 /** Build the age gate over its dependencies. */
 export function createMiniappAgeGate(deps: MiniappAgeGateDependencies): MiniappAgeGate {
   /** One question at a time per account: every check waiting on it shares the answer. */
-  const asking = new Map<string, Promise<DeclaredAge | "cancelled" | "unavailable">>()
+  const asking = new Map<
+    string,
+    {question: SharedQuestion; answer: Promise<DeclaredAge | "cancelled" | "unavailable">}
+  >()
 
   const requiredAge = (ageRating: unknown): number | null => {
     const host = hostMinimumAge(deps.hostAgeRating())
@@ -115,15 +151,20 @@ export function createMiniappAgeGate(deps: MiniappAgeGateDependencies): MiniappA
    * Ask, unless a question for the account is open (its answer is shared) or one answered while this check was
    * reading Core: a read that started before that answer was kept may come back empty, and must not ask again.
    */
-  const askOnce = (account: string, ask: () => Promise<number | null>) => {
+  const askOnce = (account: string, ask: () => Promise<number | null>, whileAsking?: WhileAsking) => {
     const pending = asking.get(account)
-    if (pending) return pending
+    if (pending) {
+      pending.question.join(whileAsking)
+      return pending.answer
+    }
     const answered = deps.cached(account)
     if (isDeclared(answered)) return Promise.resolve(answered)
-    const question = (async (): Promise<DeclaredAge | "cancelled" | "unavailable"> => {
+    const question = new SharedQuestion()
+    question.join(whileAsking)
+    const answer = (async (): Promise<DeclaredAge | "cancelled" | "unavailable"> => {
       let age: number | null
       try {
-        age = await ask()
+        age = await question.ask(ask)
       } catch (error) {
         deps.warn("The age question could not be shown", error)
         return "cancelled"
@@ -143,13 +184,13 @@ export function createMiniappAgeGate(deps: MiniappAgeGateDependencies): MiniappA
         return "unavailable"
       }
     })().finally(() => asking.delete(account))
-    asking.set(account, question)
-    return question
+    asking.set(account, {question, answer})
+    return answer
   }
 
   return {
     requiredAge,
-    async check(miniapp, {ask}) {
+    async check(miniapp, {ask, whileAsking}) {
       const required = requiredAge(miniapp.ageRating)
       if (required === null) return "allowed"
 
@@ -172,7 +213,7 @@ export function createMiniappAgeGate(deps: MiniappAgeGateDependencies): MiniappA
       if (!isDeclared(declared)) {
         const asker = ask ? deps.asker() : null
         if (!asker) return "unknown"
-        const answer = await askOnce(account, asker)
+        const answer = await askOnce(account, asker, whileAsking)
         if (answer === "cancelled" || answer === "unavailable") return answer
         declared = answer
       }
@@ -244,9 +285,9 @@ export function miniappRequiredAge(ageRating: unknown): number | null {
  */
 export async function checkMiniappAge(
   miniapp: AgeRatedMiniapp,
-  options: {interactive: boolean},
+  options: {interactive: boolean; whileAsking?: WhileAsking},
 ): Promise<AgeGateVerdict> {
-  const verdict = await gate().check(miniapp, {ask: options.interactive})
+  const verdict = await gate().check(miniapp, {ask: options.interactive, whileAsking: options.whileAsking})
   if (options.interactive && (verdict === "too_young" || verdict === "unavailable")) {
     try {
       getUiSeams().showAgeRestricted?.({

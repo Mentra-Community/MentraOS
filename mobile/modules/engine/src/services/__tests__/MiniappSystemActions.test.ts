@@ -55,6 +55,7 @@ beforeEach(() => {
   results = mock(() => {})
   actions = new MiniappSystemActions({
     sendResult: results,
+    waitForPerson: (_pkg, _requestId, ask) => ask(),
     ownFilesDirectory: (packageName) => new FakeDirectory(FakePaths.document, "mentra_blobs", "partition", packageName),
   })
 })
@@ -213,6 +214,7 @@ describe("open URL", () => {
     const isHostLink = mock((url: string) => url.startsWith("com.mentra:") || url.startsWith("https://apps.example/"))
     const hosted = new MiniappSystemActions({
       sendResult: results,
+      waitForPerson: (_pkg, _requestId, ask) => ask(),
       ownFilesDirectory: (packageName) =>
         new FakeDirectory(FakePaths.document, "mentra_blobs", "partition", packageName),
       isHostLink,
@@ -227,6 +229,7 @@ describe("open URL", () => {
   it("refuses a link when the host can't say whether it is its own", async () => {
     const hosted = new MiniappSystemActions({
       sendResult: results,
+      waitForPerson: (_pkg, _requestId, ask) => ask(),
       ownFilesDirectory: (packageName) =>
         new FakeDirectory(FakePaths.document, "mentra_blobs", "partition", packageName),
       isHostLink: () => {

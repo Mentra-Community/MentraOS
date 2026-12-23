@@ -56,7 +56,13 @@ import {fleetEvents} from "./fleet/fleetEvents"
 import localMiniappRuntime, {type InstalledMiniappManifest} from "./LocalMiniappRuntime"
 import {checkManifestVersions} from "./manifestVersionGate"
 import type {MentraJSRouter} from "./MentraJSRouter"
-import {checkMiniappAge, type AgeGateVerdict, type AgeRatedMiniapp} from "./miniappAgeGate"
+import {
+  checkMiniappAge,
+  SharedQuestion,
+  type AgeGateVerdict,
+  type AgeRatedMiniapp,
+  type WhileAsking,
+} from "./miniappAgeGate"
 import {isDevelopmentApp, packageNameOfApp} from "./miniappAppId"
 import {developmentOriginName, miniappOrigin, miniappOriginUrl, type MiniappOriginPlatform} from "./miniappOrigin"
 import {recordMiniappScreenOrigin} from "./miniappScreenOrigin"
@@ -145,6 +151,8 @@ export interface RuntimeLaunchOptions {
    * ({@link MiniappLauncher.waitForUpdate}), or it restarts a miniapp around an install.
    */
   checkForUpdate?: boolean
+  /** Runs while the launch asks the person something (their age), for a caller with a time limit to leave it out. */
+  whileAsking?: WhileAsking
 }
 
 function availabilityMode(options?: RuntimeLaunchOptions): MiniappAvailabilityMode {
@@ -252,6 +260,8 @@ class MiniappLauncher {
    * callers share the same promise.
    */
   private readonly inFlight = new Map<string, Promise<LaunchResult>>()
+  /** What each in-flight launch may ask the person, for every caller that shares it. */
+  private readonly questions = new Map<string, SharedQuestion>()
   /** In-flight launches that keep their context out of the running tray (a hidden action wake). */
   private readonly hiddenInFlight = new Set<string>()
 
@@ -619,6 +629,7 @@ class MiniappLauncher {
     // Coalesce concurrent launches of the same package onto one promise.
     const pending = this.inFlight.get(packageName)
     if (pending) {
+      this.questions.get(packageName)?.join(runtimeOptions?.whileAsking)
       const joinedHidden = this.hiddenInFlight.has(packageName)
       let result: LaunchResult
       try {
@@ -633,7 +644,10 @@ class MiniappLauncher {
       return result
     }
 
-    const launch = this.spawn(packageName, hints, {...runtimeOptions, projectRunning})
+    const question = new SharedQuestion()
+    question.join(runtimeOptions?.whileAsking)
+    this.questions.set(packageName, question)
+    const launch = this.spawn(packageName, hints, {...runtimeOptions, projectRunning, whileAsking: question.ask})
     this.inFlight.set(packageName, launch)
     if (!projectRunning) this.hiddenInFlight.add(packageName)
     try {
@@ -644,6 +658,7 @@ class MiniappLauncher {
       throw error
     } finally {
       this.inFlight.delete(packageName)
+      this.questions.delete(packageName)
       this.hiddenInFlight.delete(packageName)
     }
   }
@@ -704,7 +719,10 @@ class MiniappLauncher {
     // answered. Only a launch the person makes in front of the app may ask.
     const verdict = await checkMiniappAge(
       {packageName, name: resolved.installedManifest?.name || packageName, ageRating: resolved.ageRating},
-      {interactive: projectRunning && AppState.currentState === "active"},
+      {
+        interactive: projectRunning && AppState.currentState === "active",
+        whileAsking: runtimeOptions?.whileAsking,
+      },
     )
     if (verdict !== "allowed") throw new MiniappAgeRestrictedError(packageName, verdict)
     if (

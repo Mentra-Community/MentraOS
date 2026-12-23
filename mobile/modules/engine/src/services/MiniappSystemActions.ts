@@ -20,6 +20,7 @@ import {Linking} from "react-native"
 import {File, type Directory} from "expo-file-system"
 
 import {MiniappErrorCode} from "@mentra/miniapp"
+import type {WaitForPerson} from "./MiniappRequests"
 import {fileInside, writeHandoffFile, type Handoff} from "./miniappFiles"
 import {isNetworkUrl, safeFileName, urlScheme} from "./miniappPaths"
 import {openShareSheet} from "./shareSheet"
@@ -40,6 +41,8 @@ type SendResult = (
 
 export interface MiniappSystemActionsHooks {
   sendResult: SendResult
+  /** Runs what the person is asked, without counting the wait against the request's time limit. */
+  waitForPerson: WaitForPerson
   /**
    * The directory holding this miniapp's own files (its `session.blob` store) in
    * the data partition it uses now. Throws while no account is known.
@@ -93,6 +96,8 @@ export class MiniappSystemActions {
       filename?: string
       url?: string
     }
+    const share = (options: Parameters<typeof openShareSheet>[0]) =>
+      this.hooks.waitForPerson(packageName, requestId, () => openShareSheet(options))
     let handoff: Handoff | null = null
     try {
       if (base64) {
@@ -100,10 +105,10 @@ export class MiniappSystemActions {
         handoff = await writeHandoffFile(name, "shared_file", (target) =>
           target.writeSync(base64, {encoding: "base64"}),
         )
-        await openShareSheet({url: handoff.file.uri, type: mimeType || OCTET, filename: name, title})
+        await share({url: handoff.file.uri, type: mimeType || OCTET, filename: name, title})
       } else if (url) {
         if (isNetworkUrl(url)) {
-          await openShareSheet({url, title, message: text})
+          await share({url, title, message: text})
         } else {
           const own = this.ownFile(packageName, url)
           if (!own) {
@@ -117,10 +122,10 @@ export class MiniappSystemActions {
           // A copy in the cache: Android's share provider serves only the cache,
           // and the sheet then gets a file the host placed, not a path it was given.
           handoff = await writeHandoffFile(own.name, "shared_file", (target) => own.copySync(target))
-          await openShareSheet({url: handoff.file.uri, title, message: text})
+          await share({url: handoff.file.uri, title, message: text})
         }
       } else {
-        await openShareSheet({message: text || "", title})
+        await share({message: text || "", title})
       }
       this.hooks.sendResult(packageName, requestId, true, {success: true})
     } catch (error: any) {

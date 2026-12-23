@@ -107,7 +107,11 @@ beforeEach(() => {
   clock = spyOn(Date, "now").mockImplementation(() => now)
   shareOpen.mockReset().mockResolvedValue(undefined)
   results = mock(() => {})
-  store = new BlobStore({sendResult: results, getPartition: () => ({id: "user", personalUserId: null})})
+  store = new BlobStore({
+    sendResult: results,
+    waitForPerson: (_pkg, _requestId, ask) => ask(),
+    getPartition: () => ({id: "user", personalUserId: null}),
+  })
   const source = new File(Paths.document, "recording.wav")
   fs.writeFileSync(source.path, bytes)
   Object.assign(store, {

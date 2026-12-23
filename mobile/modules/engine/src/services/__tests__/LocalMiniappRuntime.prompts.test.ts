@@ -9,7 +9,7 @@ mock.module("../../utils/timers", () => ({
     clearTimeout: (id: number) => clearTimeout(id),
   },
 }))
-const {currentFix, FIX_TIMEOUT_MS} = await import("../currentFix")
+const {MiniappRequests} = await import("../MiniappRequests")
 const {resolveForegroundLocationPermission} = await import("../ForegroundLocationPermission")
 
 // The real request handlers, without the runtime's native imports: what a miniapp gets when the person
@@ -36,6 +36,7 @@ type Answer = {ok: boolean; data?: unknown; error?: {code: string; message: stri
 
 function host(location: Record<string, unknown> = {}, wifi: () => Promise<boolean> = async () => true) {
   const answers: Answer[] = []
+  let sent = 0
   const Location = {
     Accuracy: {Low: 2},
     getForegroundPermissionsAsync: async () => ({status: "undetermined"}),
@@ -54,7 +55,6 @@ function host(location: Record<string, unknown> = {}, wifi: () => Promise<boolea
     MiniappErrorCode,
     MiniappRequestType,
     resolveForegroundLocationPermission,
-    currentFix,
     phoneStreamCoordinator: {startManaged},
     permissions: {check: async () => false, request: wifi},
     PermissionFeatures: {LOCAL_WIFI: "local_wifi"},
@@ -63,17 +63,32 @@ function host(location: Record<string, unknown> = {}, wifi: () => Promise<boolea
     normalizeCaptureAudio: () => undefined,
   }
   const Host = new Function(...Object.keys(names), `${code}; return Host`)(...Object.values(names))
+  const requests = new MiniappRequests((_app, _id, message) =>
+    answers.push({ok: false, data: undefined, error: {code: MiniappErrorCode.ACTION_TIMEOUT, message}}),
+  )
   const runtime = Object.assign(new Host(), {
+    requests,
     requireManifestPermission: () => true,
-    sendResult: (_app: string, _id: string, ok: boolean, data?: unknown, error?: Answer["error"]) =>
-      answers.push({ok, data, error}),
+    sendResult: (app: string, id: string, ok: boolean, data?: unknown, error?: Answer["error"]) => {
+      const outcome = requests.finish(app, id)
+      if (outcome === "send") answers.push({ok, data, error})
+      return outcome !== "late"
+    },
   })
+  const run = (type: MiniappRequestType, handle: (id: string) => Promise<void>) => {
+    const id = `r${++sent}`
+    requests.start("com.a", id, type)
+    return handle(id)
+  }
   return {
     answers,
     Location,
     startManaged,
-    locate: () => runtime.handleLocationPoll("com.a", "r"),
-    stream: () => runtime.handleManagedStreamStart("com.a", {ingest: "whip"}, "r"),
+    locate: () => run(MiniappRequestType.LOCATION_POLL, (id) => runtime.handleLocationPoll("com.a", id)),
+    stream: () =>
+      run(MiniappRequestType.MANAGED_STREAM_START, (id) =>
+        runtime.handleManagedStreamStart("com.a", {ingest: "whip"}, id),
+      ),
   }
 }
 
@@ -117,14 +132,17 @@ test("a fix that never comes ends with a clear error, counted from the answer, a
   void h.locate()
   await passes(0)
   await passes(TEN_MINUTES)
-  await passes(FIX_TIMEOUT_MS - 1)
+  await passes(60_000 - 1)
   expect(h.answers).toEqual([])
   await passes(1)
   expect(h.answers).toEqual([
     {
       ok: false,
       data: undefined,
-      error: {code: MiniappErrorCode.ACTION_TIMEOUT, message: "The phone got no location fix within 60 seconds"},
+      error: {
+        code: MiniappErrorCode.ACTION_TIMEOUT,
+        message: "The Mentra App didn't finish miniapp_location_poll within 60 seconds",
+      },
     },
   ])
   void h.locate()

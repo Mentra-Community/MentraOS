@@ -82,6 +82,26 @@ beforeEach(() => {
 })
 
 describe("ratings", () => {
+  test("lets the caller stop its clock for the question alone", async () => {
+    answers = [20]
+    const whileAsking = async <T>(ask: () => Promise<T>) => {
+      calls.push("clock stopped")
+      const answer = await ask()
+      calls.push("clock running")
+      return answer
+    }
+    const verdict = await createMiniappAgeGate(deps()).check({...notes, ageRating: "16+"}, {ask: true, whileAsking})
+    expect(verdict).toBe("allowed")
+    expect(calls).toEqual([
+      "fetch mu_alice",
+      "ask",
+      "clock stopped",
+      "clock running",
+      "store mu_alice 20",
+      "cache mu_alice",
+    ])
+  })
+
   test("Apple's categories name their minimum age; anything else declared counts as 18+", () => {
     expect([ratingMinimumAge("4+"), ratingMinimumAge("9+"), ratingMinimumAge("13+"), ratingMinimumAge("16+")]).toEqual([
       4, 9, 13, 16,
@@ -191,6 +211,36 @@ describe("the gate", () => {
     expect(await Promise.all([first, second])).toEqual(["allowed", "too_young"])
     expect(calls.filter((call) => call === "ask")).toHaveLength(1)
     expect(calls.filter((call) => call.startsWith("store"))).toEqual(["store mu_alice 16"])
+  })
+
+  test("a check that joins an open question stops its own clock too, until the answer", async () => {
+    let answer!: (age: number | null) => void
+    const gate = createMiniappAgeGate(deps({asker: () => () => new Promise((resolve) => (answer = resolve))}))
+    const clocks: string[] = []
+    const clock =
+      (name: string) =>
+      async <T>(ask: () => Promise<T>) => {
+        clocks.push(`${name} stopped`)
+        const result = await ask()
+        clocks.push(`${name} running`)
+        return result
+      }
+    // The first is a launch the person made, which has no clock.
+    const checks = [gate.check({...notes, ageRating: "16+"}, {ask: true})]
+    await Bun.sleep(0)
+    for (const name of ["a", "b"]) {
+      checks.push(
+        gate.check(
+          {...notes, packageName: `com.example.${name}`, ageRating: "16+"},
+          {ask: true, whileAsking: clock(name)},
+        ),
+      )
+    }
+    await Bun.sleep(0)
+    expect(clocks).toEqual(["a stopped", "b stopped"])
+    answer(16)
+    expect(await Promise.all(checks)).toEqual(["allowed", "allowed", "allowed"])
+    expect(clocks).toEqual(["a stopped", "b stopped", "a running", "b running"])
   })
 
   test("a read of Core that comes back empty after another check's answer was kept doesn't ask again", async () => {

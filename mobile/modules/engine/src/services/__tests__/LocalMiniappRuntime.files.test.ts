@@ -52,6 +52,7 @@ beforeEach(() => {
   instance.sendResult = mock(() => {})
   instance.systemActions = new MiniappSystemActions({
     sendResult: instance.sendResult,
+    waitForPerson: (_pkg, _requestId, ask) => ask(),
     ownFilesDirectory: (packageName: string) => new FakeDirectory(FakePaths.document, "mentra_blobs", "p", packageName),
   })
   host = instance

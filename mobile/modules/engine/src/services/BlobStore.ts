@@ -44,6 +44,7 @@ import {MiniappErrorCode} from "@mentra/miniapp"
 import {storage as mmkvStorage} from "../utils/storage/storage"
 import {sanitizeSegment, shareFileName, withDiskExt} from "./blobPaths"
 import {admitOpenFrom} from "./dataProtection"
+import type {WaitForPerson} from "./MiniappRequests"
 import {canonicalPath} from "./miniappFiles"
 import {miniappFileUrl} from "./miniappScreenOrigin"
 import {filePathOfUri, isNetworkUrl} from "./miniappPaths"
@@ -92,6 +93,8 @@ type SendResult = (
 
 export interface BlobStoreHooks {
   sendResult: SendResult
+  /** Runs what the person is asked, without counting the wait against the request's time limit. */
+  waitForPerson: WaitForPerson
   /** The data partition `packageName` uses now (same source SimpleStorage uses). Throws while no account is known. */
   getPartition: (packageName: string) => MiniappDataPartition
 }
@@ -675,7 +678,7 @@ export class BlobStore {
 
     // The company's policy can keep the phone's files out of the app: then the picker doesn't open, and the import
     // answers as if cancelled once the person has been told why.
-    if (!(await admitOpenFrom("files"))) {
+    if (!(await this.hooks.waitForPerson(packageName, requestId, () => admitOpenFrom("files")))) {
       this.hooks.sendResult(packageName, requestId, true, null)
       return
     }
@@ -684,10 +687,12 @@ export class BlobStore {
     // content:// URI, which can't be copied as a file and whose last segment is an id, not the file's name.
     let picked: DocumentPicker.DocumentPickerAsset | undefined
     try {
-      const result = await DocumentPicker.getDocumentAsync({
-        type: types.length ? types : "*/*",
-        copyToCacheDirectory: true,
-      })
+      const result = await this.hooks.waitForPerson(packageName, requestId, () =>
+        DocumentPicker.getDocumentAsync({
+          type: types.length ? types : "*/*",
+          copyToCacheDirectory: true,
+        }),
+      )
       picked = result.canceled ? undefined : result.assets[0]
     } catch (err) {
       // The picker unavailable: as a cancel, null rather than an error.
@@ -959,11 +964,13 @@ export class BlobStore {
       new File(tempDir, SHARE_LAST_USED_FILE).writeSync(String(Date.now()))
       this.activeShareDirs.set(tempDir.uri, (this.activeShareDirs.get(tempDir.uri) ?? 0) + 1)
       handoffStarted = true
-      await openShareSheet({
-        url: temp.uri,
-        type: meta.mimeType || OCTET,
-        filename: shareName,
-      })
+      await this.hooks.waitForPerson(packageName, requestId, () =>
+        openShareSheet({
+          url: temp.uri,
+          type: meta.mimeType || OCTET,
+          filename: shareName,
+        }),
+      )
       // The share sheet resolves once the OS accepts the handoff. Recipient apps may
       // still read the URI asynchronously, so retain this cache copy for GC.
       this.hooks.sendResult(packageName, requestId, true, {success: true})

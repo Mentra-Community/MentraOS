@@ -150,6 +150,7 @@ beforeEach(() => {
   results = []
   store = new BlobStore({
     sendResult: (_pkg, _requestId, ok, result, error) => results.push({ok, result, error}),
+    waitForPerson: (_pkg, _requestId, ask) => ask(),
     getPartition: () => ({id: partition, personalUserId: null}),
   })
 })

@@ -45,6 +45,7 @@ import {storage as mmkvStorage} from "../utils/storage"
 import {useCloudClientStatusStore} from "../stores/cloudClientStatus"
 import {islandNotifications} from "./NotificationsEmitter"
 import {BgTimer} from "../utils/timers"
+import {withinLimit} from "../utils/withinLimit"
 import {logCloudV2TranscriptMetric} from "./CloudTranscriptE2EMetrics"
 import {LocalMiniappUserIdentity} from "./LocalMiniappUserIdentity"
 import {nativeHttpResponseBody} from "./NativeHttpResponse"
@@ -107,6 +108,8 @@ const SESSION_CHANGED: FleetSendOutcome = {kind: "session_changed"}
 // been continuously NOT connected for this long. A quick reconnect cancels it; brief
 // flaps that recover don't fire. Raised as engine.notifications(connection_failed_persistent).
 const CLOUD_PERSISTENT_FAILURE_MS = 60_000
+/** How long a miniapp's storage waits for the signed-in account: as long as the request that needs it may take. */
+const USER_IDENTITY_TIMEOUT_MS = 60_000
 const LOCAL_MINIAPP_USER_ID_KEY = "mentra.localMiniapp.userId"
 
 /** Cancel the pending persistent-failure alarm + re-arm for the next outage. */
@@ -851,10 +854,12 @@ export const cloudClientService = {
    * token. A previously verified id is restored from MMKV so local miniapps
    * remain available after an offline process restart. On first sign-in,
    * callers join the auth module's single-flight exchange/refresh instead of
-   * falling back to an anonymous namespace.
+   * falling back to an anonymous namespace. A sign-in that doesn't answer fails
+   * after a while, so that the requests queued behind it aren't held up; the
+   * next one asks again.
    */
   async resolveMentraUserId(): Promise<string> {
-    return localMiniappUserIdentity.resolve(async () => {
+    const online = async () => {
       const hostIdentity = getAuth()?.getUserId
       if (hostIdentity) return await hostIdentity()
       if (!client) this.init()
@@ -864,7 +869,10 @@ export const cloudClientService = {
       await c.auth.getCoreToken()
       if (c !== client) throw new Error("cloud client changed while resolving user identity")
       return c.auth.identity.mentraUserId
-    })
+    }
+    return localMiniappUserIdentity.resolve(() =>
+      withinLimit(online(), USER_IDENTITY_TIMEOUT_MS, new Error("Sign-in did not answer in time")),
+    )
   },
 
   /** Read the stable Mentra user id after async identity resolution. */

@@ -768,6 +768,48 @@ describe("MiniappLauncher", () => {
       expect(gateCalls).not.toContain("ask")
     })
 
+    test("every caller of one launch stops its clock while the question is open", async () => {
+      const {setMiniappAgeGateDependenciesForTests} = await import("../miniappAgeGate")
+      let answer!: (age: number) => void
+      setMiniappAgeGateDependenciesForTests({
+        hostAgeRating: () => "12+",
+        account: async () => "mu_alice",
+        cached: () => null,
+        cache: () => {},
+        fetch: async () => declared,
+        store: async (_account, age) => ({declaredAge: age, declaredAgeAt: new Date().toISOString()}),
+        asker: () => () => new Promise((resolve) => (answer = resolve)),
+        now: () => new Date(),
+        warn: () => {},
+      })
+      manifestAgeRating = "16+"
+      const stopped = new Set<string>()
+      const start = (name?: string, packageName = "com.club") =>
+        miniappLauncher.ensureConnected(packageName, undefined, undefined, {
+          ...(name && {
+            whileAsking: async (ask) => {
+              stopped.add(name)
+              return ask().finally(() => stopped.delete(name))
+            },
+          }),
+        })
+      // The person's own tap, then a miniapp's request before the question opens, and one after.
+      const launches = [start(), start("before")]
+      try {
+        await Bun.sleep(0)
+        expect([...stopped]).toEqual(["before"])
+        launches.push(start("after"), start("another miniapp", "com.casino"))
+        await Bun.sleep(0)
+        expect([...stopped]).toEqual(["before", "after", "another miniapp"])
+      } finally {
+        // A launch left open would hold up the tests after this one.
+        answer(16)
+        await Promise.all(launches)
+      }
+      expect([...stopped]).toEqual([])
+      expect(mockRouter.spawnCalls.map((call) => call.packageName).sort()).toEqual(["com.casino", "com.club"])
+    })
+
     test("closing the question opens nothing", async () => {
       manifestAgeRating = "18+"
       answers = [null]

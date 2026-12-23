@@ -63,6 +63,7 @@ import {ENGINE_ONLY_USE_CASES, MIC_USE_CASES, isVoiceCallPackage, type MicUseCas
 import {variantConfiguration, type MiniappVariant} from "./miniappVariant"
 import {BlobStore} from "./BlobStore"
 import {createMiniappConfiguration, type MiniappConfiguration} from "./miniappConfiguration"
+import {MiniappRequests} from "./MiniappRequests"
 import {MiniappSystemActions} from "./MiniappSystemActions"
 import {CloudAudioSubscriptionSync} from "./CloudAudioSubscriptionSync"
 import {phoneCameraFovCoordinator} from "./PhoneCameraFovCoordinator"
@@ -98,7 +99,7 @@ import {
 import {prepareTtsSentences} from "./TtsTextSanitizer"
 import {handleWifiAdbRequest} from "./WifiAdbRequest"
 import {cloudClientService} from "./CloudClientService"
-import {miniappLauncher} from "./MiniappLauncher"
+import {miniappLauncher, type RuntimeLaunchOptions} from "./MiniappLauncher"
 import {
   ISLAND_SETTINGS_KEYS,
   type CameraFovPreset,
@@ -143,7 +144,6 @@ import type {ClientApp} from "../types/applet"
 import {HardwareType} from "../types/enums"
 import {appStoreHooks, useAppStatusStore, visibleMiniappPackage} from "../stores/apps"
 import appRegistry from "./AppRegistry"
-import {currentFix} from "./currentFix"
 import {resolveForegroundLocationPermission} from "./ForegroundLocationPermission"
 import {advanceMiniappPingLiveness, shouldHoldMiniappPingLiveness} from "./MiniappLiveness"
 import {listPhoneCalendarEvents, PhoneCalendarError} from "./PhoneCalendarService"
@@ -1099,6 +1099,7 @@ class LocalMiniappRuntime {
     // Fresh spawn → fresh handshake. Clear any prior handshake flag so
     // waitForConnect() blocks until this context's own CONNECT arrives.
     this.handshookApps.delete(packageName)
+    this.requests.drop(packageName)
     // If the app is already registered (e.g. QR scanned again for same package),
     // tear down its old subscriptions first so streamSubscribers doesn't keep
     // dangling references. The WebView will re-subscribe after its CONNECT.
@@ -1339,6 +1340,7 @@ class LocalMiniappRuntime {
   public unregisterApp(packageName: string): void {
     console.log(`${LOG_TAG}: unregisterApp(${packageName})`)
     this.clearActionState(packageName)
+    this.requests.drop(packageName)
     const releasedMicGateOverride = micStateCoordinator.clearMiniappGateOverrides(packageName)
     // Backstop for a miniapp that crashed or was killed mid-call: the microphone profile and the
     // PCM claim must not outlive the app that asked for them.
@@ -1505,14 +1507,34 @@ class LocalMiniappRuntime {
       return
     }
 
-    // Dispatch
+    // Only the miniapp that is running gets an answer.
+    if (requestId && this.connectedApps.has(packageName)) this.requests.start(packageName, requestId, requestType)
+    const failed = (error: unknown) => {
+      console.error(`${LOG_TAG}: ${requestType} from ${packageName} failed:`, error)
+      this.sendResult(packageName, requestId, false, undefined, {
+        code: MiniappErrorCode.INTERNAL,
+        message: error instanceof Error ? error.message : String(error),
+      })
+    }
+    try {
+      this.dispatch(packageName, requestType, payload, requestId)?.catch(failed)
+    } catch (error) {
+      failed(error)
+    }
+  }
+
+  /** Hands a request to its handler. Returns the handler's work, so that a failure it doesn't answer is answered. */
+  private dispatch(
+    packageName: string,
+    requestType: string,
+    payload: Record<string, unknown>,
+    requestId: string | undefined,
+  ): Promise<unknown> | void {
     switch (requestType) {
       case MiniappRequestType.CONNECT:
-        void this.handleConnect(packageName, payload, requestId)
-        break
+        return this.handleConnect(packageName, payload, requestId)
       case MiniappRequestType.AUTH_REFRESH:
-        void this.handleAuthRefresh(packageName, payload, requestId)
-        break
+        return this.handleAuthRefresh(packageName, payload, requestId)
       case MiniappRequestType.SUBSCRIBE:
         this.handleSubscribe(packageName, payload, requestId)
         break
@@ -1529,101 +1551,71 @@ class LocalMiniappRuntime {
         this.handleStopAudio(packageName, payload, requestId)
         break
       case MiniappRequestType.SPEAK:
-        this.handleSpeak(packageName, payload, requestId)
-        break
+        return this.handleSpeak(packageName, payload, requestId)
       case MiniappRequestType.SPEAKER_STREAM_OPEN:
-        void this.handleSpeakerStreamOpen(packageName, payload, requestId)
-        break
+        return this.handleSpeakerStreamOpen(packageName, payload, requestId)
       case MiniappRequestType.SPEAKER_STREAM_WRITE:
-        void this.handleSpeakerStreamWrite(packageName, payload, requestId)
-        break
+        return this.handleSpeakerStreamWrite(packageName, payload, requestId)
       case MiniappRequestType.SPEAKER_STREAM_CLOSE:
-        void this.handleSpeakerStreamClose(packageName, payload, requestId)
-        break
+        return this.handleSpeakerStreamClose(packageName, payload, requestId)
       case MiniappRequestType.SPEAKER_STREAM_ABORT:
-        void this.handleSpeakerStreamAbort(packageName, payload, requestId)
-        break
+        return this.handleSpeakerStreamAbort(packageName, payload, requestId)
       case MiniappRequestType.RGB_LED:
-        void this.handleRgbLed(packageName, payload, requestId)
-        break
+        return this.handleRgbLed(packageName, payload, requestId)
       case MiniappRequestType.LOCATION_POLL:
-        this.handleLocationPoll(packageName, requestId)
-        break
+        return this.handleLocationPoll(packageName, requestId)
       case MiniappRequestType.CALENDAR_LIST_EVENTS:
-        void this.handleCalendarListEvents(packageName, payload, requestId)
-        break
+        return this.handleCalendarListEvents(packageName, payload, requestId)
       case MiniappRequestType.CONTACTS_SEARCH:
-        void this.handleContactsSearch(packageName, payload, requestId)
-        break
+        return this.handleContactsSearch(packageName, payload, requestId)
       case MiniappRequestType.CONTACTS_LIST:
-        void this.handleContactsList(packageName, payload, requestId)
-        break
+        return this.handleContactsList(packageName, payload, requestId)
       case MiniappRequestType.CONTACTS_GET_SOURCES:
         this.handleContactsGetSources(packageName, requestId)
         break
       case MiniappRequestType.CONTACTS_GET_PRESENCE:
-        void this.handleContactsPresence(packageName, payload, requestId)
-        break
+        return this.handleContactsPresence(packageName, payload, requestId)
       case MiniappRequestType.PROFILE_GET:
-        void this.handleProfileGet(packageName, requestId)
-        break
+        return this.handleProfileGet(packageName, requestId)
       case MiniappRequestType.NAVIGATION_START:
-        this.navigationHandlers.handleStart(packageName, payload, requestId)
-        break
+        return this.navigationHandlers.handleStart(packageName, payload, requestId)
       case MiniappRequestType.NAVIGATION_STOP:
-        this.navigationHandlers.handleStop(packageName, requestId)
-        break
+        return this.navigationHandlers.handleStop(packageName, requestId)
       case MiniappRequestType.NAVIGATION_DEVIATE:
-        this.navigationHandlers.handleDeviate(packageName, payload, requestId)
-        break
+        return this.navigationHandlers.handleDeviate(packageName, payload, requestId)
       case MiniappRequestType.NAVIGATION_SET_WRONG_SIDEWALK:
-        this.navigationHandlers.handleSetWrongSidewalk(packageName, payload, requestId)
-        break
+        return this.navigationHandlers.handleSetWrongSidewalk(packageName, payload, requestId)
       case MiniappRequestType.NAVIGATION_SET_SKIP_CROSSINGS:
-        this.navigationHandlers.handleSetSkipCrossings(packageName, payload, requestId)
-        break
+        return this.navigationHandlers.handleSetSkipCrossings(packageName, payload, requestId)
       case MiniappRequestType.NAVIGATION_GET_STATE:
         this.navigationHandlers.handleGetState(packageName, requestId)
         break
       case MiniappRequestType.NAVIGATION_COMPUTE_ROUTE:
-        this.navigationHandlers.handleComputeRoute(packageName, payload, requestId)
-        break
+        return this.navigationHandlers.handleComputeRoute(packageName, payload, requestId)
       case MiniappRequestType.NAVIGATION_REVERSE_GEOCODE:
-        this.navigationHandlers.handleReverseGeocode(packageName, payload, requestId)
-        break
+        return this.navigationHandlers.handleReverseGeocode(packageName, payload, requestId)
       case MiniappRequestType.NAVIGATION_PLACE_AUTOCOMPLETE:
-        this.navigationHandlers.handlePlaceAutocomplete(packageName, payload, requestId)
-        break
+        return this.navigationHandlers.handlePlaceAutocomplete(packageName, payload, requestId)
       case MiniappRequestType.NAVIGATION_PLACE_DETAILS:
-        this.navigationHandlers.handlePlaceDetails(packageName, payload, requestId)
-        break
+        return this.navigationHandlers.handlePlaceDetails(packageName, payload, requestId)
       case MiniappRequestType.NAVIGATION_REQUEST_PERMISSION:
-        this.navigationHandlers.handleRequestPermission(packageName, requestId)
-        break
+        return this.navigationHandlers.handleRequestPermission(packageName, requestId)
       case MiniappRequestType.STORAGE_GET:
-        this.handleStorageGet(packageName, payload, requestId)
-        break
+        return this.handleStorageGet(packageName, payload, requestId)
       case MiniappRequestType.STORAGE_SET:
-        this.handleStorageSet(packageName, payload, requestId)
-        break
+        return this.handleStorageSet(packageName, payload, requestId)
       case MiniappRequestType.STORAGE_DELETE:
-        this.handleStorageDelete(packageName, payload, requestId)
-        break
+        return this.handleStorageDelete(packageName, payload, requestId)
       case MiniappRequestType.STORAGE_LIST:
-        this.handleStorageList(packageName, payload, requestId)
-        break
+        return this.handleStorageList(packageName, payload, requestId)
       case MiniappRequestType.STORAGE_CLEAR:
-        this.handleStorageClear(packageName, requestId)
-        break
+        return this.handleStorageClear(packageName, requestId)
       case MiniappRequestType.STORAGE_HAS:
-        this.handleStorageHas(packageName, payload, requestId)
-        break
+        return this.handleStorageHas(packageName, payload, requestId)
       case MiniappRequestType.STORAGE_GET_ALL:
-        this.handleStorageGetAll(packageName, requestId)
-        break
+        return this.handleStorageGetAll(packageName, requestId)
       case MiniappRequestType.STORAGE_SET_MULTIPLE:
-        this.handleStorageSetMultiple(packageName, payload, requestId)
-        break
+        return this.handleStorageSetMultiple(packageName, payload, requestId)
       case MiniappRequestType.STORAGE_FLUSH:
         // No-op today — MMKV writes through synchronously. Reserved so
         // a future debounced backend can honor "flush before I quit"
@@ -1631,23 +1623,18 @@ class LocalMiniappRuntime {
         this.sendResult(packageName, requestId, true)
         break
       case MiniappRequestType.CAMERA_FOV:
-        void this.handleCameraFov(packageName, payload, requestId)
-        break
+        return this.handleCameraFov(packageName, payload, requestId)
       case MiniappRequestType.SET_WIFI_ADB_STATE:
-        void this.handleSetWifiAdbState(packageName, payload, requestId)
-        break
+        return this.handleSetWifiAdbState(packageName, payload, requestId)
       case MiniappRequestType.IMU_SET_ENABLED:
         this.handleImuSetEnabled(packageName, payload, requestId)
         break
       case MiniappRequestType.MIC_SET_VAD_ENABLED:
-        void this.handleMicSetVadEnabled(packageName, payload, requestId)
-        break
+        return this.handleMicSetVadEnabled(packageName, payload, requestId)
       case MiniappRequestType.MIC_SET_LOUDNESS_GATE_ENABLED:
-        void this.handleMicSetLoudnessGateEnabled(packageName, payload, requestId)
-        break
+        return this.handleMicSetLoudnessGateEnabled(packageName, payload, requestId)
       case MiniappRequestType.MIC_SET_WAKE_WORD_SENSITIVITY:
-        void this.handleMicSetWakeWordSensitivity(packageName, payload, requestId)
-        break
+        return this.handleMicSetWakeWordSensitivity(packageName, payload, requestId)
       case MiniappRequestType.MIC_ACQUIRE:
         this.handleMicAcquire(packageName, payload, requestId)
         break
@@ -1665,21 +1652,16 @@ class LocalMiniappRuntime {
       }
 
       case MiniappRequestType.SHARE:
-        void this.systemActions.handleShare(packageName, payload, requestId)
-        break
+        return this.systemActions.handleShare(packageName, payload, requestId)
       case MiniappRequestType.OPEN_URL:
-        void this.systemActions.handleOpenUrl(packageName, payload)
-        break
+        return this.systemActions.handleOpenUrl(packageName, payload)
       case MiniappRequestType.COPY_CLIPBOARD:
-        this.handleCopyClipboard(packageName, payload, requestId)
-        break
+        return this.handleCopyClipboard(packageName, payload, requestId)
       case MiniappRequestType.DOWNLOAD:
-        void this.systemActions.handleDownload(packageName, payload, requestId)
-        break
+        return this.systemActions.handleDownload(packageName, payload, requestId)
       case MiniappRequestType.SCAN_CODE:
       case MiniappRequestType.SCAN_QR:
-        void this.handleScanCode(packageName, payload, requestId, requestType === MiniappRequestType.SCAN_QR)
-        break
+        return this.handleScanCode(packageName, payload, requestId, requestType === MiniappRequestType.SCAN_QR)
 
       // Persistent binary blob storage (session.blob)
       case MiniappRequestType.BLOB_CREATE:
@@ -1773,156 +1755,114 @@ class LocalMiniappRuntime {
 
       // Cloud-coordinated features
       case MiniappRequestType.PHOTO:
-        void this.handlePhoto(packageName, payload, requestId)
-        break
+        return this.handlePhoto(packageName, payload, requestId)
       case MiniappRequestType.PHOTO_V2:
-        void this.handleTakePhoto(packageName, payload, requestId)
-        break
+        return this.handleTakePhoto(packageName, payload, requestId)
       case MiniappRequestType.PHOTO_CAPTURE:
       case MiniappRequestType.PHOTO_CAPTURE_STAGE:
       case MiniappRequestType.PHOTO_RELEASE:
-        void this.handlePhotoCapture(packageName, requestType, payload, requestId)
-        break
+        return this.handlePhotoCapture(packageName, requestType, payload, requestId)
       case MiniappRequestType.CAMERA_OPEN:
       case MiniappRequestType.CAMERA_SESSION_CAPTURE:
       case MiniappRequestType.CAMERA_SESSION_READY:
       case MiniappRequestType.CAMERA_CLOSE:
-        void this.handleCameraSession(packageName, requestType, payload, requestId)
-        break
+        return this.handleCameraSession(packageName, requestType, payload, requestId)
       case MiniappRequestType.LINK_OPEN_FAST:
-        void this.openMiniappLink(packageName, requestId)
-        break
+        return this.openMiniappLink(packageName, requestId)
       case MiniappRequestType.LINK_CLOSE_FAST:
-        void this.closeMiniappLink(packageName).finally(() => this.sendResult(packageName, requestId, true))
-        break
+        return this.closeMiniappLink(packageName).finally(() => this.sendResult(packageName, requestId, true))
       case MiniappRequestType.CAMERA_WARM_UP:
-        void this.handleCameraWarmUp(packageName, payload, requestId)
-        break
+        return this.handleCameraWarmUp(packageName, payload, requestId)
       case MiniappRequestType.CAMERA_LIGHT_HOLD:
         if (!this.cameraPermitted(packageName, requestId, requestType)) break
-        void phoneCameraLightCoordinator
-          .hold(packageName, String(payload.holdId ?? ""))
-          .finally(() => this.sendResult(packageName, requestId, true))
-        break
+        return phoneCameraLightCoordinator.hold(packageName, String(payload.holdId ?? "")).finally(() => {
+          if (this.sendResult(packageName, requestId, true) !== false) return
+          return phoneCameraLightCoordinator.release(packageName, String(payload.holdId ?? ""))
+        })
       case MiniappRequestType.CAMERA_LIGHT_RELEASE:
-        void phoneCameraLightCoordinator
+        return phoneCameraLightCoordinator
           .release(packageName, String(payload.holdId ?? ""))
           .finally(() => this.sendResult(packageName, requestId, true))
-        break
       case MiniappRequestType.CAMERA_WARM_UP_RELEASE:
-        void phonePhotoCoordinator
+        return phonePhotoCoordinator
           .releaseWarmUp(packageName, String(payload.warmUpId ?? ""))
           .catch((error) => console.warn(`${LOG_TAG}: warm-up release failed for ${packageName}`, error))
           .finally(() => this.sendResult(packageName, requestId, true))
-        break
       case MiniappRequestType.VIDEO_RECORDING_START:
-        void this.handleVideoRecordingStart(packageName, payload, requestId)
-        break
+        return this.handleVideoRecordingStart(packageName, payload, requestId)
       case MiniappRequestType.VIDEO_RECORDING_STOP:
-        void this.handleVideoRecordingStop(packageName, payload, requestId)
-        break
+        return this.handleVideoRecordingStop(packageName, payload, requestId)
       case MiniappRequestType.STREAM_START:
-        void this.handleStreamStart(packageName, payload, requestId)
-        break
+        return this.handleStreamStart(packageName, payload, requestId)
       case MiniappRequestType.STREAM_STOP:
-        void this.handleStreamStop(packageName, payload, requestId)
-        break
+        return this.handleStreamStop(packageName, payload, requestId)
       case MiniappRequestType.MANAGED_STREAM_START:
-        void this.handleManagedStreamStart(packageName, payload, requestId)
-        break
+        return this.handleManagedStreamStart(packageName, payload, requestId)
       case MiniappRequestType.MANAGED_STREAM_STOP:
-        void this.handleManagedStreamStop(packageName, payload, requestId)
-        break
+        return this.handleManagedStreamStop(packageName, payload, requestId)
       case MiniappRequestType.MEETING_GET_CONFIGURATION:
         this.sendResult(packageName, requestId, true, meetingConfiguration())
         break
       case MiniappRequestType.MEETING_GET_IDENTITY:
-        void this.handleMeetingIdentity(packageName, requestId)
-        break
+        return this.handleMeetingIdentity(packageName, requestId)
       case MiniappRequestType.MEETING_CREATE:
-        void this.handleMeetingCreate(packageName, payload, requestId)
-        break
+        return this.handleMeetingCreate(packageName, payload, requestId)
       case MiniappRequestType.MEETING_RETIRE:
-        void this.handleMeetingRetire(packageName, payload, requestId)
-        break
+        return this.handleMeetingRetire(packageName, payload, requestId)
       case MiniappRequestType.STREAM_PREVIEW_START:
-        void this.handleStreamPreviewStart(packageName, payload, requestId)
-        break
+        return this.handleStreamPreviewStart(packageName, payload, requestId)
       case MiniappRequestType.STREAM_PREVIEW_STOP:
-        void this.handleStreamPreviewStop(packageName, payload, requestId)
-        break
+        return this.handleStreamPreviewStop(packageName, payload, requestId)
       case MiniappRequestType.MEETING_JOIN:
-        void this.handleMeetingJoin(packageName, payload, requestId)
-        break
+        return this.handleMeetingJoin(packageName, payload, requestId)
       case MiniappRequestType.MEETING_CALL:
-        void this.handleMeetingCall(packageName, payload, requestId)
-        break
+        return this.handleMeetingCall(packageName, payload, requestId)
       case MiniappRequestType.MEETING_ADD_CONTACT:
-        void this.handleMeetingAddContact(packageName, payload, requestId)
-        break
+        return this.handleMeetingAddContact(packageName, payload, requestId)
       case MiniappRequestType.MEETING_LEAVE:
-        void this.handleMeetingLeave(packageName, requestId)
-        break
+        return this.handleMeetingLeave(packageName, requestId)
       case MiniappRequestType.MEETING_PREPARE:
-        void this.handleMeetingPrepare(packageName, requestId)
-        break
+        return this.handleMeetingPrepare(packageName, requestId)
       case MiniappRequestType.MEETING_PREPARE_RELEASE:
-        void meetingLinks
+        return meetingLinks
           .release(packageName)
           .catch((error) => console.warn(`${LOG_TAG}: prepared link release failed for ${packageName}`, error))
           .finally(() => this.sendResult(packageName, requestId, true))
-        break
       case MiniappRequestType.MEETING_SIGN_IN:
-        void this.handleMeetingSignIn(packageName, payload, requestId)
-        break
+        return this.handleMeetingSignIn(packageName, payload, requestId)
       case MiniappRequestType.MEETING_SIGN_OUT:
-        void this.dropMeetingSignIn(packageName)
+        return this.dropMeetingSignIn(packageName)
           .catch((error) => console.warn(`${LOG_TAG}: Teams sign-in drop failed for ${packageName}`, error))
           .finally(() => this.sendResult(packageName, requestId, true))
-        break
       case MiniappRequestType.MEETING_ADMIT:
-        void this.handleMeetingAdmit(packageName, payload, requestId)
-        break
+        return this.handleMeetingAdmit(packageName, payload, requestId)
       case MiniappRequestType.MEETING_END:
-        void this.handleMeetingEnd(packageName, requestId)
-        break
+        return this.handleMeetingEnd(packageName, requestId)
       case MiniappRequestType.MEETING_SET_MUTED:
-        void this.handleMeetingSetMuted(packageName, payload, requestId)
-        break
+        return this.handleMeetingSetMuted(packageName, payload, requestId)
       case MiniappRequestType.MEETING_SET_VIDEO_ENABLED:
-        void this.handleMeetingSetVideoEnabled(packageName, payload, requestId)
-        break
+        return this.handleMeetingSetVideoEnabled(packageName, payload, requestId)
       case MiniappRequestType.MEETING_UPDATE_VIDEO_SOURCE:
-        void this.handleMeetingUpdateVideoSource(packageName, payload, requestId)
-        break
+        return this.handleMeetingUpdateVideoSource(packageName, payload, requestId)
       case MiniappRequestType.MEETING_GET_STATE:
-        void this.handleMeetingGetState(packageName, requestId)
-        break
+        return this.handleMeetingGetState(packageName, requestId)
       case MiniappRequestType.MEETING_PAUSE_VIDEO_PUBLISHER:
-        void this.handleMeetingPauseVideoPublisher(packageName, payload, requestId)
-        break
+        return this.handleMeetingPauseVideoPublisher(packageName, payload, requestId)
       case MiniappRequestType.MEETING_RESUME_VIDEO_PUBLISHER:
-        void this.handleMeetingResumeVideoPublisher(packageName, payload, requestId)
-        break
+        return this.handleMeetingResumeVideoPublisher(packageName, payload, requestId)
       case MiniappRequestType.MEETING_SHOW_CARD:
-        void this.handleMeetingShowCard(packageName, payload, requestId)
-        break
+        return this.handleMeetingShowCard(packageName, payload, requestId)
       case MiniappRequestType.MEETING_SHOW_IMAGE:
-        void this.handleMeetingShowImage(packageName, payload, requestId)
-        break
+        return this.handleMeetingShowImage(packageName, payload, requestId)
       case MiniappRequestType.MEETING_SHOW_LIVE:
-        void this.handleMeetingShowLive(packageName, requestId)
-        break
+        return this.handleMeetingShowLive(packageName, requestId)
       case MiniappRequestType.MEETING_CAPTURE_STILL:
-        void this.handleMeetingCaptureStill(packageName, payload, requestId)
-        break
+        return this.handleMeetingCaptureStill(packageName, payload, requestId)
       case MiniappRequestType.PHONE_IS_WIFI_ENABLED:
       case MiniappRequestType.PHONE_REQUEST_WIFI_ENABLE:
-        void this.handlePhoneWifiRequest(packageName, payload, requestId)
-        break
+        return this.handlePhoneWifiRequest(packageName, payload, requestId)
       case REQUEST_WIFI_SETUP_TYPE:
-        void this.handleRequestWifiSetup(packageName, payload, requestId)
-        break
+        return this.handleRequestWifiSetup(packageName, payload, requestId)
 
       // Inter-miniapp interop (SYSTEM apps only)
       case MiniappRequestType.MINIAPPS_LIST:
@@ -1932,32 +1872,24 @@ class LocalMiniappRuntime {
         this.handleMiniappsList(packageName, payload, requestId, true)
         break
       case MiniappRequestType.MINIAPPS_START:
-        void this.handleMiniappsStart(packageName, payload, requestId)
-        break
+        return this.handleMiniappsStart(packageName, payload, requestId)
       case MiniappRequestType.MINIAPPS_STOP:
-        void this.handleMiniappsStop(packageName, payload, requestId)
-        break
+        return this.handleMiniappsStop(packageName, payload, requestId)
       case MiniappRequestType.MINIAPPS_INSTALL:
-        void this.handleMiniappsInstall(packageName, payload, requestId)
-        break
+        return this.handleMiniappsInstall(packageName, payload, requestId)
       case MiniappRequestType.MINIAPPS_INSTALL_CHECK:
         this.handleMiniappsInstallCheck(packageName, payload, requestId)
         break
       case MiniappRequestType.MINIAPPS_UNINSTALL:
-        void this.handleMiniappsUninstall(packageName, payload, requestId)
-        break
+        return this.handleMiniappsUninstall(packageName, payload, requestId)
       case MiniappRequestType.HOST_SCREEN_OPEN:
-        void this.handleHostScreenOpen(packageName, payload, requestId)
-        break
+        return this.handleHostScreenOpen(packageName, payload, requestId)
       case MiniappRequestType.SETTINGS_PAGE_OPEN:
-        void this.handleSettingsPageOpen(packageName, payload, requestId)
-        break
+        return this.handleSettingsPageOpen(packageName, payload, requestId)
       case MiniappRequestType.MINIAPPS_PERMISSIONS:
-        void this.handleMiniappsPermissions(packageName, payload, requestId)
-        break
+        return this.handleMiniappsPermissions(packageName, payload, requestId)
       case MiniappRequestType.ACTION_INVOKE:
-        void this.handleActionInvoke(packageName, payload, requestId)
-        break
+        return this.handleActionInvoke(packageName, payload, requestId)
       case MiniappRequestType.ACTION_RESULT:
         this.handleActionResult(packageName, payload)
         break
@@ -1984,7 +1916,7 @@ class LocalMiniappRuntime {
           })
           break
         }
-        void this.finishLocalUtterance().then(
+        return this.finishLocalUtterance().then(
           (text) => this.sendResult(packageName, requestId, true, text),
           (error) =>
             this.sendResult(packageName, requestId, false, undefined, {
@@ -1992,7 +1924,6 @@ class LocalMiniappRuntime {
               message: error instanceof Error ? error.message : String(error),
             }),
         )
-        break
       }
 
       case MiniappRequestType.INTENT_WATCH:
@@ -2346,8 +2277,9 @@ class LocalMiniappRuntime {
     payload: Record<string, unknown>,
     requestId?: string,
   ): void {
-    const refuse = (code: MiniappErrorCode, message: string) =>
+    const refuse = (code: MiniappErrorCode, message: string) => {
       this.sendResult(packageName, requestId, false, undefined, {code, message})
+    }
     const id = payload.intentId
     if (typeof id !== "string") return refuse(MiniappErrorCode.INVALID_ARGUMENT, "An intent needs an intentId")
     let work: Promise<unknown>
@@ -3049,6 +2981,12 @@ class LocalMiniappRuntime {
     const prewarm = payload.prewarm === true
     // A prewarmed stream is silent until its first write, so the speaker stays idle.
     if (!prewarm) this.setSpeakerState(packageName, "loading")
+    // The speaker's state is then that stream's, such as the miniapp's retry of an open that took too long. A
+    // prewarmed one is silent.
+    const otherStreamPlays = () =>
+      app.activeSpeakerStreamId !== undefined &&
+      app.activeSpeakerStreamId !== streamId &&
+      app.activeSpeakerStreamId !== app.preparedSpeakerStreamId
     try {
       await audioPlaybackService.openStream({
         streamId,
@@ -3069,6 +3007,7 @@ class LocalMiniappRuntime {
           if (current.preparedSpeakerStreamId === endedId) current.preparedSpeakerStreamId = undefined
           // A prewarmed stream that never played leaves the speaker as it was.
           if (!started && success) return
+          if (otherStreamPlays()) return
           if (success) {
             this.setSpeakerState(packageName, "stopped", {durationMs: durationMs ?? undefined})
           } else {
@@ -3082,10 +3021,12 @@ class LocalMiniappRuntime {
       })
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
-      this.setSpeakerState(packageName, "error", {
-        errorCode: MiniappErrorCode.INTERNAL,
-        errorMessage: message,
-      })
+      if (!otherStreamPlays()) {
+        this.setSpeakerState(packageName, "error", {
+          errorCode: MiniappErrorCode.INTERNAL,
+          errorMessage: message,
+        })
+      }
       this.sendResult(packageName, requestId, false, undefined, {
         code: MiniappErrorCode.INTERNAL,
         message,
@@ -3100,12 +3041,17 @@ class LocalMiniappRuntime {
       await audioPlaybackService.abortStream(streamId)
       return
     }
+    // The miniapp was told the stream didn't open: it has no id to close it with.
+    if (this.sendResult(packageName, requestId, true, {streamId}) === false) {
+      if (!prewarm && !otherStreamPlays()) this.setSpeakerState(packageName, "stopped")
+      await audioPlaybackService.abortStream(streamId)
+      return
+    }
     app.activeSpeakerStreamId = streamId
     app.preparedSpeakerStreamId = prewarm ? streamId : undefined
     // Optimistic "playing", same as play(): the chunk player starts as soon
     // as the first write lands. Microtask so "loading" flushes first.
     if (!prewarm) queueMicrotask(() => this.setSpeakerState(packageName, "playing"))
-    this.sendResult(packageName, requestId, true, {streamId})
   }
 
   /** Resolve + validate a stream id from a payload against the app's active stream. */
@@ -3588,7 +3534,6 @@ class LocalMiniappRuntime {
     }
   }
 
-  /** The SDK doesn't time this request, as the person may take their time over a prompt: each step after one has a limit. */
   private async handleLocationPoll(packageName: string, requestId?: string): Promise<void> {
     try {
       // Expo's Android requestForegroundPermissionsAsync always delegates to
@@ -3597,7 +3542,9 @@ class LocalMiniappRuntime {
       // resumes. Read the current grant first, and only enter the prompt flow
       // while the Activity is actually foregrounded.
       const permissionStartedAt = Date.now()
-      const permission = await resolveForegroundLocationPermission(Location, () => AppState.currentState)
+      const permission = await this.requests.waitForPerson(packageName, requestId, () =>
+        resolveForegroundLocationPermission(Location, () => AppState.currentState),
+      )
       const {status} = permission
       console.log(
         `${LOG_TAG}: location poll permission status=${status} appState=${AppState.currentState} elapsed=${
@@ -3617,9 +3564,18 @@ class LocalMiniappRuntime {
       // path so we get a cell/wifi-tower fix in ~1s instead of waiting
       // for full GPS warm-up.
       const locationStartedAt = Date.now()
-      const cached = await Location.getLastKnownPositionAsync({maxAge: 60_000})
-      console.log(`${LOG_TAG}: location poll cache hit=${cached !== null} elapsed=${Date.now() - locationStartedAt}ms`)
-      const location = cached ?? (await currentFix(Location))
+      let location = await Location.getLastKnownPositionAsync({maxAge: 60_000})
+      console.log(
+        `${LOG_TAG}: location poll cache hit=${location !== null} elapsed=${Date.now() - locationStartedAt}ms`,
+      )
+      if (!location) {
+        // Android may first ask to turn on location accuracy: asked here, so that the fix itself doesn't ask.
+        await this.requests.waitForPerson(packageName, requestId, () => Location.enableNetworkProviderAsync())
+        location = await Location.getCurrentPositionAsync({
+          accuracy: Location.Accuracy.Low,
+          mayShowUserSettingsDialog: false,
+        })
+      }
       console.log(`${LOG_TAG}: location poll resolved elapsed=${Date.now() - locationStartedAt}ms`)
 
       this.sendResult(packageName, requestId, true, {
@@ -3630,9 +3586,8 @@ class LocalMiniappRuntime {
       })
     } catch (err) {
       console.error(`${LOG_TAG}: location poll error:`, err)
-      const timedOut = (err as {code?: string}).code === MiniappErrorCode.ACTION_TIMEOUT
       this.sendResult(packageName, requestId, false, undefined, {
-        code: timedOut ? MiniappErrorCode.ACTION_TIMEOUT : MiniappErrorCode.INTERNAL,
+        code: MiniappErrorCode.INTERNAL,
         message: err instanceof Error ? err.message : "Location error",
       })
     }
@@ -3663,6 +3618,7 @@ class LocalMiniappRuntime {
   private readonly blobStore = new BlobStore({
     sendResult: (packageName, requestId, ok, result, error) =>
       this.sendResult(packageName, requestId, ok, result, error),
+    waitForPerson: (packageName, requestId, ask) => this.requests.waitForPerson(packageName, requestId, ask),
     getPartition: (packageName) => resolveMiniappDataPartition(packageName),
   })
   private readonly blobRequestQueues = new Map<string, Promise<void>>()
@@ -3671,6 +3627,7 @@ class LocalMiniappRuntime {
   private readonly systemActions = new MiniappSystemActions({
     sendResult: (packageName, requestId, ok, result, error) =>
       this.sendResult(packageName, requestId, ok, result, error),
+    waitForPerson: (packageName, requestId, ask) => this.requests.waitForPerson(packageName, requestId, ask),
     ownFilesDirectory: (packageName) => this.blobStore.ownFilesDirectory(packageName),
     isHostLink: (url) => getConfigValues().isHostLink?.(url) === true,
   })
@@ -3682,6 +3639,12 @@ class LocalMiniappRuntime {
       return resolveMiniappDataPartition(packageName)
     },
   })
+
+  /** Waits for the account a write goes to. Rejects if the miniapp was told meanwhile that the write failed. */
+  private async accountForWrite(packageName: string, requestId: string | undefined): Promise<void> {
+    await cloudClientService.resolveMentraUserId()
+    if (this.requests.skipLate(packageName, requestId)) throw new Error("The account came too late for this write")
+  }
 
   /**
    * BlobStore's file helpers are synchronous once a user namespace is selected,
@@ -3696,6 +3659,8 @@ class LocalMiniappRuntime {
     const app = this.connectedApps.get(packageName)
     const previous = this.blobRequestQueues.get(packageName) ?? Promise.resolve()
     const queued = previous.then(async () => {
+      // A request the miniapp was told took too long doesn't start any more.
+      if (this.requests.skipLate(packageName, requestId)) return
       try {
         await cloudClientService.resolveMentraUserId()
       } catch (err) {
@@ -3711,6 +3676,7 @@ class LocalMiniappRuntime {
       // identity resolution was pending. Never replay an old context's request
       // against its replacement.
       if (!app || this.connectedApps.get(packageName) !== app) return
+      if (this.requests.skipLate(packageName, requestId)) return
 
       // Invoke in request order, but do not keep the queue occupied for the
       // lifetime of an async picker, download, or share sheet. CREATE/WRITE/
@@ -3852,6 +3818,7 @@ class LocalMiniappRuntime {
         })
         return
       }
+      await this.accountForWrite(packageName, requestId)
       await this.simpleStorage.set(packageName, key, payload.value ?? null)
       this.sendResult(packageName, requestId, true)
     } catch (err) {
@@ -3877,6 +3844,7 @@ class LocalMiniappRuntime {
         })
         return
       }
+      await this.accountForWrite(packageName, requestId)
       await this.simpleStorage.delete(packageName, key)
       this.sendResult(packageName, requestId, true)
     } catch (err) {
@@ -3907,6 +3875,7 @@ class LocalMiniappRuntime {
 
   private async handleStorageClear(packageName: string, requestId?: string): Promise<void> {
     try {
+      await this.accountForWrite(packageName, requestId)
       await this.simpleStorage.clear(packageName)
       this.sendResult(packageName, requestId, true)
     } catch (err) {
@@ -3970,6 +3939,7 @@ class LocalMiniappRuntime {
         })
         return
       }
+      await this.accountForWrite(packageName, requestId)
       await this.simpleStorage.setMultiple(packageName, values)
       this.sendResult(packageName, requestId, true)
     } catch (err) {
@@ -4354,7 +4324,9 @@ class LocalMiniappRuntime {
     legacyQr: boolean,
   ): Promise<void> {
     try {
-      const result = await invokeScanCodeSeam(getUiSeams().scanCode, payload, legacyQr)
+      const result = await this.requests.waitForPerson(packageName, requestId, () =>
+        invokeScanCodeSeam(getUiSeams().scanCode, payload, legacyQr),
+      )
       this.sendResult(packageName, requestId, true, result)
     } catch (err) {
       if (!getUiSeams().scanCode) {
@@ -4378,7 +4350,10 @@ class LocalMiniappRuntime {
   ): Promise<void> {
     const text = payload.text as string | undefined
     if (typeof text !== "string") {
-      console.warn(`${LOG_TAG}: copy_clipboard missing text`)
+      this.sendResult(packageName, requestId, false, undefined, {
+        code: MiniappErrorCode.INVALID_ARGUMENT,
+        message: "copyToClipboard needs a text",
+      })
       return
     }
     try {
@@ -4956,7 +4931,9 @@ class LocalMiniappRuntime {
           mfnr: payload.mfnr as boolean | undefined,
           streamFrame: !acsMeetingService.photoPauseHeld(),
         })
-        this.sendResult(packageName, requestId, true)
+        if (this.sendResult(packageName, requestId, true) === false) {
+          await phonePhotoCoordinator.releaseWarmUp(packageName, payload.warmUpId)
+        }
         return
       }
       await phonePhotoCoordinator.warmUpCamera(packageName, {
@@ -5006,7 +4983,9 @@ class LocalMiniappRuntime {
         sound: payload.sound as boolean | undefined,
         save: payload.save as boolean | undefined,
       })
-      this.sendResult(packageName, requestId, true, result)
+      if (this.sendResult(packageName, requestId, true, result) === false) {
+        await phoneVideoCoordinator.stopRecording(packageName, result.recordingId)
+      }
     } catch (err) {
       this.sendResult(packageName, requestId, false, undefined, {
         code: (err as {code?: string}).code || MiniappErrorCode.INTERNAL,
@@ -5204,7 +5183,9 @@ class LocalMiniappRuntime {
           this.sendToMiniapp(packageName, {type: MiniappResponseType.STREAM_PREVIEW_STATUS, ...event})
         },
       )
-      this.sendResult(packageName, requestId, true, result)
+      if (this.sendResult(packageName, requestId, true, result) === false) {
+        await previewHost.stop({packageName, runtimeId, handleId: result.handleId})
+      }
     } catch (err) {
       const code = (err as {code?: unknown}).code
       this.sendResult(packageName, requestId, false, undefined, {
@@ -6695,7 +6676,9 @@ class LocalMiniappRuntime {
     requestId?: string,
   ): Promise<void> {
     try {
-      const result = await invokePhoneWifiSeam(getUiSeams(), payload)
+      const invoke = () => invokePhoneWifiSeam(getUiSeams(), payload)
+      const asks = payload.type === MiniappRequestType.PHONE_REQUEST_WIFI_ENABLE
+      const result = await (asks ? this.requests.waitForPerson(packageName, requestId, invoke) : invoke())
       this.sendResult(packageName, requestId, true, result)
     } catch (err) {
       this.sendResult(packageName, requestId, false, undefined, {
@@ -6724,7 +6707,9 @@ class LocalMiniappRuntime {
       return
     }
     try {
-      await requestWifiSetup(payload.reason as string | undefined, packageName)
+      await this.requests.waitForPerson(packageName, requestId, async () =>
+        requestWifiSetup(payload.reason as string | undefined, packageName),
+      )
       this.sendResult(packageName, requestId, true)
     } catch (err) {
       this.sendResult(packageName, requestId, false, undefined, {
@@ -7740,13 +7725,17 @@ class LocalMiniappRuntime {
   }
 
   /** Start `packageName` for a system miniapp; `caller`, the one that asked, keeps running. */
-  private async startInteropApp(packageName: string, caller?: string): Promise<boolean> {
+  private async startInteropApp(
+    packageName: string,
+    caller?: string,
+    whileAsking?: RuntimeLaunchOptions["whileAsking"],
+  ): Promise<boolean> {
     const app = this.interopApps().find((a) => a.packageName === packageName)
     if (!app) return false
     // An update in progress refuses every launch path, not only Home taps.
     if (useAppStatusStore.getState().updatingPackages.has(packageName)) return false
     if (app.local) {
-      await miniappLauncher.ensureConnected(packageName)
+      await miniappLauncher.ensureConnected(packageName, undefined, undefined, {whileAsking})
       return true
     }
     return useAppStatusStore.getState().start(app, {skipNavigation: true, spare: caller})
@@ -7966,7 +7955,9 @@ class LocalMiniappRuntime {
     try {
       // startInteropApp resolves to false when the app-store gate rejected the
       // launch or the background context failed to spawn — don't report success.
-      const started = await this.startInteropApp(target, packageName)
+      const started = await this.startInteropApp(target, packageName, (ask) =>
+        this.requests.waitForPerson(packageName, requestId, ask),
+      )
       if (started) {
         // `session.miniapps.open` also brings the phone UI forward.
         if (payload.foreground === true) {
@@ -8613,15 +8604,36 @@ class LocalMiniappRuntime {
     )
   }
 
+  /** The miniapp's requests that aren't answered yet, and their time limits. */
+  private readonly requests = new MiniappRequests((packageName, requestId, message) => {
+    console.warn(`${LOG_TAG}: ${packageName}: ${message}`)
+    this.sendRequestResult(packageName, requestId, false, undefined, {code: MiniappErrorCode.ACTION_TIMEOUT, message})
+  })
+
+  /**
+   * Answer a request, once: a second answer goes nowhere. False when the miniapp was already told that the request
+   * took too long, so a handler that opened something for it closes that again.
+   */
   private sendResult(
     packageName: string,
     requestId: string | undefined,
     ok: boolean,
     data?: unknown,
     error?: {code: string; message: string} & Record<string, unknown>,
-  ): void {
-    if (!requestId) return
+  ): boolean {
+    if (!requestId) return true
+    const outcome = this.requests.finish(packageName, requestId)
+    if (outcome === "send") this.sendRequestResult(packageName, requestId, ok, data, error)
+    return outcome !== "late"
+  }
 
+  private sendRequestResult(
+    packageName: string,
+    requestId: string,
+    ok: boolean,
+    data?: unknown,
+    error?: {code: string; message: string} & Record<string, unknown>,
+  ): void {
     this.sendToMiniapp(
       packageName,
       {

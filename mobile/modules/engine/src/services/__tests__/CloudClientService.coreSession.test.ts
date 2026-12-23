@@ -304,8 +304,14 @@ mock.module("../../stores/cloudClientStatus", () => ({
 }))
 mock.module("../NotificationsEmitter", () => ({islandNotifications: {emit: () => {}}}))
 mock.module("../CloudTranscriptE2EMetrics", () => ({logCloudV2TranscriptMetric: () => {}}))
+const timers: Array<{run: () => void; ms: number}> = []
 mock.module("../../utils/timers", () => ({
-  BgTimer: {setTimeout: () => 0, clearTimeout: () => {}, setInterval: () => 0, clearInterval: () => {}},
+  BgTimer: {
+    setTimeout: (run: () => void, ms: number) => timers.push({run, ms}),
+    clearTimeout: () => {},
+    setInterval: () => 0,
+    clearInterval: () => {},
+  },
 }))
 
 const {cloudClientService, fleetDesiredStateClient} = await import("../CloudClientService")
@@ -365,6 +371,22 @@ describe("an iOS network path change", () => {
     emitNative("network_path_changed", {type: "network_path_changed", from: "a", to: "b"})
     expect(runtime.reconnectNow).toHaveBeenCalledTimes(1)
     expect(nativeListeners.get("network_path_changed")?.size ?? 0).toBe(0)
+  })
+})
+
+describe("the account a miniapp's storage waits for", () => {
+  test("fails after 60 seconds without an answer, and the next request gets it", async () => {
+    nextTokenMode = "hang"
+    cloudClientService.init()
+    timers.length = 0
+    const waiting = cloudClientService.resolveMentraUserId()
+    const limit = timers.find(({ms}) => ms === 60_000)
+    limit!.run()
+    await expect(waiting).rejects.toThrow("Sign-in did not answer in time")
+
+    latest().auth.mode = "ok"
+    latest().auth.release()
+    expect(await cloudClientService.resolveMentraUserId()).toBe(A)
   })
 })
 
