@@ -466,8 +466,8 @@ account (`revokeAllSessionsForUser`):
 Times are read strictly: a token issued in the revocation's own second counts as
 before it.
 
-The revocation endpoint (`/oidc/token/revocation`) revokes refresh tokens: the
-Developer Console, the CLI and miniapp websites revoke theirs when they sign out. A Core access
+The revocation endpoint (`/oidc/token/revocation`) revokes refresh tokens:
+Mentra Console, the CLI and miniapp websites revoke theirs when they sign out. A Core access
 token is a signed JWT that Core verifies without a lookup, so revoking one there
 has no effect; it lives out its hour unless the person's sign-ins are revoked
 (above), or its client or sign-in source is removed.

@@ -265,12 +265,11 @@ licenses are assigned from the Licenses page.
 - Deleting a workspace ends its memberships and revokes its keys and
   invitations at once, and forgets the miniapps it assigned through Fleet
   ([Fleet integration](fleet-integration.md#assigned-miniapps)). It is refused (`409 workspace_has_holds`) while a
-  service holds the workspace, whoever asks, Organization Admins included: the
-  Mentra Miniapp Store holds a workspace while it owns any miniapp that is not
-  deleted, a draft included, and the portals say so where the delete is ("This
-  workspace still owns 3 miniapps. Delete them in the Developer Console
-  first."). Once the miniapps are deleted, the Store clears its hold and the
-  workspace can be deleted ([Store
+  service holds the workspace, whoever asks, Organization Admins included, and
+  the portals say so where the delete is. The Mentra Miniapp Store hosts no
+  miniapps and no longer holds workspaces. For a hold it left behind, the portals
+  say "Contact Mentra to delete this workspace: it still owns 3 miniapps.",
+  because only Mentra can clear it ([Store
   integration](store-integration.md#deletion-holds)).
 - Deleting a Mentra account first marks it deleted, which makes it no
   principal at all (see `signin.md`), so it can neither create nor join a

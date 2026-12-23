@@ -195,7 +195,7 @@ describe("Delete workspace", () => {
     await typeInto(find<HTMLInputElement>("input", theDialog()), WORKSPACE_NAME);
     await click(inDialog("Delete"));
     await until(() => findAll('[role="alert"]', theDialog()).length === 1, "the refusal");
-    expect(find('[role="alert"]', theDialog()).textContent).toBe("This workspace still owns 1 miniapp. Delete it in the Developer Console first.");
+    expect(find('[role="alert"]', theDialog()).textContent).toBe("Contact Mentra to delete this workspace: it still owns 1 miniapp.");
     expect(document.activeElement).toBe(inDialog("Delete"));
   });
 });

@@ -531,11 +531,11 @@ describe("settings panel", () => {
     );
     const section = /<section aria-label="Delete workspace"[\s\S]*?<\/section>/.exec(markup)?.[0] ?? "";
     expect(section).toContain(
-      "This workspace still owns 3 miniapps. Delete them in the Developer Console first.",
+      "Contact Mentra to delete this workspace: it still owns 3 miniapps.",
     );
     // The reason names the button, which is disabled; the host's notice about what deleting does waits until
     // deleting is possible.
-    const reasonId = /<p id="([^"]+)"[^>]*>This workspace still owns/.exec(section)?.[1];
+    const reasonId = /<p id="([^"]+)"[^>]*>Contact Mentra to delete this workspace/.exec(section)?.[1];
     expect(reasonId).toBeTruthy();
     expect(section).toMatch(new RegExp(`<button[^>]*aria-describedby="${reasonId}"[^>]*disabled=""[^>]*>Delete workspace</button>`));
     expect(section).not.toContain("Host notice about deleting.");
@@ -548,7 +548,7 @@ describe("settings panel", () => {
       { detail: { ...organizationAdminDetail(), deletionHolds: held.deletionHolds } },
       <WorkspaceSettingsPanel api={api} workspaceId={WORKSPACE_ID} />,
     );
-    expect(admin).toContain("This workspace still owns 3 miniapps.");
+    expect(admin).toContain("it still owns 3 miniapps.");
 
     // Without holds (or from a server that predates them) nothing is said and the form works as before.
     for (const detail of [{ ...detailFor("owner"), deletionHolds: [] }, detailFor("owner")]) {

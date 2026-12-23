@@ -2,7 +2,7 @@
 
 Shared React screens for Core workspaces: a picker, members, invitations, keys,
 settings, an audit log and the invitation-accept page. The workspace portal and the admin
-portal use it directly; the Developer Console vendors it. All of them call the same JSON
+portal use it directly; Mentra Console vendors it. All of them call the same JSON
 API, so the package only needs to know where that API is mounted.
 
 It also holds the workspace portal's Licenses page: the
@@ -178,7 +178,7 @@ function ConsoleShell({children}: {children: React.ReactNode}) {
   const pathname = useRouterState({select: state => state.location.pathname})
   return (
     <AppShell
-      brandTitle="Developer Console"
+      brandTitle="Mentra Console"
       brandSubtitle="MentraOS"
       linkComponent={ShellLink}
       switcher={

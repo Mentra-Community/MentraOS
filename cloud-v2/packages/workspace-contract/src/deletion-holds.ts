@@ -1,16 +1,18 @@
 /**
  * Deletion holds in words, for everyone who shows one: Core's 409 `workspace_has_holds`, the workspace
- * portal, the admin portal and the Developer Console all say the same thing. Browser-safe.
+ * portal and the admin portal all say the same thing. Browser-safe.
  */
 import {OWNS_MINIAPPS_HOLD_REASON, type WorkspaceDeletionHold} from "./types"
 
-/** What one hold means for the person trying to delete the workspace, as a sentence or two. */
+/**
+ * What one hold means for the person trying to delete the workspace, as a sentence or two. The Store hosts no
+ * miniapps any more and sets no hold, so one it left behind is Mentra's to clear: nobody else can.
+ */
 export function describeDeletionHold(hold: WorkspaceDeletionHold): string {
   const count = typeof hold.count === "number" ? hold.count : undefined
   if (hold.service === "store" && hold.reason === OWNS_MINIAPPS_HOLD_REASON) {
-    if (count === 1) return "This workspace still owns 1 miniapp. Delete it in the Developer Console first."
-    const owned = count === undefined ? "miniapps" : `${count} miniapps`
-    return `This workspace still owns ${owned}. Delete them in the Developer Console first.`
+    const owned = count === undefined ? "miniapps" : count === 1 ? "1 miniapp" : `${count} miniapps`
+    return `Contact Mentra to delete this workspace: it still owns ${owned}.`
   }
   const reason = hold.reason.replace(/_/g, " ")
   return `The ${hold.service} service still needs this workspace (${reason}${count === undefined ? "" : `: ${count}`}). Resolve that before deleting it.`

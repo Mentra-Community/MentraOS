@@ -122,8 +122,9 @@ clears the hold. Every miniapp counts, a draft and one never released as much as
 published or suspended one, so a workspace is held from the moment its first
 miniapp is created until its last one is deleted.
 
-The Mentra Miniapp Store hosts no miniapps, so it holds no workspace: at startup
-and every hour it clears every hold it set, and it never sets one. The pattern
+The Mentra Miniapp Store hosts no miniapps, so it no longer sets a hold. One it
+left behind can be cleared only by Mentra, with a call the Store signs, which is
+why the message says to contact Mentra. The pattern
 below is for any service that keeps something a workspace must not lose, with a
 count of owned miniapps as the example.
 
@@ -210,7 +211,7 @@ else await core.clearDeletionHold(workspaceId, {asOf})
   workspace is `410 workspace_deleted`; clearing on one answers `200` with no
   holds, since a workspace with a hold is never deleted.
 - **What a delete gets.** `409 {"error": "workspace_has_holds",
-  "error_description": "This workspace still owns 3 miniapps. Delete them in the Developer Console first.",
+  "error_description": "Contact Mentra to delete this workspace: it still owns 3 miniapps.",
   "holds": [...]}`. The portals show the same sentence where the delete is, before
   anyone tries (`deletionHolds` on the workspace's detail).
 - **Nothing else.** A hold blocks only deleting the workspace. Membership

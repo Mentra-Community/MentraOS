@@ -1194,7 +1194,7 @@ describe("workspaces", () => {
           status: 409,
           body: {
             error: "workspace_has_holds",
-            error_description: "This workspace still owns 3 miniapps. Delete them in the Developer Console first.",
+            error_description: "Contact Mentra to delete this workspace: it still owns 3 miniapps.",
             holds: [{service: "store", reason: "owns_miniapps", count: 3}],
           },
         })
