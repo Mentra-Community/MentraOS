@@ -815,8 +815,9 @@ export class MiniappSession<TChannels extends object = any> {
    *
    * `opts.timeoutMs` overrides the default request timeout. Pass `0` to disable
    * it entirely for inherently long-running requests whose duration is unbounded
-   * (e.g. audio playback that resolves only when the clip finishes, or a picker or
-   * share sheet that waits for the person) — those still
+   * (e.g. audio playback that resolves only when the clip finishes, or a picker,
+   * share sheet or permission prompt that waits for the person; work that follows a
+   * prompt is limited by the host, which knows when it was answered) — those still
    * settle via REQUEST_RESULT or `failAllPending` on disconnect, so they can't
    * leak. Most requests should keep the default ceiling.
    */

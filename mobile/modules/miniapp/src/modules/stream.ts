@@ -336,29 +336,38 @@ export class StreamModule {
    *
    * Direct -- pass `direct` with your own ingest URL; the phone sends the stream to
    * it and no playback URLs are returned.
+   *
+   * The phone may ask the person for its Wi-Fi permission or to join the glasses' hotspot, and waits for as long as
+   * they take. Each step after that has a limit of its own; a start that runs out rejects and stops what it began.
    */
   async startStream(options: StartStreamOptions = {}): Promise<StreamResult> {
     if (options.direct !== undefined) {
-      return this.session.sendRequest<StreamResult>({
-        type: MiniappRequestType.STREAM_START,
-        streamUrl: options.direct,
+      return this.session.sendRequest<StreamResult>(
+        {
+          type: MiniappRequestType.STREAM_START,
+          streamUrl: options.direct,
+          video: options.video,
+          audio: options.audio,
+          sound: options.sound ?? true,
+          ...(options.authToken ? {authToken: options.authToken} : {}),
+          ...(typeof options.captureAudio === "boolean" ? {captureAudio: options.captureAudio} : {}),
+        },
+        {timeoutMs: 0},
+      )
+    }
+    return this.session.sendRequest<StreamResult>(
+      {
+        type: MiniappRequestType.MANAGED_STREAM_START,
+        restreamDestinations: options.destinations,
         video: options.video,
         audio: options.audio,
         sound: options.sound ?? true,
-        ...(options.authToken ? {authToken: options.authToken} : {}),
+        ingest: options.ingest,
         ...(typeof options.captureAudio === "boolean" ? {captureAudio: options.captureAudio} : {}),
-      })
-    }
-    return this.session.sendRequest<StreamResult>({
-      type: MiniappRequestType.MANAGED_STREAM_START,
-      restreamDestinations: options.destinations,
-      video: options.video,
-      audio: options.audio,
-      sound: options.sound ?? true,
-      ingest: options.ingest,
-      ...(typeof options.captureAudio === "boolean" ? {captureAudio: options.captureAudio} : {}),
-      ...(options.videoPassthrough === true ? {videoPassthrough: true} : {}),
-    })
+        ...(options.videoPassthrough === true ? {videoPassthrough: true} : {}),
+      },
+      {timeoutMs: 0},
+    )
   }
 
   /**

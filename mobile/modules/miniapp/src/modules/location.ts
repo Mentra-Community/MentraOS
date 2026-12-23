@@ -30,10 +30,11 @@ export class LocationModule {
    * Request a single location fix. Resolves with the next available
    * reading from the phone. Useful at app load to seed UI before a
    * continuous stream of updates begins.
+   *
+   * The first call may show the phone's location prompt, and waits for as long as the person takes. After that,
+   * rejects with `ACTION_TIMEOUT` when the phone finds no fix within 60 seconds.
    */
   getOnce(): Promise<LocationData> {
-    return this.session.sendRequest<LocationData>({
-      type: MiniappRequestType.LOCATION_POLL,
-    })
+    return this.session.sendRequest<LocationData>({type: MiniappRequestType.LOCATION_POLL}, {timeoutMs: 0})
   }
 }

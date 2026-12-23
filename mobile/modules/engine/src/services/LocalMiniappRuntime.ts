@@ -143,6 +143,7 @@ import type {ClientApp} from "../types/applet"
 import {HardwareType} from "../types/enums"
 import {appStoreHooks, useAppStatusStore, visibleMiniappPackage} from "../stores/apps"
 import appRegistry from "./AppRegistry"
+import {currentFix} from "./currentFix"
 import {resolveForegroundLocationPermission} from "./ForegroundLocationPermission"
 import {advanceMiniappPingLiveness, shouldHoldMiniappPingLiveness} from "./MiniappLiveness"
 import {listPhoneCalendarEvents, PhoneCalendarError} from "./PhoneCalendarService"
@@ -3587,6 +3588,7 @@ class LocalMiniappRuntime {
     }
   }
 
+  /** The SDK doesn't time this request, as the person may take their time over a prompt: each step after one has a limit. */
   private async handleLocationPoll(packageName: string, requestId?: string): Promise<void> {
     try {
       // Expo's Android requestForegroundPermissionsAsync always delegates to
@@ -3617,7 +3619,7 @@ class LocalMiniappRuntime {
       const locationStartedAt = Date.now()
       const cached = await Location.getLastKnownPositionAsync({maxAge: 60_000})
       console.log(`${LOG_TAG}: location poll cache hit=${cached !== null} elapsed=${Date.now() - locationStartedAt}ms`)
-      const location = cached ?? (await Location.getCurrentPositionAsync({accuracy: Location.Accuracy.Low}))
+      const location = cached ?? (await currentFix(Location))
       console.log(`${LOG_TAG}: location poll resolved elapsed=${Date.now() - locationStartedAt}ms`)
 
       this.sendResult(packageName, requestId, true, {
@@ -3628,8 +3630,9 @@ class LocalMiniappRuntime {
       })
     } catch (err) {
       console.error(`${LOG_TAG}: location poll error:`, err)
+      const timedOut = (err as {code?: string}).code === MiniappErrorCode.ACTION_TIMEOUT
       this.sendResult(packageName, requestId, false, undefined, {
-        code: MiniappErrorCode.INTERNAL,
+        code: timedOut ? MiniappErrorCode.ACTION_TIMEOUT : MiniappErrorCode.INTERNAL,
         message: err instanceof Error ? err.message : "Location error",
       })
     }
@@ -5036,7 +5039,8 @@ class LocalMiniappRuntime {
    * Stream handlers — dispatched to PhoneStreamCoordinator on the phone.
    * Managed streams also use Cloud V2 REST calls to provision resources,
    * poll ingest status, and tear down the managed stream. Miniapp JavaScript
-   * runs locally in the Mentra App.
+   * runs locally in the Mentra App. The SDK doesn't time a start, as the person may take their time over a
+   * prompt: each step after one has a limit.
    */
   private async handleStreamStart(
     packageName: string,

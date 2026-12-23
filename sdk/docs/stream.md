@@ -163,6 +163,7 @@ video. See the JSDoc in the source for details.
 | Code | Where | Meaning |
 | --- | --- | --- |
 | `INTERNAL` | any method (rejected Promise) | Phone-side path threw. Check `message`. |
+| `STREAM_PROVISION_FAILED` | `startStream` | Mentra Cloud couldn't make the stream, or didn't answer within 30 seconds. Nothing is left running; start again. |
 | `PreviewError` codes | `preview` | See `PREVIEW_ERROR_CODES`. |
 
 ---

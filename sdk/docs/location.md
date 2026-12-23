@@ -92,6 +92,9 @@ Requests a single location fix. Resolves with the next available reading
 from the phone. Useful at app load to seed UI before a continuous stream of
 updates begins.
 
+The first call may show the phone's location prompt, and waits for as long as
+the person takes. After that, the phone has 60 seconds to find a fix.
+
 **Returns:** `LocationData` (shape above).
 
 ---
@@ -101,6 +104,7 @@ updates begins.
 | Code | Where | Meaning |
 | --- | --- | --- |
 | `PERMISSION_NOT_DECLARED` | `getOnce` (rejected Promise), `onUpdate` (phone-side `ERROR` push) | `LOCATION` missing from miniapp manifest. |
+| `ACTION_TIMEOUT` | `getOnce` (rejected Promise) | The phone found no fix within 60 seconds. |
 
 Unlike navigation, this module does not throw `PERMISSION_NOT_DECLARED`
 synchronously — the phone runtime is the gate. Failed requests surface as

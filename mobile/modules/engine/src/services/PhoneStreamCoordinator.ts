@@ -43,6 +43,7 @@ import {DeviceTypes} from "../types/enums"
 import {pairedGlassesCapabilities} from "./pairedGlasses"
 
 import {BgTimer} from "../utils/timers"
+import {withinLimit} from "../utils/withinLimit"
 import {slimStreamStatusEvent, streamStatusSignature} from "./slimStreamStatus"
 import {
   getManagedStreamStatus,
@@ -52,6 +53,9 @@ import {
   type ProvisionResult,
   type RestreamDestinationInput,
 } from "./cloudStreamApi"
+
+/** One playback check: React Native's fetch has no limit of its own, and the attempts are only counted once it ends. */
+const HLS_PROBE_TIMEOUT_MS = 10_000
 
 /**
  * Default cadence + thresholds. Exposed via {@link CoordinatorTimings} so tests
@@ -1135,7 +1139,11 @@ export class PhoneStreamCoordinator {
         // Require a real manifest (200 with a body), not just res.ok — the
         // playback edge returns 204 No Content while the input has no
         // HLS-capable frames (e.g. WebRTC ingest), and 204 is "ok".
-        const res = await fetch(entry.hlsUrl, {method: "HEAD"})
+        const res = await withinLimit(
+          fetch(entry.hlsUrl, {method: "HEAD"}),
+          HLS_PROBE_TIMEOUT_MS,
+          new Error("HLS manifest check timed out"),
+        )
         if (this.current !== entry || entry.stopping) return
         if (res.status === 200) {
           entry.hlsReady = true

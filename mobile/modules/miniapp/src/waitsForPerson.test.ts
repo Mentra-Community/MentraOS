@@ -84,6 +84,20 @@ describe("requests that wait for a person have no time limit", () => {
       {success: true},
     ],
     ["glasses.requestWifiSetup", MiniappRequestType.REQUEST_WIFI_SETUP, () => session.glasses.requestWifiSetup(), null],
+    // Permission prompts: the host limits its own work after them.
+    ["location.getOnce", MiniappRequestType.LOCATION_POLL, () => session.location.getOnce(), {lat: 1, lng: 2}],
+    ...(["whip", "srt", undefined] as const).map((ingest): (typeof requests)[number] => [
+      `stream.startStream ${ingest ?? "managed"}`,
+      MiniappRequestType.MANAGED_STREAM_START,
+      () => session.stream.startStream({ingest}),
+      {streamId: "m-1"},
+    ]),
+    [
+      "stream.startStream direct",
+      MiniappRequestType.STREAM_START,
+      () => session.stream.startStream({direct: "rtmp://example.com/live"}),
+      {streamId: "u-1"},
+    ],
   ]
   for (const [name, type, ask, answer] of requests) {
     test(`${name} takes an answer that comes after ten minutes`, async () => {
@@ -95,6 +109,15 @@ describe("requests that wait for a person have no time limit", () => {
       phone.answer(answer)
       await settle()
       expect(seen).toEqual({state: "resolved", value: answer ?? undefined})
+    })
+  }
+
+  for (const [name, , ask] of requests) {
+    test(`${name} ends when the session closes`, async () => {
+      const seen = watch(ask())
+      session.disconnect()
+      await settle()
+      expect(seen).toMatchObject({state: "rejected", value: {code: "REQUEST_ABORTED"}})
     })
   }
 
@@ -113,13 +136,6 @@ describe("blob.importFile settles without a file", () => {
     phone.answer(null)
     await settle()
     expect(seen).toEqual({state: "resolved", value: null})
-  })
-
-  test("the session closing rejects it", async () => {
-    const seen = watch(session.blob.importFile())
-    session.disconnect()
-    await settle()
-    expect(seen).toMatchObject({state: "rejected", value: {code: "REQUEST_ABORTED"}})
   })
 
   test("the bridge to the phone dropping rejects it", async () => {
