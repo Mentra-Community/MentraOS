@@ -17,12 +17,13 @@ class PassthroughH264DecoderTest {
       override fun createDecoder(info: VideoCodecInfo): VideoDecoder? = null
       override fun getSupportedCodecs() = arrayOf(hevc, h264)
     }
-    val factory = PassthroughDecoderFactory(wrapped, bridge)
+    val factory = PassthroughDecoderFactory(wrapped, bridge) { _, _ -> }
     assertThat(factory.supportedCodecs.toList()).containsExactly(h264)
     assertThat(factory.createDecoder(h264)).isInstanceOf(PassthroughH264Decoder::class.java)
   }
 
-  private val decoder = PassthroughH264Decoder(bridge)
+  private val published = mutableListOf<EncodedFrameBuffer>()
+  private val decoder = PassthroughH264Decoder(bridge) { frame, _ -> published += frame }
   private val out = CapturedDecoded()
   private val settings = VideoDecoder.Settings(1, 960, 540)
   private val intact = VideoDecoder.DecodeInfo(false, 0)
@@ -41,6 +42,14 @@ class PassthroughH264DecoderTest {
     assertThat(buffer.isKeyFrame).isTrue()
     assertThat(buffer.getWidth()).isEqualTo(960)
     assertThat(buffer.getHeight()).isEqualTo(540)
+  }
+
+  @Test
+  fun thePublisherGetsEveryFrameEvenWhenLibwebrtcRendersNone() {
+    decoder.initDecode(settings) { _, _, _ -> }
+    decoder.decode(encodedImage(annexB(1), key = true), intact)
+    decoder.decode(encodedImage(annexB(2), key = false), intact)
+    assertThat(published.map { bytesOf(it.data) }).containsExactly(annexB(1), annexB(2))
   }
 
   @Test
@@ -117,7 +126,7 @@ class PassthroughH264DecoderTest {
 
   @Test
   fun decodingBeforeInitIsAnError() {
-    val fresh = PassthroughH264Decoder(PassthroughBridge())
+    val fresh = PassthroughH264Decoder(PassthroughBridge()) { _, _ -> }
     assertThat(fresh.decode(encodedImage(annexB(1), key = true), intact)).isEqualTo(VideoCodecStatus.UNINITIALIZED)
   }
 

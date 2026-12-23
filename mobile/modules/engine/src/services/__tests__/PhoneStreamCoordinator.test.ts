@@ -764,7 +764,7 @@ describe("PhoneStreamCoordinator", () => {
       expect((relayPrepare.mock.calls.at(-1)![0] as {ingestUrl: string}).ingestUrl).toBe("srt://ingest.test/abc")
       expect(arg.streamUrl).toBe("http://192.168.43.2:8080/whip")
       expect(arg.sound).toBe(false)
-      expect(arg.video).toEqual({fps: 30})
+      expect(arg.video).toEqual({fps: 30, degradationPreference: "MAINTAIN_RESOLUTION"})
       expect(arg.audio).toEqual({bitrate: 64_000})
       expect("keepAlive" in arg).toBe(false)
       expect("keepAliveIntervalSeconds" in arg).toBe(false)
@@ -1625,7 +1625,7 @@ describe("the glasses' bitrate limit", () => {
       )
       startStream.mockClear()
       await coord.startManaged("com.a", {ingest, video: {fps: 30, bitrate: 6_000_000, minBitrateBps: 1_000_000}})
-      expect(sent()).toEqual({fps: 30, bitrate: 2_500_000, minBitrateBps: 1_000_000})
+      expect(sent()).toMatchObject({fps: 30, bitrate: 2_500_000, minBitrateBps: 1_000_000})
       await coord.stop("com.a")
     }
   })

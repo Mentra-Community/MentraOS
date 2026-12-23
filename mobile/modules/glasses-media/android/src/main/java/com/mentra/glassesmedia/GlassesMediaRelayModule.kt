@@ -10,6 +10,7 @@ import com.mentra.glassesmedia.trace.MediaLog
 import com.mentra.glassesmedia.trace.MediaLog as Log
 import com.mentra.glassesmedia.network.*
 import com.mentra.glassesmedia.passthrough.PassthroughBridge
+import com.mentra.glassesmedia.passthrough.PassthroughDecoderFactory
 import com.mentra.glassesmedia.publisher.PhoneWhipPublisher
 import com.mentra.glassesmedia.publisher.RelayPublisher
 import com.mentra.glassesmedia.publisher.RepackagingPublisher
@@ -71,8 +72,8 @@ class GlassesMediaRelayModule : Module() {
             "video=${if (bridge != null) "passthrough" else "reencode"} attempt=$id")
           // Decoded frames go to the publisher, then to the phone's own preview of the stream.
           val incoming = LocalWhipIngestSource(context, relayFrameFanOut(VideoFrameListener(outgoing::onVideoFrame)),
-            PcmListener(outgoing::onPcm), scopedNetwork = scoped, passthrough = bridge,
-            encodedListener = bridge?.let { EncodedFrameListener(outgoing::onEncodedFrame) })
+            PcmListener(outgoing::onPcm), scopedNetwork = scoped,
+            passthroughDecoders = bridge?.let { { platform -> PassthroughDecoderFactory(platform, it, outgoing::onEncodedFrame) } })
           source = incoming
           incoming.setStateListener { state, reason ->
             if (state == SourceState.FAILED) emit(id, "failed", "Glasses receiver: $reason")

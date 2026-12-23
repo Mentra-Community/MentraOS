@@ -10,8 +10,11 @@ import org.webrtc.VideoFrame
 
 /**
  * A decoder that does not decode. It copies the H.264 bytes libwebrtc hands it into an
- * [EncodedFrameBuffer] and reports that as the decoded frame, so the encoded stream reaches
- * [PassthroughH264Encoder] on the phone's uplink untouched.
+ * [EncodedFrameBuffer] and gives that to [onFrame], the phone's uplink, untouched.
+ *
+ * libwebrtc gets the same buffer as the decoded frame, but only so that it sees a stream it decodes:
+ * its render queue drops pictures that are late or due together, as after a stall on the hotspot leg.
+ * That is right for pictures and wrong here, where every delta frame needs the ones before it.
  *
  * Two rules keep the forwarded stream decodable downstream:
  *
@@ -21,7 +24,10 @@ import org.webrtc.VideoFrame
  *   frames and ask the glasses for a key frame, which is exactly the repair needed.
  * - Frames wait for a key frame while the bridge says so, for the same reason.
  */
-class PassthroughH264Decoder(private val bridge: PassthroughBridge) : VideoDecoder {
+class PassthroughH264Decoder(
+  private val bridge: PassthroughBridge,
+  private val onFrame: EncodedFrameListener,
+) : VideoDecoder {
   @Volatile private var callback: VideoDecoder.Callback? = null
 
   override fun initDecode(settings: VideoDecoder.Settings, decodeCallback: VideoDecoder.Callback): VideoCodecStatus {
@@ -59,6 +65,7 @@ class PassthroughH264Decoder(private val bridge: PassthroughBridge) : VideoDecod
     val buffer = EncodedFrameBuffer(copy, image.encodedWidth, image.encodedHeight, key, bridge.nextSequence())
     val frame = VideoFrame(buffer, image.rotation, image.captureTimeNs)
     try {
+      onFrame.onEncodedFrame(buffer, image.captureTimeNs)
       deliver.onDecodedFrame(frame, null, null)
     } finally {
       buffer.release()
@@ -73,6 +80,11 @@ class PassthroughH264Decoder(private val bridge: PassthroughBridge) : VideoDecod
   }
 }
 
+/** Receives each encoded frame, in order and without gaps, on libwebrtc's decode thread. */
+fun interface EncodedFrameListener {
+  fun onEncodedFrame(frame: EncodedFrameBuffer, timestampNs: Long)
+}
+
 /**
  * Advertise only H.264 profiles supported by the platform. The passthrough publisher
  * forwards the encoded frames from [PassthroughH264Decoder] and requires H.264 input.
@@ -80,9 +92,10 @@ class PassthroughH264Decoder(private val bridge: PassthroughBridge) : VideoDecod
 class PassthroughDecoderFactory(
   private val wrapped: VideoDecoderFactory,
   private val bridge: PassthroughBridge,
+  private val onFrame: EncodedFrameListener,
 ) : VideoDecoderFactory {
   override fun createDecoder(info: VideoCodecInfo): VideoDecoder? =
-    if (info.name.equals("H264", ignoreCase = true)) PassthroughH264Decoder(bridge) else wrapped.createDecoder(info)
+    if (info.name.equals("H264", ignoreCase = true)) PassthroughH264Decoder(bridge, onFrame) else wrapped.createDecoder(info)
 
   override fun getSupportedCodecs(): Array<VideoCodecInfo> =
     wrapped.supportedCodecs.filter { it.name.equals("H264", ignoreCase = true) }.toTypedArray()

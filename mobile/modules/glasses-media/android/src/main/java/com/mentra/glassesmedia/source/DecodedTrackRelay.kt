@@ -28,13 +28,6 @@ class DecodedTrackRelay(
   private val videoListener: VideoFrameListener,
   private val pcmListener: PcmListener,
   private val stats: PipelineStats,
-  /**
-   * Set only on the managed relay's passthrough route, where the receiver's decoder does not decode
-   * and each frame is an [EncodedFrameBuffer]. Such a frame has no pixels, so it skips everything
-   * below that reads them and goes straight here. Before [onPromotableFrame] so that callers keep
-   * passing that one as the trailing lambda.
-   */
-  private val encodedListener: EncodedFrameListener? = null,
   /** Called on the first frame of each generation so the owner can promote itself to LIVE. */
   private val onPromotableFrame: () -> Unit,
 ) {
@@ -69,10 +62,10 @@ class DecodedTrackRelay(
     }
     val buffer = frame.buffer
     if (buffer is EncodedFrameBuffer) {
+      // The managed relay's passthrough route: the decoder already gave the frame to the publisher.
       // No pixels to scale, grab for a photo, or hand to ACS. A photo during a passthrough stream is
       // answered as it is for any stream the phone does not decode.
       stats.setSize(buffer.getWidth(), buffer.getHeight())
-      encodedListener?.onEncodedFrame(buffer, frame.timestampNs)
       stats.sinkCb.record(System.nanoTime() - sinkStart)
       return@VideoSink
     }
@@ -164,9 +157,4 @@ class DecodedTrackRelay(
       else -> "other"
     }
   }
-}
-
-/** Receives each encoded frame on the passthrough route. Called on libwebrtc's decode thread. */
-fun interface EncodedFrameListener {
-  fun onEncodedFrame(frame: EncodedFrameBuffer, timestampNs: Long)
 }

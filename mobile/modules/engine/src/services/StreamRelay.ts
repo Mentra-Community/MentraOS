@@ -109,6 +109,7 @@ export class StreamRelay implements Relay {
           start: async (url) => {
             this.retiring = null
             const captureAudio = this.options.captureAudio !== false
+            const video = videoForDestination(this.options)
             this.startResult = await this.deps.startGlasses({
               type: "start_stream",
               streamId: this.attemptId!,
@@ -116,7 +117,7 @@ export class StreamRelay implements Relay {
               ice: {stun: ""},
               sound: this.options.sound ?? true,
               captureAudio: captureAudio && !this.lc3,
-              ...(this.options.video !== undefined ? {video: this.options.video} : {}),
+              ...(video !== undefined ? {video} : {}),
               ...(this.options.audio !== undefined ? {audio: this.options.audio} : {}),
             })
           },
@@ -269,6 +270,16 @@ export class StreamRelay implements Relay {
     this.prepareStop = null
     await (pending ?? this.deps.native.stop(id))
   }
+}
+
+/**
+ * The video to ask the glasses for. An RTMP or SRT stream keeps one picture size from start to end,
+ * since its receivers may never look at a second one, so there the glasses give up frame rate instead.
+ * WHIP receivers follow size changes.
+ */
+function videoForDestination({ingestUrl, video}: RelayOptions): RelayOptions["video"] {
+  if (!/^(rtmps?|srt):/i.test(ingestUrl)) return video
+  return {...video, degradationPreference: video?.degradationPreference ?? "MAINTAIN_RESOLUTION"}
 }
 
 function asError(error: unknown): Error {

@@ -205,6 +205,32 @@ describe("StreamRelay", () => {
     await refused.relay.stop()
   })
 
+  test.each(["srt://host:1", "rtmp://host/live/key", "rtmps://host/live/key"])(
+    "%s keeps one picture size, unless the caller chose otherwise",
+    async (ingestUrl) => {
+      const h = harness({}, {ingestUrl, video: {width: 1920, height: 1080}})
+      await h.relay.start()
+      expect(h.startGlasses.mock.calls[0][0].video).toEqual({
+        width: 1920,
+        height: 1080,
+        degradationPreference: "MAINTAIN_RESOLUTION",
+      })
+      await h.relay.stop()
+
+      const chosen = harness({}, {ingestUrl, video: {degradationPreference: "BALANCED"}})
+      await chosen.relay.start()
+      expect(chosen.startGlasses.mock.calls[0][0].video).toEqual({degradationPreference: "BALANCED"})
+      await chosen.relay.stop()
+    },
+  )
+
+  test("a WHIP destination leaves the video as the caller asked for it", async () => {
+    const h = harness({}, {video: {width: 1920, height: 1080}})
+    await h.relay.start()
+    expect(h.startGlasses.mock.calls[0][0].video).toEqual({width: 1920, height: 1080})
+    await h.relay.stop()
+  })
+
   test("failed preparation releases the microphone during coordinator cleanup", async () => {
     const mic = microphone()
     const h = harness({microphone: mic})

@@ -1,7 +1,5 @@
 package com.mentra.glassesmedia.source
 
-import com.mentra.glassesmedia.passthrough.PassthroughBridge
-import com.mentra.glassesmedia.passthrough.PassthroughDecoderFactory
 import android.content.Context
 import android.media.AudioAttributes
 import com.mentra.glassesmedia.trace.MediaLog as Log
@@ -23,6 +21,7 @@ import org.webrtc.PeerConnectionFactory
 import org.webrtc.RtpTransceiver
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
+import org.webrtc.VideoDecoderFactory
 import org.webrtc.VideoTrack
 import org.webrtc.audio.JavaAudioDeviceModule
 import com.mentra.bluetoothsdk.transport.LocalRtcSignaling
@@ -45,14 +44,13 @@ class LocalWhipIngestSource(
    */
   private val scopedNetwork: ScopedSoftApNetwork? = null,
   /**
-   * The managed relay's passthrough route: when set, the glasses' H.264 is forwarded as received
-   * instead of being decoded, and [encodedListener] gets each frame. Null decodes, as ACS needs.
+   * The managed relay's passthrough route: wraps the platform's decoders in one that forwards the
+   * glasses' H.264 as received. Null decodes, as ACS needs.
    */
-  private val passthrough: PassthroughBridge? = null,
-  encodedListener: EncodedFrameListener? = null,
+  private val passthroughDecoders: ((VideoDecoderFactory) -> VideoDecoderFactory)? = null,
 ) : GlassesMediaSource {
 
-  private val relay = DecodedTrackRelay(videoListener, pcmListener, stats, encodedListener) { notePromotableFrame() }
+  private val relay = DecodedTrackRelay(videoListener, pcmListener, stats) { notePromotableFrame() }
   private val firstFrame = FirstFrameGate()
   private val frameStall = FrameStallGate(IngestStallPolicy.STALL_SAMPLES)
   private val videoIds = TrackRegistry()
@@ -454,7 +452,7 @@ class LocalWhipIngestSource(
       .setVideoEncoderFactory(DefaultVideoEncoderFactory(shared, true, true))
       .setVideoDecoderFactory(
         DefaultVideoDecoderFactory(shared).let { platform ->
-          if (passthrough != null) PassthroughDecoderFactory(platform, passthrough) else platform
+          passthroughDecoders?.invoke(platform) ?: platform
         },
       )
       .createPeerConnectionFactory()
