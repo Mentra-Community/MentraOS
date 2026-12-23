@@ -19,7 +19,6 @@ Always specify project 15081 and the intended cluster: 5692 (cloud west) or 5783
 | cloud-prod                                            | prod                         | cloud-v2-prod-doppler-sync    |
 | cloud-staging                                         | staging                      | cloud-v2-staging-doppler      |
 | cloud-debug                                           | dev_debug                    | cloud-v2-debug-doppler        |
-| cloud-isaiah                                          | dev_isaiah                   | cloud-v2-isaiah-doppler       |
 | Miniapp Store (historical app name miniapp-store-dev) | store_prod                   | miniapp-store-prod-doppler    |
 | Staging Store (miniapp-store-staging)                 | store_staging                | miniapp-store-staging-doppler |
 | Development Store (miniapp-store-development)         | store_dev                    | miniapp-store-dev-doppler     |

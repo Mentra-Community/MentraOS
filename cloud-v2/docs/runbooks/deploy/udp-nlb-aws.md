@@ -39,12 +39,11 @@ Per-environment state:
 | --- | --- | --- |
 | `cloud-prod` | `cloud-prod-audio-udp` (applied 2026-10-29) | WORKING: Doppler `prod` advertises the raw NLB hostname |
 | `cloud-staging` | `cloud-staging-audio-udp` (applied 2026-10-29) | WORKING: Doppler `staging` advertises the raw NLB hostname |
-| `cloud-isaiah` | `cloud-isaiah-audio-udp` (applied 2026-07-09) | WORKING: probe packets from the internet reach the pod; `AUDIO_UDP_ADVERTISED_HOST` is the raw NLB hostname |
 | `cloud-dev` / `cloud-debug` | none applied | WS fallback only: `dev_aws` advertises the legacy `cloud-v2-audio-udp` hostname (wrong app), `dev_debug` a name with no DNS record |
 | (legacy) | `cloud-v2-audio-udp` still exists in-cluster | Selects the retired `cloud-v2` app, which still runs one dev-config pod. Until 2026-10-29 prod and staging advertised it too, so their probes reached that dev pod and every session fell back to WS. Delete it once `dev_aws` stops advertising it |
 
 - The apps are now per-environment (`cloud-dev`, `cloud-debug`,
-  `cloud-staging`, `cloud-prod`, plus personal envs like `cloud-isaiah`),
+  `cloud-staging`, `cloud-prod`),
   each with a `runtime` service. An NLB Service is also per-environment: its
   selector pins one app's runtime pods, so one NLB cannot serve two envs.
 - [`deploy/audio-udp-nlb-debug.yaml`](../../../deploy/audio-udp-nlb-debug.yaml)

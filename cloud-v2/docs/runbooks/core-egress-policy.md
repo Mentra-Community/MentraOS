@@ -73,9 +73,8 @@ and update the `/32`.
   until the agent attaches the policy, a few seconds after it starts. Strict
   mode would close this, but it denies every pod in the cluster that no policy
   selects, which is a cluster-wide change.
-- **Other Core deployments.** Personal and debug Core apps in the cluster
-  (`cloud-debug`, `cloud-isaiah`, and the legacy `cloud-v2` app) aren't
-  selected. Copy a policy with the app name swapped, or retire the app.
+- **Other Core deployments.** The other Core apps in the cluster
+  (`cloud-debug` and the legacy `cloud-v2` app) aren't selected. Copy a policy with the app name swapped, or retire the app.
 
 ### Core's egress
 
