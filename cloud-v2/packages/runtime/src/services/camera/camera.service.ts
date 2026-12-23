@@ -101,6 +101,12 @@ export async function requestPhoto(
   return { requestId, uploadUrl: upload.url, readUrl };
 }
 
+/** Whether an upload to this key was requested, and hasn't arrived or expired. */
+export async function isUploadExpected(key: string): Promise<boolean> {
+  const requestId = requestIdFromKey(key);
+  return requestId !== null && (await getRedis().exists(pendingRedisKey(requestId))) === 1;
+}
+
 /**
  * Mark a photo upload complete and push `photo.ready` to the requester. Called
  * by the local provider's upload handler and by the storage event webhook.
