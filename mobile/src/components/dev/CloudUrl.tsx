@@ -16,8 +16,6 @@ import {confirmCloudSwitch} from "@/utils/confirmCloudSwitch"
 
 const CLOUD_DEV_CORE_URL = "https://core.dev.us-west-2.mentraglass.com"
 const CLOUD_DEV_RUNTIME_URL = "https://runtime.dev.us-west-2.mentraglass.com"
-const CLOUD_DEBUG_CORE_URL = "https://core.debug.us-west-2.mentraglass.com"
-const CLOUD_DEBUG_RUNTIME_URL = "https://runtime.debug.us-west-2.mentraglass.com"
 const CLOUD_STAGING_CORE_URL = "https://core.staging.us-west-2.mentraglass.com"
 const CLOUD_STAGING_RUNTIME_URL = "https://runtime.staging.us-west-2.mentraglass.com"
 const CLOUD_PROD_CORE_URL = "https://core.mentraglass.com"
@@ -335,13 +333,6 @@ export default function CloudUrl() {
               compact
               text="Cloud Dev"
               onPress={() => applyPreset(CLOUD_DEV_CORE_URL, CLOUD_DEV_RUNTIME_URL)}
-              flexContainer={false}
-              flex
-            />
-            <Button
-              compact
-              text="Cloud Debug"
-              onPress={() => applyPreset(CLOUD_DEBUG_CORE_URL, CLOUD_DEBUG_RUNTIME_URL)}
               flexContainer={false}
               flex
             />

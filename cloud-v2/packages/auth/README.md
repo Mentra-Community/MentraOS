@@ -84,7 +84,7 @@ is the bound Core's origin. See [CORE-BINDING.md](CORE-BINDING.md).
 Defaults without a Core (deprecated: bind to your Core instead):
 
 - `packageName`: required, or set `MENTRA_PACKAGE_NAME`, `MINIAPP_PACKAGE_NAME`, or `PACKAGE_NAME`.
-- JWKS URLs (the Core key sets whose tokens are accepted): the `jwksUrls` option, then the `jwksUrl` option, then `MENTRA_AUTH_JWKS_URLS` as a comma-separated list, then `MENTRA_AUTH_JWKS_URL` as one value, falling back to `MENTRA_JWKS_URLS`, the key sets of the Mentra Cores for prod, staging, dev and debug.
+- JWKS URLs (the Core key sets whose tokens are accepted): the `jwksUrls` option, then the `jwksUrl` option, then `MENTRA_AUTH_JWKS_URLS` as a comma-separated list, then `MENTRA_AUTH_JWKS_URL` as one value, falling back to `MENTRA_JWKS_URLS`, the key sets of the Mentra Cores for prod, staging and dev.
 - `issuer`: `MENTRA_AUTH_ISSUERS` as a comma-separated list, or `MENTRA_AUTH_ISSUER` as one value, falling back to `cloud-core`. A key set served at `<origin>/.well-known/jwks.json` also accepts its own Core's name, `<origin>`, which a Core puts in its tokens when its `CLOUD_CORE_ISSUER` is its origin.
 - `keyIds`: the accepted key IDs, `["mentra-miniapp-1"]`. Core's key set also publishes the keys of its other tokens, and a token under any other key ID is refused, as is a token with a `typ` other than `JWT`.
 - `allowLocalBuilds`: `false`, or `true` when `MENTRA_AUTH_ALLOW_LOCAL_BUILDS=true`. See [Local builds](#local-builds).

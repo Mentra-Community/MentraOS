@@ -143,7 +143,6 @@ database or interrupting teammates. Pointing local Core at shared dev Mongo can
 be useful for one-off reproduction, but it should be treated as a risky
 break-glass technique because local code can mutate shared records.
 
-Do not use `cloud-debug` for this flow when another developer is relying on it.
 
 ### `mentra miniapps`
 

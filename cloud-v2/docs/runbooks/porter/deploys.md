@@ -29,10 +29,6 @@ Do not add a second branch-push deploy workflow for these Porter apps. A manual
 repair should rerun the exact coordinated job/source so its result remains
 attached to the release record.
 
-`cloud-debug` is intentionally outside this promotion path and retains its explicit sandbox manifest. Treat it as an
-explicit shared debugging environment and do not use it as a default test
-target unless the person currently using it agrees.
-
 ## The deploy model
 
 Each Porter app has the same service layout. All services share one Docker

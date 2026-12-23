@@ -15,7 +15,6 @@ export const MENTRA_JWKS_URLS = [
   "https://core.mentraglass.com/.well-known/jwks.json", // prod
   "https://core.staging.us-west-2.mentraglass.com/.well-known/jwks.json", // staging
   "https://core.dev.us-west-2.mentraglass.com/.well-known/jwks.json", // dev
-  "https://core.debug.us-west-2.mentraglass.com/.well-known/jwks.json", // debug
 ];
 /**
  * Core's default issuer (`CLOUD_CORE_ISSUER` unset). A Core may instead name
@@ -73,7 +72,7 @@ export interface VerifiedMentraAuth {
    * The claim is honored from any key set this verifier trusts, because the
    * token's signature is what vouches for it. A backend bound to its Core
    * ({@link MentraAuthOptions.coreUrl}) honors only that Core; an unbound one,
-   * by default, every Mentra Core (prod, staging, dev and debug). There is no
+   * by default, every Mentra Core (prod, staging and dev). There is no
    * feature setting.
    */
   features: string[];

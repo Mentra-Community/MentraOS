@@ -40,21 +40,16 @@ Per-environment state:
 | `cloud-prod` | `cloud-prod-audio-udp` (applied 2026-10-29) | WORKING: Doppler `prod` advertises the raw NLB hostname |
 | staging | `runtime-udp` in namespace `cloud-staging`, from the Runtime's Helm chart (December 2026) | WORKING: Doppler `staging` advertises the raw NLB hostname |
 | dev | `runtime-udp` in namespace `cloud-dev`, from the Runtime's Helm chart (December 2026) | WORKING: Doppler `dev_aws` advertises the raw NLB hostname |
-| `cloud-debug` | none applied | WS fallback only: `dev_debug` advertises a name with no DNS record |
 
-- The apps are now per-environment (`cloud-dev`, `cloud-debug`,
-  `cloud-staging`, `cloud-prod`),
+- The apps are now per-environment (`cloud-dev`, `cloud-staging`,
+  `cloud-prod`),
   each with a `runtime` service. An NLB Service is also per-environment: its
   selector pins one app's runtime pods, so one NLB cannot serve two envs.
-- [`deploy/audio-udp-nlb-debug.yaml`](../../../deploy/audio-udp-nlb-debug.yaml)
-  is the per-env template (targets `cloud-debug`). Clone it and swap the
-  app name in `metadata` and `selector` for a new env
-  (`cloud-<env>-audio-udp`).
-- The Doppler configs advertise per-env hostnames (for example `dev_debug`
-  sets `AUDIO_UDP_ADVERTISED_HOST=audio-udp.debug.us-west-2.mentraglass.com`),
-  but as of 2026-07-09 those names have NO Cloudflare record and do not
-  resolve. Clients try UDP, fail, and fall back to WS. If you provision an
-  NLB, fix the advertised host in the same change or the new NLB is unused.
+- [`deploy/audio-udp-nlb-prod.yaml`](../../../deploy/audio-udp-nlb-prod.yaml)
+  is prod's, by hand. Dev's and staging's come with the Runtime's Helm release.
+- If you provision an NLB, set `AUDIO_UDP_ADVERTISED_HOST` in the env's Doppler
+  config to its hostname in the same change. A name that doesn't resolve makes
+  clients try UDP, fail, and fall back to WS.
 
 The intended shape, once an env's NLB exists:
 
@@ -83,7 +78,7 @@ container :8000/udp → Bun.udpSocket → parse → Redis Stream
 apiVersion: v1
 kind: Service
 metadata:
-  name: cloud-<env>-audio-udp               # per-env: cloud-debug-audio-udp, ...
+  name: cloud-<env>-audio-udp               # per-env: cloud-prod-audio-udp, ...
   namespace: default
   labels:
     porter.run/app-name: cloud-<env>        # match Porter's app labeling
@@ -135,8 +130,8 @@ Selector breakdown:
 > first.)
 
 ```bash
-# 1. Make the env's manifest: clone deploy/audio-udp-nlb-debug.yaml and
-#    replace cloud-debug with cloud-<env> in metadata.name, metadata.labels,
+# 1. Make the env's manifest: clone deploy/audio-udp-nlb-prod.yaml and
+#    replace cloud-prod with cloud-<env> in metadata.name, metadata.labels,
 #    and spec.selector. Keep externalTrafficPolicy: Local (see Gotchas).
 
 # 2. Get kubectl write access via AWS CLI (one-time setup, see section below).

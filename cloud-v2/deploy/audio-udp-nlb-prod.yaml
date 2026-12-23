@@ -1,5 +1,4 @@
 # UDP Network Load Balancer for the cloud-prod runtime audio.
-# Cloned from audio-udp-nlb-debug.yaml (the per-env template).
 #
 # Apply with DIRECT kubectl (the EKS kubeconfig; `porter kubectl` is
 # read-only and cannot create Services):

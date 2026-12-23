@@ -48,7 +48,7 @@ const server = Bun.serve({
 });
 
 // A second Mentra environment: the SAME `kid` with DIFFERENT key material. This
-// reproduces the real cross-environment collision (prod/staging/dev/debug all use
+// reproduces the real cross-environment collision (prod/staging/dev all use
 // kid "mentra-miniapp-1" but distinct keys).
 const keypairB = crypto.generateKeyPairSync("ed25519");
 const privatePemB = keypairB.privateKey.export({ type: "pkcs8", format: "pem" }).toString();
@@ -295,7 +295,7 @@ describe("@mentra/auth multi-environment JWKS fallback", () => {
 
   test("defaults to the full ordered Mentra environment list", () => {
     expect(mentraJwksUrls()).toEqual(MENTRA_JWKS_URLS);
-    expect(mentraJwksUrls()).toHaveLength(4);
+    expect(mentraJwksUrls()).toHaveLength(3);
     expect(mentraJwksUrl()).toBe(MENTRA_JWKS_URLS[0]);
   });
 });
