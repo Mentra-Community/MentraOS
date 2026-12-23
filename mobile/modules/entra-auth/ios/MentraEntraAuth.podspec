@@ -1,9 +1,7 @@
 require 'json'
 
 package = JSON.parse(File.read(File.join(__dir__, '..', 'package.json')))
-# Microsoft's Intune App SDK, when the app was prebuilt with MENTRA_INTUNE_SDK=1 (plugin/withIntuneIos.js).
-properties = File.join(Pod::Config.instance.installation_root.to_s, 'Podfile.properties.json')
-intune = File.exist?(properties) && JSON.parse(File.read(properties))['mentraIntune'] == 'true'
+intune = JSON.parse(File.read(File.join(__dir__, '..', 'intune-sdk.json')))['ios']
 
 Pod::Spec.new do |s|
   s.name           = 'MentraEntraAuth'
@@ -13,17 +11,17 @@ Pod::Spec.new do |s|
   s.license        = package['license']
   s.author         = 'Mentra'
   s.homepage       = 'https://mentra.glass'
-  # MSAL's minimum. Intune's SDK raises it to 18 in the builds that have it.
-  s.platforms      = { :ios => intune ? '18.0' : '17.0' }
+  s.platforms      = { :ios => intune['deploymentTarget'] }
   s.swift_version  = '5.9'
   s.source         = { git: 'https://github.com/Mentra-Community/MentraOS.git' }
   s.static_framework = true
 
   s.dependency 'ExpoModulesCore'
-  # Microsoft asks for its newest MSAL with Intune's SDK. MSAL 2.15 and later need iOS 17.
+  # Microsoft asks for its newest MSAL with Intune's SDK.
   s.dependency 'MSAL', '2.19.2'
-  s.dependency 'IntuneMAMSwift' if intune
+  # Microsoft's Intune App SDK, a local pod the prebuild writes (plugin/withIntuneIos.js).
+  s.dependency 'IntuneMAMSwift', intune['version']
   # EntraAuthKit is a Swift package so its pure logic can be unit tested with `swift test`; its sources are compiled
   # straight into this pod.
-  s.source_files = '*.swift', 'EntraAuthKit/Sources/EntraAuthCore/*.swift', intune ? 'Intune/*.swift' : 'NoIntune/*.swift'
+  s.source_files = '*.swift', 'EntraAuthKit/Sources/EntraAuthCore/*.swift'
 end

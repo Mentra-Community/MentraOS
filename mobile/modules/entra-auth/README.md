@@ -33,16 +33,33 @@ directory hasn't approved the scopes), `ENTRA_INTERACTION_REQUIRED` (a silent
 request Microsoft answers only with the person present: a revoked or expired
 sign-in, a password change, Conditional Access asking again),
 `ENTRA_APP_PROTECTION_REQUIRED` (Conditional Access requires app protection and
-the app isn't compliant; on Android only in a build with Intune's SDK). Anything else,
+the app couldn't be made compliant). Anything else,
 such as no network, carries MSAL's own code on Android and `ENTRA_ERROR` on
 iOS, with MSAL's description in the message on both.
 
+## Microsoft's Intune App SDK
+
+Every build of the app has it. The module's config plugin (`app.plugin.js`) adds it at prebuild, in the versions
+`intune-sdk.json` pins: Android's from Microsoft's GitHub release, iOS's from a commit of Microsoft's repository. A
+computer downloads each version once, into `~/.cache/mentra/intune-sdk`, and every prebuild copies it from there into
+`mobile/.intune-sdk/`, checking it against the pinned hashes each time. A failed download is tried again three times. A
+computer that has never downloaded a version can't prebuild the app while GitHub is unreachable; there is no build
+without the SDK, since an app without it would leave a company's data unprotected.
+
+To update the SDK, change its version, commit and hashes together (`frameworksSha256` in `plugin/withIntuneIos.js`
+gives iOS's). A person who can accept Microsoft's license also runs its `IntuneMAMConfigurator` (the
+[spec](../../../../../design_docs/mobile/intune/spec.md#microsofts-configurator) says how).
+
+The SDK does nothing for people whose company doesn't manage the app, and its own telemetry to Microsoft, which would
+report every start of the app on iOS, is off (`MAMTelemetryDisabled`).
+
 ## Intune app protection (Android)
 
-With `MENTRA_INTUNE_SDK=1` at prebuild, the module's config plugin (`app.plugin.js`) builds in Microsoft's
-Intune App SDK, pinned with its hashes in `intune-sdk.json` and downloaded from Microsoft's GitHub release into
-`mobile/.intune-sdk/`. It adds the SDK's Gradle build plugin, which rewrites the app's and its libraries' classes
-onto the SDK's, and builds `android/src/intune` instead of the stub in `android/src/nointune`.
+The config plugin adds the SDK's Gradle build plugin, which rewrites the app's and its libraries' classes onto the
+SDK's. The build prints 32 "Invalid stack map table" warnings for `com.google.android.gms.auth` classes: they are in
+Google's own library, `play-services-auth` 21.5.0, whose classes print the same warnings before Microsoft's plugin
+touches anything. D8 works the types out by itself instead, and the app's "Continue with Google" doesn't use them: it
+opens Google's page in the browser.
 
 The app is single-identity: a work account that signs in with Microsoft is registered for management, and if its
 company targets it with an app protection policy (and Company Portal is installed), the whole app is managed.
@@ -58,18 +75,16 @@ is kept by its exact place (its database, its preference files, its log and tele
 name found elsewhere, since a miniapp or a person's file can have any name. What a wipe reports as left is read from
 disk after it. The wipe leaves a marker, and the next start deletes whatever the ending process wrote back before any store opens, so
 the app opens fresh at sign-in and the glasses pair again. An account no policy manages is never wiped: the SDK
-sends the wipe only for an enrolled account. SDK builds
-declare MSAL's `protapp` capability, so Conditional Access that requires app protection asks for remediation.
+sends the wipe only for an enrolled account. The app
+declares MSAL's `protapp` capability, so Conditional Access that requires app protection asks for remediation.
 Sign-out always reaches MSAL's: a failed account lookup or Intune unregistration is only logged (`SignOutFlow`). When Conditional Access requires app protection, the module has the SDK enroll the
 app and then retries the token silently; it answers `ENTRA_APP_PROTECTION_REQUIRED` when that fails.
 
 ## Intune app protection (iOS)
 
-The same flag builds in Microsoft's Intune App SDK for iOS: `plugin/withIntuneIos.js` fetches the commit
-`intune-sdk.json` pins into `mobile/.intune-sdk/`, links its two frameworks as a local pod, writes the Info.plist
-settings, `-intunemam` URL schemes and keychain group Microsoft's guide asks for, and tells the podspec to build
-`ios/Intune` instead of the stub in `ios/NoIntune`. SDK 22, the line for Xcode 27, needs iOS 18, so only a build with the
-flag does; every other build needs iOS 17, MSAL's minimum. The SDK and Xcode move together: see the
+`plugin/withIntuneIos.js` links the SDK's two frameworks as a local pod and writes the Info.plist settings,
+`-intunemam` URL schemes and keychain group Microsoft's guide asks for. SDK 22, the line for Xcode 27, needs iOS 18, so
+the app does. The SDK and Xcode move together: see the
 [spec](../../../../../design_docs/mobile/intune/spec.md#the-sdk-in-a-react-native-app) before changing either.
 
 It works as on Android, with these differences:
@@ -82,7 +97,7 @@ It works as on Android, with these differences:
   state. That is kept by its exact place (`Library/.IntuneMAM`, the SDK's preference keys), never by a name elsewhere: a
   person's file can have any name. Once the SDK says it has finished, the module removes the Microsoft account and ends the app.
 - Microsoft's sign-in page opens in a web view inside the app, since the SDK blocks the system's browser sheet that
-  MSAL uses by default. Without the flag nothing changes.
+  MSAL uses by default. So it doesn't share Safari's sign-ins, for any company.
 - The first policy, or a remediation for Conditional Access, can make the SDK restart the app; then the person signs in
   again.
 

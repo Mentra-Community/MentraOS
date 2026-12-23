@@ -42,8 +42,6 @@ export interface ManagedSignInConfiguration {
 
 /** Intune app protection for the signed-in Microsoft account. */
 export interface AppProtection {
-  /** Whether this build has Microsoft's Intune App SDK. */
-  sdk: boolean
   /** Whether the company manages the app for this account with an app protection policy. */
   managed: boolean
   /**

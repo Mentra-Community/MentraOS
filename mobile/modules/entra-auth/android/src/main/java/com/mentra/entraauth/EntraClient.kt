@@ -115,7 +115,7 @@ object EntraClient {
     val tenantId = Uri.parse(authorityUrl).pathSegments.firstOrNull()
       ?: throw IllegalArgumentException("authorityUrl must include a tenant")
     val redirectUri = "msauth://${context.packageName}/${Uri.encode(signatureHash(context))}"
-    val json = configuration(clientId, redirectUri, tenantId, protectedApp = Intune.available)
+    val json = configuration(clientId, redirectUri, tenantId)
     val file = File(context.cacheDir, "mentra-entra-${clientId}.json")
     file.writeText(json.toString())
     return file
@@ -123,10 +123,10 @@ object EntraClient {
 
   /**
    * MSAL's configuration. `organizations` is Mentra's multitenant app (company sign-in): any work account; otherwise
-   * one directory. A build with Intune's SDK ([protectedApp]) tells Microsoft it can take app protection, so Conditional
-   * Access's "Require app protection policy" answers with remediation instead of refusing the app outright.
+   * one directory. `protapp` tells Microsoft the app can take app protection, so Conditional Access's "Require app
+   * protection policy" answers with remediation instead of refusing the app outright.
    */
-  internal fun configuration(clientId: String, redirectUri: String, tenantId: String, protectedApp: Boolean): JSONObject {
+  internal fun configuration(clientId: String, redirectUri: String, tenantId: String): JSONObject {
     val audience = if (tenantId.equals("organizations", ignoreCase = true)) {
       JSONObject().put("type", "AzureADMultipleOrgs")
     } else {
@@ -146,8 +146,7 @@ object EntraClient {
       .put("broker_redirect_uri_registered", true)
       .put("authorities", JSONArray().put(authority))
     // As Microsoft's Intune guide writes it: a string, which MSAL reads as a comma-separated list.
-    if (protectedApp) json.put("client_capabilities", "protapp")
-    return json
+    return json.put("client_capabilities", "protapp")
   }
 
   private fun signatureHash(context: Context): String {

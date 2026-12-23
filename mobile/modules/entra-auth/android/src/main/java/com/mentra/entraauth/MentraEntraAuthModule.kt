@@ -112,18 +112,13 @@ class MentraEntraAuthModule : Module() {
       }
     }
 
-    // Intune app protection for the signed-in Microsoft account: whether the SDK is in this build, whether the
-    // company manages the app for the account, and its enrollment as Microsoft names it.
+    // Intune app protection for the signed-in Microsoft account: whether the company manages the app for the account,
+    // and its enrollment as Microsoft names it.
     AsyncFunction("getAppProtection") { configuration: Map<String, String>, promise: Promise ->
-      if (!Intune.available) {
-        promise.resolve(mapOf("sdk" to false, "managed" to false, "enrollment" to null, "companyPortal" to false))
-        return@AsyncFunction
-      }
       withApplication(configuration, promise) { app ->
         withCurrentAccount(app, promise) { account ->
           promise.resolve(
             mapOf(
-              "sdk" to true,
               "managed" to (account?.let(Intune::isManaged) ?: false),
               "enrollment" to account?.let(Intune::enrollmentStatus),
               "companyPortal" to Intune.isCompanyPortalInstalled(),

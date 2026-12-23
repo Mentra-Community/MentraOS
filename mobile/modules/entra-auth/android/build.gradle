@@ -10,26 +10,17 @@ useCoreDependencies()
 useExpoPublishing()
 useDefaultAndroidSdkVersions()
 
-// Intune app protection is built in when the app's prebuild sets `mentraIntune=true` (MENTRA_INTUNE_SDK=1); the
-// prebuild also adds the SDK's Maven repository. Otherwise `src/nointune` answers that the SDK isn't there.
-def intune = (rootProject.findProperty("mentraIntune") ?: "false").toString().toBoolean()
+// Microsoft's Intune App SDK, from the Maven repository the app's prebuild adds (plugin/withIntune.js).
 def intuneSdk = new groovy.json.JsonSlurper().parse(file("../intune-sdk.json")).android
 
 android {
   namespace "com.mentra.entraauth"
-  sourceSets {
-    main {
-      java.srcDirs += intune ? "src/intune/java" : "src/nointune/java"
-    }
-  }
 }
 
 dependencies {
   implementation 'com.microsoft.identity.client:msal:8.4.1'
+  implementation "com.microsoft.intune.mam:intune-mam-sdk:${intuneSdk.version}"
   testImplementation 'junit:junit:4.13.2'
   // Android's org.json is a stub in JVM tests.
   testImplementation 'org.json:json:20240303'
-  if (intune) {
-    implementation "com.microsoft.intune.mam:intune-mam-sdk:${intuneSdk.version}"
-  }
 }

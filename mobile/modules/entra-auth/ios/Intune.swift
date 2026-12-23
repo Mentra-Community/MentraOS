@@ -10,8 +10,6 @@ import os
 /// The SDK gets its own tokens from MSAL's cache with the configuration it's given (`IntuneMAMSettings`), which it
 /// keeps until the account is unenrolled.
 enum Intune {
-    static let available = true
-
     fileprivate static let log = Logger(subsystem: "com.mentra.entraauth", category: "intune")
     // The SDK holds its enrollment and compliance delegates weakly.
     private static let delegate = IntuneDelegate()

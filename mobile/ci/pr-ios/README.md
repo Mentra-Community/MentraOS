@@ -44,8 +44,7 @@ phone. Older PR messages that only offer **Download IPA** use this USB method.
 
 ## Apple Silicon Mac
 
-Requires Apple Silicon, macOS 14 or later (also subject to the app's iOS/macOS
-compatibility requirement), and registration in the build's ad hoc profile.
+Requires Apple Silicon, macOS 15 or later (the app needs iOS 18), and registration in the build's ad hoc profile.
 New **Install on Mac** links in **#pr-builds** hand the selected build to a
 persistent native installer. Bun, Xcode and Terminal are not required.
 

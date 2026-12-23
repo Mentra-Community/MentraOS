@@ -12,6 +12,7 @@
     "version": "22.2.0",
     "repository": "https://github.com/microsoftconnect/ms-intune-app-sdk-ios.git",
     "commit": "a0960d009755489b0abef82590c08b71a7e79847",
+    "sha256": "f01d01b1171814e582d4692ed06c49fee53f1dbdc4d16cc1c5bf2903c3ad3e1f",
     "frameworks": [
       "IntuneMAMSwift.xcframework",
       "IntuneMAMSwiftStub.xcframework"

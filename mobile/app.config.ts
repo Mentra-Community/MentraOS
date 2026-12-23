@@ -7,7 +7,6 @@ import {resolveAppTrack} from "./scripts/app-track.cjs"
 import {backendTarget} from "./scripts/backend-target.cjs"
 
 const familyBaseVersion = require("../package.json").version as string
-const {intuneEnabled} = require("./modules/entra-auth/plugin/withIntune") as {intuneEnabled: () => boolean}
 const intuneSdk = require("./modules/entra-auth/intune-sdk.json") as {ios: {deploymentTarget: string}}
 
 // The app's name under its icon on Android, apart from the native project's name.
@@ -333,7 +332,7 @@ module.exports = ({config}: ConfigContext): Partial<ExpoConfig> => {
       // Crust owns the Android dependencies and iOS Mapbox SPM/build-order setup.
       "@mentra/crust",
       "@mentra/acs-meeting",
-      // Microsoft's Intune App SDK, when the build sets MENTRA_INTUNE_SDK=1.
+      // Microsoft's Intune App SDK.
       "@mentra/entra-auth",
       // The engine claims the miniapp links (the open link and the package link) as Universal Links and App Links
       // on the directory website's hosts; the rest of that website stays in the browser. The dev app claims them
@@ -422,8 +421,8 @@ module.exports = ({config}: ConfigContext): Partial<ExpoConfig> => {
             enableMinifyInReleaseBuilds: false,
           },
           ios: {
-            // MSAL's minimum (Expo SDK 58's is 16.4). Intune's SDK needs 18, in the builds that have it.
-            deploymentTarget: intuneEnabled() ? intuneSdk.ios.deploymentTarget : "17.0",
+            // iOS 18, the Intune App SDK's minimum (MSAL's is 17, Expo SDK 58's 16.4).
+            deploymentTarget: intuneSdk.ios.deploymentTarget,
             extraPods: [
               {
                 name: "FirebaseCore",

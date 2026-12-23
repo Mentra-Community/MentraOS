@@ -1,20 +1,21 @@
 const {execFileSync} = require("child_process")
+const crypto = require("crypto")
 const fs = require("fs")
 const path = require("path")
 const {
   withEntitlementsPlist,
   withInfoPlist,
   withPodfile,
-  withPodfileProperties,
   withXcodeProject,
 } = require("expo/config-plugins")
 const {mergeContents, removeGeneratedContents} = require("@expo/config-plugins/build/utils/generateCode")
 
 const pin = require("../intune-sdk.json").ios
+const {sharedCache, withRetries} = require("./sdkCache")
 
 /**
  * The iOS side of plugin/withIntune.js: Microsoft's two frameworks as a local pod, and the Info.plist, entitlement
- * and build settings its guide asks for. Off, a prebuild in place removes whatever an earlier one with it added.
+ * and build settings its guide asks for.
  */
 
 /** Mentra's multitenant Microsoft app (`src/services/deployment/officialManifest.ts`). A Private Cloud's own is set at run time. */
@@ -44,28 +45,63 @@ end
 `
 }
 
+/** One hash for the frameworks in `directory`: every file's path and content. */
+function frameworksSha256(directory, frameworks) {
+  const hash = crypto.createHash("sha256")
+  const visit = (relative) => {
+    const file = path.join(directory, relative)
+    const stat = fs.lstatSync(file)
+    if (stat.isDirectory()) {
+      for (const name of fs.readdirSync(file).sort()) visit(`${relative}/${name}`)
+      return
+    }
+    if (!stat.isFile()) throw new Error(`Intune App SDK: ${relative} isn't a file`)
+    const content = crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex")
+    hash.update(`${relative}\0${content}\n`)
+  }
+  for (const name of [...frameworks].sort()) visit(name)
+  return hash.digest("hex")
+}
+
 /**
- * Fetch the pinned commit of Microsoft's repository, once, and keep only the frameworks the app links. Git checks
- * every file against the commit's hash. `fetch(directory, pin)` and the pin are replaceable for tests.
+ * The frameworks the app links, at the pinned commit and refused if their hash differs from the pin: from the project,
+ * else from this computer's cache, else from Microsoft's repository. `fetch(directory, pin)`, the pin and the cache are
+ * replaceable for tests.
  */
-function ensureIosSdk(projectRoot, fetch = gitFetch, pinned = pin) {
-  const directory = sdkDirectory(projectRoot, pinned)
-  const stamp = path.join(directory, ".commit")
-  const complete =
-    fs.existsSync(stamp) &&
-    fs.readFileSync(stamp, "utf8") === pinned.commit &&
-    pinned.frameworks.every((name) => fs.existsSync(path.join(directory, name)))
-  if (!complete) {
-    const partial = `${directory}.partial`
+function ensureIosSdk(projectRoot, fetch = gitFetch, pinned = pin, cache = sharedCache()) {
+  const {frameworks, version, sha256: expected} = pinned
+  const sha256 = (folder) =>
+    frameworks.every((name) => fs.existsSync(path.join(folder, name))) ? frameworksSha256(folder, frameworks) : null
+  // Builds on one Mac share the cache: each fills a folder of its own, and a rename puts it in place whole, unless
+  // another build has just done so.
+  const fill = (folder, put) => {
+    const partial = `${folder}.${process.pid}.partial`
     fs.rmSync(partial, {recursive: true, force: true})
     fs.mkdirSync(partial, {recursive: true})
-    fetch(partial, pinned)
-    for (const name of pinned.frameworks) {
-      if (!fs.existsSync(path.join(partial, name))) throw new Error(`Intune App SDK ${pinned.version} has no ${name}`)
+    try {
+      put(partial)
+      const actual = sha256(partial)
+      if (actual !== expected) {
+        throw new Error(`Intune App SDK ${version} for iOS: the frameworks have sha256 ${actual}, expected ${expected}`)
+      }
+      if (sha256(folder) === expected) return
+      fs.rmSync(folder, {recursive: true, force: true})
+      try {
+        fs.renameSync(partial, folder)
+      } catch (error) {
+        if (sha256(folder) !== expected) throw error
+      }
+    } finally {
+      fs.rmSync(partial, {recursive: true, force: true})
     }
-    fs.writeFileSync(path.join(partial, ".commit"), pinned.commit)
-    fs.rmSync(directory, {recursive: true, force: true})
-    fs.renameSync(partial, directory)
+  }
+  const directory = sdkDirectory(projectRoot, pinned)
+  if (sha256(directory) !== expected) {
+    const cached = path.join(cache, `ios-${version}`)
+    if (sha256(cached) !== expected) fill(cached, (partial) => fetch(partial, pinned))
+    fill(directory, (partial) => {
+      for (const name of frameworks) fs.cpSync(path.join(cached, name), path.join(partial, name), {recursive: true})
+    })
   }
   fs.writeFileSync(path.join(directory, `${POD}.podspec`), podspec(pinned))
   return directory
@@ -81,19 +117,17 @@ function gitFetch(directory, {repository, commit, frameworks}) {
   git("remote", "add", "origin", repository)
   git("config", "remote.origin.promisor", "true")
   git("config", "remote.origin.partialclonefilter", "blob:none")
-  git("fetch", "--quiet", "--depth", "1", "--filter=blob:none", "origin", commit)
-  git("checkout", "--quiet", "--detach", commit)
-  const actual = git("rev-parse", "HEAD")
-  if (actual !== commit) throw new Error(`Intune App SDK: the checkout is ${actual}, expected ${commit}`)
+  withRetries(() => git("fetch", "--quiet", "--depth", "1", "--filter=blob:none", "origin", commit))
+  // Downloads the files, which the fetch left out.
+  withRetries(() => git("checkout", "--quiet", "--detach", commit))
   fs.rmSync(path.join(directory, ".git"), {recursive: true, force: true})
 }
 
 const POD_TAG = "entra-auth-intune-pod"
 
 /** The app target links the SDK's pod. `sdk` is its folder, relative to the Podfile's. */
-function podfile(contents, enabled, sdk) {
+function podfile(contents, sdk) {
   const source = removeGeneratedContents(contents, POD_TAG) ?? contents
-  if (!enabled) return source
   const anchor = /^\s*use_expo_modules!/m
   if (!anchor.test(source)) {
     throw new Error("@mentra/entra-auth needs use_expo_modules! in the Podfile's app target")
@@ -108,16 +142,11 @@ function podfile(contents, enabled, sdk) {
   }).contents
 }
 
-const PROPERTY = "mentraIntune"
-
-/** Read by MentraEntraAuth.podspec, which builds in `ios/Intune` or its stub. */
-function podfileProperties(properties, enabled) {
-  const {[PROPERTY]: _previous, ...others} = properties
-  return enabled ? {...others, [PROPERTY]: "true"} : others
-}
-
 const SUFFIX = "-intunemam"
-/** The schemes Microsoft's guide asks for besides the app's own: managed browsers and mobile threat defense apps. */
+/**
+ * The schemes Microsoft's guide asks for besides the app's own: managed browsers, mobile threat defense apps, and
+ * Outlook for the `mailto:` links miniapps open.
+ */
 const QUERIED_SCHEMES = [
   "http-intunemam",
   "https-intunemam",
@@ -134,6 +163,7 @@ const QUERIED_SCHEMES = [
   "mvisionmobile",
   "scmx",
   "intunemam-mtd",
+  "ms-outlook-intunemam",
 ]
 const FACE_ID = "Your organization can ask for Face ID before you use the Mentra App."
 
@@ -145,27 +175,21 @@ function withoutIntuneSchemes(schemes = []) {
  * Info.plist as Microsoft's guide (stage 3) and its IntuneMAMConfigurator write it: the SDK's settings, and a copy of
  * each scheme the app declares or queries that ends in `-intunemam`.
  */
-function infoPlist(plist, enabled, bundleIdentifier) {
-  const {IntuneMAMSettings: _settings, NSFaceIDUsageDescription: faceId, ...others} = plist
-  const types = (plist.CFBundleURLTypes ?? []).map((type) => ({
-    ...type,
-    CFBundleURLSchemes: withoutIntuneSchemes(type.CFBundleURLSchemes),
-  }))
-  const queried = withoutIntuneSchemes(plist.LSApplicationQueriesSchemes)
-  const result = {
-    ...others,
-    ...(faceId && faceId !== FACE_ID ? {NSFaceIDUsageDescription: faceId} : {}),
-    ...(plist.CFBundleURLTypes ? {CFBundleURLTypes: types} : {}),
-    ...(plist.LSApplicationQueriesSchemes ? {LSApplicationQueriesSchemes: queried} : {}),
+function infoPlist(plist, bundleIdentifier) {
+  // Without what an earlier prebuild in place added.
+  const managed = (schemes) => {
+    const own = withoutIntuneSchemes(schemes)
+    return [...own, ...own.map((scheme) => `${scheme}${SUFFIX}`)]
   }
-  if (!enabled) return result
-  const managed = (schemes) => [...schemes, ...schemes.map((scheme) => `${scheme}${SUFFIX}`)]
   return {
-    ...result,
+    ...plist,
     // The app PIN can be Face ID, when the company's policy allows it.
-    NSFaceIDUsageDescription: result.NSFaceIDUsageDescription ?? FACE_ID,
-    CFBundleURLTypes: types.map((type) => ({...type, CFBundleURLSchemes: managed(type.CFBundleURLSchemes)})),
-    LSApplicationQueriesSchemes: [...managed(queried), ...QUERIED_SCHEMES],
+    NSFaceIDUsageDescription: plist.NSFaceIDUsageDescription ?? FACE_ID,
+    CFBundleURLTypes: (plist.CFBundleURLTypes ?? []).map((type) => ({
+      ...type,
+      CFBundleURLSchemes: managed(type.CFBundleURLSchemes),
+    })),
+    LSApplicationQueriesSchemes: [...managed(plist.LSApplicationQueriesSchemes), ...QUERIED_SCHEMES],
     IntuneMAMSettings: {
       ADALClientId: CLIENT_ID,
       ADALRedirectUri: `msauth.${bundleIdentifier}://auth`,
@@ -176,6 +200,8 @@ function infoPlist(plist, enabled, bundleIdentifier) {
       FinishLaunchingAtStartup: true,
       // Miniapps' own pages, which the app's WebViews serve.
       WebViewHandledURLSchemes: ["miniapp"],
+      // By default the SDK reports every start of the app to Microsoft, whoever uses it.
+      MAMTelemetryDisabled: true,
     },
   }
 }
@@ -184,56 +210,39 @@ const KEYCHAIN_GROUPS = "keychain-access-groups"
 const INTUNE_GROUP = "$(AppIdentifierPrefix)com.microsoft.intune.mam"
 
 /** The keychain group Intune's apps share. The app's own group stays first: it is where its credentials are. */
-function entitlements(values, enabled) {
+function entitlements(values) {
   const groups = (values[KEYCHAIN_GROUPS] ?? []).filter((group) => group !== INTUNE_GROUP)
-  if (!enabled) return values[KEYCHAIN_GROUPS] ? {...values, [KEYCHAIN_GROUPS]: groups} : values
   if (groups.length === 0) throw new Error("@mentra/entra-auth: the app's own keychain group must come first")
   return {...values, [KEYCHAIN_GROUPS]: [...groups, INTUNE_GROUP]}
 }
 
 /** Microsoft's guide: "Strip Swift Symbols" off. */
-function xcodeProject(project, enabled) {
+function xcodeProject(project) {
   for (const {buildSettings} of Object.values(project.pbxXCBuildConfigurationSection())) {
-    if (!buildSettings?.PRODUCT_BUNDLE_IDENTIFIER) continue
-    if (enabled) buildSettings.STRIP_SWIFT_SYMBOLS = "NO"
-    else delete buildSettings.STRIP_SWIFT_SYMBOLS
+    if (buildSettings?.PRODUCT_BUNDLE_IDENTIFIER) buildSettings.STRIP_SWIFT_SYMBOLS = "NO"
   }
   return project
 }
 
-function withIntuneIos(config, enabled, {fetch = gitFetch} = {}) {
+function withIntuneIos(config, {fetch = gitFetch} = {}) {
   config = withPodfile(config, (config) => {
     const {projectRoot, platformProjectRoot} = config.modRequest
-    if (enabled) ensureIosSdk(projectRoot, fetch)
-    const sdk = path.relative(platformProjectRoot, sdkDirectory(projectRoot)).split(path.sep).join("/")
-    config.modResults.contents = podfile(config.modResults.contents, enabled, sdk)
-    return config
-  })
-  config = withPodfileProperties(config, (config) => {
-    config.modResults = podfileProperties(config.modResults, enabled)
+    const sdk = path.relative(platformProjectRoot, ensureIosSdk(projectRoot, fetch)).split(path.sep).join("/")
+    config.modResults.contents = podfile(config.modResults.contents, sdk)
     return config
   })
   config = withInfoPlist(config, (config) => {
-    config.modResults = infoPlist(config.modResults, enabled, config.ios?.bundleIdentifier)
+    config.modResults = infoPlist(config.modResults, config.ios?.bundleIdentifier)
     return config
   })
   config = withEntitlementsPlist(config, (config) => {
-    config.modResults = entitlements(config.modResults, enabled)
+    config.modResults = entitlements(config.modResults)
     return config
   })
   return withXcodeProject(config, (config) => {
-    config.modResults = xcodeProject(config.modResults, enabled)
+    config.modResults = xcodeProject(config.modResults)
     return config
   })
 }
 
-module.exports = {
-  withIntuneIos,
-  ensureIosSdk,
-  podfile,
-  podfileProperties,
-  infoPlist,
-  entitlements,
-  xcodeProject,
-  CLIENT_ID,
-}
+module.exports = {withIntuneIos, ensureIosSdk, frameworksSha256, podfile, infoPlist, entitlements, xcodeProject, CLIENT_ID}

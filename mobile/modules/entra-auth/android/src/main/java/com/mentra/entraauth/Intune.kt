@@ -38,8 +38,6 @@ import com.microsoft.intune.mam.policy.notification.MAMNotificationType
 object Intune {
   private const val TAG = "MentraIntune"
 
-  const val available = true
-
   private lateinit var context: Context
 
   private fun enrollment(): MAMEnrollmentManager? = MAMComponents.get(MAMEnrollmentManager::class.java)

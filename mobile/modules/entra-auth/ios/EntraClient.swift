@@ -18,7 +18,7 @@ enum EntraClient {
         )
         // Tells Microsoft the app can take app protection, so Conditional Access's "Require app protection policy"
         // answers with remediation instead of refusing the app outright.
-        if Intune.available { config.clientApplicationCapabilities = ["protapp"] }
+        config.clientApplicationCapabilities = ["protapp"]
         return try MSALPublicClientApplication(configuration: config)
     }
 

@@ -2,19 +2,14 @@ const crypto = require("crypto")
 const {execFileSync} = require("child_process")
 const fs = require("fs")
 const path = require("path")
-const {withAppBuildGradle, withGradleProperties, withProjectBuildGradle} = require("expo/config-plugins")
+const {withAppBuildGradle, withProjectBuildGradle} = require("expo/config-plugins")
 const {createGeneratedHeaderComment, removeGeneratedContents} = require("@expo/config-plugins/build/utils/generateCode")
 
 const pin = require("../intune-sdk.json").android
+const {sharedCache, withRetries} = require("./sdkCache")
 const {withIntuneIos} = require("./withIntuneIos")
 
-/**
- * Microsoft's Intune App SDK (app protection) is built in only when `MENTRA_INTUNE_SDK=1` at prebuild, while it is
- * proven on the app's toolchain. Off, a prebuild in place removes whatever an earlier one with it added.
- */
-function intuneEnabled(env = process.env) {
-  return env.MENTRA_INTUNE_SDK === "1"
-}
+/** Microsoft's Intune App SDK (app protection), in every build of the app. */
 
 const AAR = "Microsoft.Intune.MAM.SDK.aar"
 const PLUGIN_JAR = "GradlePlugin/com.microsoft.intune.mam.build.jar"
@@ -33,23 +28,34 @@ function sha256(file) {
 }
 
 /**
- * Download the pinned SDK files from Microsoft's GitHub release, once, and refuse any whose hash differs from the
- * pin. `download(url, destination)` and the pin are replaceable for tests.
+ * The pinned SDK files, refusing any whose hash differs from the pin: from the project, else from this computer's
+ * cache, else from Microsoft's GitHub release. `download(url, destination)`, the pin and the cache are replaceable for
+ * tests.
  */
-function ensureSdk(projectRoot, download = curl, pinned = pin) {
+function ensureSdk(projectRoot, download = curl, pinned = pin, cache = sharedCache()) {
   const directory = sdkDirectory(projectRoot, pinned)
   for (const [name, expected] of Object.entries(pinned.files)) {
+    const matches = (file) => fs.existsSync(file) && sha256(file) === expected
     const destination = path.join(directory, "files", name)
-    if (fs.existsSync(destination) && sha256(destination) === expected) continue
-    fs.mkdirSync(path.dirname(destination), {recursive: true})
-    const partial = `${destination}.partial`
-    download(`${pinned.source}/${name}`, partial)
-    const actual = sha256(partial)
-    if (actual !== expected) {
-      fs.rmSync(partial, {force: true})
-      throw new Error(`Intune App SDK ${pinned.version}: ${name} has sha256 ${actual}, expected ${expected}`)
+    if (matches(destination)) continue
+    const cached = path.join(cache, `android-${pinned.version}`, name)
+    if (!matches(cached)) {
+      fs.mkdirSync(path.dirname(cached), {recursive: true})
+      // Builds on one Mac share the cache: each downloads beside it, and a rename puts a checked file in place.
+      const partial = `${cached}.${process.pid}.partial`
+      try {
+        download(`${pinned.source}/${name}`, partial)
+        const actual = sha256(partial)
+        if (actual !== expected) {
+          throw new Error(`Intune App SDK ${pinned.version}: ${name} has sha256 ${actual}, expected ${expected}`)
+        }
+        fs.renameSync(partial, cached)
+      } finally {
+        fs.rmSync(partial, {force: true})
+      }
     }
-    fs.renameSync(partial, destination)
+    fs.mkdirSync(path.dirname(destination), {recursive: true})
+    fs.copyFileSync(cached, destination)
   }
   const mavenDirectory = path.join(directory, "m2", ...MAVEN_GROUP.split("."), MAVEN_ARTIFACT, pinned.version)
   fs.mkdirSync(mavenDirectory, {recursive: true})
@@ -73,9 +79,8 @@ function ensureSdk(projectRoot, download = curl, pinned = pin) {
 }
 
 function curl(url, destination) {
-  execFileSync("curl", ["--fail", "--silent", "--show-error", "--location", "--retry", "3", "-o", destination, url], {
-    stdio: ["ignore", "ignore", "inherit"],
-  })
+  const args = ["--fail", "--silent", "--show-error", "--location", "--connect-timeout", "20", "--max-time", "120"]
+  withRetries(() => execFileSync("curl", [...args, "-o", destination, url], {stdio: ["ignore", "ignore", "inherit"]}))
 }
 
 /** Gradle's path to the SDK, from the generated `android` folder. */
@@ -92,9 +97,8 @@ function withoutTags(contents, tags) {
 }
 
 /** The root build: the build plugin and Javassist on the buildscript classpath, and the SDK's Maven repository. */
-function projectBuildGradle(contents, enabled) {
+function projectBuildGradle(contents) {
   const source = withoutTags(contents, [CLASSPATH_TAG, REPOSITORY_TAG])
-  if (!enabled) return source
   const anchor = /buildscript\s*\{[\s\S]*?dependencies\s*\{[^\n]*\n/.exec(source)
   if (!anchor) throw new Error("@mentra/entra-auth: no buildscript dependencies in android/build.gradle")
   const classpath = `    classpath "${pin.javassist}"
@@ -129,9 +133,8 @@ function projectBuildGradle(contents, enabled) {
  * The app module applies the build plugin, which rewrites the app's and every library's classes onto the SDK's
  * (Activity to MAMActivity and so on). `report` writes what it changed to build/outputs/logs; `verify` checks it.
  */
-function appBuildGradle(contents, enabled) {
+function appBuildGradle(contents) {
   const source = withoutTags(contents, [APP_TAG])
-  if (!enabled) return source
   const block = `apply plugin: 'com.microsoft.intune.mam'
 dependencies {
     implementation "${MAVEN_GROUP}:${MAVEN_ARTIFACT}:${pin.version}"
@@ -149,44 +152,23 @@ intunemam {
   ].join("\n")
 }
 
-const PROPERTY = "mentraIntune"
-
-function gradleProperties(properties, enabled) {
-  const others = properties.filter((item) => !(item.type === "property" && item.key === PROPERTY))
-  return [...others, {type: "property", key: PROPERTY, value: enabled ? "true" : "false"}]
-}
-
-function withIntune(config, {env = process.env, download = curl} = {}) {
-  const enabled = intuneEnabled(env)
-  config = withIntuneIos(config, enabled)
+function withIntune(config, {download = curl} = {}) {
+  config = withIntuneIos(config)
   config = withProjectBuildGradle(config, (config) => {
     if (config.modResults.language !== "groovy") {
       throw new Error("@mentra/entra-auth requires a Groovy android/build.gradle")
     }
-    if (enabled) ensureSdk(config.modRequest.projectRoot, download)
-    config.modResults.contents = projectBuildGradle(config.modResults.contents, enabled)
+    ensureSdk(config.modRequest.projectRoot, download)
+    config.modResults.contents = projectBuildGradle(config.modResults.contents)
     return config
   })
-  config = withAppBuildGradle(config, (config) => {
+  return withAppBuildGradle(config, (config) => {
     if (config.modResults.language !== "groovy") {
       throw new Error("@mentra/entra-auth requires a Groovy app/build.gradle")
     }
-    config.modResults.contents = appBuildGradle(config.modResults.contents, enabled)
-    return config
-  })
-  return withGradleProperties(config, (config) => {
-    config.modResults = gradleProperties(config.modResults, enabled)
+    config.modResults.contents = appBuildGradle(config.modResults.contents)
     return config
   })
 }
 
-module.exports = {
-  withIntune,
-  intuneEnabled,
-  ensureSdk,
-  projectBuildGradle,
-  appBuildGradle,
-  gradleProperties,
-  MAVEN_ARTIFACT,
-  MAVEN_GROUP,
-}
+module.exports = {withIntune, ensureSdk, projectBuildGradle, appBuildGradle}

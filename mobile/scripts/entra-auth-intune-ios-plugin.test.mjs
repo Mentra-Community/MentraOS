@@ -12,15 +12,15 @@ const {
   CLIENT_ID,
   ensureIosSdk,
   entitlements,
+  frameworksSha256,
   infoPlist,
   podfile,
-  podfileProperties,
   xcodeProject,
 } = require("../modules/entra-auth/plugin/withIntuneIos.js")
 const {ios: pin} = require("../modules/entra-auth/intune-sdk.json")
 
 const mobile = fileURLToPath(new URL("..", import.meta.url))
-const PODFILE = "platform :ios, '17.0'\ntarget 'Mentra' do\n  use_expo_modules!\nend\n"
+const PODFILE = "platform :ios, '18.0'\ntarget 'Mentra' do\n  use_expo_modules!\nend\n"
 const PLIST = {
   CFBundleURLTypes: [{CFBundleURLSchemes: ["com.mentra"]}, {CFBundleURLSchemes: ["msauth.com.mentra.mentra"]}],
   LSApplicationQueriesSchemes: ["msauthv2", "msauthv3"],
@@ -40,69 +40,52 @@ const project = (settings) => ({
   }),
 })
 
-test("without the SDK, the iOS project is left as it is", () => {
-  assert.equal(podfile(PODFILE, false, "sdk"), PODFILE)
-  assert.deepEqual(podfileProperties({"ios.deploymentTarget": "17.0"}, false), {"ios.deploymentTarget": "17.0"})
-  assert.deepEqual(infoPlist(PLIST, false, "com.mentra.mentra"), PLIST)
-  assert.deepEqual(entitlements(ENTITLEMENTS, false), ENTITLEMENTS)
-  assert.deepEqual(entitlements({}, false), {})
-})
-
-test("with the SDK, its pod joins the app target once", () => {
-  const added = podfile(PODFILE, true, "../.intune-sdk/ios-1.0")
+test("its pod joins the app target once", () => {
+  const added = podfile(PODFILE, "../.intune-sdk/ios-1.0")
   assert.match(
     added,
     /use_expo_modules!\n# @generated begin entra-auth-intune-pod[^\n]*\n {2}pod 'IntuneMAMSwift', :path => '\.\.\/\.intune-sdk\/ios-1\.0'/,
   )
-  assert.equal(podfile(added, true, "../.intune-sdk/ios-1.0"), added)
-  assert.throws(() => podfile("target 'Mentra' do\nend\n", true, "sdk"), /use_expo_modules!/)
-  assert.deepEqual(podfileProperties({}, true), {mentraIntune: "true"})
+  assert.equal(podfile(added, "../.intune-sdk/ios-1.0"), added)
+  assert.throws(() => podfile("target 'Mentra' do\nend\n", "sdk"), /use_expo_modules!/)
 })
 
-test("with the SDK, Info.plist has its settings and an -intunemam copy of each scheme", () => {
-  const plist = infoPlist(PLIST, true, "com.mentra.mentra")
+test("Info.plist has the SDK's settings and an -intunemam copy of each scheme", () => {
+  const plist = infoPlist(PLIST, "com.mentra.mentra")
   assert.deepEqual(plist.CFBundleURLTypes, [
     {CFBundleURLSchemes: ["com.mentra", "com.mentra-intunemam"]},
     {CFBundleURLSchemes: ["msauth.com.mentra.mentra", "msauth.com.mentra.mentra-intunemam"]},
   ])
-  for (const scheme of ["msauthv2", "msauthv2-intunemam", "msauthv3-intunemam", "https-intunemam", "intunemam-mtd"]) {
+  for (const scheme of ["msauthv2", "msauthv2-intunemam", "msauthv3-intunemam", "https-intunemam", "ms-outlook-intunemam"]) {
     assert.equal(plist.LSApplicationQueriesSchemes.filter((item) => item === scheme).length, 1, scheme)
   }
   assert.equal(plist.IntuneMAMSettings.ADALClientId, CLIENT_ID)
   assert.equal(plist.IntuneMAMSettings.ADALRedirectUri, "msauth.com.mentra.mentra://auth")
   // Glasses media written while the phone is locked.
   assert.equal(plist.IntuneMAMSettings.MaxFileProtectionLevel, "NSFileProtectionCompleteUntilFirstUserAuthentication")
+  // Ordinary people's use of the app isn't reported to Microsoft.
+  assert.equal(plist.IntuneMAMSettings.MAMTelemetryDisabled, true)
   // The App Store refuses apps that require a policy to start.
   assert.equal("MAMPolicyRequired" in plist.IntuneMAMSettings, false)
   assert.ok(plist.NSFaceIDUsageDescription)
-  assert.deepEqual(infoPlist(plist, true, "com.mentra.mentra"), plist)
+  assert.equal(infoPlist({...PLIST, NSFaceIDUsageDescription: "the app's own"}, "a").NSFaceIDUsageDescription, "the app's own")
+  assert.deepEqual(infoPlist(plist, "com.mentra.mentra"), plist)
 })
 
-test("with the SDK, Intune's keychain group comes after the app's own", () => {
-  const managed = entitlements(ENTITLEMENTS, true)
+test("Intune's keychain group comes after the app's own", () => {
+  const managed = entitlements(ENTITLEMENTS)
   assert.deepEqual(managed["keychain-access-groups"], [
     ...ENTITLEMENTS["keychain-access-groups"],
     "$(AppIdentifierPrefix)com.microsoft.intune.mam",
   ])
-  assert.deepEqual(entitlements(managed, true), managed)
-  assert.throws(() => entitlements({}, true), /own keychain group/)
+  assert.deepEqual(entitlements(managed), managed)
+  assert.throws(() => entitlements({}), /own keychain group/)
 })
 
-test("with the SDK, the app keeps its Swift symbols", () => {
+test("the app keeps its Swift symbols", () => {
   const settings = {PRODUCT_BUNDLE_IDENTIFIER: "com.mentra.mentra"}
-  xcodeProject(project(settings), true)
+  xcodeProject(project(settings))
   assert.equal(settings.STRIP_SWIFT_SYMBOLS, "NO")
-  xcodeProject(project(settings), false)
-  assert.deepEqual(settings, {PRODUCT_BUNDLE_IDENTIFIER: "com.mentra.mentra"})
-})
-
-test("a prebuild in place without the SDK removes what one with it added", () => {
-  assert.equal(podfile(podfile(PODFILE, true, "sdk"), false, "sdk"), PODFILE)
-  assert.deepEqual(podfileProperties(podfileProperties({}, true), false), {})
-  assert.deepEqual(infoPlist(infoPlist(PLIST, true, "com.mentra.mentra"), false, "com.mentra.mentra"), PLIST)
-  assert.deepEqual(entitlements(entitlements(ENTITLEMENTS, true), false), ENTITLEMENTS)
-  const faceId = {...PLIST, NSFaceIDUsageDescription: "the app's own"}
-  assert.deepEqual(infoPlist(infoPlist(faceId, true, "a"), false, "a"), faceId)
 })
 
 test("the SDK asks for its tokens with the app the built-in manifest names", () => {
@@ -110,48 +93,60 @@ test("the SDK asks for its tokens with the app the built-in manifest names", () 
   assert.match(manifest, new RegExp(`MENTRA_MICROSOFT_APP_CLIENT_ID = "${CLIENT_ID}"`))
 })
 
-test("the SDK is fetched once, whole, and laid out as a pod", () => {
-  const projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), "intune-ios-sdk-"))
-  const pinned = {...pin, version: "1.0", commit: "abc"}
+test("the SDK is fetched once per computer, whole, checked against its hash, and laid out as a pod", () => {
+  const temporary = () => fs.mkdtempSync(path.join(os.tmpdir(), "intune-ios-sdk-"))
+  const [projectRoot, cache] = [temporary(), temporary()]
   let fetched = 0
   const fetch = (directory, {frameworks}) => {
     fetched++
-    for (const name of frameworks) fs.mkdirSync(path.join(directory, name))
+    for (const name of frameworks) {
+      fs.mkdirSync(path.join(directory, name))
+      fs.writeFileSync(path.join(directory, name, "Info.plist"), name)
+    }
   }
-  const directory = ensureIosSdk(projectRoot, fetch, pinned)
+  const example = temporary()
+  fetch(example, pin)
+  const pinned = {...pin, version: "1.0", sha256: frameworksSha256(example, pin.frameworks)}
+  fetched = 0
+
+  const directory = ensureIosSdk(projectRoot, fetch, pinned, cache)
   const spec = fs.readFileSync(path.join(directory, "IntuneMAMSwift.podspec"), "utf8")
   assert.match(spec, /s\.vendored_frameworks = 'IntuneMAMSwift\.xcframework', 'IntuneMAMSwiftStub\.xcframework'/)
-  ensureIosSdk(projectRoot, fetch, pinned)
+  ensureIosSdk(projectRoot, fetch, pinned, cache)
+  ensureIosSdk(temporary(), fetch, pinned, cache)
   assert.equal(fetched, 1)
-  // Another commit is another SDK, and one that lacks a framework is refused and not kept.
-  assert.throws(() => ensureIosSdk(projectRoot, () => {}, {...pinned, commit: "def"}), /has no IntuneMAMSwift/)
-  ensureIosSdk(projectRoot, fetch, {...pinned, commit: "def"})
+
+  // A cached copy that isn't the pinned one is replaced, never used.
+  fs.writeFileSync(path.join(cache, "ios-1.0", pin.frameworks[0], "Info.plist"), "tampered")
+  const other = ensureIosSdk(temporary(), fetch, pinned, cache)
   assert.equal(fetched, 2)
+  assert.equal(frameworksSha256(other, pin.frameworks), pinned.sha256)
+
+  // One that lacks a framework, or has another content, is refused and not kept.
+  const [empty, changed] = [temporary(), temporary()]
+  assert.throws(() => ensureIosSdk(temporary(), () => {}, pinned, empty), /expected [0-9a-f]{64}/)
+  assert.throws(() => ensureIosSdk(temporary(), fetch, {...pinned, sha256: "0".repeat(64)}, changed), /expected 0{64}/)
+  assert.deepEqual([...fs.readdirSync(empty), ...fs.readdirSync(changed)], [])
 })
 
-test("the pinned SDK is Microsoft's repository at a full commit", () => {
+test("the pinned SDK is Microsoft's repository at a full commit, with a hash of its frameworks", () => {
   assert.equal(pin.repository, "https://github.com/microsoftconnect/ms-intune-app-sdk-ios.git")
   assert.match(pin.commit, /^[0-9a-f]{40}$/)
+  assert.match(pin.sha256, /^[0-9a-f]{64}$/)
 })
 
-/** The deployment target `app.config.ts` gives Expo. */
-function deploymentTarget(env) {
+test("the app needs the iOS version the SDK does", () => {
   const script =
     'const c = require("./app.config.ts")({config: {}}); console.log(c.plugins.find((p) => p[0] === "expo-build-properties")[1].ios.deploymentTarget)'
-  return execFileSync(process.execPath, ["--require", "tsx/cjs", "--eval", script], {
+  const target = execFileSync(process.execPath, ["--require", "tsx/cjs", "--eval", script], {
     cwd: mobile,
     encoding: "utf8",
     env: {
       ...process.env,
       EXPO_PUBLIC_MAPBOX_ACCESS_TOKEN: "ci-dummy-not-a-real-token",
       MENTRAOS_PINNED_BUILD_NUMBER: "303000123",
-      MENTRA_INTUNE_SDK: "",
-      ...env,
     },
   }).trim()
-}
-
-test("only a build with the SDK needs iOS 18", () => {
-  assert.equal(deploymentTarget({}), "17.0")
-  assert.equal(deploymentTarget({MENTRA_INTUNE_SDK: "1"}), pin.deploymentTarget)
+  assert.equal(target, "18.0")
+  assert.equal(target, pin.deploymentTarget)
 })

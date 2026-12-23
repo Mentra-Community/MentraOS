@@ -83,13 +83,12 @@ public final class MentraEntraAuthModule: Module {
             }
         }
 
-        // Intune app protection for the signed-in Microsoft account: whether the SDK is in this build, whether the
-        // company manages the app for the account, and its enrollment. Company Portal is Android's.
+        // Intune app protection for the signed-in Microsoft account: whether the company manages the app for the
+        // account, and its enrollment. Company Portal is Android's.
         AsyncFunction("getAppProtection") { (values: [String: String], promise: Promise) in
             do {
-                let account = Intune.available ? try self.singleAccount(self.client(values).1) : nil
+                let account = try self.singleAccount(self.client(values).1)
                 let protection: [String: Any?] = [
-                    "sdk": Intune.available,
                     "managed": account.map(Intune.isManaged) ?? false,
                     "enrollment": account.flatMap(Intune.enrollment),
                     "companyPortal": false,
@@ -123,7 +122,7 @@ public final class MentraEntraAuthModule: Module {
         }
         let webParameters = MSALWebviewParameters(authPresentationViewController: viewController)
         // Intune's SDK blocks the system's browser sheets in a managed app, which MSAL uses by default.
-        if Intune.available { webParameters.webviewType = .wkWebView }
+        webParameters.webviewType = .wkWebView
         let parameters = MSALInteractiveTokenParameters(scopes: scopes, webviewParameters: webParameters)
         // The work email typed fills Microsoft's page in; its domain sends a federated company straight on
         // to its own sign-in. They only route the request: the account is whoever signs in.
@@ -256,7 +255,7 @@ public final class MentraEntraAuthModule: Module {
         promise.resolve(response)
     }
 
-    /// Conditional Access requires app protection and the app isn't compliant, or can't be: a build without the SDK.
+    /// Conditional Access requires app protection and the app couldn't be made compliant.
     private static let appProtectionRequired = "ENTRA_APP_PROTECTION_REQUIRED"
 
     private static func rejection(_ error: NSError) -> String {
