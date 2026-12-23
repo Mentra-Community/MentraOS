@@ -257,16 +257,20 @@ export class BlobModule {
 
   /**
    * Open the OS file picker and store the chosen file as a blob, host-side.
-   * Resolves to the blob's metadata, or `null` if the user cancelled.
+   * Resolves to the blob's metadata, or `null` if the user cancelled. Waits as
+   * long as the picker is open.
    */
   importFile(opts: BlobImportOptions = {}): Promise<BlobMeta | null> {
-    return this.session.sendRequest<BlobMeta | null>({
-      type: MiniappRequestType.BLOB_IMPORT,
-      key: opts.key,
-      mimeType: opts.mimeType,
-      meta: opts.meta,
-      cache: opts.cache,
-    })
+    return this.session.sendRequest<BlobMeta | null>(
+      {
+        type: MiniappRequestType.BLOB_IMPORT,
+        key: opts.key,
+        mimeType: opts.mimeType,
+        meta: opts.meta,
+        cache: opts.cache,
+      },
+      {timeoutMs: 0},
+    )
   }
 
   /** Open a streaming writer for `key` (for large/streamed payloads). */
@@ -396,10 +400,10 @@ export class BlobModule {
 
   /** Share the blob via the OS share sheet (host shares from disk — no bytes cross the bridge). */
   async share(key: string): Promise<{success: boolean; cancelled?: boolean}> {
-    const res = await this.session.sendRequest<{success: boolean; cancelled?: boolean}>({
-      type: MiniappRequestType.BLOB_SHARE,
-      key,
-    })
+    const res = await this.session.sendRequest<{success: boolean; cancelled?: boolean}>(
+      {type: MiniappRequestType.BLOB_SHARE, key},
+      {timeoutMs: 0},
+    )
     return res ?? {success: false}
   }
 }

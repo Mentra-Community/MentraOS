@@ -37,7 +37,6 @@
  */
 
 import {Buffer} from "buffer"
-import Share from "react-native-share"
 import * as DocumentPicker from "expo-document-picker"
 import {Directory, File, Paths, type FileHandle} from "expo-file-system"
 
@@ -49,6 +48,7 @@ import {canonicalPath} from "./miniappFiles"
 import {miniappFileUrl} from "./miniappScreenOrigin"
 import {filePathOfUri, isNetworkUrl} from "./miniappPaths"
 import type {MiniappDataPartition} from "./miniappDataPartition"
+import {openShareSheet} from "./shareSheet"
 
 const LOG_TAG = "LocalMiniappRuntime"
 
@@ -959,12 +959,12 @@ export class BlobStore {
       new File(tempDir, SHARE_LAST_USED_FILE).writeSync(String(Date.now()))
       this.activeShareDirs.set(tempDir.uri, (this.activeShareDirs.get(tempDir.uri) ?? 0) + 1)
       handoffStarted = true
-      await Share.open({
+      await openShareSheet({
         url: temp.uri,
         type: meta.mimeType || OCTET,
         filename: shareName,
       })
-      // Share.open resolves once the OS accepts the handoff. Recipient apps may
+      // The share sheet resolves once the OS accepts the handoff. Recipient apps may
       // still read the URI asynchronously, so retain this cache copy for GC.
       this.hooks.sendResult(packageName, requestId, true, {success: true})
     } catch (error: any) {

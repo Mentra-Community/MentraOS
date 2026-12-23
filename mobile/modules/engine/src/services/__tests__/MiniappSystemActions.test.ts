@@ -140,6 +140,17 @@ describe("share", () => {
   })
 })
 
+describe("a second share sheet", () => {
+  it("answers the first as cancelled, whose own callback Android drops", async () => {
+    shareOpen.mockImplementationOnce(() => new Promise<void>(() => {}))
+    const first = actions.handleShare(pkg, {text: "one"}, "first")
+    await actions.handleShare(pkg, {text: "two"}, "second")
+    await first
+    const answers = Object.fromEntries(results.mock.calls.map((call) => [call[1], call[3]]))
+    expect(answers).toEqual({first: {success: false, cancelled: true}, second: {success: true}})
+  })
+})
+
 describe("download", () => {
   it("writes base64 data inside the cache whatever the filename says", async () => {
     await actions.handleDownload(

@@ -17,12 +17,12 @@
  */
 
 import {Linking} from "react-native"
-import Share from "react-native-share"
 import {File, type Directory} from "expo-file-system"
 
 import {MiniappErrorCode} from "@mentra/miniapp"
 import {fileInside, writeHandoffFile, type Handoff} from "./miniappFiles"
 import {isNetworkUrl, safeFileName, urlScheme} from "./miniappPaths"
+import {openShareSheet} from "./shareSheet"
 
 const LOG_TAG = "LocalMiniappRuntime"
 const OCTET = "application/octet-stream"
@@ -100,10 +100,10 @@ export class MiniappSystemActions {
         handoff = await writeHandoffFile(name, "shared_file", (target) =>
           target.writeSync(base64, {encoding: "base64"}),
         )
-        await Share.open({url: handoff.file.uri, type: mimeType || OCTET, filename: name, title})
+        await openShareSheet({url: handoff.file.uri, type: mimeType || OCTET, filename: name, title})
       } else if (url) {
         if (isNetworkUrl(url)) {
-          await Share.open({url, title, message: text})
+          await openShareSheet({url, title, message: text})
         } else {
           const own = this.ownFile(packageName, url)
           if (!own) {
@@ -117,10 +117,10 @@ export class MiniappSystemActions {
           // A copy in the cache: Android's share provider serves only the cache,
           // and the sheet then gets a file the host placed, not a path it was given.
           handoff = await writeHandoffFile(own.name, "shared_file", (target) => own.copySync(target))
-          await Share.open({url: handoff.file.uri, title, message: text})
+          await openShareSheet({url: handoff.file.uri, title, message: text})
         }
       } else {
-        await Share.open({message: text || "", title})
+        await openShareSheet({message: text || "", title})
       }
       this.hooks.sendResult(packageName, requestId, true, {success: true})
     } catch (error: any) {
@@ -182,7 +182,7 @@ export class MiniappSystemActions {
           : File.downloadFileAsync(url as string, target, {idempotent: true}),
       )
       // Open share sheet so user can choose where to save
-      await Share.open({url: handoff.file.uri, type: mimeType || OCTET, filename: name})
+      await openShareSheet({url: handoff.file.uri, type: mimeType || OCTET, filename: name})
       this.hooks.sendResult(packageName, requestId, true, {success: true})
     } catch (error: any) {
       if (error?.message?.includes("User did not share")) {

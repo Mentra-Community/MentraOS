@@ -97,10 +97,10 @@ export class SystemModule {
 
   /** Open the OS share sheet with the given content. */
   async share(options: ShareOptions): Promise<ShareResult> {
-    const result = await this.session.sendRequest<ShareResult>({
-      type: MiniappRequestType.SHARE,
-      ...options,
-    })
+    const result = await this.session.sendRequest<ShareResult>(
+      {type: MiniappRequestType.SHARE, ...options},
+      {timeoutMs: 0},
+    )
     return result ?? { success: false }
   }
 
@@ -122,10 +122,10 @@ export class SystemModule {
 
   /** Download a file. Opens the OS share sheet so user can choose save location. */
   async download(options: DownloadOptions): Promise<DownloadResult> {
-    const result = await this.session.sendRequest<DownloadResult>({
-      type: MiniappRequestType.DOWNLOAD,
-      ...options,
-    })
+    const result = await this.session.sendRequest<DownloadResult>(
+      {type: MiniappRequestType.DOWNLOAD, ...options},
+      {timeoutMs: 0},
+    )
     return result ?? { success: false }
   }
 
