@@ -21,6 +21,12 @@ public final class GlassesWifi {
         platform.onLost = { [weak service] reason in service?.onNetworkLost(reason) }
     }
 
+    #if os(macOS) && DEBUG
+    /// The native lab must never start a hotspot, even on a later automatic reconnect.
+    func requireLanForBenchmark() { platform.lanOnly = true }
+    var benchmarkProbe: GlassesWifiNetwork.LanHealth? { platform.lease?.initialHealth }
+    #endif
+
     /// The link as it is now, whoever holds it, or nil when it is down.
     public var link: GlassesWifiBinding? { service.link }
 
@@ -89,10 +95,17 @@ public final class GlassesWifi {
 final class AppleGlassesWifiPlatform: GlassesWifiPlatform {
     private weak var sdk: MentraBluetoothSDK?
     private let network: GlassesWifiNetwork
-    private var lease: GlassesLanLease?
+    fileprivate var lease: GlassesLanLease?
     /// Whether the phone's Wi-Fi is the glasses' now, joined or joining.
     private var onGlassesWifi = false
     var onLost: ((String) -> Void)?
+    // Set for this launch only by the lab. An ordinary iOS app on Mac follows the same policy as an iPhone.
+    fileprivate var lanOnly = isLanOnlyLab(isIOSAppOnMac: ProcessInfo.processInfo.isiOSAppOnMac,
+                                           environment: ProcessInfo.processInfo.environment)
+
+    static func isLanOnlyLab(isIOSAppOnMac: Bool, environment: [String: String]) -> Bool {
+        isIOSAppOnMac && environment["MENTRA_LAB_LAN_ONLY"] == "1"
+    }
 
     init(sdk: MentraBluetoothSDK, network: GlassesWifiNetwork) {
         self.network = network
@@ -125,6 +138,7 @@ final class AppleGlassesWifiPlatform: GlassesWifiPlatform {
     }
 
     func setHotspot(enabled: Bool, forOta: Bool) async throws -> GlassesWifiHotspot {
+        guard !lanOnly else { throw GlassesWifiFailure("LAN unavailable; this lab run does not allow a hotspot") }
         guard let sdk else { throw GlassesWifiCodedError(code: "sdk_closed", message: "Bluetooth SDK is closed.") }
         let event: HotspotStatusEvent
         do {
@@ -180,7 +194,7 @@ final class AppleGlassesWifiPlatform: GlassesWifiPlatform {
         lease = attempt
         var adopted = false
         defer { if !adopted, lease === attempt { leaveLan() } }
-        let link = try await attempt.start(network: network) { [weak self] in
+        let link = try await attempt.start(network: network, mode: lanOnly ? .lab : .selection) { [weak self] in
             self?.onLost?("The glasses stopped answering on the local network")
         }
         try Task.checkCancellation()

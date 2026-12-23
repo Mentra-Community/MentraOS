@@ -53,6 +53,9 @@ final class IncomingFiles: @unchecked Sendable {
     private var progressHandler: (String, Int64, Int64) -> Void = { _, _, _ in }
     private var fileHandler: (String, URL, String) -> Bool = { _, _, _ in false }
 
+    /// The link carrying the current file, available when observing its header.
+    var receivingLink: String? { lock.withLock { current?.link } }
+
     /// A file's header arrived: its bytes follow.
     var onStart: (_ name: String) -> Void {
         get { lock.withLock { startHandler } }

@@ -18,9 +18,11 @@ import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLContext
 import javax.net.ssl.X509TrustManager
+import kotlin.coroutines.resume
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -28,9 +30,17 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody
+import okhttp3.Response
+import okio.BufferedSink
+import org.json.JSONException
 import org.json.JSONObject
 
 /** A fresh name for one BLE-negotiated endpoint. A stale URL must never resolve on a later link. */
@@ -93,16 +103,56 @@ internal class GlassesLan(private val endpoint: LanEndpoint, val network: Networ
                 .header("Authorization", endpoint.authorization).build())
         }.build()
 
-    suspend fun healthy(): Boolean = withContext(Dispatchers.IO) {
-        try {
-            val check = open(URL("http://$gateway:8089/api/health"))
-            try {
-                check.connectTimeout = 1500
-                check.readTimeout = 1500
-                check.responseCode in 200..299
-            } finally { check.disconnect() }
-        } catch (_: IOException) { false }
+    private val health by lazy {
+        LanHealth(client(OkHttpClient.Builder().retryOnConnectionFailure(false).callTimeout(2, TimeUnit.SECONDS)),
+            "http://$gateway:8089/api/health")
     }
+
+    suspend fun healthy(measureUpload: Boolean = false) = health.check(measureUpload)
+}
+
+/** Measure local upload at selection. Renewals and older servers only need the authenticated GET. */
+internal class LanHealth(private val client: OkHttpClient, url: String) {
+    private val get = Request.Builder().url(url).build()
+
+    suspend fun check(measureUpload: Boolean): Boolean {
+        val advertised = request(get) { it.header("X-Lan-Probe-Bytes").orEmpty() } ?: return false
+        if (!measureUpload || advertised != Probe.contentLength().toString()) return true
+        val upload = get.newBuilder().post(Probe).build()
+        // Confirm a slow sample once, without repeating discovery or the authenticated GET.
+        repeat(2) {
+            val micros = request(upload) { JSONObject(it.peekBody(128).string()).optLong("upload_us") } ?: return false
+            if (micros <= 0) return false
+            // Both ASGs exclude 128 KiB of warm-up. Bits per microsecond = Mbps.
+            if ((Probe.contentLength() - 128 * 1024) * 8.0 / micros >= 20.0) return true
+        }
+        return false
+    }
+
+    private object Probe : RequestBody() {
+        private val zeros = ByteArray(16 * 1024)
+        override fun contentType() = "application/octet-stream".toMediaType()
+        override fun contentLength() = 1024L * 1024
+        override fun isOneShot() = true
+        override fun writeTo(sink: BufferedSink) {
+            repeat((contentLength() / zeros.size).toInt()) { sink.write(zeros) }
+        }
+    }
+
+    private suspend fun <T> request(request: Request, read: (Response) -> T): T? =
+        suspendCancellableCoroutine { continuation ->
+            val call = client.newCall(request)
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) = continuation.resume(null)
+                override fun onResponse(call: Call, response: Response) {
+                    val result = try {
+                        response.use { if (it.isSuccessful) read(it) else null }
+                    } catch (_: IOException) { null } catch (_: JSONException) { null }
+                    continuation.resume(result)
+                }
+            })
+        }
 }
 
 // IpPrefix(InetAddress, prefixLength) is only public from Android 13 onward.
@@ -146,7 +196,7 @@ internal class LanLease {
         return sent
     }
 
-    suspend fun discover(connectivity: ConnectivityManager): GlassesLan? {
+    suspend fun discover(connectivity: ConnectivityManager, measureUpload: Boolean): GlassesLan? {
         if (!GlassesWifiDirect.lan) return null
         val wifi = connectivity.allNetworks.filter {
             connectivity.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
@@ -167,7 +217,7 @@ internal class LanLease {
                 sameLan(it.address, peer, it.prefixLength)
             } ?: continue
             val link = GlassesLan(endpoint, network, local.address.hostAddress ?: continue)
-            if (link.healthy()) return link
+            if (link.healthy(measureUpload)) return link
         }
         return null
     }

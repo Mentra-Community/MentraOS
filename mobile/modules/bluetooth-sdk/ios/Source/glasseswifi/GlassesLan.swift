@@ -195,27 +195,29 @@ final class GlassesLanLease {
     private var refresh: Task<Void, Never>?
     private var waiting: CheckedContinuation<GlassesLanEndpoint?, Never>?
     private var closed = false
+    private(set) var initialHealth: GlassesWifiNetwork.LanHealth = .unreachable
 
     init(glasses: MentraLiveBase) { self.glasses = glasses }
 
-    func start(network: GlassesWifiNetwork, lost: @escaping @MainActor () -> Void) async throws -> GlassesWifiBinding? {
+    func start(network: GlassesWifiNetwork, mode: GlassesWifiNetwork.LanProbe, lost: @escaping @MainActor () -> Void) async throws -> GlassesWifiBinding? {
         let endpoint = await withTaskCancellationHandler {
             await requestEndpoint()
         } onCancel: { Task { @MainActor in self.close() } }
         try Task.checkCancellation()
         guard let endpoint, !closed, let local = try await LanPathProbe(address: endpoint.address).localAddress(), !closed else { return nil }
         try Task.checkCancellation()
-        guard await network.probe(endpoint), !closed else { return nil }
+        initialHealth = await network.probe(endpoint, mode: mode)
         try Task.checkCancellation()
+        guard initialHealth.accepts(mode), !closed else { return nil }
         network.useLan(endpoint)
         LocalRtcSignaling.setLan((local, endpoint.address))
         refresh = Task { [weak self] in
             while !Task.isCancelled {
                 do { try await Task.sleep(nanoseconds: 30_000_000_000) } catch { return }
                 guard let self, !self.closed else { return }
-                let healthy = await network.probe(endpoint)
+                let health = await network.probe(endpoint, mode: .renewal)
                 guard !self.closed else { return }
-                if !healthy { lost(); return }
+                if case .unreachable = health { lost(); return }
             }
         }
         return GlassesWifiBinding(ssid: "", password: "", gateway: endpoint.gateway, phoneIpv4: local, kind: .lan)

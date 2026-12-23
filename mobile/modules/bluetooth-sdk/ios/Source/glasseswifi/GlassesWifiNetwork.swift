@@ -40,18 +40,63 @@ public final class GlassesWifiNetwork {
         previous.1.invalidate()
     }
 
-    @MainActor func probe(_ endpoint: GlassesLanEndpoint) async -> Bool {
+    enum LanProbe { case selection, lab, renewal }
+
+    enum LanHealth {
+        case unreachable
+        case reachable
+        case upload(mbps: Double?, elapsedMs: Double)
+
+        func accepts(_ probe: LanProbe) -> Bool {
+            switch self {
+            case .unreachable: return false
+            case .reachable: return true
+            case let .upload(mbps, _):
+                return probe == .lab || (mbps ?? 0) >= 20
+            }
+        }
+    }
+
+    @MainActor func probe(_ endpoint: GlassesLanEndpoint, mode: LanProbe) async -> LanHealth {
         let delegate = GlassesSessionDelegate(endpoint: endpoint)
         let config = URLSessionConfiguration.ephemeral
         delegate.configure(config)
         config.timeoutIntervalForResource = 2
         let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
-        guard let url = URL(string: "http://\(endpoint.gateway):8089/api/health") else { return false }
+        return await Self.checkLan(endpoint, mode: mode) { try await session.data(for: $0) }
+    }
+
+    /// Reuse the pinned health connection for admission. Renewals only check reachability.
+    @MainActor static func checkLan(_ endpoint: GlassesLanEndpoint, mode: LanProbe,
+                                    send: (URLRequest) async throws -> (Data, URLResponse)) async -> LanHealth {
+        guard let url = URL(string: "http://\(endpoint.gateway):8089/api/health") else { return .unreachable }
         var request = URLRequest(url: url)
         guard endpoint.authorize(&request),
-              let (_, response) = try? await session.data(for: request), let http = response as? HTTPURLResponse else { return false }
-        return (200 ... 299).contains(http.statusCode)
+              let (_, response) = try? await send(request), let http = response as? HTTPURLResponse,
+              (200 ... 299).contains(http.statusCode), !Task.isCancelled else { return .unreachable }
+        let bytes = 1024 * 1024
+        guard mode != .renewal, http.value(forHTTPHeaderField: "X-Lan-Probe-Bytes") == String(bytes) else { return .reachable }
+        request.httpMethod = "POST"
+        request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        request.setValue(String(bytes), forHTTPHeaderField: "Content-Length")
+        request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+        request.httpBody = Data(count: bytes)
+        struct Timing: Decodable { let upload_us: Int64 }
+        func upload() async -> LanHealth {
+            let started = DispatchTime.now().uptimeNanoseconds
+            let response = try? await send(request)
+            let elapsed = Double(DispatchTime.now().uptimeNanoseconds - started) / 1_000_000
+            guard let (data, result) = response, let reply = result as? HTTPURLResponse,
+                  (200 ... 299).contains(reply.statusCode),
+                  let timing = try? JSONDecoder().decode(Timing.self, from: data), timing.upload_us > 0
+            else { return .upload(mbps: nil, elapsedMs: elapsed) }
+            // The receiver excludes the first 128 KiB to let TCP ramp up.
+            return .upload(mbps: Double((bytes - 128 * 1024) * 8) / Double(timing.upload_us), elapsedMs: elapsed)
+        }
+        let first = await upload()
+        guard case .upload(.some, _) = first, !first.accepts(mode), !Task.isCancelled else { return first }
+        return await upload()
     }
 
     /// Small HTTP responses such as gallery manifests. Files stream through download instead.
@@ -87,7 +132,7 @@ public final class GlassesWifiNetwork {
                          range: range, onProgress: onProgress, completion: completion)
     }
 
-    /// Opens a WebSocket and completes once it answered a ping. Its text messages come to
+    /// Opens a WebSocket and completes when the server accepts the upgrade. Its text messages come to
     /// `onMessage`, its binary ones to `onData`, its end to `onClosed`, once.
     public func openSocket(
         socketId: String, url: String, timeoutMs: Int,
@@ -289,11 +334,12 @@ private final class GlassesDownloads: GlassesSessionDelegate, URLSessionDataDele
 }
 
 /// File uploads to the glasses and WebSockets to them.
-private final class GlassesWifiConnections: GlassesSessionDelegate, @unchecked Sendable {
+private final class GlassesWifiConnections: GlassesSessionDelegate, URLSessionWebSocketDelegate, @unchecked Sendable {
     private let lock = NSLock()
     private var uploads: [Int: (Int64, Int64) -> Void] = [:]
     private var requests: [String: URLSessionTask] = [:]
     private var sockets: [String: URLSessionWebSocketTask] = [:]
+    private var opening: [Int: (Error?) -> Void] = [:]
     private lazy var session: URLSession = {
         let configuration = URLSessionConfiguration.ephemeral
         configure(configuration)
@@ -385,8 +431,19 @@ private final class GlassesWifiConnections: GlassesSessionDelegate, @unchecked S
         lock.locked { uploads[task.taskIdentifier] }?(totalBytesSent, totalBytesExpectedToSend)
     }
 
-    func urlSession(_: URLSession, task: URLSessionTask, didCompleteWithError _: Error?) {
-        lock.locked { _ = uploads.removeValue(forKey: task.taskIdentifier) }
+    func urlSession(_: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        let pending = lock.locked {
+            uploads.removeValue(forKey: task.taskIdentifier)
+            return opening.removeValue(forKey: task.taskIdentifier)
+        }
+        pending?(error ?? URLError(.cannotConnectToHost))
+    }
+
+    // An unsolicited frame may precede the pong. Waiting for a ping before reading can then
+    // stall forever. The successful upgrade itself is the point from which we can send and read.
+    func urlSession(_: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol _: String?) {
+        let pending = lock.locked { opening.removeValue(forKey: webSocketTask.taskIdentifier) }
+        pending?(nil)
     }
 
     func cancel(_ requestId: String) {
@@ -408,18 +465,18 @@ private final class GlassesWifiConnections: GlassesSessionDelegate, @unchecked S
         lock.locked {
             sockets.removeValue(forKey: socketId)?.cancel(with: .goingAway, reason: nil)
             sockets[socketId] = socket
+            opening[socket.taskIdentifier] = { [weak self] error in
+                guard let self else { return }
+                if let error {
+                    self.drop(socketId, socket)
+                    completion(.failure(GlassesWifiCodedError(code: "ERR_LOCAL_SOCKET", message: error.localizedDescription)))
+                    return
+                }
+                completion(.success(()))
+                self.receive(socketId, socket, onMessage, onData, onClosed)
+            }
         }
         socket.resume()
-        socket.sendPing { [weak self] error in
-            guard let self else { return }
-            if let error {
-                self.drop(socketId, socket)
-                completion(.failure(GlassesWifiCodedError(code: "ERR_LOCAL_SOCKET", message: error.localizedDescription)))
-                return
-            }
-            completion(.success(()))
-            self.receive(socketId, socket, onMessage, onData, onClosed)
-        }
     }
 
     private func receive(_ socketId: String, _ socket: URLSessionWebSocketTask, _ onMessage: @escaping (String) -> Void,

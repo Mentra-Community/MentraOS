@@ -33,6 +33,7 @@ import okhttp3.WebSocket
  */
 class GlassesWifiNetwork internal constructor(
     context: Context,
+    private val measureLanUpload: Boolean,
     /** The phone left the glasses' network (null), or the glasses stopped answering on it. */
     private val onLost: (reason: String?) -> Unit,
 ) {
@@ -99,7 +100,7 @@ class GlassesWifiNetwork internal constructor(
         synchronized(lock) { lease = pending }
         var adopted = false
         try {
-            val link = pending.discover(connectivity) ?: return null
+            val link = pending.discover(connectivity, measureLanUpload) ?: return null
             synchronized(lock) {
                 if (lease !== pending) throw kotlinx.coroutines.CancellationException("LAN join cancelled")
                 lan = link

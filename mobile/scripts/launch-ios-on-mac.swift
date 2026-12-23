@@ -50,6 +50,9 @@ struct LaunchIOSOnMac {
         }
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = false
+        if ProcessInfo.processInfo.environment["MENTRA_LAB_LAN_ONLY"] == "1" {
+          configuration.environment = ["MENTRA_LAB_LAN_ONLY": "1"]
+        }
         let timeout = Task { @MainActor in
             try await Task.sleep(for: .seconds(30))
             FileHandle.standardError.write(Data("Launch did not finish within 30 seconds. Inspect macOS setup permissions; no unrelated dialog was accepted.\n".utf8))

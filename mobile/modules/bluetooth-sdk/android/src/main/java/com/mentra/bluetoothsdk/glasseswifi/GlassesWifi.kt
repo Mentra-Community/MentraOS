@@ -20,6 +20,9 @@ import com.mentra.bluetoothsdk.HotspotStatus
 import com.mentra.bluetoothsdk.HotspotStatusEvent
 import com.mentra.bluetoothsdk.MentraBluetoothSdkListener
 import java.util.concurrent.CopyOnWriteArraySet
+import com.mentra.bluetoothsdk.transport.GlassesWifiFiles
+import com.mentra.bluetoothsdk.transport.GlassesWifiSockets
+import com.mentra.bluetoothsdk.transport.TransportWifiLink
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
@@ -45,12 +48,18 @@ import kotlinx.coroutines.withContext
  * "GlassesWifi", and calls listeners (and holds' event listeners) there: don't block in them.
  * [network]'s `request`, `download` and `upload` block, so call them off the main thread.
  */
-class GlassesWifi internal constructor(context: Context, sdk: MentraBluetoothSdk) {
+class GlassesWifi internal constructor(
+    context: Context,
+    sdk: MentraBluetoothSdk,
+    // Hardware tests can select one radio while keeping the SDK's link lifecycle and transport.
+    measureLanUpload: Boolean = true,
+    decorate: (GlassesWifiPlatform) -> GlassesWifiPlatform = { it },
+) {
     private val dispatcher = Executors.newSingleThreadExecutor { runnable -> Thread(runnable, "GlassesWifi") }.asCoroutineDispatcher()
     private lateinit var service: GlassesWifiService
 
     /** Requests to the glasses over the link, bound to it. */
-    val network: GlassesWifiNetwork = GlassesWifiNetwork(context) { reason -> service.onNetworkLost(reason) }
+    val network: GlassesWifiNetwork = GlassesWifiNetwork(context, measureLanUpload) { reason -> service.onNetworkLost(reason) }
 
     private val platform = AndroidGlassesWifiPlatform(context.applicationContext, sdk, network)
     private val sdkListener =
@@ -85,7 +94,7 @@ class GlassesWifi internal constructor(context: Context, sdk: MentraBluetoothSdk
         }
 
     init {
-        service = GlassesWifiService(platform, dispatcher)
+        service = GlassesWifiService(decorate(platform), dispatcher)
         sdk.addListener(sdkListener)
         val filter = IntentFilter(WifiManager.WIFI_STATE_CHANGED_ACTION)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -93,6 +102,12 @@ class GlassesWifi internal constructor(context: Context, sdk: MentraBluetoothSdk
         } else {
             appContext.registerReceiver(wifiStateReceiver, filter)
         }
+        // The transport's Wi-Fi socket rides the link while it is up.
+        val transport = TransportWifiLink.shared
+        transport.attach(GlassesWifiSockets(network))
+        transport.attachFiles(GlassesWifiFiles(this))
+        addLinkListener { binding -> transport.linkChanged(binding?.gateway) }
+        transport.linkChanged(link?.gateway)
     }
 
     /** The link as it is now, whoever holds it, or null when it is down. */
