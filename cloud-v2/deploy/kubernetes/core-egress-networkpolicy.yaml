@@ -5,17 +5,16 @@
 # always lets a pod reach its own node, whatever a policy says; the runbook
 # lists what the policy doesn't cover.
 #
-# One policy per environment, selecting its Core pods: dev's Helm release in
-# namespace cloud-dev, and the Porter apps of staging and prod, which share
-# namespace default. Apply one
-# environment at a time, by label:
+# One policy per environment, selecting its Core pods: the Helm release `core`
+# in namespace cloud-dev, cloud-staging or cloud-prod. Apply one environment at
+# a time, by label:
 #
 #   kubectl apply -f deploy/kubernetes/core-egress-networkpolicy.yaml \
 #     -l mentra.glass/environment=dev
 #
-# Porter doesn't manage this file; applying needs cluster-admin kubectl, not
-# `porter kubectl`. The three policies must stay identical apart from their
-# names, namespaces and selectors (core-egress-networkpolicy.test.mjs checks this).
+# The deploys don't manage this file; applying needs cluster-admin kubectl. The
+# three policies must stay identical apart from their names and namespaces
+# (core-egress-networkpolicy.test.mjs checks this).
 #
 # Runbook (inventory, apply, verify, roll back, record):
 # docs/runbooks/core-egress-policy.md
@@ -90,7 +89,7 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: cloud-staging-core-egress
-  namespace: default
+  namespace: cloud-staging
   labels:
     app.kubernetes.io/managed-by: kubectl
     app.kubernetes.io/part-of: cloud-v2
@@ -98,8 +97,8 @@ metadata:
 spec:
   podSelector:
     matchLabels:
-      porter.run/app-name: cloud-staging
-      porter.run/service-name: core
+      app.kubernetes.io/instance: core
+      app.kubernetes.io/name: miniapp-backend
   policyTypes:
     - Egress
   egress:
@@ -148,7 +147,7 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: cloud-prod-core-egress
-  namespace: default
+  namespace: cloud-prod
   labels:
     app.kubernetes.io/managed-by: kubectl
     app.kubernetes.io/part-of: cloud-v2
@@ -156,8 +155,8 @@ metadata:
 spec:
   podSelector:
     matchLabels:
-      porter.run/app-name: cloud-prod
-      porter.run/service-name: core
+      app.kubernetes.io/instance: core
+      app.kubernetes.io/name: miniapp-backend
   policyTypes:
     - Egress
   egress:

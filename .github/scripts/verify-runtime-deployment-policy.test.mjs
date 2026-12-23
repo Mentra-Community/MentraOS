@@ -8,9 +8,9 @@ import {verifyRuntimeDeploymentPolicy} from './verify-runtime-deployment-policy.
 
 const observedAt = '2026-10-15T00:30:00.000Z'
 function fixture(environment = 'dev', replicas = 1) {
-  // Dev's Helm release, and the Porter apps of the others.
+  // Dev's and staging's Helm releases, and prod's Porter app.
   const app = `cloud-${environment}`
-  const helm = environment === 'dev'
+  const helm = environment !== 'prod'
   const name = helm ? 'runtime' : `${app}-runtime`
   const labels = {'app.kubernetes.io/instance': helm ? 'runtime' : app, 'app.kubernetes.io/name': helm ? 'miniapp-backend' : name}
   const metadata = uid => ({name, namespace: helm ? app : 'default', uid, generation: 4,

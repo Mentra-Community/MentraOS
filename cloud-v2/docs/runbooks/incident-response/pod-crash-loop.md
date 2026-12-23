@@ -143,13 +143,13 @@ hiccup, AWS event). Check status pages.
 If it's an emergency and you need to stop the bleeding:
 
 1. **Roll back the selected app** through Porter's existing rollback operation.
-   Confirm the environment and last successful revision first. For dev:
+   Confirm the environment and last successful revision first. For prod:
 
    ```bash
-   porter app rollback cloud-dev --cluster 5692 --project 15081 --target aws-us-west-2-default
+   porter app rollback cloud-prod --cluster 5692 --project 15081 --target aws-us-west-2-default
    ```
 
-   Staging uses `cloud-staging`; production uses `cloud-prod`. Verify actual image
+   Dev and staging are Helm releases: `helm rollback <core|runtime> -n cloud-<env>`. Verify actual image
    identity, health/readiness and Runtime disruption policy after rollback. A
    revision predating the policy may restore the old unprotected values; use a
    reviewed coordinated correction to restore protection. Record the emergency

@@ -21,12 +21,12 @@ Porter doesn't manage the policy. It is applied and removed with `kubectl`.
 
 ## The model
 
-Porter runs every Cloud V2 environment on one EKS cluster (Porter cluster
-5692, `aws-us-west-2`), staging and prod in the `default` namespace. Each policy selects one
-environment's Core pods by the labels Porter puts on them
-(`porter.run/app-name: cloud-<env>`, `porter.run/service-name: core`). Dev is a Helm release:
-its policy is in the namespace `cloud-dev` and selects
-`app.kubernetes.io/instance: core`. Runtime,
+Every Cloud V2 environment runs on one EKS cluster (Porter cluster
+5692, `aws-us-west-2`). Dev's and staging's Core are Helm releases: their
+policies are in the namespaces `cloud-dev` and `cloud-staging` and select
+`app.kubernetes.io/instance: core`. Prod's is Porter's, in `default`, selected by
+the labels Porter puts on it (`porter.run/app-name: cloud-prod`,
+`porter.run/service-name: core`). Runtime,
 the Store, MFM and every other pod are not selected and keep their egress.
 
 The cluster's VPC CNI enforces NetworkPolicy (the add-on runs with
@@ -188,11 +188,11 @@ reconnect.
    that is missing fails too, so the probe can't pass outside a Core pod. It
    prints setting names and hosts, never values. Don't test the pod's own
    node: the agent always allows it (see What it doesn't cover).
-   On staging and prod, without cluster kubectl, Porter can run it in the pod (pick the core pod at
+   On prod, without cluster kubectl, Porter can run it in the pod (pick the core pod at
    the prompt):
 
    ```bash
-   porter app run cloud-staging --cluster 5692 -e -c cloud-staging-core -- sh -c \
+   porter app run cloud-prod --cluster 5692 -e -c cloud-prod-core -- sh -c \
      "echo $(gzip -9c < deploy/kubernetes/core-egress-probe.mjs | base64 | tr -d '\n') | base64 -d | gunzip > /tmp/core-egress-probe.mjs && bun /tmp/core-egress-probe.mjs 10.76.0.2:53"
    ```
 2. Core is healthy: `curl https://<core host>/ready` answers 200 (Atlas).

@@ -116,7 +116,7 @@ export function renderCloudV2Config(sourceRoot, environment) {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const args = process.argv.slice(2)
   if (args.length !== 4 || args[0] !== '--source-root' || args[2] !== '--environment') {
-    throw new Error('Usage: bun render-cloud-v2-config.mjs --source-root ROOT --environment staging|prod')
+    throw new Error('Usage: bun render-cloud-v2-config.mjs --source-root ROOT --environment prod')
   }
   const root = path.resolve(args[1])
   const rendered = renderCloudV2Config(root, args[3])

@@ -8,8 +8,8 @@ import {isDeepStrictEqual} from "node:util"
 const COMMIT_PATTERN = /^[0-9a-f]{40}$/
 const DIGEST_PATTERN = /^sha256:[0-9a-f]{64}$/
 
-// Dev runs two Helm releases, `core` and `runtime`, in its own namespace;
-// staging and prod are still one Porter app each.
+// Dev and staging run two Helm releases each, `core` and `runtime`, in their own
+// namespace; prod is still one Porter app.
 export const CLOUD_V2_TARGETS = Object.freeze({
   dev: Object.freeze({
     channel: "dev",
@@ -22,13 +22,7 @@ export const CLOUD_V2_TARGETS = Object.freeze({
   }),
   staging: Object.freeze({
     channel: "beta",
-    porterApp: "cloud-staging",
-    porterConfig: "cloud-v2/porter.staging.yaml",
-    porterEnvironmentGroup: "cloud-v2-staging-doppler",
-    porterCluster: "5692",
-    porterProject: "15081",
-    porterDeploymentTargetId: "87f939d6-b019-4955-9f4b-1050e8ff57bd",
-    porterTarget: "aws-us-west-2-default",
+    helm: Object.freeze({cluster: "aws-us-west-2", namespace: "cloud-staging"}),
     services: Object.freeze({
       core: Object.freeze(["core.staging.us-west-2.mentraglass.com", "mcp.staging.mentraglass.com"]),
       runtime: Object.freeze(["runtime.staging.us-west-2.mentraglass.com"]),

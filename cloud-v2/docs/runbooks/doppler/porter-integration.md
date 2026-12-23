@@ -17,7 +17,7 @@ Always specify project 15081 and the intended cluster: 5692 (cloud west) or 5783
 | ----------------------------------------------------- | ---------------------------- | ----------------------------- |
 | cloud-dev (scaled to 0; dev is on Helm)                | dev_aws                      | cloud-v2-dev-doppler          |
 | cloud-prod                                            | prod                         | cloud-v2-prod-doppler-sync    |
-| cloud-staging                                         | staging                      | cloud-v2-staging-doppler      |
+| cloud-staging (scaled to 0; staging is on Helm)        | staging                      | cloud-v2-staging-doppler      |
 | cloud-debug                                           | dev_debug                    | cloud-v2-debug-doppler        |
 | Miniapp Store (historical app name miniapp-store-dev) | store_prod                   | miniapp-store-prod-doppler    |
 | Staging Store (miniapp-store-staging)                 | store_staging                | miniapp-store-staging-doppler |

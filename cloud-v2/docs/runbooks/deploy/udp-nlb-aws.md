@@ -38,7 +38,7 @@ Per-environment state:
 | Env | NLB Service | UDP path |
 | --- | --- | --- |
 | `cloud-prod` | `cloud-prod-audio-udp` (applied 2026-10-29) | WORKING: Doppler `prod` advertises the raw NLB hostname |
-| `cloud-staging` | `cloud-staging-audio-udp` (applied 2026-10-29) | WORKING: Doppler `staging` advertises the raw NLB hostname |
+| staging | `runtime-udp` in namespace `cloud-staging`, from the Runtime's Helm chart (December 2026) | WORKING: Doppler `staging` advertises the raw NLB hostname |
 | dev | `runtime-udp` in namespace `cloud-dev`, from the Runtime's Helm chart (December 2026) | WORKING: Doppler `dev_aws` advertises the raw NLB hostname |
 | `cloud-debug` | none applied | WS fallback only: `dev_debug` advertises a name with no DNS record |
 
