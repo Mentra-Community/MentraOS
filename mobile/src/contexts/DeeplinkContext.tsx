@@ -6,6 +6,8 @@ import {AppState, Platform} from "react-native"
 import {APP_SCHEME} from "@/constants/appConfig"
 import {cameraPackageName, settingsPackageName} from "@/constants/miniapps"
 import {useSplashLoader} from "@/contexts/SplashLoaderProvider"
+import {microsoftSignInProvider} from "@/services/deployment/auth"
+import {deploymentStore} from "@/services/deployment/store"
 import mentraAuth from "@/utils/auth/authClient"
 import {confirmLinkSignIn} from "@/utils/auth/confirmLinkSignIn"
 import {isMicrosoftSignInAnswer} from "@/utils/auth/microsoftSignInLink"
@@ -33,6 +35,17 @@ function sanitizeDeeplinkUrl(url: string): string {
  */
 function loggableUrl(url: string): string {
   return url.split(/[?#]/)[0]
+}
+
+/**
+ * Whether someone is signed in, with the sign-in the active deployment uses: a company's Microsoft one, whose session
+ * the Mentra account client doesn't hold, or a Mentra account.
+ */
+async function isSignedIn(): Promise<boolean> {
+  const microsoft = microsoftSignInProvider(deploymentStore.getActive())
+  if (microsoft) return Boolean(await microsoft.getSession())
+  const res = await mentraAuth.getSession()
+  return !res.is_error() && Boolean(res.value?.token)
 }
 
 /** Returns immediately if the app is already active, otherwise waits for it. */
@@ -367,13 +380,7 @@ const deepLinkRoutes: DeepLinkRoute[] = [
       // Check if this is an auth callback without tokens
       if (!authParams) {
         // Try checking if user is already authenticated
-        const res = await mentraAuth.getSession()
-        if (res.is_ok()) {
-          const session = res.value
-          if (session?.token) {
-            nav.replace("/")
-          }
-        }
+        if (await isSignedIn()) nav.replace("/")
       }
     },
   },
@@ -555,18 +562,7 @@ export const DeeplinkProvider: FC<{children: ReactNode}> = ({children}) => {
       },
       ...deepLinkRoutes,
     ],
-    authCheckHandler: async () => {
-      // TODO: this is a hack when we should really be using the auth context:
-      const res = await mentraAuth.getSession()
-      if (res.is_error()) {
-        return false
-      }
-      const session = res.value
-      if (!session?.token) {
-        return false
-      }
-      return true
-    },
+    authCheckHandler: isSignedIn,
     // A link the app doesn't know: the boot screen sends a signed-in person Home, and anyone else to their
     // deployment's sign-in. Never the sign-in screen itself, which doesn't check who is signed in and, on a phone
     // whose company configures sign-in, drops the saved deployment to start over.

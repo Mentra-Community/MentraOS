@@ -94,6 +94,13 @@ jest.mock("@/utils/auth/authClient", () => ({
   },
 }))
 
+const mockMicrosoftGetSession = jest.fn()
+let mockCompanySignIn = false
+jest.mock("@/services/deployment/store", () => ({deploymentStore: {getActive: () => ({kind: "consumer"})}}))
+jest.mock("@/services/deployment/auth", () => ({
+  microsoftSignInProvider: () => (mockCompanySignIn ? {getSession: () => mockMicrosoftGetSession()} : null),
+}))
+
 let processUrl: ReturnType<typeof useDeeplink>["processUrl"]
 function Probe() {
   processUrl = useDeeplink().processUrl
@@ -110,6 +117,7 @@ beforeEach(() => {
   mockCompleteSignupVerification.mockResolvedValue({is_error: () => false, value: "signed_in"})
   mockRequestAttendedPermissions.mockResolvedValue({requestId: "batch-1"})
   mockPendingRoute = null
+  mockCompanySignIn = false
   mockSetPendingRoute.mockImplementation((url: string) => {
     mockPendingRoute = url
   })
@@ -251,6 +259,44 @@ it("still defers a protected home link to sign-in without running its handler", 
   expect(mockSetPendingRoute).toHaveBeenCalledWith("com.mentra://home")
   expect(mockReplace).toHaveBeenCalledWith("/auth/start")
   expect(mockReplaceAll).not.toHaveBeenCalled()
+})
+
+describe("someone signed in through their company", () => {
+  const openHome = async () => {
+    render(
+      <DeeplinkProvider>
+        <Probe />
+      </DeeplinkProvider>,
+    )
+    await act(async () => {
+      await processUrl("com.mentra://home")
+      jest.runOnlyPendingTimers()
+    })
+  }
+
+  beforeEach(() => {
+    mockCompanySignIn = true
+  })
+
+  it("follows a protected link, though the phone holds no Mentra account session", async () => {
+    mockMicrosoftGetSession.mockResolvedValue({identity: {subject: "person"}, accessToken: "token"})
+    await openHome()
+    expect(mockReplace).not.toHaveBeenCalledWith("/auth/start")
+    expect(mockSetPendingRoute).not.toHaveBeenCalledWith("com.mentra://home")
+    expect(mockGetSession).not.toHaveBeenCalled()
+  })
+
+  it("stays signed in when Microsoft can't renew the token right now", async () => {
+    mockMicrosoftGetSession.mockResolvedValue({identity: {subject: "person"}})
+    await openHome()
+    expect(mockReplace).not.toHaveBeenCalledWith("/auth/start")
+  })
+
+  it("goes to sign-in once the company account is signed out", async () => {
+    mockMicrosoftGetSession.mockResolvedValue(null)
+    await openHome()
+    expect(mockReplace).toHaveBeenCalledWith("/auth/start")
+  })
 })
 
 it.each(["signed out", "expired", "unavailable"])(
