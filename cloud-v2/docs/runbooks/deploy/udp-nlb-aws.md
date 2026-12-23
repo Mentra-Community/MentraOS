@@ -39,8 +39,8 @@ Per-environment state:
 | --- | --- | --- |
 | `cloud-prod` | `cloud-prod-audio-udp` (applied 2026-10-29) | WORKING: Doppler `prod` advertises the raw NLB hostname |
 | `cloud-staging` | `cloud-staging-audio-udp` (applied 2026-10-29) | WORKING: Doppler `staging` advertises the raw NLB hostname |
-| `cloud-dev` / `cloud-debug` | none applied | WS fallback only: `dev_aws` advertises the legacy `cloud-v2-audio-udp` hostname (wrong app), `dev_debug` a name with no DNS record |
-| (legacy) | `cloud-v2-audio-udp` still exists in-cluster | Selects the retired `cloud-v2` app, which still runs one dev-config pod. Until 2026-10-29 prod and staging advertised it too, so their probes reached that dev pod and every session fell back to WS. Delete it once `dev_aws` stops advertising it |
+| dev | `runtime-udp` in namespace `cloud-dev`, from the Runtime's Helm chart (December 2026) | WORKING: Doppler `dev_aws` advertises the raw NLB hostname |
+| `cloud-debug` | none applied | WS fallback only: `dev_debug` advertises a name with no DNS record |
 
 - The apps are now per-environment (`cloud-dev`, `cloud-debug`,
   `cloud-staging`, `cloud-prod`),
@@ -50,10 +50,6 @@ Per-environment state:
   is the per-env template (targets `cloud-debug`). Clone it and swap the
   app name in `metadata` and `selector` for a new env
   (`cloud-<env>-audio-udp`).
-- [`deploy/audio-udp-nlb.yaml`](../../../deploy/audio-udp-nlb.yaml) is the
-  LEGACY manifest from before the per-env split: it selects
-  `porter.run/app-name: cloud-v2`, an app name that no longer deploys.
-  Kept for reference; do not apply it.
 - The Doppler configs advertise per-env hostnames (for example `dev_debug`
   sets `AUDIO_UDP_ADVERTISED_HOST=audio-udp.debug.us-west-2.mentraglass.com`),
   but as of 2026-07-09 those names have NO Cloudflare record and do not

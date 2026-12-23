@@ -96,11 +96,13 @@ test("one Core egress policy per Cloud V2 environment, selecting only that envir
     const policy = byEnvironment.get(environment)
     assert.equal(policy.apiVersion, "networking.k8s.io/v1")
     assert.equal(policy.kind, "NetworkPolicy")
-    assert.equal(policy.metadata.name, `${target.porterApp}-core-egress`)
-    assert.equal(policy.metadata.namespace, "default")
+    assert.equal(policy.metadata.name, `cloud-${environment}-core-egress`)
+    assert.equal(policy.metadata.namespace, target.helm?.namespace ?? "default")
     assert.equal(policy.metadata.labels["app.kubernetes.io/managed-by"], "kubectl")
     assert.deepEqual(policy.spec.podSelector, {
-      matchLabels: {"porter.run/app-name": target.porterApp, "porter.run/service-name": "core"},
+      matchLabels: target.helm
+        ? {"app.kubernetes.io/instance": "core", "app.kubernetes.io/name": "miniapp-backend"}
+        : {"porter.run/app-name": target.porterApp, "porter.run/service-name": "core"},
     })
     // Egress only: inbound traffic to Core stays as it is.
     assert.deepEqual(policy.spec.policyTypes, ["Egress"])

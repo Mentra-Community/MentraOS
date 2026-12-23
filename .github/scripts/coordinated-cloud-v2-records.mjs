@@ -3,20 +3,17 @@ import {createHash} from "node:crypto"
 import {readFileSync, writeFileSync} from "node:fs"
 import path from "node:path"
 import {fileURLToPath} from "node:url"
+import {isDeepStrictEqual} from "node:util"
 
 const COMMIT_PATTERN = /^[0-9a-f]{40}$/
 const DIGEST_PATTERN = /^sha256:[0-9a-f]{64}$/
 
+// Dev runs two Helm releases, `core` and `runtime`, in its own namespace;
+// staging and prod are still one Porter app each.
 export const CLOUD_V2_TARGETS = Object.freeze({
   dev: Object.freeze({
     channel: "dev",
-    porterApp: "cloud-dev",
-    porterConfig: "cloud-v2/porter.dev.yaml",
-    porterEnvironmentGroup: "cloud-v2-dev-doppler",
-    porterCluster: "5692",
-    porterProject: "15081",
-    porterDeploymentTargetId: "87f939d6-b019-4955-9f4b-1050e8ff57bd",
-    porterTarget: "aws-us-west-2-default",
+    helm: Object.freeze({cluster: "aws-us-west-2", namespace: "cloud-dev"}),
     services: Object.freeze({
       // The Mentra MCP's own origin (CLOUD_CORE_MCP_URL) is a domain of Core.
       core: Object.freeze(["core.dev.us-west-2.mentraglass.com", "mcp.dev.mentraglass.com"]),
@@ -52,6 +49,28 @@ export const CLOUD_V2_TARGETS = Object.freeze({
     }),
   }),
 })
+
+// What a target is deployed as, as its record names it.
+function deployment(target, requestedTag) {
+  if (target.helm) return {helm: {...target.helm, requestedTag}}
+  return {
+    porter: {
+      app: target.porterApp,
+      config: target.porterConfig,
+      cluster: target.porterCluster,
+      project: target.porterProject,
+      deploymentTargetId: target.porterDeploymentTargetId,
+      target: target.porterTarget,
+      requestedTag,
+    },
+  }
+}
+
+// Porter tags the image with the release's source commit. The Helm releases are
+// tagged with the deploying repository's own commit, which exported that source.
+function validTag(target, requestedTag, sourceCommit) {
+  return COMMIT_PATTERN.test(requestedTag || "") && (Boolean(target.helm) || requestedTag === sourceCommit)
+}
 
 function requirePublicHttps(value, label) {
   let parsed
@@ -101,12 +120,16 @@ export function resolveCloudV2Target({plan, environment, sourceCommit}) {
   return {
     environment,
     channel: target.channel,
-    porterApp: target.porterApp,
-    porterConfig: target.porterConfig,
-    porterCluster: target.porterCluster,
-    porterProject: target.porterProject,
-    porterDeploymentTargetId: target.porterDeploymentTargetId,
-    porterTarget: target.porterTarget,
+    ...(target.helm
+      ? {helm: {...target.helm}}
+      : {
+          porterApp: target.porterApp,
+          porterConfig: target.porterConfig,
+          porterCluster: target.porterCluster,
+          porterProject: target.porterProject,
+          porterDeploymentTargetId: target.porterDeploymentTargetId,
+          porterTarget: target.porterTarget,
+        }),
     services: Object.fromEntries(
       Object.entries(target.services).map(([service, hosts]) => [service, {hosts: [...hosts]}]),
     ),
@@ -132,14 +155,15 @@ function observedPodRevision(pod) {
   return undefined
 }
 
-function observeServices(pods) {
+function observeServices(target, pods) {
+  const serviceLabel = target.helm ? "app.kubernetes.io/instance" : "porter.run/service-name"
   if (!Array.isArray(pods?.items)) throw new Error("Observed Kubernetes pods must be a PodList")
   const active = pods.items.filter(
     (pod) => !pod.metadata?.deletionTimestamp && !["Failed", "Succeeded"].includes(pod.status?.phase),
   )
   const observed = []
   for (const service of ["core", "runtime"]) {
-    const servicePods = active.filter((pod) => pod.metadata?.labels?.["porter.run/service-name"] === service)
+    const servicePods = active.filter((pod) => pod.metadata?.labels?.[serviceLabel] === service)
     if (servicePods.length === 0) throw new Error(`No active ${service} pods were observed`)
     const digests = new Set()
     const images = new Set()
@@ -157,7 +181,7 @@ function observeServices(pods) {
         const match = status.imageID.match(/@?(sha256:[0-9a-f]{64})$/)
         if (!match) throw new Error(`Observed ${service} imageID does not contain an immutable digest`)
         digests.add(match[1])
-        // The requested tag is read from the pod spec, which is what Porter
+        // The requested tag is read from the pod spec, which is what was
         // deployed. The kubelet's status.image names the reference under which
         // the node first pulled that digest, so a byte-identical rebuild under
         // a new tag keeps reporting the old tag there while imageID is exact.
@@ -241,8 +265,8 @@ export function createCloudV2DeploymentRecord({
   provenanceUrl,
 }) {
   const target = resolveCloudV2Target({plan, environment, sourceCommit})
-  if (!COMMIT_PATTERN.test(requestedTag || "") || requestedTag !== sourceCommit) {
-    throw new Error("requestedTag must equal the full sourceCommit")
+  if (!validTag(target, requestedTag, sourceCommit)) {
+    throw new Error("requestedTag must be a full commit, and equal sourceCommit on Porter")
   }
   if (!new Set(["deployed", "validated"]).has(status)) {
     throw new Error("Cloud V2 deployment status must be deployed or validated")
@@ -256,20 +280,12 @@ export function createCloudV2DeploymentRecord({
     channel: plan.channel,
     environment,
     status,
-    porter: {
-      app: target.porterApp,
-      config: target.porterConfig,
-      cluster: target.porterCluster,
-      project: target.porterProject,
-      deploymentTargetId: target.porterDeploymentTargetId,
-      target: target.porterTarget,
-      requestedTag,
-    },
+    ...deployment(target, requestedTag),
     completedAt: requireIsoUtc(completedAt, "completedAt"),
     provenanceUrl: requirePublicHttps(provenanceUrl, "provenanceUrl"),
   }
   if (status === "deployed") {
-    const observedServices = observeServices(pods)
+    const observedServices = observeServices(target, pods)
     for (const observed of observedServices) {
       if (!observed.images.some((image) => image.endsWith(`:${requestedTag}`))) {
         throw new Error(`Observed ${observed.service} image does not use requested source tag ${requestedTag}`)
@@ -284,22 +300,20 @@ export function createCloudV2DeploymentRecord({
 
 export function validateCloudV2DeploymentRecord({plan, record, allowValidated = false}) {
   const target = resolveCloudV2Target({plan, environment: record?.environment, sourceCommit: record?.sourceCommit})
+  const requestedTag = (target.helm ? record.helm : record.porter)?.requestedTag
   if (
     record.schemaVersion !== 1 ||
     record.component !== "cloud-v2-core-runtime" ||
     record.releaseSetId !== plan.releaseSetId ||
     record.releaseIdentity !== plan.releaseIdentity ||
     record.channel !== plan.channel ||
-    record.porter?.app !== target.porterApp ||
-    record.porter?.config !== target.porterConfig ||
-    record.porter?.cluster !== target.porterCluster ||
-    record.porter?.project !== target.porterProject ||
-    record.porter?.deploymentTargetId !== target.porterDeploymentTargetId ||
-    record.porter?.target !== target.porterTarget
+    !isDeepStrictEqual({helm: record.helm, porter: record.porter}, {
+      helm: undefined, porter: undefined, ...deployment(target, requestedTag),
+    })
   ) {
     throw new Error("Cloud V2 deployment record does not match the release plan and target")
   }
-  if (!COMMIT_PATTERN.test(record.porter.requestedTag || "") || record.porter.requestedTag !== plan.sourceCommit) {
+  if (!validTag(target, requestedTag, plan.sourceCommit)) {
     throw new Error("Cloud V2 deployment record has an invalid requested tag")
   }
   requireIsoUtc(record.completedAt, "cloud.completedAt")
@@ -328,7 +342,7 @@ export function validateCloudV2DeploymentRecord({plan, record, allowValidated = 
     }
     if (
       !Array.isArray(observed.images) ||
-      !observed.images.some((image) => image.endsWith(`:${record.porter.requestedTag}`))
+      !observed.images.some((image) => image.endsWith(`:${requestedTag}`))
     ) {
       throw new Error(`Cloud V2 ${observed.service} does not identify the requested source tag`)
     }
@@ -356,12 +370,16 @@ function writeGithubOutputs(file, target) {
   if (!file) return
   const values = {
     environment: target.environment,
-    porter_app: target.porterApp,
-    porter_config: target.porterConfig,
-    porter_cluster: target.porterCluster,
-    porter_project: target.porterProject,
-    porter_deployment_target_id: target.porterDeploymentTargetId,
-    porter_target: target.porterTarget,
+    ...(target.helm
+      ? {helm_namespace: target.helm.namespace}
+      : {
+          porter_app: target.porterApp,
+          porter_config: target.porterConfig,
+          porter_cluster: target.porterCluster,
+          porter_project: target.porterProject,
+          porter_deployment_target_id: target.porterDeploymentTargetId,
+          porter_target: target.porterTarget,
+        }),
   }
   writeFileSync(
     file,

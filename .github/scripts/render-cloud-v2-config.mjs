@@ -34,6 +34,7 @@ export function renderCloudV2Config(sourceRoot, environment) {
     throw new Error(`Unsupported Cloud V2 environment ${JSON.stringify(environment)}`)
   }
   const target = CLOUD_V2_TARGETS[environment]
+  if (target.helm) throw new Error(`Cloud V2 ${environment} is deployed with Helm, not Porter`)
   const read = filename => {
     try {
       return Bun.YAML.parse(readFileSync(path.join(sourceRoot, 'cloud-v2/deploy', filename), 'utf8'))
@@ -115,7 +116,7 @@ export function renderCloudV2Config(sourceRoot, environment) {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const args = process.argv.slice(2)
   if (args.length !== 4 || args[0] !== '--source-root' || args[2] !== '--environment') {
-    throw new Error('Usage: bun render-cloud-v2-config.mjs --source-root ROOT --environment dev|staging|prod')
+    throw new Error('Usage: bun render-cloud-v2-config.mjs --source-root ROOT --environment staging|prod')
   }
   const root = path.resolve(args[1])
   const rendered = renderCloudV2Config(root, args[3])

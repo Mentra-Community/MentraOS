@@ -5,12 +5,15 @@ layering, and what changes when you `porter apply`.
 
 ## Branch to environment mapping
 
-Cloud V2 deploys use one Porter app per environment in the AWS us-west-2
-cluster:
+Staging and prod are one Porter app each in the AWS us-west-2 cluster. Dev is
+two Helm releases, `core` and `runtime`, in the same cluster's namespace
+`cloud-dev`, with the values in the monorepo's `deploy/cloud-v2/` (its
+`deploy/README.md` says how those deploy, how to read them and roll them back).
+The rest of this page is about Porter:
 
 | Release source                              | Coordinated owner              | Porter app      | Generated manifest    | Public hosts                                                                          |
 | ------------------------------------------- | ------------------------------ | --------------- | --------------------- | ------------------------------------------------------------------------------------- |
-| `dev`                                       | monorepo `release.yml`         | `cloud-dev`     | `porter.dev.yaml`     | `core.dev.us-west-2.mentraglass.com`, `runtime.dev.us-west-2.mentraglass.com`         |
+| `dev`                                       | monorepo `release.yml`         | none (Helm)     | none                  | `core.dev.us-west-2.mentraglass.com`, `runtime.dev.us-west-2.mentraglass.com`         |
 | `staging`                                   | monorepo `release.yml`         | `cloud-staging` | `porter.staging.yaml` | `core.staging.us-west-2.mentraglass.com`, `runtime.staging.us-west-2.mentraglass.com` |
 | `main`                                      | monorepo `release.yml`         | `cloud-prod`    | `porter.prod.yaml`    | `core.mentraglass.com`, `runtime.mentraglass.com`                                     |
 
@@ -50,10 +53,10 @@ linked Doppler group, domains and deployment target. There is no per-environment
 service override or generic merge layer.
 
 The reusable deployer renders both inputs from the **exact frozen release source**,
-using the workflow revision's renderer. Generated `porter.dev.yaml`,
+using the workflow revision's renderer. Generated
 `porter.staging.yaml`, `porter.prod.yaml` and their `.overrides.yaml` files are
 ignored outputs, not copies to edit. They retain the existing logical names used
-by deployment records. CI renders all three environments and checks service parity,
+by deployment records. CI renders both environments and checks service parity,
 Runtime PDB100 and rolling zero-unavailable/one-surge.
 
 To inspect one environment without deploying:
@@ -108,22 +111,22 @@ See [`doppler/porter-integration.md`](../doppler/porter-integration.md).
 
 ```bash
 # Live logs from one service (Ctrl+C to stop)
-porter app logs cloud-dev --service core
-porter app logs cloud-dev --service runtime
+porter app logs cloud-staging --service core
+porter app logs cloud-staging --service runtime
 
 # Historical logs
-porter app logs cloud-dev --service core --since 30m
-porter app logs cloud-dev --service core --limit 100
+porter app logs cloud-staging --service core --since 30m
+porter app logs cloud-staging --service core --limit 100
 ```
 
 ## Rollback
 
 ```bash
 # Roll back to the previous successful revision
-porter app rollback cloud-dev
+porter app rollback cloud-staging
 
 # Roll back to a specific revision number
-porter app rollback cloud-dev --revision 5
+porter app rollback cloud-staging --revision 5
 ```
 
 Rollbacks are instant — Porter just shifts the Helm release back to the
@@ -160,7 +163,7 @@ ALB ingress. Hostnames are derived from `<service>-<project-id>-<target-id>.onpo
 To get the URLs programmatically:
 
 ```bash
-porter kubectl -- get ingress -l porter.run/app-name=cloud-dev
+porter kubectl -- get ingress -l porter.run/app-name=cloud-staging
 ```
 
 For UDP, see [`udp-nlb-aws.md`](./udp-nlb-aws.md) — separate Service +
@@ -223,7 +226,7 @@ Usually means the build succeeded but Porter pushed to a registry the
 cluster can't read from. Check:
 
 ```bash
-porter kubectl -- get pods -l porter.run/app-name=cloud-dev
+porter kubectl -- get pods -l porter.run/app-name=cloud-staging
 porter kubectl -- describe pod <pod-name> | grep -A5 Events
 ```
 
@@ -235,7 +238,7 @@ Most often: a placeholder URL in Doppler (e.g., MONGO_URL = TBD_PROVISION
 something). Check:
 
 ```bash
-porter app logs cloud-dev --service core --search "error" --limit 20
+porter app logs cloud-staging --service core --search "error" --limit 20
 ```
 
 Update Doppler, re-apply.

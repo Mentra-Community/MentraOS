@@ -11,6 +11,8 @@ import {sourceProblems} from './porter-doppler-source.mjs'
 const root = fileURLToPath(new URL('../../', import.meta.url))
 const renderer = path.join(root, '.github/scripts/render-cloud-v2-config.mjs')
 const source = filename => readFileSync(path.join(root, filename), 'utf8')
+// Dev's is a Helm release (the monorepo's deploy/cloud-v2), which nothing renders here.
+const PORTER_TARGETS = Object.entries(CLOUD_V2_TARGETS).filter(([, target]) => !target.helm)
 const bun = args => {
   const result = spawnSync(process.env.BUN_BIN || 'bun', args, {encoding: 'utf8'})
   if (result.error) throw result.error
@@ -35,7 +37,7 @@ function fixture(t) {
 test('all promoted environments render identical behavior and scoped Core and Runtime protection', t => {
   const directory = fixture(t)
   const configurations = []
-  for (const [environment, target] of Object.entries(CLOUD_V2_TARGETS)) {
+  for (const [environment, target] of PORTER_TARGETS) {
     const result = bun([renderer, '--source-root', directory, '--environment', environment])
     assert.equal(result.status, 0, result.stderr)
     const receipt = JSON.parse(result.stdout)
@@ -76,8 +78,8 @@ test('all promoted environments render identical behavior and scoped Core and Ru
     assert.deepEqual(runtime.additionalPorts, [{port: 8000, protocol: 'UDP', name: 'udp-audio'}])
     assert.equal(config.services.find(service => service.name === 'core').ingressAnnotations['nginx.ingress.kubernetes.io/proxy-body-size'], '2g')
   }
+  assert.equal(configurations.length, 2)
   assert.deepEqual(configurations[0], configurations[1])
-  assert.deepEqual(configurations[0], configurations[2])
 })
 
 test('frozen source owns behavior; current tooling never substitutes its own policy', t => {
@@ -110,11 +112,17 @@ for (const [name, filename, transform, error] of [
     const directory = fixture(t)
     const file = path.join(directory, 'cloud-v2/deploy', filename)
     writeFileSync(file, transform(readFileSync(file, 'utf8')))
-    const result = bun([renderer, '--source-root', directory, '--environment', 'dev'])
+    const result = bun([renderer, '--source-root', directory, '--environment', 'staging'])
     assert.notEqual(result.status, 0)
     assert.match(result.stderr, error)
   })
 }
+
+test('refuses to render a Porter configuration for a Helm environment', t => {
+  const result = bun([renderer, '--source-root', fixture(t), '--environment', 'dev'])
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr, /deployed with Helm, not Porter/)
+})
 
 test('rejects unknown environment names', t => {
   for (const environment of ['production', 'debug', 'constructor', '__proto__']) {
@@ -125,7 +133,7 @@ test('rejects unknown environment names', t => {
 })
 
 test('logical config identities still validate frozen deployment records', () => {
-  for (const [environment, target] of Object.entries(CLOUD_V2_TARGETS)) {
+  for (const [environment, target] of PORTER_TARGETS) {
     const sourceCommit = 'a'.repeat(40)
     const plan = {schemaVersion: 1, releaseIdentity: 'test', releaseSetId: 'mentra-test', channel: target.channel, sourceCommit}
     const record = createCloudV2DeploymentRecord({plan, environment, sourceCommit, requestedTag: sourceCommit,

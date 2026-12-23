@@ -1,3 +1,5 @@
+# Staging and prod. Dev runs the same services as Helm releases, whose values
+# are in the Mentra monorepo (deploy/cloud-v2/dev-*.yaml): change both.
 version: v2
 build:
   method: docker

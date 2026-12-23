@@ -27,12 +27,18 @@ export function verifyRuntimeDeploymentPolicy({environment, expectedReplicas, ob
   requireValue(Number.isSafeInteger(expectedReplicas) && expectedReplicas > 0, 'Expected Runtime replicas must be a positive integer')
   requireValue(observations?.kind === 'List' && Array.isArray(observations.items), 'Expected a combined Kubernetes List')
   requireValue(typeof observedAt === 'string' && new Date(observedAt).toISOString() === observedAt, 'observedAt must be an ISO UTC timestamp')
-  const app = CLOUD_V2_TARGETS[environment].porterApp
-  const name = `${app}-runtime`
+  // Helm's release `runtime` in the environment's namespace, or the Runtime service of its Porter app.
+  const {helm, porterApp} = CLOUD_V2_TARGETS[environment]
+  const app = helm ? helm.namespace : porterApp
+  const name = helm ? 'runtime' : `${app}-runtime`
+  const identity = helm
+    ? {'app.kubernetes.io/instance': 'runtime', 'app.kubernetes.io/name': 'miniapp-backend'}
+    : {'app.kubernetes.io/instance': app, 'app.kubernetes.io/name': name}
+  const objectLabels = helm ? identity : {'porter.run/app-name': app, 'porter.run/service-name': 'runtime'}
   const selected = kind => {
     const matches = observations.items.filter(item => item.kind === kind &&
-      item.metadata?.labels?.['porter.run/app-name'] === app &&
-      item.metadata?.labels?.['porter.run/service-name'] === 'runtime')
+      (!helm || item.metadata?.namespace === helm.namespace) &&
+      Object.entries(objectLabels).every(([key, value]) => item.metadata?.labels?.[key] === value))
     requireValue(matches.length === 1, `Expected exactly one ${app} Runtime ${kind}`)
     const item = matches[0]
     requireValue(item.metadata.name === name && typeof item.metadata.uid === 'string' && item.metadata.uid.length > 0 &&
@@ -56,8 +62,8 @@ export function verifyRuntimeDeploymentPolicy({environment, expectedReplicas, ob
   const deploymentLabels = selectorLabels(deployment.spec.selector, 'Runtime Deployment')
   const budgetLabels = selectorLabels(budget.spec?.selector, 'Runtime PDB')
   requireValue(sameLabels(deploymentLabels, budgetLabels), 'Runtime PDB selector differs from Deployment selector')
-  requireValue(deploymentLabels['app.kubernetes.io/instance'] === app &&
-    deploymentLabels['app.kubernetes.io/name'] === name, 'Runtime selector does not identify the guarded target')
+  requireValue(Object.entries(identity).every(([key, value]) => deploymentLabels[key] === value),
+    'Runtime selector does not identify the guarded target')
   const templateLabels = deployment.spec.template?.metadata?.labels
   requireValue(templateLabels && Object.entries(deploymentLabels).every(([key, value]) => templateLabels[key] === value),
     'Runtime selector does not match its pod template')

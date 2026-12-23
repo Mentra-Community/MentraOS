@@ -12,15 +12,19 @@ export function cloudRecordForPlan(plan) {
     channel: plan.channel,
     environment,
     status: "deployed",
-    porter: {
-      app: target.porterApp,
-      config: target.porterConfig,
-      cluster: target.porterCluster,
-      project: target.porterProject,
-      deploymentTargetId: target.porterDeploymentTargetId,
-      target: target.porterTarget,
-      requestedTag: plan.sourceCommit,
-    },
+    ...(target.helm
+      ? {helm: {...target.helm, requestedTag: plan.sourceCommit}}
+      : {
+          porter: {
+            app: target.porterApp,
+            config: target.porterConfig,
+            cluster: target.porterCluster,
+            project: target.porterProject,
+            deploymentTargetId: target.porterDeploymentTargetId,
+            target: target.porterTarget,
+            requestedTag: plan.sourceCommit,
+          },
+        }),
     deploymentId: "porter:revision-42",
     observedServices: ["core", "runtime"].map((service, index) => ({
       service,

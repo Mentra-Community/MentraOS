@@ -22,9 +22,11 @@ Porter doesn't manage the policy. It is applied and removed with `kubectl`.
 ## The model
 
 Porter runs every Cloud V2 environment on one EKS cluster (Porter cluster
-5692, `aws-us-west-2`), in the `default` namespace. Each policy selects one
+5692, `aws-us-west-2`), staging and prod in the `default` namespace. Each policy selects one
 environment's Core pods by the labels Porter puts on them
-(`porter.run/app-name: cloud-<env>`, `porter.run/service-name: core`). Runtime,
+(`porter.run/app-name: cloud-<env>`, `porter.run/service-name: core`). Dev is a Helm release:
+its policy is in the namespace `cloud-dev` and selects
+`app.kubernetes.io/instance: core`. Runtime,
 the Store, MFM and every other pod are not selected and keep their egress.
 
 The cluster's VPC CNI enforces NetworkPolicy (the add-on runs with
@@ -134,7 +136,7 @@ kubectl get ds aws-node -n kube-system \
 # DNS: pods use 172.21.0.10, the kube-dns Service.
 kubectl get svc kube-dns -n kube-system -o jsonpath='{.spec.clusterIP}'
 # The selector finds exactly that environment's Core pod(s).
-kubectl get pods -n default -l porter.run/app-name=cloud-dev,porter.run/service-name=core
+kubectl get pods -n cloud-dev -l app.kubernetes.io/instance=core
 # No other policy selects Core. Policies add up: any policy that allows more
 # (Porter's networkPolicy.blockIMDS allows 0.0.0.0/0) reopens the private ranges.
 kubectl get networkpolicy -n default
@@ -170,7 +172,7 @@ reconnect.
    (the VPC CIDR's base address plus 2, `10.76.0.2:53` here):
 
    ```bash
-   kubectl exec -i -n default deploy/cloud-dev-core -c cloud-dev-core -- \
+   kubectl exec -i -n cloud-dev deploy/core -c cloud-dev-core -- \
      sh -c 'cat > /tmp/core-egress-probe.mjs && bun /tmp/core-egress-probe.mjs 10.76.0.2:53' \
      < deploy/kubernetes/core-egress-probe.mjs
    ```
@@ -186,11 +188,11 @@ reconnect.
    that is missing fails too, so the probe can't pass outside a Core pod. It
    prints setting names and hosts, never values. Don't test the pod's own
    node: the agent always allows it (see What it doesn't cover).
-   Without cluster kubectl, Porter can run it in the pod (pick the core pod at
+   On staging and prod, without cluster kubectl, Porter can run it in the pod (pick the core pod at
    the prompt):
 
    ```bash
-   porter app run cloud-dev --cluster 5692 -e -c cloud-dev-core -- sh -c \
+   porter app run cloud-staging --cluster 5692 -e -c cloud-staging-core -- sh -c \
      "echo $(gzip -9c < deploy/kubernetes/core-egress-probe.mjs | base64 | tr -d '\n') | base64 -d | gunzip > /tmp/core-egress-probe.mjs && bun /tmp/core-egress-probe.mjs 10.76.0.2:53"
    ```
 2. Core is healthy: `curl https://<core host>/ready` answers 200 (Atlas).
@@ -204,7 +206,7 @@ reconnect.
 ## Roll back
 
 ```bash
-kubectl delete networkpolicy cloud-dev-core-egress -n default
+kubectl delete networkpolicy cloud-dev-core-egress -n cloud-dev
 ```
 
 Egress is unrestricted again at once; nothing restarts. Core's fetcher keeps

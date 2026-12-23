@@ -81,7 +81,7 @@ jobs:
       - name: Validate generated deployment configurations
         run: |
           set -euo pipefail
-          for environment in dev staging prod; do
+          for environment in staging prod; do
             bun .github/scripts/render-cloud-v2-config.mjs --source-root . --environment "$environment"
             (cd cloud-v2 && porter apply validate -f "porter.$environment.yaml")
           done

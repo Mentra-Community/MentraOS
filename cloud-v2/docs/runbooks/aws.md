@@ -85,7 +85,7 @@ cluster is sized for development load; prod sizing TBD based on traffic.
 ## NLB (Network Load Balancer)
 
 We provision NLBs manually via a `Service type=LoadBalancer` manifest
-in `deploy/audio-udp-nlb.yaml` — Porter doesn't create NLBs for `additionalPorts`
+per environment (`deploy/audio-udp-nlb-<env>.yaml`) — Porter doesn't create NLBs for `additionalPorts`
 in `cloud-v2/deploy/porter.shared.yaml`. See [`deploy/udp-nlb-aws.md`](./deploy/udp-nlb-aws.md).
 
 When applied, you'll see a new NLB in AWS Console → EC2 → Load Balancers.

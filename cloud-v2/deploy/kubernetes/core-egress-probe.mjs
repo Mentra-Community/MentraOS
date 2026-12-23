@@ -3,7 +3,7 @@
 // only setting names, hosts, ports and results, never a setting's value.
 // Exits 1 on any failure.
 //
-//   kubectl exec -i -n default deploy/cloud-dev-core -c cloud-dev-core -- \
+//   kubectl exec -i -n cloud-dev deploy/core -c cloud-dev-core -- \
 //     sh -c 'cat > /tmp/core-egress-probe.mjs && bun /tmp/core-egress-probe.mjs 10.76.0.2:53' \
 //     < deploy/kubernetes/core-egress-probe.mjs
 //

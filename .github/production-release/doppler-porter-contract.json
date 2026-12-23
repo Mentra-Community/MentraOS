@@ -12,11 +12,6 @@
   ],
   "apps": [
     {
-      "name": "cloud-v2",
-      "cluster": 5692,
-      "groups": ["cloud-v2-dev-doppler"]
-    },
-    {
       "name": "cloud-dev",
       "cluster": 5692,
       "groups": ["cloud-v2-dev-doppler"]
