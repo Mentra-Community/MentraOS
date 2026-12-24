@@ -128,9 +128,18 @@ internal class RootEncoderIngest(
        */
       private const val SRT_SERVER_SILENCE_MS = 5_000L
 
+      /**
+       * How long the server holds the video, so that a lost packet can be sent again in time. The
+       * library's 120 ms is too short for a server 100 ms away. `latency=` in the URL overrides it.
+       */
+      private const val SRT_LATENCY_MS = 500
+
       fun forUrl(url: String, checker: ConnectChecker): Client =
         if (url.startsWith("srt://")) {
-          Srt(SrtClient(checker).apply { setServerSilenceTimeout(SRT_SERVER_SILENCE_MS) })
+          Srt(SrtClient(checker).apply {
+            setServerSilenceTimeout(SRT_SERVER_SILENCE_MS)
+            setLatency(SRT_LATENCY_MS)
+          })
         } else {
           Rtmp(RtmpClient(checker))
         }

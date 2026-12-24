@@ -42,6 +42,8 @@ final class SrtTests: XCTestCase {
         await player.addOutput(received)
         await player.play()
         await fulfillment(of: [received.video], timeout: 10)
+        let latency = try await listener.getSocketOption(.rcvlatency)?.intValue
+        XCTAssertEqual(latency, 500, "the default when the URL sets none")
         await glasses.stop()
         await listener.close()
     }

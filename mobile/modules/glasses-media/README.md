@@ -53,7 +53,7 @@ The destination URL's scheme picks the publisher: `https` is `PhoneWhipPublisher
 
 ### RTMP and SRT: repackaged, never re-encoded
 
-`RepackagingPublisher` puts the glasses' H.264 into FLV (RTMP) or MPEG-TS (SRT) as it arrives, on both platforms: the receiver's decoder does not decode (`PassthroughH264Decoder`) and hands each access unit on. The connection opens on the first key frame, whose SPS and PPS describe the video. Only audio is encoded, PCM to AAC, because RTMP and SRT ingest do not take the glasses' Opus. A delta frame after a loss is refused, which makes libwebrtc ask the glasses for a key frame, as below.
+`RepackagingPublisher` puts the glasses' H.264 into FLV (RTMP) or MPEG-TS (SRT) as it arrives, on both platforms: the receiver's decoder does not decode (`PassthroughH264Decoder`) and hands each access unit on. The connection opens on the first key frame, whose SPS and PPS describe the video. Only audio is encoded, PCM to AAC, because RTMP and SRT ingest do not take the glasses' Opus. SRT asks the server for 500 ms of latency, the time a lost packet has to be sent again; `latency=` in the URL changes it. A delta frame after a loss is refused, which makes libwebrtc ask the glasses for a key frame, as below.
 
 ### WHIP video passthrough (Android)
 

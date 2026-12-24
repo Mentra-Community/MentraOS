@@ -152,6 +152,10 @@ private struct RtmpOutput: IngestOutput {
 }
 
 private struct SrtOutput: IngestOutput {
+    /// How long the server holds the video, in milliseconds, so that a lost packet can be sent again in
+    /// time. The library's 120 is too short for a server 100 ms away. `latency=` in the URL overrides it.
+    private static let latency = "500"
+
     let connection: SRTConnection
     let stream: SRTStream
 
@@ -160,6 +164,7 @@ private struct SrtOutput: IngestOutput {
     /// characters. HaishinKit reads the other options from the URL.
     static func open(_ endpoint: String, captureAudio: Bool) async throws -> SrtOutput {
         let connection = SRTConnection()
+        try await connection.setSocketOption(SRTSocketOption(name: .latency, value: latency))
         let parts = endpoint.split(separator: "?", maxSplits: 1)
         var options: [Substring] = []
         for option in parts.dropFirst().first?.split(separator: "&") ?? [] {
