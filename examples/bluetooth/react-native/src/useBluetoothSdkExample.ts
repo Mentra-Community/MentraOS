@@ -15,6 +15,7 @@ import BluetoothSdk, {
   type DeviceModel,
   type MicLc3Event,
   type MicPcmEvent,
+  type MicPickupMode,
   type PhotoUploadParams,
   type PhotoSuccessResponseEvent,
   type PhotoStatusEvent,
@@ -26,6 +27,7 @@ import BluetoothSdk, {
   type VersionInfoResult,
   type VideoRecordingStatusEvent,
   type VoiceActivityDetectionStatusEvent,
+  type VoiceActivityDetectionStrictness,
 } from '@mentra/engine/bluetooth-sdk';
 import {
   useMentraBluetooth,
@@ -358,6 +360,9 @@ export type BluetoothSdkExampleState = {
   pcmFrames: number;
   speaking: boolean | null;
   voiceActivityDetectionEnabled: boolean;
+  voiceActivityDetectionStrictness: VoiceActivityDetectionStrictness;
+  /** The mode the glasses confirmed; null until they do. */
+  micPickupMode: MicPickupMode | null;
   wifiConnectError: string | null;
   wifiConnectingSsid: string | null;
   permissionStatus: string;
@@ -457,6 +462,8 @@ export type BluetoothSdkExampleActions = {
   setStreamUrl: (url: string) => void;
   setWebhookUrl: (url: string) => void;
   setVoiceActivityDetectionEnabled: (enabled: boolean) => Promise<void>;
+  setVoiceActivityDetectionStrictness: (strictness: VoiceActivityDetectionStrictness) => Promise<void>;
+  setMicPickupMode: (mode: MicPickupMode) => Promise<void>;
   startScan: () => Promise<void>;
   unpair: () => Promise<void>;
   testWebhook: () => Promise<void>;
@@ -584,6 +591,9 @@ export function useBluetoothSdkExample(options: BluetoothSdkExampleOptions = {})
   const [pcmBytes, setPcmBytes] = useState(0);
   const [speaking, setSpeaking] = useState<boolean | null>(null);
   const [voiceActivityDetectionEnabled, setVoiceActivityDetectionEnabledState] = useState(false);
+  const [voiceActivityDetectionStrictness, setVoiceActivityDetectionStrictnessState] =
+    useState<VoiceActivityDetectionStrictness>('medium');
+  const [micPickupMode, setMicPickupModeState] = useState<MicPickupMode | null>(null);
   const [lastMicBytes, setLastMicBytes] = useState(0);
   const [lastMicDurationSeconds, setLastMicDurationSeconds] = useState<number | null>(null);
   const [micPlaybackHint, setMicPlaybackHint] = useState<string | null>(null);
@@ -2852,6 +2862,19 @@ export function useBluetoothSdkExample(options: BluetoothSdkExampleOptions = {})
     });
   }
 
+  async function setVoiceActivityDetectionStrictnessAction(strictness: VoiceActivityDetectionStrictness) {
+    await runAction(`Voice activity detection strictness ${strictness}`, async () => {
+      await BluetoothSdk.setVoiceActivityDetectionStrictness(strictness);
+      setVoiceActivityDetectionStrictnessState(strictness);
+    });
+  }
+
+  async function setMicPickupModeAction(mode: MicPickupMode) {
+    await runAction(`Mic pickup mode ${mode}`, async () => {
+      setMicPickupModeState(await BluetoothSdk.setMicPickupMode(mode));
+    });
+  }
+
   async function openBluetoothSettings() {
     await runAction('Open Bluetooth settings', async () => {
       if (Platform.OS === 'android') {
@@ -3361,6 +3384,8 @@ export function useBluetoothSdkExample(options: BluetoothSdkExampleOptions = {})
     setStreamUrl: setStreamUrlAction,
     setWebhookUrl: setWebhookUrlAction,
     setVoiceActivityDetectionEnabled: setVoiceActivityDetectionEnabledAction,
+    setVoiceActivityDetectionStrictness: setVoiceActivityDetectionStrictnessAction,
+    setMicPickupMode: setMicPickupModeAction,
     selectedDiscoveredDevice,
     startScan,
     unpair,
@@ -3381,6 +3406,8 @@ export function useBluetoothSdkExample(options: BluetoothSdkExampleOptions = {})
     toggleStream,
     wifiAdbEnabled,
     voiceActivityDetectionEnabled,
+    voiceActivityDetectionStrictness,
+    micPickupMode,
     webhookUrl,
     wifiConnectError,
     wifiConnectingSsid,

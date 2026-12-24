@@ -668,8 +668,68 @@ class MentraLive2: MentraLiveBase {
                     "unworn_power_off_timeout_result", body: ["ok": false, "code": answer.code ?? Codes.failed]
                 )
             }
+        case .setMicTuning:
+            requestLive2(Nodes.bes, type, body) { [weak self] answer in
+                guard let self, answer.ok else { return }
+                let state = answer.body ?? [:]
+                self.handleLive2BesMessage(type.rawValue, state)
+                if let levels = self.strictnessTuning(state) { self.requestLive2Bes(.setMicTuning, levels) }
+            }
         default:
             requestLive2Bes(type, body)
+        }
+    }
+
+    override var voiceActivityDetectionStrictnessSupported: Bool { true }
+
+    /// The strictness is set_mic_tuning's open and close levels. A reset goes first: its answer
+    /// carries this firmware's own levels, which `strictnessTuning` scales.
+    override func sendVoiceActivityDetectionStrictness() {
+        lastSentMicTuningBody = nil
+        sendMicTuningSetting()
+    }
+
+    /// The levels to send after a set_mic_tuning answer, or nil to leave the glasses as they are: at
+    /// the default strictness, or while an explicit mic tuning, which owns the levels, is in force.
+    func strictnessTuning(_ answer: [String: Any]) -> [String: Any]? {
+        let stored = DeviceStore.shared.get("bluetooth", "voice_activity_detection_strictness") as? String ?? ""
+        let strictness = VoiceActivityDetectionStrictness(rawValue: stored)
+            ?? BluetoothSdkDefaults.voiceActivityDetectionStrictness
+        guard strictness != BluetoothSdkDefaults.voiceActivityDetectionStrictness,
+              ((answer["overridden"] as? NSNumber)?.intValue ?? 0) == 0
+        else { return nil }
+        if let tuning = DeviceStore.shared.get("bluetooth", "mic_tuning") as? [String: Any],
+           Self.micTuningFields.contains(where: { tuning[$0.name] is NSNumber })
+        { return nil }
+        guard let defaults = answer["defaults"] as? [String: Any],
+              let open = (defaults["open"] as? NSNumber)?.doubleValue, open > 0,
+              let close = (defaults["close"] as? NSNumber)?.doubleValue, close > 0
+        else { return nil }
+        return [
+            "open": Int((open * strictness.levelScale).rounded()),
+            "close": Int((close * strictness.levelScale).rounded()),
+        ]
+    }
+
+    /// A BES without the modes answers unknown_type.
+    override func sendMicPickupMode(
+        _ mode: String, onResult: @escaping (_ confirmed: String?, _ code: String?) -> Void
+    ) {
+        _ = requestLive2(Nodes.bes, .setMicPickupMode, ["mode": mode]) { answer in
+            if answer.ok {
+                let confirmed = answer.body?["mode"] as? String
+                onResult(confirmed, confirmed == nil ? Codes.failed : nil)
+            } else {
+                onResult(nil, answer.code == Codes.unknownType ? "unsupported" : answer.code ?? Codes.failed)
+            }
+        }
+    }
+
+    override func restoreMicPickupMode() {
+        guard let mode = DeviceStore.shared.get("bluetooth", "mic_pickup_mode") as? String else { return }
+        sendMicPickupMode(mode) { confirmed, code in
+            guard confirmed != mode else { return }
+            Bridge.log("LIVE: mic pickup mode \(mode) not restored: \(code ?? confirmed ?? "?")")
         }
     }
 

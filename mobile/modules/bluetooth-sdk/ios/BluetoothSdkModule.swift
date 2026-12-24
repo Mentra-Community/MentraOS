@@ -583,6 +583,22 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
             try await sdk.setVoiceActivityDetectionEnabled(enabled)
         }
 
+        AsyncFunction("setVoiceActivityDetectionStrictness") { (strictness: String) in
+            guard let strictness = VoiceActivityDetectionStrictness(rawValue: strictness) else {
+                throw BluetoothSdkError(code: "invalid_argument", message: "Unknown strictness: \(strictness)")
+            }
+            let sdk = await MainActor.run { self.bluetoothSdk() }
+            try await sdk.setVoiceActivityDetectionStrictness(strictness)
+        }
+
+        AsyncFunction("setMicPickupMode") { (mode: String) -> String in
+            guard let mode = MicPickupMode(rawValue: mode) else {
+                throw BluetoothSdkError(code: "invalid_argument", message: "Unknown mic pickup mode: \(mode)")
+            }
+            let sdk = await MainActor.run { self.bluetoothSdk() }
+            return try await sdk.setMicPickupMode(mode).rawValue
+        }
+
         AsyncFunction("setLoudnessGateEnabled") { (enabled: Bool) in
             let sdk = await MainActor.run { self.bluetoothSdk() }
             try await sdk.setLoudnessGateEnabled(enabled)

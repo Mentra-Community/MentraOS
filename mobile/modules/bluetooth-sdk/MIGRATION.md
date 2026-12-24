@@ -2,6 +2,12 @@
 
 Public API changes in `@mentra/bluetooth-sdk`, for apps upgrading from an earlier release.
 
+## Unreleased: Voice Activity Detection strictness and the mic pickup mode
+
+- New: `setVoiceActivityDetectionStrictness("low" | "medium" | "high")`, for Mentra Live 2. Voice Activity Detection stays off by default, and `medium` is what it did before.
+- New: `setMicPickupMode("voice_isolation" | "everywhere")`, for Mentra Live 2. It rejects with `unsupported` until the glasses' firmware has the modes; none released so far does.
+- The same in Kotlin and Swift, with the enums `VoiceActivityDetectionStrictness` and `MicPickupMode`.
+
 ## Unreleased: wear state, wear settings and the unworn power-off time
 
 - New: `getWearStatus()` and the `wear_state` event give `{state: "worn" | "not_worn" | "unknown", changedAt?}`; the connected glasses status has `wearState`. New: `getWearSettings()` and the `wear_settings` event give `{wearDetectionEnabled, unwornPowerOffEnabled, unwornPowerOffTimeoutMs, supported: {wearSensor, unwornPowerOffTimeout}}`. New: `setUnwornPowerOffTimeout(ms)` (60,000 to 86,400,000), saved on the glasses and not replayed on connect. The same in Kotlin (`getWearStatus`, `getWearSettings`, `suspend setUnwornPowerOffTimeout`, `MentraBluetoothSdkListener.onWearStateChanged` / `onWearSettingsChanged`) and Swift (`getWearStatus`, `getWearSettings`, `setUnwornPowerOffTimeout`, `BluetoothEvent.wearState` / `.wearSettings`).

@@ -105,6 +105,7 @@ class MentraBluetoothSdk private constructor(
     @Volatile private var pendingUnwornPowerOffTimeout: PendingResponse<Map<String, Any>>? = null
     @Volatile private var pendingUnwornPowerOffTimeoutMs = 0
     private val unwornPowerOffTimeoutMutex = Mutex()
+    private val micPickupModeMutex = Mutex()
     // The last wear status and settings told to listeners, to tell them only of changes.
     private var lastWearStatus: WearStatus? = null
     private var lastWearSettings: WearSettings? = null
@@ -779,6 +780,66 @@ class MentraBluetoothSdk private constructor(
 
     fun setVoiceActivityDetectionEnabled(enabled: Boolean) {
         DeviceStore.apply(ObservableStore.BLUETOOTH_CATEGORY, "voice_activity_detection_enabled", enabled)
+    }
+
+    /**
+     * Mentra Live 2 only. How sure Voice Activity Detection must be that someone is speaking before
+     * the glasses send audio. It matters only while [setVoiceActivityDetectionEnabled] is on.
+     * [VoiceActivityDetectionStrictness.MEDIUM] by default; the SDK resends its value on every
+     * connection and forgets it when the app restarts. Returns once queued, without waiting for the
+     * glasses to confirm.
+     *
+     * Throws [BluetoothSdkException] `unsupported` when other glasses are connected. With none
+     * connected the value waits for the next connection, and glasses without the setting ignore it.
+     */
+    fun setVoiceActivityDetectionStrictness(strictness: VoiceActivityDetectionStrictness) {
+        val sgc = deviceManager.sgc
+        if (sgc != null && getRawGlassesStatus().connected && !sgc.voiceActivityDetectionStrictnessSupported) {
+            throw BluetoothSdkException(
+                "unsupported",
+                "The connected glasses don't have a Voice Activity Detection strictness.",
+            )
+        }
+        DeviceStore.apply(
+            ObservableStore.BLUETOOTH_CATEGORY,
+            "voice_activity_detection_strictness",
+            strictness.value,
+        )
+    }
+
+    /**
+     * Mentra Live 2 with firmware that has the modes. What the microphones pick up: the wearer's
+     * voice ([MicPickupMode.VOICE_ISOLATION], the glasses' default) or everything around them
+     * ([MicPickupMode.EVERYWHERE], the three microphones added together). Returns the mode the
+     * glasses confirm. Once confirmed, the SDK resends it on every connection and forgets it when
+     * the app restarts.
+     *
+     * Throws [BluetoothSdkException] `unsupported` when the connected glasses or their firmware
+     * don't have the modes (or none are connected), `request_timeout` without a reply.
+     */
+    suspend fun setMicPickupMode(mode: MicPickupMode): MicPickupMode {
+        val sgc = deviceManager.sgc
+        if (sgc == null || !getRawGlassesStatus().connected) {
+            throw BluetoothSdkException("unsupported", "No glasses are connected to set the mic pickup mode on.")
+        }
+        return micPickupModeMutex.withLock {
+            val pending = PendingResponse<MicPickupMode>("set the mic pickup mode")
+            sgc.sendMicPickupMode(mode.value) { confirmed, code ->
+                if (confirmed == mode.value) {
+                    pending.resolve(mode)
+                } else {
+                    pending.reject(
+                        BluetoothSdkException(
+                            if (code == "timeout") "request_timeout" else code ?: "failed",
+                            "The glasses didn't set the mic pickup mode to ${mode.value} (${code ?: "they kept $confirmed"}).",
+                        ),
+                    )
+                }
+            }
+            pending.await().also {
+                DeviceStore.set(ObservableStore.BLUETOOTH_CATEGORY, "mic_pickup_mode", it.value)
+            }
+        }
     }
 
     fun setLoudnessGateEnabled(enabled: Boolean) {

@@ -104,6 +104,10 @@ class DeviceStore {
         store.set("bluetooth", "gallery_mode", true)
         store.set("bluetooth", "voice_activity_detection_enabled", BluetoothSdkDefaults.voiceActivityDetectionEnabled)
         store.set("bluetooth", "loudness_gate_enabled", BluetoothSdkDefaults.loudnessGateEnabled)
+        store.set(
+            "bluetooth", "voice_activity_detection_strictness",
+            BluetoothSdkDefaults.voiceActivityDetectionStrictness.rawValue
+        )
         store.set("bluetooth", "wear_detection_enabled", BluetoothSdkDefaults.wearDetectionEnabled)
         store.set("bluetooth", "unworn_power_off_enabled", BluetoothSdkDefaults.unwornPowerOffEnabled)
         // Mentra Nex feature flag (off by default; toggled from Nex Developer Settings):
@@ -298,6 +302,9 @@ class DeviceStore {
 
         case ("bluetooth", "voice_activity_detection_enabled"):
             DeviceManager.shared.sgc?.sendVoiceActivityDetectionSetting()
+
+        case ("bluetooth", "voice_activity_detection_strictness"):
+            DeviceManager.shared.sgc?.sendVoiceActivityDetectionStrictness()
 
         case ("bluetooth", "loudness_gate_enabled"):
             DeviceManager.shared.sgc?.sendLoudnessGateSetting()

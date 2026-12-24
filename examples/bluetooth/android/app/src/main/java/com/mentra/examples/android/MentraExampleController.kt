@@ -31,6 +31,7 @@ import com.mentra.bluetoothsdk.MentraBluetoothSdk
 import com.mentra.bluetoothsdk.MentraBluetoothSdkCallback
 import com.mentra.bluetoothsdk.MicLc3Event
 import com.mentra.bluetoothsdk.MicPcmEvent
+import com.mentra.bluetoothsdk.MicPickupMode
 import com.mentra.bluetoothsdk.OtaStatusEvent
 import com.mentra.bluetoothsdk.ButtonPressEvent
 import com.mentra.bluetoothsdk.CameraFov
@@ -69,6 +70,7 @@ import com.mentra.bluetoothsdk.VideoRecordingRequest
 import com.mentra.bluetoothsdk.VideoRecordingStatusEvent
 import com.mentra.bluetoothsdk.VersionInfoResult
 import com.mentra.bluetoothsdk.VoiceActivityDetectionStatusEvent
+import com.mentra.bluetoothsdk.VoiceActivityDetectionStrictness
 import com.mentra.bluetoothsdk.WearSettings
 import com.mentra.bluetoothsdk.WearStatus
 import com.mentra.bluetoothsdk.WifiScanResult
@@ -271,6 +273,9 @@ data class MentraExampleState(
     val pcmFrames: Int = 0,
     val speaking: Boolean? = null,
     val voiceActivityDetectionEnabled: Boolean = false,
+    val voiceActivityDetectionStrictness: VoiceActivityDetectionStrictness = VoiceActivityDetectionStrictness.MEDIUM,
+    /** The mode the glasses confirmed; null until they do. */
+    val micPickupMode: MicPickupMode? = null,
     val photoDestination: PhotoDestination = PhotoDestination.THIS_PHONE,
     val photoPreviewDetails: PhotoPreviewDetails? = null,
     val photoPreviewUrl: String? = null,
@@ -2037,6 +2042,17 @@ class MentraExampleController(context: Context) : MentraBluetoothSdkCallback(), 
         requireConnected("change voice activity detection")
         state = state.copy(voiceActivityDetectionEnabled = enabled)
         mentraBluetoothSdk.setVoiceActivityDetectionEnabled(enabled)
+    }
+
+    fun setVoiceActivityDetectionStrictness(strictness: VoiceActivityDetectionStrictness) = runAction(
+        "Voice activity detection strictness ${strictness.value}"
+    ) {
+        mentraBluetoothSdk.setVoiceActivityDetectionStrictness(strictness)
+        state = state.copy(voiceActivityDetectionStrictness = strictness)
+    }
+
+    fun setMicPickupMode(mode: MicPickupMode) = runAction("Mic pickup mode ${mode.value}") {
+        state = state.copy(micPickupMode = mentraBluetoothSdk.setMicPickupMode(mode))
     }
 
     fun selectLedMode(mode: String) = runAction("RGB LED $mode") {

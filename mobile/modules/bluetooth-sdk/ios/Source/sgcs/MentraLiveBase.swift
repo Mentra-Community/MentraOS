@@ -1224,7 +1224,7 @@ class MentraLiveBase: NSObject, SGCManager {
     /// when a link comes up and the wire_caps parse re-runs per glasses_ready;
     /// the glasses only forget tuning on BLE disconnect, so an identical body
     /// within one link is dropped. Both reset in didDisconnectPeripheral.
-    private var lastSentMicTuningBody: String?
+    var lastSentMicTuningBody: String?
     private var wearTuningQueriedThisLink = false
     /// Last observed glasses process session id (`sid` in glasses_ready / version_info_1).
     /// The BES keeps the BLE link alive across asg_client restarts, so transport state
@@ -1459,6 +1459,16 @@ class MentraLiveBase: NSObject, SGCManager {
 
     /// `name` with `body` on Mentra Live, request `type` on Mentra Live 2.
     func sendMicTuningCommand(_ name: String, _ type: MessageType, body: [String: Any]) { modelStep() }
+
+    /// Send the mic pickup mode the app set on an earlier connection, on glasses that have modes.
+    func restoreMicPickupMode() {}
+
+    // Not in an extension, so MentraLive2 can override them.
+    var voiceActivityDetectionStrictnessSupported: Bool { false }
+    func sendVoiceActivityDetectionStrictness() {}
+    func sendMicPickupMode(_: String, onResult: @escaping (_ confirmed: String?, _ code: String?) -> Void) {
+        onResult(nil, "unsupported")
+    }
 
     /// Tells the glasses this phone forgets them.
     func sendUnpair() { modelStep() }
@@ -6912,13 +6922,14 @@ extension MentraLiveBase {
         // Send mic tuning. With nothing authorized this sends a reset, which is
         // what returns a freshly connected pair of glasses to stock behaviour.
         sendMicTuningSetting()
+        restoreMicPickupMode()
     }
 
     /// Mic tuning fields: the app's name, which Mentra Live's cs_mictun body uses too, and Mentra
     /// Live 2's.
     /// A mic tuning field: Mentra Live's name for it and Mentra Live 2's.
     typealias MicTuningField = (name: String, live2: String)
-    private static let micTuningFields: [MicTuningField] = [
+    static let micTuningFields: [MicTuningField] = [
         ("gain", "gain"), ("open", "open"), ("close", "close"), ("attack", "attack"),
         ("hang", "hangover_frames"), ("sp_open", "speaker_open_threshold"),
         ("sp_close", "speaker_close_threshold"), ("sp_hold", "speaker_holdoff_frames"),

@@ -114,6 +114,7 @@ export type MessageType =
   | "serial_number"
   | "set_gallery_server_enabled"
   | "set_hotspot"
+  | "set_mic_pickup_mode"
   | "set_mic_state"
   | "set_mic_tuning"
   | "set_mic_vad_state"
@@ -282,6 +283,7 @@ export const MESSAGE_TYPES: readonly MessageType[] = [
   "serial_number",
   "set_gallery_server_enabled",
   "set_hotspot",
+  "set_mic_pickup_mode",
   "set_mic_state",
   "set_mic_tuning",
   "set_mic_vad_state",

@@ -30,6 +30,8 @@ describe("public SDK surface", () => {
     expect(allowlist).toMatch(/"wear_settings"/)
     expect(allowlist).not.toMatch(/"wear_diagnostics"/)
     expect(indexSource).toMatch(/\bsetUnwornPowerOffTimeout\b/)
+    expect(indexSource).toMatch(/\bsetVoiceActivityDetectionStrictness\b/)
+    expect(indexSource).toMatch(/\bsetMicPickupMode\b/)
     expect(indexSource).toMatch(/\bgetWearStatus\b/)
     expect(indexSource).toMatch(/\bgetWearSettings\b/)
     expect(indexSource).not.toMatch(/"wear_diagnostics"/)

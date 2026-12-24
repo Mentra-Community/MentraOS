@@ -409,6 +409,28 @@ struct SystemScreen: View {
                 }
             }
             .padding(.bottom, 10)
+            HStack(spacing: 6) {
+                voiceActivityToggle(
+                    active: false,
+                    enabled: model.glassesConnected,
+                    label: "Strictness: \(model.voiceActivityDetectionStrictness.rawValue)"
+                ) {
+                    let next: VoiceActivityDetectionStrictness = switch model.voiceActivityDetectionStrictness {
+                    case .low: .medium
+                    case .medium: .high
+                    case .high: .low
+                    }
+                    model.setVoiceActivityDetectionStrictness(next)
+                }
+                voiceActivityToggle(
+                    active: model.micPickupMode == .everywhere,
+                    enabled: model.glassesConnected,
+                    label: "Pickup: \(model.micPickupMode?.rawValue ?? "default")"
+                ) {
+                    model.setMicPickupMode(model.micPickupMode == .everywhere ? .voiceIsolation : .everywhere)
+                }
+            }
+            .padding(.bottom, 10)
             VStack(alignment: .leading, spacing: 2) {
                 Text("Microphone").font(.system(size: 16, weight: .bold)).foregroundColor(AppColor.ink)
                 Text(microphoneStatusText)
@@ -518,10 +540,13 @@ struct SystemScreen: View {
         .opacity(enabled ? 1 : 0.42)
     }
 
-    private func voiceActivityToggle(active: Bool, enabled: Bool, action: @escaping () -> Void) -> some View {
+    private func voiceActivityToggle(
+        active: Bool, enabled: Bool, label: String? = nil, action: @escaping () -> Void
+    ) -> some View {
         Button(action: action) {
-            Text(active ? "VAD on" : "VAD off")
+            Text(label ?? (active ? "VAD on" : "VAD off"))
                 .font(.system(size: 11, weight: .bold))
+                .padding(.horizontal, 10)
                 .foregroundColor(active ? AppColor.greenInk : AppColor.muted)
                 .frame(minWidth: 66, minHeight: 44)
                 .background(active ? AppColor.greenAccent.opacity(0.16) : AppColor.ink.opacity(0.04))

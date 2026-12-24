@@ -232,6 +232,24 @@ export function SystemScreen({ sdk }: { sdk: BluetoothSdkExampleModel }) {
           </View>
         </View>
         <View>
+          <View style={[styles.micControls, { marginBottom: 10 }]}>
+            <VoiceActivityToggle
+              active={false}
+              disabled={!connected}
+              label={`Strictness: ${sdk.voiceActivityDetectionStrictness}`}
+              onPress={() =>
+                sdk.setVoiceActivityDetectionStrictness(
+                  ({ low: 'medium', medium: 'high', high: 'low' } as const)[sdk.voiceActivityDetectionStrictness],
+                )
+              }
+            />
+            <VoiceActivityToggle
+              active={sdk.micPickupMode === 'everywhere'}
+              disabled={!connected}
+              label={`Pickup: ${sdk.micPickupMode ?? 'default'}`}
+              onPress={() => sdk.setMicPickupMode(sdk.micPickupMode === 'everywhere' ? 'voice_isolation' : 'everywhere')}
+            />
+          </View>
           <Text style={styles.tileTitle}>Microphone</Text>
           <Text style={[styles.tileSub, { color: sdk.micRecording || sdk.micPlaying ? colors.greenAccent : colors.muted }]}>{micStatus}</Text>
           <SpeakingStatusRow enabled={sdk.voiceActivityDetectionEnabled} speaking={sdk.speaking} />
@@ -595,14 +613,14 @@ function MicControlButton({ active, children, disabled, onPress }: { active: boo
   );
 }
 
-function VoiceActivityToggle({ active, disabled, onPress }: { active: boolean; disabled: boolean; onPress: () => void }) {
+function VoiceActivityToggle({ active, disabled, label, onPress }: { active: boolean; disabled: boolean; label?: string; onPress: () => void }) {
   return (
     <Pressable
       disabled={disabled}
       onPress={onPress}
       style={[styles.voiceActivityToggle, active && styles.voiceActivityToggleActive, disabled && styles.disabled]}>
       <Text style={[styles.voiceActivityToggleText, active && styles.voiceActivityToggleTextActive]}>
-        {active ? 'VAD on' : 'VAD off'}
+        {label ?? (active ? 'VAD on' : 'VAD off')}
       </Text>
     </Pressable>
   );

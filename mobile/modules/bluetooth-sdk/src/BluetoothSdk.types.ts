@@ -902,6 +902,16 @@ type NativeCameraFovSetting = {
 }
 
 export type MicPreference = "auto" | "phone" | "glasses" | "bluetooth"
+/**
+ * What the Mentra Live 2 microphones pick up: `voice_isolation` is the wearer's voice with the
+ * surroundings suppressed, `everywhere` the three microphones added together.
+ */
+export type MicPickupMode = "voice_isolation" | "everywhere"
+/**
+ * How sure Voice Activity Detection must be that someone is speaking before the glasses send audio.
+ * `medium` is the firmware's own level, `low` half of it and `high` twice it.
+ */
+export type VoiceActivityDetectionStrictness = "low" | "medium" | "high"
 export type MicMode = "phone" | "glasses" | "bluetoothClassic" | "bluetooth"
 
 /** The settings of one capture, shared by `capturePhoto` and `uploadPhoto`. */
@@ -1864,6 +1874,22 @@ export interface BluetoothSdkPublicModule {
   setTouchGestureDefaultBehaviorEnabled(gesture: TouchGesture, enabled: boolean): Promise<SettingsAckSuccessEvent>
   setGalleryModeEnabled(enabled: boolean): Promise<SettingsAckSuccessEvent>
   setVoiceActivityDetectionEnabled(enabled: boolean): Promise<void>
+  /**
+   * Mentra Live 2 only. How sure Voice Activity Detection must be that someone is speaking before the
+   * glasses send audio. It matters only while `setVoiceActivityDetectionEnabled` is on. `medium` by
+   * default; the SDK resends its value on every connection and forgets it when the app restarts.
+   * Resolves once queued, without waiting for the glasses to confirm. Rejects with code `unsupported`
+   * when other glasses are connected; with none connected the value waits for the next connection.
+   */
+  setVoiceActivityDetectionStrictness(strictness: VoiceActivityDetectionStrictness): Promise<void>
+  /**
+   * Mentra Live 2 with firmware that has the modes. What the microphones pick up: the wearer's voice
+   * (`voice_isolation`, the glasses' default) or everything around them (`everywhere`). Resolves with
+   * the mode the glasses confirm. Once confirmed, the SDK resends it on every connection and forgets
+   * it when the app restarts. Rejects with code `unsupported` when the connected glasses or their
+   * firmware don't have the modes (or none are connected), `request_timeout` without a reply.
+   */
+  setMicPickupMode(mode: MicPickupMode): Promise<MicPickupMode>
   setLoudnessGateEnabled(enabled: boolean): Promise<void>
   /**
    * Mentra Live only. Wear detection: a sound when the glasses are put on, no taps or swipes while

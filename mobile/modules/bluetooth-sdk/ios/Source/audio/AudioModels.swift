@@ -7,6 +7,33 @@ public enum MicPreference: String {
     case bluetooth
 }
 
+/// What the Mentra Live 2 microphones pick up. See `MentraBluetoothSDK.setMicPickupMode(_:)`.
+public enum MicPickupMode: String {
+    /// The wearer's voice, with the surroundings suppressed.
+    case voiceIsolation = "voice_isolation"
+    /// Everything around the glasses: the three microphones added together.
+    case everywhere
+}
+
+/// How sure Voice Activity Detection must be that someone is speaking before the glasses send audio.
+public enum VoiceActivityDetectionStrictness: String {
+    /// Half the default level: quiet speech passes, and so does more noise.
+    case low
+    /// The firmware's own levels.
+    case medium
+    /// Twice the default level: less noise passes, and quiet speech may be cut.
+    case high
+
+    /// Multiplies the microphone level the firmware asks for by default.
+    var levelScale: Double {
+        switch self {
+        case .low: 0.5
+        case .medium: 1
+        case .high: 2
+        }
+    }
+}
+
 struct MicHealth {
     let sequenceGapEvents: Int64
     let decodeFailures: Int64

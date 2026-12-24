@@ -30,6 +30,7 @@ import {
   type GlassesStatus,
   type GalleryStatusEvent,
   type HotspotStatusChangeEvent,
+  type MicPickupMode,
   type MicPreference,
   type NativePhoneNotification,
   type NativeNotificationConfig,
@@ -64,6 +65,7 @@ import {
   type VideoRecordingStoppedStatusEvent,
   type VideoRecordingStatusEvent,
   type VersionInfoResult,
+  type VoiceActivityDetectionStrictness,
   type WarmUpCameraParams,
   type SavedWifiNetworksResult,
   type WifiForgetResult,
@@ -197,6 +199,10 @@ declare class BluetoothSdkNativeModule extends NativeModule<BluetoothSdkModuleEv
   setTouchGestureDefaultBehaviorEnabled(gesture: TouchGesture, enabled: boolean): Promise<SettingsAckSuccessEvent>
   setGalleryModeEnabled(enabled: boolean): Promise<SettingsAckSuccessEvent>
   setVoiceActivityDetectionEnabled(enabled: boolean): Promise<void>
+  /** Mentra Live 2 set_mic_tuning open and close levels. */
+  setVoiceActivityDetectionStrictness(strictness: VoiceActivityDetectionStrictness): Promise<void>
+  /** Mentra Live 2 set_mic_pickup_mode. */
+  setMicPickupMode(mode: MicPickupMode): Promise<MicPickupMode>
   /** Mentra Live center-mic loudness / Barrier gate (cs_swit type 10). */
   setLoudnessGateEnabled(enabled: boolean): Promise<void>
   /** Mentra Live wear detection (cs_swit type 11). */

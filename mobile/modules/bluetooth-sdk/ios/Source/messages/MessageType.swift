@@ -114,6 +114,7 @@ public enum MessageType: String, CaseIterable {
     case serialNumber = "serial_number"
     case setGalleryServerEnabled = "set_gallery_server_enabled"
     case setHotspot = "set_hotspot"
+    case setMicPickupMode = "set_mic_pickup_mode"
     case setMicState = "set_mic_state"
     case setMicTuning = "set_mic_tuning"
     case setMicVadState = "set_mic_vad_state"

@@ -54,6 +54,7 @@ import com.mentra.bluetoothsdk.PhotoRequest
 import com.mentra.bluetoothsdk.PhotoSize
 import com.mentra.bluetoothsdk.PhotoMode
 import com.mentra.bluetoothsdk.TouchGesture
+import com.mentra.bluetoothsdk.VoiceActivityDetectionStrictness
 import com.mentra.bluetoothsdk.ConnectedDeviceMatcher
 import com.mentra.bluetoothsdk.DeviceModel
 import com.mentra.bluetoothsdk.DeviceStore
@@ -95,6 +96,7 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.function.Consumer
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlin.math.roundToInt
 import kotlinx.coroutines.suspendCancellableCoroutine
 import org.json.JSONArray
 import org.json.JSONException
@@ -620,8 +622,65 @@ open class MentraLive2 : MentraLiveBase() {
         get() = MENTRA_LIVE_2_MIC_TUNING_FIELDS
 
     override fun sendMicTuning(body: JSONObject, serialized: String) {
-        besRequest(MessageType.SET_MIC_TUNING, body)
+        requestMessage(Nodes.BES, MessageType.SET_MIC_TUNING, body) { answer ->
+            if (!answer.ok) return@requestMessage
+            val state = answer.body ?: JSONObject()
+            processBesCommand(MessageType.SET_MIC_TUNING, state)
+            strictnessTuning(state)?.let { besRequest(MessageType.SET_MIC_TUNING, it) }
+        }
         lastSentMicTuningBody = serialized
+    }
+
+    override val voiceActivityDetectionStrictnessSupported: Boolean
+        get() = true
+
+    /**
+     * The strictness is set_mic_tuning's open and close levels. A reset goes first: its answer
+     * carries this firmware's own levels, which [strictnessTuning] scales.
+     */
+    override fun sendVoiceActivityDetectionStrictness() {
+        lastSentMicTuningBody = null
+        sendMicTuningSetting()
+    }
+
+    /**
+     * The levels to send after a set_mic_tuning answer, or null to leave the glasses as they are:
+     * at the default strictness, or while an explicit mic tuning, which owns the levels, is in force.
+     */
+    internal fun strictnessTuning(answer: JSONObject): JSONObject? {
+        val strictness = VoiceActivityDetectionStrictness.fromValue(
+            DeviceStore.get("bluetooth", "voice_activity_detection_strictness") as? String ?: "",
+        ) ?: BluetoothSdkDefaults.VOICE_ACTIVITY_DETECTION_STRICTNESS
+        if (strictness == BluetoothSdkDefaults.VOICE_ACTIVITY_DETECTION_STRICTNESS) return null
+        if (answer.optInt("overridden", 0) != 0) return null
+        val tuning = DeviceStore.get("bluetooth", "mic_tuning") as? Map<*, *>
+        if (tuning != null && micTuningFields.any { tuning[it.first] is Number }) return null
+        val defaults = answer.optJSONObject("defaults") ?: return null
+        val open = defaults.optInt("open", 0)
+        val close = defaults.optInt("close", 0)
+        if (open <= 0 || close <= 0) return null
+        return JSONObject()
+            .put("open", (open * strictness.levelScale).roundToInt())
+            .put("close", (close * strictness.levelScale).roundToInt())
+    }
+
+    /** A BES without the modes answers unknown_type. */
+    override fun sendMicPickupMode(mode: String, onResult: (confirmed: String?, code: String?) -> Unit) {
+        requestMessage(Nodes.BES, MessageType.SET_MIC_PICKUP_MODE, JSONObject().put("mode", mode)) { answer ->
+            if (answer.ok) {
+                val confirmed = answer.body?.optString("mode").orEmpty()
+                onResult(confirmed.ifEmpty { null }, if (confirmed.isEmpty()) Codes.FAILED else null)
+            } else {
+                onResult(null, if (answer.code == Codes.UNKNOWN_TYPE) "unsupported" else answer.code ?: Codes.FAILED)
+            }
+        }
+    }
+
+    override fun restoreMicPickupMode() {
+        val mode = DeviceStore.get("bluetooth", "mic_pickup_mode") as? String ?: return
+        sendMicPickupMode(mode) { confirmed, code ->
+            if (confirmed != mode) Bridge.log("LIVE: mic pickup mode $mode not restored: ${code ?: confirmed}")
+        }
     }
 
     override val wearIntervalKey: String

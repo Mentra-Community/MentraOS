@@ -7,6 +7,35 @@ enum class MicPreference(val value: String) {
     BLUETOOTH("bluetooth"),
 }
 
+/** What the Mentra Live 2 microphones pick up. See [MentraBluetoothSdk.setMicPickupMode]. */
+enum class MicPickupMode(val value: String) {
+    /** The wearer's voice, with the surroundings suppressed. */
+    VOICE_ISOLATION("voice_isolation"),
+    /** Everything around the glasses: the three microphones added together. */
+    EVERYWHERE("everywhere");
+
+    companion object {
+        fun fromValue(value: String): MicPickupMode? = entries.firstOrNull { it.value == value }
+    }
+}
+
+/**
+ * How sure Voice Activity Detection must be that someone is speaking before the glasses send audio.
+ * [levelScale] multiplies the microphone level the firmware asks for by default.
+ */
+enum class VoiceActivityDetectionStrictness(val value: String, internal val levelScale: Double) {
+    /** Half the default level: quiet speech passes, and so does more noise. */
+    LOW("low", 0.5),
+    /** The firmware's own levels. */
+    MEDIUM("medium", 1.0),
+    /** Twice the default level: less noise passes, and quiet speech may be cut. */
+    HIGH("high", 2.0);
+
+    companion object {
+        fun fromValue(value: String): VoiceActivityDetectionStrictness? = entries.firstOrNull { it.value == value }
+    }
+}
+
 data class MicPcmEvent(
     val pcm: ByteArray,
     val sampleRate: Int,

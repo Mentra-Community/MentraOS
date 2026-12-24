@@ -123,11 +123,28 @@ Native Android and iOS apps receive `MicPcmEvent` and `MicLc3Event` objects with
 
 `mic_health` fires only when native processing detects an LC3 `sequence_gap` or `decode_failure`. It includes cumulative `sequenceGapEvents` and `decodeFailures` counters for the current connection, plus `lastLc3ReceivedAt`, `lastPcmProducedAt`, and the event `timestamp` in Unix milliseconds when available. Use the timestamps with your own stall policy; the SDK does not emit a separate stall event. Disable microphone audio callbacks when the app finishes using them.
 
+## Mic Pickup Mode
+
+`setMicPickupMode(mode)` chooses what the Mentra Live 2 microphones pick up: `voice_isolation` is the wearer's voice with the surroundings suppressed, `everywhere` is the three microphones added together. It resolves with the mode the glasses confirm.
+
+It needs glasses firmware that has the modes, and no released firmware does yet. Until then, and on other glasses, it rejects with `unsupported` for both modes and the microphones stay as they are.
+
+```ts
+try {
+  await BluetoothSdk.setMicPickupMode('everywhere');
+} catch (error) {
+  // error.code is 'unsupported' when the glasses don't have the modes.
+}
+```
+
+In Kotlin: `sdk.setMicPickupMode(MicPickupMode.EVERYWHERE)`. In Swift: `try await sdk.setMicPickupMode(.everywhere)`.
+
 ## Voice Activity Detection
 
 Voice Activity Detection means the glasses firmware is detecting whether the microphone signal currently contains speech. Use it as a signal, not as a replacement for microphone capture:
 
 - `setVoiceActivityDetectionEnabled(false)` disables VAD packet suppression. App-facing PCM and LC3 remain continuous for external STT, recording, and voice-agent use.
+- `setVoiceActivityDetectionStrictness("low" | "medium" | "high")` (Mentra Live 2) sets how loud speech must be before the glasses send audio, while Voice Activity Detection is on. `medium`, the default, is the glasses' own level; `low` is half of it, so quiet speech passes and so does more noise; `high` is twice it, so less noise passes and quiet speech may be cut. The SDK resends it on every connection and forgets it when the app restarts. It rejects with `unsupported` when other glasses are connected.
 - `voice_activity_detection_status` reports whether glasses-side Voice Activity Detection is enabled.
 - `speaking_status` reports the current speaking/not-speaking state when the connected glasses provide it.
 

@@ -4,6 +4,7 @@ package com.mentra.bluetoothsdk
 object BluetoothSdkDefaults {
     const val VOICE_ACTIVITY_DETECTION_ENABLED = false
     const val LOUDNESS_GATE_ENABLED = true
+    val VOICE_ACTIVITY_DETECTION_STRICTNESS = VoiceActivityDetectionStrictness.MEDIUM
 
     /**
      * Must match the Mentra App defaults (wear detection on, the 20-minute

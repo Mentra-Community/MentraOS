@@ -443,6 +443,9 @@ final class BluetoothViewModel: NSObject, ObservableObject, MentraBluetoothSDKDe
     @Published private(set) var pcmBytes = 0
     @Published private(set) var speaking: Bool?
     @Published private(set) var voiceActivityDetectionEnabled = false
+    @Published private(set) var voiceActivityDetectionStrictness = VoiceActivityDetectionStrictness.medium
+    /// The mode the glasses confirmed; nil until they do.
+    @Published private(set) var micPickupMode: MicPickupMode?
     @Published private(set) var lastMicDurationSeconds: Int?
     @Published private(set) var lastMicBytes = 0
     @Published private(set) var micPlaybackHint: String?
@@ -782,6 +785,19 @@ final class BluetoothViewModel: NSObject, ObservableObject, MentraBluetoothSDKDe
             try requireConnected("change voice activity detection")
             voiceActivityDetectionEnabled = enabled
             Task { try? await mentraBluetoothSdk.setVoiceActivityDetectionEnabled(enabled) }
+        }
+    }
+
+    func setVoiceActivityDetectionStrictness(_ strictness: VoiceActivityDetectionStrictness) {
+        runAsyncAction("Voice activity detection strictness \(strictness.rawValue)") { [self] in
+            try await mentraBluetoothSdk.setVoiceActivityDetectionStrictness(strictness)
+            voiceActivityDetectionStrictness = strictness
+        }
+    }
+
+    func setMicPickupMode(_ mode: MicPickupMode) {
+        runAsyncAction("Mic pickup mode \(mode.rawValue)") { [self] in
+            micPickupMode = try await mentraBluetoothSdk.setMicPickupMode(mode)
         }
     }
 

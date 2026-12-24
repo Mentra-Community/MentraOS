@@ -230,6 +230,13 @@ protocol SGCManager {
     // MARK: - Voice Activity Detection
 
     func sendVoiceActivityDetectionSetting()
+    /// The glasses take a Voice Activity Detection strictness (`sendVoiceActivityDetectionStrictness`).
+    var voiceActivityDetectionStrictnessSupported: Bool { get }
+    func sendVoiceActivityDetectionStrictness()
+
+    /// Ask the glasses for a `MicPickupMode` value. `onResult` gets the mode they confirm, or nil and
+    /// an error code: `unsupported` when the glasses or their firmware don't have the modes.
+    func sendMicPickupMode(_ mode: String, onResult: @escaping (_ confirmed: String?, _ code: String?) -> Void)
 
     // MARK: - Loudness / Barrier Gate
 
@@ -480,6 +487,11 @@ extension SGCManager {
     // MARK: - Voice Activity Detection (default no-op — Mentra Live supports this)
 
     func sendVoiceActivityDetectionSetting() {}
+    var voiceActivityDetectionStrictnessSupported: Bool { false }
+    func sendVoiceActivityDetectionStrictness() {}
+    func sendMicPickupMode(_: String, onResult: @escaping (_ confirmed: String?, _ code: String?) -> Void) {
+        onResult(nil, "unsupported")
+    }
 
     // MARK: - Loudness / Barrier Gate (default no-op — Mentra Live supports this)
 

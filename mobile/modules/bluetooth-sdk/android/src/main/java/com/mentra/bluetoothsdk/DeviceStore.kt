@@ -151,6 +151,11 @@ object DeviceStore {
         store.set("bluetooth", "gallery_mode", true)
         store.set("bluetooth", "voice_activity_detection_enabled", BluetoothSdkDefaults.VOICE_ACTIVITY_DETECTION_ENABLED)
         store.set("bluetooth", "loudness_gate_enabled", BluetoothSdkDefaults.LOUDNESS_GATE_ENABLED)
+        store.set(
+            "bluetooth",
+            "voice_activity_detection_strictness",
+            BluetoothSdkDefaults.VOICE_ACTIVITY_DETECTION_STRICTNESS.value,
+        )
         store.set("bluetooth", "wear_detection_enabled", BluetoothSdkDefaults.WEAR_DETECTION_ENABLED)
         store.set("bluetooth", "unworn_power_off_enabled", BluetoothSdkDefaults.UNWORN_POWER_OFF_ENABLED)
         store.set("bluetooth", "screen_disabled", false)
@@ -337,6 +342,9 @@ object DeviceStore {
             }
             "bluetooth" to "voice_activity_detection_enabled" -> {
                 DeviceManager.getInstance().sgc?.sendVoiceActivityDetectionSetting()
+            }
+            "bluetooth" to "voice_activity_detection_strictness" -> {
+                DeviceManager.getInstance().sgc?.sendVoiceActivityDetectionStrictness()
             }
             "bluetooth" to "loudness_gate_enabled" -> {
                 DeviceManager.getInstance().sgc?.sendLoudnessGateSetting()

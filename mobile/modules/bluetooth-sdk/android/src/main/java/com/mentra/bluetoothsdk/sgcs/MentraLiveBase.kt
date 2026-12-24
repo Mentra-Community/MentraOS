@@ -11338,7 +11338,11 @@ abstract class MentraLiveBase : SGCManager() {
         // Send mic tuning. With nothing authorized this sends a reset, which is
         // what returns a freshly connected pair of glasses to stock behaviour.
         sendMicTuningSetting()
+        restoreMicPickupMode()
     }
+
+    /** Send the mic pickup mode the app set on an earlier connection, on glasses that have modes. */
+    internal open fun restoreMicPickupMode() {}
 
     /**
      * Push the effective mic tuning to the glasses.

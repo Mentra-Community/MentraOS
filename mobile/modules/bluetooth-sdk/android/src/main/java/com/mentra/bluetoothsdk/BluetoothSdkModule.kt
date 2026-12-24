@@ -821,6 +821,20 @@ class BluetoothSdkModule : Module() {
             sdk?.setVoiceActivityDetectionEnabled(enabled)
         }
 
+        SdkAsyncFunction("setVoiceActivityDetectionStrictness") { strictness: String ->
+            requireSdk().setVoiceActivityDetectionStrictness(
+                VoiceActivityDetectionStrictness.fromValue(strictness)
+                    ?: throw BluetoothSdkException("invalid_argument", "Unknown strictness: $strictness"),
+            )
+        }
+
+        SdkCoroutineFunction("setMicPickupMode") { mode: String ->
+            requireSdk().setMicPickupMode(
+                MicPickupMode.fromValue(mode)
+                    ?: throw BluetoothSdkException("invalid_argument", "Unknown mic pickup mode: $mode"),
+            ).value
+        }
+
         SdkAsyncFunction("setLoudnessGateEnabled") { enabled: Boolean ->
             sdk?.setLoudnessGateEnabled(enabled)
         }

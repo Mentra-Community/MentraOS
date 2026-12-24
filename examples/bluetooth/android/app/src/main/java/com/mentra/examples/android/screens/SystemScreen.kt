@@ -13,6 +13,8 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Circle
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.Switch
+import com.mentra.bluetoothsdk.MicPickupMode
+import com.mentra.bluetoothsdk.VoiceActivityDetectionStrictness
 import com.mentra.bluetoothsdk.TouchGesture
 import com.mentra.examples.android.isMentraLiveRuntime
 import androidx.compose.material3.Icon
@@ -372,6 +374,24 @@ fun SystemScreen(controller: MentraExampleController) {
                     }
                 }
             }
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                val strictness = state.voiceActivityDetectionStrictness
+                VoiceActivityToggle(active = false, enabled = connected, label = "Strictness: ${strictness.value}") {
+                    val levels = VoiceActivityDetectionStrictness.entries
+                    controller.setVoiceActivityDetectionStrictness(levels[(strictness.ordinal + 1) % levels.size])
+                }
+                val everywhere = state.micPickupMode == MicPickupMode.EVERYWHERE
+                VoiceActivityToggle(
+                    active = everywhere,
+                    enabled = connected,
+                    label = "Pickup: ${state.micPickupMode?.value ?: "default"}",
+                ) {
+                    controller.setMicPickupMode(
+                        if (everywhere) MicPickupMode.VOICE_ISOLATION else MicPickupMode.EVERYWHERE
+                    )
+                }
+            }
             Spacer(Modifier.height(12.dp))
             SpeakingStatusLine(speakingLabel, state.speaking == true)
             Spacer(Modifier.height(10.dp))
@@ -650,9 +670,14 @@ private fun MicControlButton(icon: ImageVector, enabled: Boolean, active: Boolea
 }
 
 @Composable
-private fun VoiceActivityToggle(active: Boolean, enabled: Boolean, onClick: () -> Unit) {
+private fun VoiceActivityToggle(
+    active: Boolean,
+    enabled: Boolean,
+    label: String = if (active) "VAD on" else "VAD off",
+    onClick: () -> Unit,
+) {
     Text(
-        if (active) "VAD on" else "VAD off",
+        label,
         color = if (active) AppColor.greenInk else AppColor.muted,
         fontSize = 11.sp,
         fontWeight = FontWeight.Bold,

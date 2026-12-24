@@ -358,6 +358,18 @@ abstract class SGCManager {
     // Voice Activity Detection
     open fun sendVoiceActivityDetectionSetting() {}
 
+    /** The glasses take a Voice Activity Detection strictness ([sendVoiceActivityDetectionStrictness]). */
+    open val voiceActivityDetectionStrictnessSupported: Boolean
+        get() = false
+    open fun sendVoiceActivityDetectionStrictness() {}
+
+    /**
+     * Ask the glasses for a [MicPickupMode] value. [onResult] gets the mode they confirm, or null and
+     * an error code: `unsupported` when the glasses or their firmware don't have the modes.
+     */
+    open fun sendMicPickupMode(mode: String, onResult: (confirmed: String?, code: String?) -> Unit) =
+        onResult(null, "unsupported")
+
     // Mentra Live center-mic loudness / Barrier gate
     open fun sendLoudnessGateSetting() {}
 

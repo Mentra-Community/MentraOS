@@ -363,6 +363,7 @@ public final class MentraBluetoothSDK {
     private var pendingUnwornPowerOffTimeout: PendingResponse<[String: Any]>?
     private var pendingUnwornPowerOffTimeoutMs = 0
     private var unwornPowerOffTimeoutQueue: Task<Void, Never>?
+    private var micPickupModeQueue: Task<Void, Never>?
     /// The last wear status and settings told to the delegate, to tell it only of changes.
     private var lastWearStatus: WearStatus?
     private var lastWearSettings: WearSettings?
@@ -861,6 +862,66 @@ public final class MentraBluetoothSDK {
 
     public func setVoiceActivityDetectionEnabled(_ enabled: Bool) async throws {
         DeviceStore.shared.apply(ObservableStore.bluetoothCategory, "voice_activity_detection_enabled", enabled)
+    }
+
+    /// Mentra Live 2 only. How sure Voice Activity Detection must be that someone is speaking before
+    /// the glasses send audio. It matters only while `setVoiceActivityDetectionEnabled(_:)` is on.
+    /// `.medium` by default; the SDK resends its value on every connection and forgets it when the
+    /// app restarts. Returns once queued, without waiting for the glasses to confirm.
+    ///
+    /// Throws `BluetoothSdkError` `unsupported` when other glasses are connected. With none connected
+    /// the value waits for the next connection, and glasses without the setting ignore it.
+    public func setVoiceActivityDetectionStrictness(_ strictness: VoiceActivityDetectionStrictness) async throws {
+        if glassesStatus.connected, let sgc = DeviceManager.shared.sgc, !sgc.voiceActivityDetectionStrictnessSupported {
+            throw BluetoothSdkError(
+                code: "unsupported",
+                message: "The connected glasses don't have a Voice Activity Detection strictness."
+            )
+        }
+        DeviceStore.shared.apply(
+            ObservableStore.bluetoothCategory, "voice_activity_detection_strictness", strictness.rawValue
+        )
+    }
+
+    /// Mentra Live 2 with firmware that has the modes. What the microphones pick up: the wearer's
+    /// voice (`.voiceIsolation`, the glasses' default) or everything around them (`.everywhere`, the
+    /// three microphones added together). Returns the mode the glasses confirm. Once confirmed, the
+    /// SDK resends it on every connection and forgets it when the app restarts.
+    ///
+    /// Throws `BluetoothSdkError` `unsupported` when the connected glasses or their firmware don't
+    /// have the modes (or none are connected), `request_timeout` without a reply.
+    @discardableResult
+    public func setMicPickupMode(_ mode: MicPickupMode) async throws -> MicPickupMode {
+        guard glassesStatus.connected, let sgc = DeviceManager.shared.sgc else {
+            throw BluetoothSdkError(
+                code: "unsupported", message: "No glasses are connected to set the mic pickup mode on."
+            )
+        }
+        // Calls queue: each waits for the one before it to be answered, as on Android.
+        let previous = micPickupModeQueue
+        let mine = Task<MicPickupMode, Error> {
+            await previous?.value
+            return try await self.sendMicPickupModeAndWait(mode, sgc: sgc)
+        }
+        micPickupModeQueue = Task { _ = await mine.result }
+        return try await mine.value
+    }
+
+    private func sendMicPickupModeAndWait(_ mode: MicPickupMode, sgc: SGCManager) async throws -> MicPickupMode {
+        let pending = PendingResponse<MicPickupMode>(operation: "set the mic pickup mode", onTimeout: requestTimeoutReporter)
+        sgc.sendMicPickupMode(mode.rawValue) { confirmed, code in
+            if confirmed == mode.rawValue {
+                pending.resolve(mode)
+            } else {
+                pending.reject(BluetoothSdkError(
+                    code: code == Codes.timeout ? "request_timeout" : code ?? Codes.failed,
+                    message: "The glasses didn't set the mic pickup mode to \(mode.rawValue) (\(code ?? "they kept \(confirmed ?? "?")"))."
+                ))
+            }
+        }
+        let confirmed = try await pending.wait()
+        DeviceStore.shared.set(ObservableStore.bluetoothCategory, "mic_pickup_mode", confirmed.rawValue)
+        return confirmed
     }
 
     public func setLoudnessGateEnabled(_ enabled: Bool) async throws {

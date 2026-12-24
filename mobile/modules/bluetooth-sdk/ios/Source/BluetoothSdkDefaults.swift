@@ -10,6 +10,7 @@ enum BluetoothSdkDefaults {
 
     static let voiceActivityDetectionEnabled = false
     static let loudnessGateEnabled = true
+    static let voiceActivityDetectionStrictness = VoiceActivityDetectionStrictness.medium
 
     /// Must match the Mentra App defaults (wear detection on, the 20-minute
     /// unworn power-off off). We re-push every Bluetooth setting on connect, so
