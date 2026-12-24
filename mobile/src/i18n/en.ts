@@ -86,6 +86,12 @@ const en = {
     vadLabel: "Allow voice activity detection",
     barrierLabel: "Barrier",
     barrierSubtitle: "Keep the mic from hearing the glasses speaker",
+    voiceIsolationLabel: "Voice isolation",
+    voiceIsolationSubtitle:
+      "Focus on your voice. Turn off to combine all three microphones and capture your surroundings.",
+    voiceIsolationNeedsConnection: "Connect Mentra Live 2 to change voice isolation.",
+    voiceIsolationNeedsFirmware: "Needs newer glasses firmware.",
+    voiceIsolationSaveError: "Could not change voice isolation. Check the glasses connection and try again.",
     tuningTitle: "Mic tuning",
     tuningEntrySubtitle: "Gain, RMS gate, and speaker-elevated thresholds. RAM-only on the glasses.",
     tuningWaiting: "Waiting for the glasses to report a level...",

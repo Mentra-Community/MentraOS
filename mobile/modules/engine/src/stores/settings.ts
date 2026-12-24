@@ -568,6 +568,18 @@ export const SETTINGS: Record<string, Setting> = {
     persist: true,
   },
   /*
+   * Mentra Live 2 mic pickup mode ("voice_isolation" | "everywhere").
+   * Not in BLUETOOTH_SETTING_KEYS: native owns the BLE request/confirm path via
+   * BluetoothSdk.setMicPickupMode and restores the last confirmed mode on connect.
+   */
+  mic_pickup_mode: {
+    key: "mic_pickup_mode",
+    defaultValue: () => "voice_isolation",
+    writable: true,
+    saveOnServer: false,
+    persist: true,
+  },
+  /*
    * Mentra Live wear detection (cs_swit type 11): the put-on sound, no taps or
    * swipes while unworn, media paused on removal and resumed on put-on, calls
    * moved to the phone. On by default. Re-pushed on connect, so this default is

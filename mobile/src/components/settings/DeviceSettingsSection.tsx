@@ -11,7 +11,7 @@ import {translate} from "@/i18n/translate"
 import {settingsPackageName} from "@/constants/miniapps"
 import {useNavigationStore} from "@/stores/navigation"
 import {deploymentStore} from "@/services/deployment"
-import {SETTINGS, useSetting, Capabilities, DeviceTypes, getModelCapabilities, engine} from "@mentra/engine"
+import {SETTINGS, useSetting, Capabilities, DeviceTypes, getModelCapabilities, engine, isMentraLive} from "@mentra/engine"
 import {getGlassesImage} from "@/utils/getGlassesImage"
 import {canSetGlassesWifiNetwork} from "@/utils/wifi/glassesWifiNetwork"
 import {askToForgetIosPairing} from "@/utils/pairing/iosStaleBond"
@@ -20,6 +20,7 @@ import {unpairSavedGlasses} from "@/utils/pairing/unpairSavedGlasses"
 import OtaProgressSection from "@/components/glasses/OtaProgressSection"
 import {Ar99OtaModal} from "@/components/settings/Ar99OtaModal"
 import BrightnessSetting from "@/components/settings/BrightnessSetting"
+import ToggleSetting from "@/components/settings/ToggleSetting"
 
 const formatGlassesTitle = (title: string) => title.replace(/_/g, " ").replace(/\b\w/g, (char) => char.toUpperCase())
 
@@ -69,6 +70,7 @@ export function DeviceSettingsSection() {
   const glassesInfo = useEngineSnapshot(engine.glasses.info, (onChange) => engine.glasses.onInfo(onChange))
   const [autoBrightness, setAutoBrightness] = useSetting(SETTINGS.auto_brightness.key)
   const [brightness, setBrightness] = useSetting(SETTINGS.brightness.key)
+  const [wearDetection, setWearDetection] = useSetting<boolean>(SETTINGS.wear_detection_enabled.key)
   // Button-action settings are no longer surfaced: subscriptions route the button
   // to miniapps; otherwise the glasses handle native capture without launching an app.
   // const [defaultButtonActionEnabled, setDefaultButtonActionEnabled] = useSetting(
@@ -260,6 +262,19 @@ export function DeviceSettingsSection() {
         label={translate("deviceSettings:microphone")}
         onPress={() => push("/miniapps/settings/microphone")}
       />
+
+      {/* Wear detection — Mentra Live & Mentra Live 2 (cs_swit type 11). Saved when disconnected and synced on connect. */}
+      {isMentraLive(defaultWearable) && (
+        <ToggleSetting
+          testID={`settings.glasses.wearDetection.${wearDetection ? "on" : "off"}`}
+          label={translate("deviceSettings:wearDetection")}
+          subtitle={translate("deviceSettings:wearDetectionSubtitle")}
+          value={!!wearDetection}
+          onValueChange={(enabled) => {
+            void setWearDetection(enabled)
+          }}
+        />
+      )}
 
       {showAr99OtaEntry && (
         <>

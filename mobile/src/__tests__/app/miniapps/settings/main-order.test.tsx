@@ -57,6 +57,7 @@ jest.mock("@/components/ignite", () => {
   return {
     Screen: View,
     Icon: () => null,
+    Switch: () => null,
     Text: ({
       tx,
       text,
@@ -131,6 +132,8 @@ test("paired, not connected: the glasses' name and Connect glasses lead, their s
     // The glasses settings, straight after: no other heading and no note in between.
     "settings:cameraSettings",
     "deviceSettings:microphone",
+    "deviceSettings:wearDetection",
+    "deviceSettings:wearDetectionSubtitle",
     "deviceSettings:deviceInformation",
     "deviceSettings:forgetGlasses",
     "fleet:settingsGroup",
@@ -158,6 +161,8 @@ test("paired and connected: no button, and the connected rows sit under the name
   expect(texts.slice(1, texts.indexOf("fleet:settingsGroup"))).toEqual([
     "settings:cameraSettings",
     "deviceSettings:microphone",
+    "deviceSettings:wearDetection",
+    "deviceSettings:wearDetectionSubtitle",
     "settings:glassesWifiSettings",
     "deviceSettings:deviceInformation",
     "deviceSettings:disconnectGlasses",

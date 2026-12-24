@@ -96,6 +96,12 @@ const uk: LocaleTranslations = {
     vadLabel: "Дозволити виявлення голосової активності",
     barrierLabel: "Бар’єр",
     barrierSubtitle: "Не давати мікрофону чути динамік окулярів",
+    voiceIsolationLabel: "Ізоляція голосу",
+    voiceIsolationSubtitle:
+      "Фокусується на вашому голосі. Вимкніть, щоб об’єднати всі три мікрофони та чути оточення.",
+    voiceIsolationNeedsConnection: "Підключіть Mentra Live 2, щоб змінити ізоляцію голосу.",
+    voiceIsolationNeedsFirmware: "Потрібна новіша прошивка окулярів.",
+    voiceIsolationSaveError: "Не вдалося змінити ізоляцію голосу. Перевірте підключення окулярів і спробуйте ще раз.",
     tuningTitle: "Налаштування мікрофона",
     tuningEntrySubtitle: "Підсилення, RMS-поріг і підвищені пороги під час роботи динаміка. Лише в RAM окулярів.",
     tuningWaiting: "Очікування рівня від окулярів...",

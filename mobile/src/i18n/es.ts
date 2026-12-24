@@ -95,6 +95,12 @@ const es: LocaleTranslations = {
     vadLabel: "Permitir la detección de actividad de voz",
     barrierLabel: "Barrera",
     barrierSubtitle: "Evita que el micrófono capte el altavoz de las gafas",
+    voiceIsolationLabel: "Aislamiento de voz",
+    voiceIsolationSubtitle:
+      "Céntrate en tu voz. Desactívalo para combinar los tres micrófonos y captar tu entorno.",
+    voiceIsolationNeedsConnection: "Conecta Mentra Live 2 para cambiar el aislamiento de voz.",
+    voiceIsolationNeedsFirmware: "Requiere un firmware más reciente en las gafas.",
+    voiceIsolationSaveError: "No se pudo cambiar el aislamiento de voz. Revisa la conexión de las gafas e inténtalo de nuevo.",
     tuningTitle: "Ajuste del micrófono",
     tuningEntrySubtitle:
       "Ganancia, puerta RMS y umbrales elevados durante la reproducción del altavoz. Solo en la RAM de las gafas.",
