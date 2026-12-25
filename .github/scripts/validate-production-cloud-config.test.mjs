@@ -513,3 +513,22 @@ test("sign-in secrets and the issuer meet Core's startup rules", () => {
     /CLOUD_CORE_OIDC_COOKIE_KEYS has an entry shorter than 32 characters/,
   )
 })
+
+// Core and Runtime answer the public internet. A key that changes code, CI or other keys belongs in a job, not there.
+test("the production contract allows no key to GitHub, Doppler or CI", () => {
+  const root = fileURLToPath(new URL("../..", import.meta.url))
+  const production = JSON.parse(
+    readFileSync(path.join(root, ".github/production-release/cloud-config-contract.json"), "utf8"),
+  )
+  const powerful = /GITHUB.*(PRIVATE_KEY|TOKEN|PAT)$|^GH_TOKEN$|DOPPLER.*TOKEN|^(KUBE|PORTER_)|^AWS_(ACCESS|SECRET)/
+  const allowed = [
+    ...Object.keys(production.required),
+    ...production.requiredAnyOf.flatMap((rule) => rule.keys),
+    ...production.optional,
+  ]
+  assert.deepEqual(
+    allowed.filter((key) => powerful.test(key)),
+    [],
+  )
+  assert.ok(production.forbidden.includes("TEST_RUN_GITHUB_APP_PRIVATE_KEY"))
+})
