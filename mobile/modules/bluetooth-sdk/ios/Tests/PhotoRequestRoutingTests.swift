@@ -45,14 +45,14 @@ final class PhotoRequestRoutingTests: XCTestCase {
         XCTAssertEqual(routed.preview, request.preview, line: line)
     }
 
-    func testRoutingKeepsEveryField() throws {
+    func testCopiesKeepEveryField() throws {
         let request = try PhotoRequest.from(params: everyField)
         XCTAssertEqual(request.aeExposureDivisor, 4)
         XCTAssertTrue(request.preview)
         XCTAssertFalse(request.withPreview(false).preview)
         XCTAssertFalse(try PhotoRequest.from(params: [:]).preview)
 
-        let routed = request.routedForCapture()
+        let routed = request.possibleOnMentraLive()
         XCTAssertEqual(routed.requestId, "photo-1")
         XCTAssertEqual(routed.exposureTimeNs, 8_000_000.0)
         XCTAssertEqual(routed.iso, 400)
@@ -72,17 +72,20 @@ final class PhotoRequestRoutingTests: XCTestCase {
         XCTAssertEqual(try PhotoRequest.from(params: ["size": "high"]).size, .high)
     }
 
-    func testRoutingDropsAnIsoWithoutAManualExposure() {
-        let auto = PhotoRequest(size: .medium, sound: true, exposureTimeNs: nil, iso: 400).routedForCapture()
-        XCTAssertNil(auto.exposureTimeNs)
+    func testAGivenValueIsKeptForTheGlassesToAnswerAndMentraLiveDropsWhatMeansNothing() throws {
+        let given = try PhotoRequest.from(params: ["exposureTimeNs": 0, "iso": -1, "aeExposureDivisor": 0, "isoCap": 0])
+        XCTAssertEqual(given.exposureTimeNs, 0)
+        XCTAssertEqual(given.iso, -1)
+        XCTAssertEqual(given.aeExposureDivisor, 0)
+        XCTAssertEqual(given.isoCap, 0)
+
+        let dropped = given.possibleOnMentraLive()
+        XCTAssertNil(dropped.exposureTimeNs)
+        XCTAssertNil(dropped.iso)
+        XCTAssertNil(dropped.aeExposureDivisor)
+        XCTAssertNil(dropped.isoCap)
+
+        let auto = PhotoRequest(size: .medium, sound: true, exposureTimeNs: nil, iso: 400).possibleOnMentraLive()
         XCTAssertNil(auto.iso)
-
-        let invalid = PhotoRequest(size: .medium, sound: true, exposureTimeNs: -1, iso: 400).routedForCapture()
-        XCTAssertNil(invalid.exposureTimeNs)
-        XCTAssertNil(invalid.iso)
-
-        let manual = PhotoRequest(size: .medium, sound: true, exposureTimeNs: 8_000_000, iso: 0).routedForCapture()
-        XCTAssertEqual(manual.exposureTimeNs, 8_000_000)
-        XCTAssertNil(manual.iso)
     }
 }

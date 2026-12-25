@@ -455,8 +455,6 @@ const TRANSCRIPT_TIMING_TELEMETRY = (globalThis as {__DEV__?: boolean}).__DEV__ 
 
 const RGB_LED_ACTIONS = new Set<RgbLedAction>(["on", "off"])
 const RGB_LED_COLORS = new Set<RgbLedColor>(["red", "green", "blue", "orange", "white"])
-const CAMERA_FOV_MIN = 62
-const CAMERA_FOV_MAX = 118
 const CAMERA_FOV_DEFAULT = 118
 const CAMERA_FOV_PRESETS: Record<CameraFovPreset, number> = {narrow: 82, standard: 102, wide: 118}
 const CAMERA_ROI_POSITION_BY_NAME: Record<string, CameraRoiPosition> = {center: "center", bottom: "bottom", top: "top"}
@@ -531,10 +529,8 @@ function normalizeCameraFovPayload(payload: Record<string, unknown>): {fov: numb
     return {fov: CAMERA_FOV_PRESETS[preset], roiPosition: "center"}
   }
 
-  const rawFov = typeof payload.fov === "number" && Number.isFinite(payload.fov) ? payload.fov : CAMERA_FOV_DEFAULT
-
   return {
-    fov: Math.min(CAMERA_FOV_MAX, Math.max(CAMERA_FOV_MIN, rawFov)),
+    fov: typeof payload.fov === "number" && Number.isFinite(payload.fov) ? payload.fov : CAMERA_FOV_DEFAULT,
     roiPosition: normalizeCameraRoiPosition(payload.roiPosition ?? payload.roi_position),
   }
 }

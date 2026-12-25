@@ -705,17 +705,16 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
             let exposureTimeNs: Double?
             switch params["exposureTimeNs"] {
             case let value as Double:
-                exposureTimeNs = value.isFinite && value > 0 ? value : nil
+                exposureTimeNs = value.isFinite ? value : nil
             case let value as Int:
-                exposureTimeNs = value > 0 ? Double(value) : nil
+                exposureTimeNs = Double(value)
             case let value as NSNumber:
                 let d = value.doubleValue
-                exposureTimeNs = d.isFinite && d > 0 ? d : nil
+                exposureTimeNs = d.isFinite ? d : nil
             default:
                 exposureTimeNs = nil
             }
-            let durationRaw = intValue(params["durationMs"]) ?? 0
-            let durationMs = durationRaw > 0 ? durationRaw : 15000
+            let durationMs = intValue(params["durationMs"]) ?? 15000
             let zsl = params["zsl"] as? Bool
             let mfnr = params["mfnr"] as? Bool
 
@@ -871,18 +870,16 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
 
         AsyncFunction("startVideoRecording") {
             (requestId: String, save: Bool, sound: Bool, settings: [String: Any]?) in
-            /// Optional per-recording {width,height,fps}. Absent fields stay 0, which
-            /// the glasses treat as "use the saved button-video default". JS numbers
-            /// arrive as Double across the bridge, so coerce to Int.
-            func dim(_ key: String) -> Int {
-                (settings?[key] as? NSNumber)?.intValue ?? 0
+            /// JS numbers arrive as Double across the bridge, so coerce to Int.
+            func dim(_ key: String) -> Int? {
+                (settings?[key] as? NSNumber)?.intValue
             }
             let sdk = await MainActor.run { self.bluetoothSdk() }
             return try await sdk.startVideoRecording(
                 VideoRecordingRequest(
                     requestId: requestId, save: save, sound: sound,
                     width: dim("width"), height: dim("height"), fps: dim("fps"),
-                    maxRecordingTimeMinutes: dim("maxRecordingTimeMinutes")
+                    maxRecordingTimeMinutes: dim("maxRecordingTimeMinutes") ?? 0
                 )
             ).values
         }

@@ -111,11 +111,11 @@ struct BluetoothSdkUsageTracker {
     }
 
     /// Records the API parameters of a recording so its end event can report them.
-    mutating func videoRequested(requestId: String, width: Int, height: Int, fps: Int, save: Bool, maxDurationMinutes: Int) {
+    mutating func videoRequested(requestId: String, width: Int?, height: Int?, fps: Int?, save: Bool, maxDurationMinutes: Int) {
         recordings[requestId] = OpenRecording(
-            width: width > 0 ? width : nil,
-            height: height > 0 ? height : nil,
-            fps: fps > 0 ? fps : nil,
+            width: width.flatMap { $0 > 0 ? $0 : nil },
+            height: height.flatMap { $0 > 0 ? $0 : nil },
+            fps: fps.flatMap { $0 > 0 ? $0 : nil },
             save: save,
             maxDurationMinutes: maxDurationMinutes > 0 ? maxDurationMinutes : nil
         )

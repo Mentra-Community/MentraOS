@@ -2202,10 +2202,9 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
         sgc as? MentraLiveBase
             ?: throw BluetoothSdkException("unsupported_device", "This command requires Mentra Live glasses.")
 
-    fun capturePhoto(request: PhotoRequest, deferred: Boolean) = liveForPhotos().capturePhoto(routedForCapture(request), deferred)
+    fun capturePhoto(request: PhotoRequest, deferred: Boolean) = liveForPhotos().capturePhoto(request, deferred)
 
-    fun subscribeButtonPhotos(request: PhotoRequest?) =
-        liveForPhotos().subscribeButtonPhotos(request?.let(::routedForCapture))
+    fun subscribeButtonPhotos(request: PhotoRequest?) = liveForPhotos().subscribeButtonPhotos(request)
 
     fun fetchPhoto(request: PhotoRequest, preview: Boolean) = liveForPhotos().fetchPhoto(request, preview)
 
@@ -2297,9 +2296,9 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
         requestId: String,
         save: Boolean,
         sound: Boolean,
-        width: Int = 0,
-        height: Int = 0,
-        fps: Int = 0,
+        width: Int? = null,
+        height: Int? = null,
+        fps: Int? = null,
         maxRecordingTimeMinutes: Int = 0,
     ) {
         Bridge.log(
@@ -2335,31 +2334,17 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
     }
 
     fun uploadPhoto(request: PhotoRequest) {
-        val routed = routedForCapture(request)
         Bridge.log(
-            "MAN: PHOTO PIPELINE [4/6] DeviceManager.uploadPhoto requestId=${routed.requestId} size=${routed.size.value} mode=${routed.mode.value} compress=${routed.compress.value} save=${routed.save} sound=${routed.sound} exposureTimeNs=${routed.exposureTimeNs} iso=${routed.iso ?: "auto"} aeDivisor=${routed.aeExposureDivisor} isoCap=${routed.isoCap} sgc=${sgc?.javaClass?.simpleName ?: "null"}"
+            "MAN: PHOTO PIPELINE [4/6] DeviceManager.uploadPhoto requestId=${request.requestId} size=${request.size.value} mode=${request.mode.value} compress=${request.compress.value} save=${request.save} sound=${request.sound} exposureTimeNs=${request.exposureTimeNs} iso=${request.iso ?: "auto"} aeDivisor=${request.aeExposureDivisor} isoCap=${request.isoCap} sgc=${sgc?.javaClass?.simpleName ?: "null"}"
         )
         val activeSgc = sgc
         if (activeSgc == null) {
             Bridge.log(
-                "MAN: PHOTO PIPELINE — sgc is null (glasses not connected); dropping requestId=${routed.requestId}"
+                "MAN: PHOTO PIPELINE — sgc is null (glasses not connected); dropping requestId=${request.requestId}"
             )
             return
         }
-        activeSgc.uploadPhoto(routed)
-    }
-
-    /** A manual exposure only when it is valid, and its ISO only with it. */
-    private fun routedForCapture(request: PhotoRequest): PhotoRequest {
-        val exposureNs: Long? =
-            request.exposureTimeNs?.takeIf { it.isFinite() && it > 0 }?.let { v ->
-                when {
-                    v > Long.MAX_VALUE.toDouble() -> Long.MAX_VALUE
-                    else -> v.toLong()
-                }
-            }
-        val manualIso = if (exposureNs != null) request.iso?.takeIf { it > 0 } else null
-        return request.copy(exposureTimeNs = exposureNs?.toDouble(), iso = manualIso)
+        activeSgc.uploadPhoto(request)
     }
 
     fun rgbLedControl(

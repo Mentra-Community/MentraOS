@@ -64,8 +64,8 @@ abstract class SGCManager {
     }
 
     /**
-     * Start video recording with optional per-recording resolution/fps. A width,
-     * height, or fps of 0 means "use the device's saved button-video default".
+     * Start video recording with optional per-recording resolution/fps. A null width,
+     * height, or fps means "use the device's saved button-video default".
      * The base implementation ignores the settings and delegates to the default
      * recording path; devices that support custom settings (e.g. Mentra Live)
      * override this.
@@ -74,9 +74,9 @@ abstract class SGCManager {
         requestId: String,
         save: Boolean,
         sound: Boolean,
-        width: Int,
-        height: Int,
-        fps: Int,
+        width: Int?,
+        height: Int?,
+        fps: Int?,
         maxRecordingTimeMinutes: Int,
     ) {
         startVideoRecording(requestId, save, sound)

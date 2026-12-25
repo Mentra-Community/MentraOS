@@ -72,12 +72,12 @@ protocol SGCManager {
     func replayStreamControlReady()
     func startVideoRecording(requestId: String, save: Bool, sound: Bool)
     func queryVideoRecordingStatus(requestId: String)
-    /// Start video recording with optional per-recording resolution/fps. A width,
-    /// height, or fps of 0 means "use the device's saved button-video default".
+    /// Start video recording with optional per-recording resolution/fps. A nil width,
+    /// height, or fps means "use the device's saved button-video default".
     /// Defaulted in an extension to delegate to the basic recording path; devices
     /// that support custom settings (e.g. Mentra Live) override this.
     func startVideoRecording(
-        requestId: String, save: Bool, sound: Bool, width: Int, height: Int, fps: Int,
+        requestId: String, save: Bool, sound: Bool, width: Int?, height: Int?, fps: Int?,
         maxRecordingTimeMinutes: Int
     )
     func stopVideoRecording(requestId: String)
@@ -422,8 +422,8 @@ extension SGCManager {
     // MARK: - Video recording (default: ignore custom settings, use saved defaults)
 
     func startVideoRecording(
-        requestId: String, save: Bool, sound: Bool, width _: Int, height _: Int,
-        fps _: Int, maxRecordingTimeMinutes _: Int
+        requestId: String, save: Bool, sound: Bool, width _: Int?, height _: Int?,
+        fps _: Int?, maxRecordingTimeMinutes _: Int
     ) {
         startVideoRecording(requestId: requestId, save: save, sound: sound)
     }

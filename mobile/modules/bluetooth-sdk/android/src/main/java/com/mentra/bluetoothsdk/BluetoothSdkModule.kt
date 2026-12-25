@@ -911,10 +911,8 @@ class BluetoothSdkModule : Module() {
             val size = PhotoSize.fromValue(params["size"] as? String)
             val mode = PhotoMode.fromValue(params["mode"] as? String)
             val exposureRaw = (params["exposureTimeNs"] as? Number)?.toDouble()
-            val exposureTimeNs =
-                if (exposureRaw != null && exposureRaw.isFinite() && exposureRaw > 0) exposureRaw.toLong() else null
-            val durationRaw = (params["durationMs"] as? Number)?.toInt() ?: 0
-            val durationMs = if (durationRaw > 0) durationRaw else 15000
+            val exposureTimeNs = exposureRaw?.takeIf { it.isFinite() }?.toLong()
+            val durationMs = (params["durationMs"] as? Number)?.toInt() ?: 15000
             val zsl = params["zsl"] as? Boolean
             val mfnr = params["mfnr"] as? Boolean
             requireSdk().warmUpCamera(requestId, size, mode, exposureTimeNs, durationMs, zsl, mfnr).values
@@ -1018,10 +1016,8 @@ class BluetoothSdkModule : Module() {
                 save: Boolean,
                 sound: Boolean,
                 settings: Map<String, Any?>? ->
-            // Optional per-recording {width,height,fps}. Absent fields stay 0, which
-            // the glasses treat as "use the saved button-video default". JS numbers
-            // arrive as Double across the bridge, so coerce to Int.
-            fun dim(key: String): Int = (settings?.get(key) as? Number)?.toInt() ?: 0
+            // JS numbers arrive as Double across the bridge, so coerce to Int.
+            fun dim(key: String): Int? = (settings?.get(key) as? Number)?.toInt()
             requireSdk().startVideoRecording(
                     VideoRecordingRequest(
                             requestId,
@@ -1030,7 +1026,7 @@ class BluetoothSdkModule : Module() {
                             dim("width"),
                             dim("height"),
                             dim("fps"),
-                            dim("maxRecordingTimeMinutes"),
+                            dim("maxRecordingTimeMinutes") ?: 0,
                     )
             ).values
         }

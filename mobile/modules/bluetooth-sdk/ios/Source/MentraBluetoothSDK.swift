@@ -2738,7 +2738,7 @@ public final class MentraBluetoothSDK {
             pending.reject(
                 BluetoothSdkError(
                     code: event.errorCode ?? "rgb_led_control_failed",
-                    message: event.errorCode ?? "RGB LED command failed."
+                    message: event.errorMessage ?? event.errorCode ?? "RGB LED command failed."
                 )
             )
         }

@@ -337,7 +337,7 @@ open class MentraLive2 : MentraLiveBase() {
 
     /** Mentra Live 2: an RGB LED command's answer, as the rgb_led_control_response for its requestId. */
     private fun emitRgbLedAnswer(request: JSONObject, answer: MessageNode.Answer) {
-        Bridge.sendRgbLedControlResponse(request.optString("requestId"), answer.ok, answer.code)
+        Bridge.sendRgbLedControlResponse(request.optString("requestId"), answer.ok, answer.code, answer.message)
     }
 
     /** Mentra Live 2: bes_crash_reported's answer, as the bes_crash_reported_ack the SDK waits for. */

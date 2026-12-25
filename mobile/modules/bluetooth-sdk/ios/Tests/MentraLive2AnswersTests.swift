@@ -35,6 +35,7 @@ final class MentraLive2AnswersTests: XCTestCase {
         let led = told.first { $0.0 == "rgb_led_control_response" }?.1
         XCTAssertEqual(led?["requestId"] as? String, "led-1")
         XCTAssertEqual(led?["state"] as? String, "error")
+        XCTAssertEqual(led?["errorMessage"] as? String, "Camera is busy")
         let ack = told.first { $0.0 == "bes_crash_reported_ack" }?.1
         XCTAssertEqual(ack?["incidentKey"] as? String, "k1")
         XCTAssertEqual(ack?["ok"] as? Bool, false)

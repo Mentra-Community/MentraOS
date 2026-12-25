@@ -293,6 +293,10 @@ public struct RgbLedControlResponseEvent: CustomStringConvertible {
         stringValue(values, "errorCode")
     }
 
+    public var errorMessage: String? {
+        stringValue(values, "errorMessage")
+    }
+
     public var description: String {
         "RgbLedControlResponseEvent(requestId: \(requestId), state: \(state))"
     }

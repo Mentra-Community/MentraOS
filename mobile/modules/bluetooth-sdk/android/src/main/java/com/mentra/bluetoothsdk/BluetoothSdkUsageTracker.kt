@@ -86,12 +86,12 @@ internal class BluetoothSdkUsageTracker(private val maxRequestTimeouts: Int = MA
         )
 
     /** Records the API parameters of a recording so its end event can report them. */
-    fun videoRequested(requestId: String, width: Int, height: Int, fps: Int, save: Boolean, maxDurationMinutes: Int) {
+    fun videoRequested(requestId: String, width: Int?, height: Int?, fps: Int?, save: Boolean, maxDurationMinutes: Int) {
         recordings[requestId] =
             OpenRecording(
-                width = width.takeIf { it > 0 },
-                height = height.takeIf { it > 0 },
-                fps = fps.takeIf { it > 0 },
+                width = width?.takeIf { it > 0 },
+                height = height?.takeIf { it > 0 },
+                fps = fps?.takeIf { it > 0 },
                 save = save,
                 maxDurationMinutes = maxDurationMinutes.takeIf { it > 0 },
             )

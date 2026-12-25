@@ -403,7 +403,7 @@ class Bridge {
         Bridge.sendTypedMessage("mic_rms", body: body)
     }
 
-    static func sendRgbLedControlResponse(requestId: String, success: Bool, error: String?) {
+    static func sendRgbLedControlResponse(requestId: String, success: Bool, error: String?, message: String? = nil) {
         guard !requestId.isEmpty else { return }
         var body: [String: Any] = [
             "type": "rgb_led_control_response",
@@ -412,6 +412,7 @@ class Bridge {
         ]
         if !success {
             body["errorCode"] = error ?? "unknown_error"
+            body["errorMessage"] = message
         }
         Bridge.sendTypedMessage("rgb_led_control_response", body: body)
     }

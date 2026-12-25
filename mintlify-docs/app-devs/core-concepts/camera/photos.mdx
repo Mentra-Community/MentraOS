@@ -403,7 +403,7 @@ The argument is one of two shapes:
 | Field | Type | Notes |
 |---|---|---|
 | `preset` | `"narrow" \| "standard" \| "wide"` | Named preset. Uses center ROI. Mutually exclusive with `fov`/`roiPosition`. |
-| `fov` | `number` | Horizontal FOV in degrees. Pair with `roiPosition`. |
+| `fov` | `number` | Horizontal FOV in degrees, 62 to 118. Mentra Live takes the nearest it can do; Mentra Live 2 rejects any other with `invalid_parameters`. Pair with `roiPosition`. |
 | `roiPosition` | `"center" \| "bottom" \| "top"` | Region position for the `fov` form. Defaults to `"center"`. |
 
 It resolves with a `CameraFovResult`:

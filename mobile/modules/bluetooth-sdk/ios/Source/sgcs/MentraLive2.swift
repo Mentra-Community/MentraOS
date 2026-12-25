@@ -409,7 +409,8 @@ class MentraLive2: MentraLiveBase {
     /// Mentra Live 2: an RGB LED command's answer, as the rgb_led_control_response for its requestId.
     static func emitRgbLedAnswer(request: [String: Any], _ answer: MessageNode.Answer) {
         Bridge.sendRgbLedControlResponse(
-            requestId: request["requestId"] as? String ?? "", success: answer.ok, error: answer.code
+            requestId: request["requestId"] as? String ?? "", success: answer.ok, error: answer.code,
+            message: answer.message
         )
     }
 

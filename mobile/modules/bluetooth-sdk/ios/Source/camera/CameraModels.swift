@@ -126,9 +126,6 @@ public struct PhotoCaptureDefaults {
 
     static func from(params: [String: Any]) throws -> PhotoCaptureDefaults {
         let size = (params["size"] as? String).map { PhotoSize(normalizedRawValue: $0) }
-        let aeExposureDivisor =
-            optionalIntValue(params, "aeExposureDivisor").flatMap { $0 > 1 ? $0 : nil }
-        let isoCap = optionalIntValue(params, "isoCap").flatMap { $0 > 0 ? $0 : nil }
         return try PhotoCaptureDefaults(
             size: size,
             mfnr: optionalBoolValue(params, "mfnr"),
@@ -137,8 +134,8 @@ public struct PhotoCaptureDefaults {
             edgeEnhancement: optionalBoolValue(params, "edgeEnhancement"),
             ispDigitalGain: optionalIntValue(params, "ispDigitalGain"),
             ispAnalogGain: optionalStringValue(params, "ispAnalogGain"),
-            aeExposureDivisor: aeExposureDivisor,
-            isoCap: isoCap,
+            aeExposureDivisor: optionalIntValue(params, "aeExposureDivisor"),
+            isoCap: optionalIntValue(params, "isoCap"),
             compress: params["compress"].map { try PhotoCompression.parse($0) },
             sound: optionalBoolValue(params, "sound"),
             resetCaptureTuning: optionalBoolValue(params, "resetCaptureTuning")
@@ -182,6 +179,7 @@ public enum CameraRoiPosition: Int {
     }
 }
 
+/// Mentra Live 2 refuses a `fov` outside `minFov`...`maxFov`; Mentra Live takes the nearest one.
 public struct CameraFov {
     public static let minFov = 62
     public static let maxFov = 118
@@ -206,7 +204,7 @@ public struct CameraFov {
     public let roiPosition: CameraRoiPosition
 
     public init(fov: Int = CameraFov.defaultFov, roiPosition: CameraRoiPosition = CameraFov.defaultRoiPosition) {
-        self.fov = min(max(fov, CameraFov.minFov), CameraFov.maxFov)
+        self.fov = fov
         self.roiPosition = roiPosition
     }
 
@@ -272,7 +270,7 @@ public struct PhotoPreview {
 }
 
 public struct PhotoRequest {
-    public let requestId: String
+    public internal(set) var requestId: String
     public let size: PhotoSize
     public let mode: PhotoMode
     public let transferMethod: String
@@ -282,11 +280,11 @@ public struct PhotoRequest {
     public let save: Bool
     public let sound: Bool
     /// Sensor exposure time for this capture only (ns), or nil for auto exposure
-    public let exposureTimeNs: Double?
+    public internal(set) var exposureTimeNs: Double?
     /// Sensor ISO for this capture only. Only used when exposureTimeNs enables manual exposure.
-    public let iso: Int?
-    public let aeExposureDivisor: Int?
-    public let isoCap: Int?
+    public internal(set) var iso: Int?
+    public internal(set) var aeExposureDivisor: Int?
+    public internal(set) var isoCap: Int?
     public let noiseReduction: Bool?
     public let edgeEnhancement: Bool?
     public let mfnr: Bool?
@@ -294,10 +292,10 @@ public struct PhotoRequest {
     public let ispDigitalGain: Int?
     public let ispAnalogGain: String?
     /// `capturePhoto` only: the glasses send a small preview after the capture (`PhotoCapture.preview()`).
-    public let preview: Bool
+    public internal(set) var preview: Bool
     /// `capturePhoto` only: wait in the glasses camera's queue while another photo is being taken,
     /// instead of being refused (`CAMERA_BUSY`); up to 10 wait. For back-to-back photos, not presses.
-    public let queue: Bool
+    public internal(set) var queue: Bool
 
     public init(
         requestId: String? = nil,
@@ -365,41 +363,25 @@ public struct PhotoRequest {
         let exposureTimeNs: Double?
         switch params["exposureTimeNs"] {
         case let value as Double:
-            exposureTimeNs = value.isFinite && value > 0 ? value : nil
+            exposureTimeNs = value.isFinite ? value : nil
         case let value as Int:
-            exposureTimeNs = value > 0 ? Double(value) : nil
+            exposureTimeNs = Double(value)
         case let value as NSNumber:
             let d = value.doubleValue
-            exposureTimeNs = d.isFinite && d > 0 ? d : nil
+            exposureTimeNs = d.isFinite ? d : nil
         default:
             exposureTimeNs = nil
         }
         let iso: Int?
         switch params["iso"] {
         case let value as Int:
-            iso = value > 0 ? value : nil
+            iso = value
         case let value as Double:
-            iso = value.isFinite && value > 0 && value < Double(Int.max) ? Int(value) : nil
+            iso = Int(exactly: value.rounded(.towardZero))
         case let value as NSNumber:
-            let intValue = value.intValue
-            iso = intValue > 0 ? intValue : nil
+            iso = value.intValue
         default:
             iso = nil
-        }
-        func optionalInt(_ key: String, min: Int = Int.min, filter: (Int) -> Bool = { _ in true }) -> Int? {
-            guard params.keys.contains(key) else { return nil }
-            switch params[key] {
-            case let value as Int:
-                return filter(value) ? value : nil
-            case let value as Double:
-                guard value.isFinite, value >= Double(min) else { return nil }
-                return filter(Int(value)) ? Int(value) : nil
-            case let value as NSNumber:
-                let intValue = value.intValue
-                return filter(intValue) ? intValue : nil
-            default:
-                return nil
-            }
         }
         func optionalBool(_ key: String) -> Bool? {
             guard params.keys.contains(key) else { return nil }
@@ -416,13 +398,13 @@ public struct PhotoRequest {
             sound: params["sound"] as? Bool ?? true,
             exposureTimeNs: exposureTimeNs,
             iso: iso,
-            aeExposureDivisor: optionalInt("aeExposureDivisor", min: 2) { $0 > 1 },
-            isoCap: optionalInt("isoCap", min: 1) { $0 > 0 },
+            aeExposureDivisor: optionalIntValue(params, "aeExposureDivisor"),
+            isoCap: optionalIntValue(params, "isoCap"),
             noiseReduction: optionalBool("noiseReduction"),
             edgeEnhancement: optionalBool("edgeEnhancement"),
             mfnr: optionalBool("mfnr"),
             zsl: optionalBool("zsl"),
-            ispDigitalGain: optionalInt("ispDigitalGain"),
+            ispDigitalGain: optionalIntValue(params, "ispDigitalGain"),
             ispAnalogGain: params["ispAnalogGain"] as? String,
             mode: PhotoMode(normalizedRawValue: params["mode"] as? String),
             transferMethod: transferMethod,
@@ -459,52 +441,34 @@ public struct PhotoRequest {
     }
 
     func withRequestId(_ requestId: String) -> PhotoRequest {
-        copy(requestId: requestId, exposureTimeNs: exposureTimeNs, iso: iso)
+        var request = self
+        request.requestId = requestId
+        return request
     }
 
     /// The same request with or without a preview.
     func withPreview(_ preview: Bool) -> PhotoRequest {
-        copy(requestId: requestId, exposureTimeNs: exposureTimeNs, iso: iso, preview: preview)
+        var request = self
+        request.preview = preview
+        return request
     }
 
     /// The same request, waiting its turn while the camera is busy.
     func queued() -> PhotoRequest {
-        copy(requestId: requestId, exposureTimeNs: exposureTimeNs, iso: iso, queue: true)
+        var request = self
+        request.queue = true
+        return request
     }
 
-    /// The request as the glasses get it: a manual exposure must be finite and positive, and a
-    /// manual ISO only applies with one. Every other field is kept.
-    func routedForCapture() -> PhotoRequest {
-        let manualExposureNs = exposureTimeNs.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
-        let manualIso = manualExposureNs != nil ? iso.flatMap { $0 > 0 ? $0 : nil } : nil
-        return copy(requestId: requestId, exposureTimeNs: manualExposureNs, iso: manualIso)
-    }
-
-    /// The one place a request is copied field by field, so a new field can't be dropped on the way.
-    private func copy(requestId: String, exposureTimeNs: Double?, iso: Int?, preview: Bool? = nil, queue: Bool? = nil) -> PhotoRequest {
-        PhotoRequest(
-            requestId: requestId,
-            size: size,
-            webhookUrl: webhookUrl,
-            authToken: authToken,
-            compress: compress,
-            save: save,
-            sound: sound,
-            exposureTimeNs: exposureTimeNs,
-            iso: iso,
-            aeExposureDivisor: aeExposureDivisor,
-            isoCap: isoCap,
-            noiseReduction: noiseReduction,
-            edgeEnhancement: edgeEnhancement,
-            mfnr: mfnr,
-            zsl: zsl,
-            ispDigitalGain: ispDigitalGain,
-            ispAnalogGain: ispAnalogGain,
-            mode: mode,
-            transferMethod: transferMethod,
-            preview: preview ?? self.preview,
-            queue: queue ?? self.queue
-        )
+    /// The request as Mentra Live takes it: a manual ISO only with a manual exposure, and no value
+    /// that means nothing.
+    func possibleOnMentraLive() -> PhotoRequest {
+        var request = self
+        if let exposureTimeNs, exposureTimeNs <= 0 { request.exposureTimeNs = nil }
+        if request.exposureTimeNs == nil || (iso ?? 0) <= 0 { request.iso = nil }
+        if let aeExposureDivisor, aeExposureDivisor <= 1 { request.aeExposureDivisor = nil }
+        if let isoCap, isoCap <= 0 { request.isoCap = nil }
+        return request
     }
 }
 
@@ -559,15 +523,15 @@ public struct VideoRecordingRequest {
     public let requestId: String
     public let save: Bool
     public let sound: Bool
-    // Optional per-recording overrides; 0 means "use the saved button-video default".
-    public let width: Int
-    public let height: Int
-    public let fps: Int
+    // Optional per-recording overrides; nil means "use the saved button-video default".
+    public let width: Int?
+    public let height: Int?
+    public let fps: Int?
     /// Optional auto-stop timer in minutes; 0 = record until stopped/interrupted.
     public let maxRecordingTimeMinutes: Int
 
     public init(
-        requestId: String, save: Bool, sound: Bool, width: Int = 0, height: Int = 0, fps: Int = 0,
+        requestId: String, save: Bool, sound: Bool, width: Int? = nil, height: Int? = nil, fps: Int? = nil,
         maxRecordingTimeMinutes: Int = 0
     ) {
         self.requestId = requestId

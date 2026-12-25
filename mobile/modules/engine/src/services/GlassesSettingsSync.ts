@@ -20,6 +20,7 @@ import {useGlassesStore} from "../stores/glasses"
 import {getModelCapabilities} from "../types/hardware"
 import {DeviceTypes} from "../types/enums"
 import {createDebouncedPatchFlusher} from "../utils/debouncedPatch"
+import {savedButtonPhotoSize, savedButtonVideo, savedCameraFov, savedRecordingMinutes} from "./cameraSettings"
 import {isGlassesConnected} from "./GlassesReadiness"
 import micStateCoordinator from "./MicStateCoordinator"
 import {phoneCameraFovCoordinator} from "./PhoneCameraFovCoordinator"
@@ -34,17 +35,14 @@ const flushBluetoothSettingsPatch = createDebouncedPatchFlusher<Record<string, u
   // rejection must not surface as an unhandled promise rejection.
   // Apply mic overrides at flush time, not enqueue time: raw PCM can stop
   // during the debounce window and a captured VAD=false would then be stale.
-  const runtimePatch = micStateCoordinator.applyRuntimeOverrides(clampDisplaySettingsForModel(patch, currentModel()))
+  const runtimePatch = micStateCoordinator.applyRuntimeOverrides(settingsForModel(patch, currentModel()))
   void Promise.resolve(BluetoothSdk.updateBluetoothSettings(runtimePatch)).catch((error) => {
     console.warn("GlassesSettingsSync: updateBluetoothSettings failed:", error)
   })
 }, 300)
 
 /** Bound outgoing values without overwriting the user's saved preference for another model. */
-export function clampDisplaySettingsForModel(
-  settings: Record<string, unknown>,
-  model: string,
-): Record<string, unknown> {
+export function settingsForModel(settings: Record<string, unknown>, model: string): Record<string, unknown> {
   const capabilities = getModelCapabilities(model as DeviceTypes)
   const bounded = {...settings}
   const ranges = {
@@ -61,7 +59,20 @@ export function clampDisplaySettingsForModel(
       bounded[key] = Math.min(range.max, Math.max(range.min, value))
     }
   }
+  if (model === DeviceTypes.LIVE_2) {
+    for (const [key, saved] of Object.entries(MENTRA_LIVE_2_CAMERA_SETTINGS)) {
+      if (bounded[key] !== undefined) bounded[key] = saved(bounded[key])
+    }
+  }
   return bounded
+}
+
+/** Mentra Live 2 refuses a setting its camera doesn't have; Mentra Live answers with one of its own. */
+const MENTRA_LIVE_2_CAMERA_SETTINGS = {
+  button_photo_size: savedButtonPhotoSize,
+  button_video_settings: savedButtonVideo,
+  button_max_recording_time: savedRecordingMinutes,
+  camera_fov: savedCameraFov,
 }
 
 function currentModel(): string {
@@ -120,7 +131,7 @@ export async function pushAllBluetoothSettings(targetModel?: string): Promise<vo
   const settings = useSettingsStore.getState().getBluetoothSettings()
   const model = targetModel ?? String(settings.default_wearable || settings.pending_wearable || "")
   await BluetoothSdk.updateBluetoothSettings(
-    micStateCoordinator.applyRuntimeOverrides(clampDisplaySettingsForModel(settings, model)),
+    micStateCoordinator.applyRuntimeOverrides(settingsForModel(settings, model)),
   )
 }
 
@@ -135,7 +146,7 @@ export async function pushAllBluetoothSettings(targetModel?: string): Promise<vo
 export async function pushDeviceSettingsOnConnect(): Promise<void> {
   const settings = stripPairingIdentity(useSettingsStore.getState().getBluetoothSettings())
   await BluetoothSdk.updateBluetoothSettings(
-    micStateCoordinator.applyRuntimeOverrides(clampDisplaySettingsForModel(settings, currentModel())),
+    micStateCoordinator.applyRuntimeOverrides(settingsForModel(settings, currentModel())),
   )
 }
 

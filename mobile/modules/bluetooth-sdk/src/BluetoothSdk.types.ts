@@ -710,6 +710,7 @@ export type RgbLedControlResponseEvent =
       state: "error"
       requestId: string
       errorCode: string
+      errorMessage?: string
     }
 
 export type RgbLedControlSuccessResponseEvent = Extract<RgbLedControlResponseEvent, {state: "success"}>

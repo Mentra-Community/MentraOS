@@ -3023,7 +3023,7 @@ class MentraBluetoothSdk private constructor(
             pending.reject(
                 BluetoothSdkException(
                     event.errorCode ?: "rgb_led_control_failed",
-                    event.errorCode ?: "RGB LED command failed.",
+                    event.errorMessage ?: event.errorCode ?: "RGB LED command failed.",
                 )
             )
         }

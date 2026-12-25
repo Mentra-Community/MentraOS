@@ -12,7 +12,6 @@ import {
   type CalendarEvent,
   CAMERA_FOV_DEFAULT,
   CAMERA_FOV_MAX,
-  CAMERA_FOV_MIN,
   type CameraFovPreset,
   type CameraFovRequest,
   type CameraFovOverrideRequest,
@@ -492,8 +491,6 @@ function bindNativeMethod<T extends (...args: never[]) => unknown>(module: Recor
   return method.bind(module) as T
 }
 
-const CAMERA_ROI_MIN = 0
-const CAMERA_ROI_MAX = 2
 const CAMERA_ROI_POSITION_VALUES: Record<CameraRoiPosition, CameraFovSetting["roiPosition"]> = {
   center: 0,
   bottom: 1,
@@ -508,10 +505,6 @@ const CAMERA_FOV_PRESETS: Record<CameraFovPreset, CameraFovSetting> = {
   wide: {fov: CAMERA_FOV_MAX, roiPosition: 0},
 }
 
-function clampInteger(value: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, Math.round(value)))
-}
-
 function normalizeCameraFov(request: CameraFovRequest): CameraFovSetting {
   if ("preset" in request) {
     return CAMERA_FOV_PRESETS[request.preset] ?? CAMERA_FOV_PRESETS.standard
@@ -520,11 +513,8 @@ function normalizeCameraFov(request: CameraFovRequest): CameraFovSetting {
   const roiPosition = request.roiPosition ?? "center"
 
   return {
-    fov: clampInteger(Number.isFinite(request.fov) ? request.fov : CAMERA_FOV_DEFAULT, CAMERA_FOV_MIN, CAMERA_FOV_MAX),
-    roiPosition: clampInteger(CAMERA_ROI_POSITION_VALUES[roiPosition] ?? 0, CAMERA_ROI_MIN, CAMERA_ROI_MAX) as
-      | 0
-      | 1
-      | 2,
+    fov: Math.round(Number.isFinite(request.fov) ? request.fov : CAMERA_FOV_DEFAULT),
+    roiPosition: CAMERA_ROI_POSITION_VALUES[roiPosition] ?? 0,
   }
 }
 
@@ -751,15 +741,11 @@ const nativeSetCameraFovOverride = bindNativeMethod<
 >(NativeBluetoothSdkModule as unknown as Record<string, unknown>, "setCameraFovOverride")
 NativeBluetoothSdkModule.setCameraFovOverride = function (request: CameraFovOverrideRequest) {
   const setting = normalizeCameraFov(request)
-  const requestedTtl =
-    typeof request.ttlMs === "number" && Number.isFinite(request.ttlMs) && request.ttlMs > 0
-      ? Math.round(request.ttlMs)
-      : 300_000
   return Promise.resolve(
     nativeSetCameraFovOverride({
       ...setting,
       leaseId: request.leaseId,
-      ttlMs: Math.min(requestedTtl, 600_000),
+      ttlMs: Math.round(request.ttlMs ?? 300_000),
     }),
   )
 }

@@ -357,10 +357,10 @@ describe("PhonePhotoCoordinator", () => {
       expect(err.transport).toBe("ble")
     })
 
-    test("caps warm-up leases at five minutes", async () => {
+    test("sends the duration asked for, for the glasses to answer", async () => {
       const coord = new PhonePhotoCoordinator()
       await coord.warmUpCamera("com.a", {durationMs: 600_000})
-      expect(warmUpCameraNative.mock.calls[0]![0]).toMatchObject({durationMs: 300_000})
+      expect(warmUpCameraNative.mock.calls[0]![0]).toMatchObject({durationMs: 600_000})
       await coord.stopWarmUpForApp("com.a")
     })
 

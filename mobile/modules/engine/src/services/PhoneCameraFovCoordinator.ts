@@ -2,6 +2,7 @@ import BluetoothSdk, {type CameraFovRequest, type CameraFovResult} from "@mentra
 
 import {useGlassesStore} from "../stores/glasses"
 
+import {CAMERA_FOV_MAX, CAMERA_FOV_MIN} from "./cameraSettings"
 import {isGlassesConnected} from "./GlassesReadiness"
 
 export const CAMERA_FOV_OVERRIDE_TTL_MS = 300_000
@@ -55,7 +56,7 @@ export class PhoneCameraFovCoordinator {
 
   /**
    * Make this miniapp's crop the effective one. While the glasses are disconnected it is only
-   * recorded: the on-connect [reapplyEffectiveOverride] sends it. Every glasses release since
+   * recorded, at the nearest one the camera has: the on-connect [reapplyEffectiveOverride] sends it. Every glasses release since
    * 3.1 takes overrides, and the app updates glasses before use, so a failure is reported, never
    * answered with the old FOV command, which restarts the camera.
    */
@@ -66,9 +67,10 @@ export class PhoneCameraFovCoordinator {
       const order = ++this.sequence
       if (!isGlassesConnected(useGlassesStore.getState().connection)) {
         const roiPosition = request.roiPosition ?? "center"
-        this.overrides.set(packageName, {leaseId, fov: request.fov, roiPosition, order})
+        const fov = Math.min(CAMERA_FOV_MAX, Math.max(CAMERA_FOV_MIN, request.fov))
+        this.overrides.set(packageName, {leaseId, fov, roiPosition, order})
         this.effectiveLeaseId = leaseId
-        return {requestId: leaseId, fov: request.fov, roiPosition, timestamp: Date.now()}
+        return {requestId: leaseId, fov, roiPosition, timestamp: Date.now()}
       }
       const result = await BluetoothSdk.setCameraFovOverride({
         ...request,

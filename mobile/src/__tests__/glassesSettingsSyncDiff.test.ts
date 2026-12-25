@@ -3,7 +3,7 @@
 // runner.
 import BluetoothSdk from "@mentra/bluetooth-sdk-internal"
 import {
-  clampDisplaySettingsForModel,
+  settingsForModel,
   diffBluetoothSettingsForPush,
   pushAllBluetoothSettings,
   pushDeviceSettingsOnConnect,
@@ -129,11 +129,27 @@ describe("display settings sent to each model", () => {
 
   it("omits unsupported controls and leaves other settings unchanged", () => {
     const settings = {dashboard_depth: 10, dashboard_height: 10, head_up_angle: 90, brightness: 50}
-    expect(clampDisplaySettingsForModel(settings, "AR99")).toEqual({brightness: 50})
+    expect(settingsForModel(settings, "AR99")).toEqual({brightness: 50})
     expect(settings.dashboard_depth).toBe(10)
-    expect(clampDisplaySettingsForModel({dashboard_depth: 0, dashboard_height: -1}, "Even Realities G1")).toEqual({
+    expect(settingsForModel({dashboard_depth: 0, dashboard_height: -1}, "Even Realities G1")).toEqual({
       dashboard_depth: 1,
       dashboard_height: 1,
     })
+  })
+
+  it("gives Mentra Live 2 a camera setting it has for one an older app saved", () => {
+    const saved = {
+      button_photo_size: "large",
+      button_video_settings: {width: 3840, height: 2160, fps: 60},
+      button_max_recording_time: 7,
+      camera_fov: {fov: 130, roi_position: 1},
+    }
+    expect(settingsForModel(saved, "Mentra Live 2")).toEqual({
+      button_photo_size: "high",
+      button_video_settings: {width: 1920, height: 1080, fps: 30},
+      button_max_recording_time: 5,
+      camera_fov: {fov: 118, roi_position: 1},
+    })
+    expect(settingsForModel(saved, "Mentra Live")).toEqual(saved)
   })
 })

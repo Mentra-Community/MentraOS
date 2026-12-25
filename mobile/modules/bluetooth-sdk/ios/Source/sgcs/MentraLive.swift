@@ -615,4 +615,76 @@ class MentraLive: MentraLiveBase {
     override func sendAsgMessage(_ json: [String: Any], as _: MessageType) {
         sendJson(json, wakeUp: true)
     }
+
+    // Mentra Live answers a camera value it can't do with one it can, or drops it, as released.
+    // The phone does the same here, before sending.
+
+    override func uploadPhoto(_ request: PhotoRequest) {
+        super.uploadPhoto(request.possibleOnMentraLive())
+    }
+
+    override func capturePhoto(_ request: PhotoRequest, deferred: Bool) {
+        super.capturePhoto(request.possibleOnMentraLive(), deferred: deferred)
+    }
+
+    override func subscribeButtonPhotos(_ request: PhotoRequest?) {
+        super.subscribeButtonPhotos(request?.possibleOnMentraLive())
+    }
+
+    override func warmUpCamera(
+        requestId: String, size: PhotoSize, mode: PhotoMode = .photo, exposureTimeNs: Double?,
+        durationMs: Int, zsl: Bool? = nil, mfnr: Bool? = nil
+    ) {
+        super.warmUpCamera(
+            requestId: requestId, size: size, mode: mode, exposureTimeNs: Self.positive(exposureTimeNs),
+            durationMs: durationMs > 0 ? min(durationMs, 300_000) : 15000, zsl: zsl, mfnr: mfnr
+        )
+    }
+
+    override func sendButtonPhotoSettings(requestId: String?, settings: PhotoCaptureDefaults) {
+        super.sendButtonPhotoSettings(requestId: requestId, settings: PhotoCaptureDefaults(
+            size: settings.size,
+            mfnr: settings.mfnr,
+            zsl: settings.zsl,
+            noiseReduction: settings.noiseReduction,
+            edgeEnhancement: settings.edgeEnhancement,
+            ispDigitalGain: settings.ispDigitalGain,
+            ispAnalogGain: settings.ispAnalogGain,
+            aeExposureDivisor: settings.aeExposureDivisor.flatMap { $0 > 1 ? $0 : nil },
+            isoCap: Self.positive(settings.isoCap),
+            compress: settings.compress,
+            sound: settings.sound,
+            resetCaptureTuning: settings.resetCaptureTuning
+        ))
+    }
+
+    override func sendCameraFovSetting(requestId: String?, fov: Int, roiPosition: Int) {
+        super.sendCameraFovSetting(requestId: requestId, fov: Self.possibleFov(fov), roiPosition: roiPosition)
+    }
+
+    override func sendCameraFovOverride(requestId: String, leaseId: String, fov: Int, roiPosition: Int, ttlMs: Int) {
+        super.sendCameraFovOverride(
+            requestId: requestId, leaseId: leaseId, fov: Self.possibleFov(fov), roiPosition: roiPosition,
+            ttlMs: ttlMs > 0 ? min(ttlMs, 600_000) : 300_000
+        )
+    }
+
+    override func startVideoRecording(
+        requestId: String, save: Bool, sound: Bool, width: Int?, height: Int?, fps: Int?,
+        maxRecordingTimeMinutes: Int
+    ) {
+        super.startVideoRecording(
+            requestId: requestId, save: save, sound: sound, width: Self.positive(width),
+            height: Self.positive(height), fps: Self.positive(fps),
+            maxRecordingTimeMinutes: max(maxRecordingTimeMinutes, 0)
+        )
+    }
+
+    private static func positive<Value: Numeric & Comparable>(_ value: Value?) -> Value? {
+        value.flatMap { $0 > 0 ? $0 : nil }
+    }
+
+    private static func possibleFov(_ fov: Int) -> Int {
+        min(max(fov, CameraFov.minFov), CameraFov.maxFov)
+    }
 }

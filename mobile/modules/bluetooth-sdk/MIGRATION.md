@@ -2,6 +2,12 @@
 
 Public API changes in `@mentra/bluetooth-sdk`, for apps upgrading from an earlier release.
 
+## Unreleased: Mentra Live 2 rejects values it can't do
+
+- A photo, video, warm-up, camera light, LED, IMU or camera setting value that Mentra Live 2 can't do is rejected with `invalid_parameters` and a message naming what is accepted. The SDK no longer replaces it on the way. Mentra Live is unchanged.
+- `rgb_led_control_response` errors carry the glasses' reason as `errorMessage`.
+- Kotlin and Swift: `VideoRecordingRequest`'s `width`, `height` and `fps` are optional; `null` (`nil`), not `0`, leaves them to the glasses.
+
 ## Unreleased: Voice Activity Detection strictness and the mic pickup mode
 
 - New: `setVoiceActivityDetectionStrictness("low" | "medium" | "high")`, for Mentra Live 2. Voice Activity Detection stays off by default, and `medium` is what it did before.

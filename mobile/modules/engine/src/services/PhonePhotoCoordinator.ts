@@ -829,11 +829,12 @@ export class PhonePhotoCoordinator {
     try {
       await this.stopWarmUpForApp(packageName)
       const requestId = mintBleRequestId()
-      const requestedDuration =
-        typeof opts.durationMs === "number" && Number.isFinite(opts.durationMs) && opts.durationMs > 0
-          ? Math.round(opts.durationMs)
-          : CAMERA_WARM_UP_DEFAULT_DURATION_MS
-      const durationMs = Math.min(requestedDuration, CAMERA_WARM_UP_MAX_DURATION_MS)
+      const requested = Math.round(opts.durationMs ?? CAMERA_WARM_UP_DEFAULT_DURATION_MS)
+      // How long Mentra Live keeps it warm. Mentra Live 2 refuses a duration it can't do.
+      const durationMs = Math.min(
+        requested > 0 ? requested : CAMERA_WARM_UP_DEFAULT_DURATION_MS,
+        CAMERA_WARM_UP_MAX_DURATION_MS,
+      )
       lease = {requestId, durationMs}
       this.activeWarmUps.set(packageName, lease)
       await BluetoothSdk.warmUpCamera({
@@ -841,7 +842,7 @@ export class PhonePhotoCoordinator {
         size: normalizePhotoSize(opts.size ?? "medium"),
         mode: opts.mode ?? "photo",
         exposureTimeNs: opts.exposureTimeNs ?? null,
-        durationMs,
+        durationMs: requested,
         ...(opts.zsl != null ? {zsl: opts.zsl} : {}),
         ...(opts.mfnr != null ? {mfnr: opts.mfnr} : {}),
       })

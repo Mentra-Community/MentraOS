@@ -525,7 +525,8 @@ public class Bridge private constructor() {
 
         /** Send RGB LED control response */
         @JvmStatic
-        fun sendRgbLedControlResponse(requestId: String, success: Boolean, error: String?) {
+        @JvmOverloads
+        fun sendRgbLedControlResponse(requestId: String, success: Boolean, error: String?, message: String? = null) {
             if (requestId.isEmpty()) return
             try {
                 val body = HashMap<String, Any>()
@@ -534,6 +535,7 @@ public class Bridge private constructor() {
                 body["state"] = if (success) "success" else "error"
                 if (!success) {
                     body["errorCode"] = error ?: "unknown_error"
+                    message?.let { body["errorMessage"] = it }
                 }
                 sendTypedMessage("rgb_led_control_response", body)
             } catch (e: Exception) {

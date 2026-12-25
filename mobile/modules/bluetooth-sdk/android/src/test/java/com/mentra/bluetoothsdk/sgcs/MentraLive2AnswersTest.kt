@@ -5,6 +5,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.mentra.bluetoothsdk.hotspot.GlassesWifiDirect
 import com.mentra.bluetoothsdk.Bridge
 import com.mentra.bluetoothsdk.BluetoothSdkException
+import com.mentra.bluetoothsdk.PhotoSize
 import com.mentra.bluetoothsdk.transport.GlassesTransport
 import com.mentra.glasses.messages.MessageLink
 import com.mentra.glasses.messages.Nodes
@@ -103,8 +104,13 @@ class MentraLive2AnswersTest {
                     live.sendJson(JSONObject().put("type", type).put("requestId", "one"), true)
                 }
             }
+            // A value the glasses can't do reaches them as given, for them to refuse.
+            asg.handle(MessageType.CAMERA_WARM_UP) { it.fail("invalid_parameters", "durationMs ${it.body.get("durationMs")}") }
+            live.sendCommand({ rejected += (it as BluetoothSdkException).message.orEmpty() }) {
+                live.warmUpCamera("one", PhotoSize.AUTO, exposureTimeNs = null, durationMs = 0)
+            }
         }
-        assertEquals(types.map { "busy_$it" }, rejected)
+        assertEquals(types.map { "busy_$it" } + "durationMs 0", rejected)
     }
 
     @Test fun `a failed setting is a settings_ack error for its request`() {
@@ -134,6 +140,7 @@ class MentraLive2AnswersTest {
         }.toMap()
         assertEquals("led-1", told.getValue("rgb_led_control_response")["requestId"])
         assertEquals("error", told.getValue("rgb_led_control_response")["state"])
+        assertEquals("Camera is busy", told.getValue("rgb_led_control_response")["errorMessage"])
         val ack = told.getValue("bes_crash_reported_ack")
         assertEquals("k1", ack["incidentKey"])
         assertEquals(false, ack["ok"])

@@ -241,6 +241,15 @@ export {BgTimer, throttle, debounce} from "./utils/timers"
 export {default as glassesMicProbe, parseMicProbeParams} from "./services/GlassesMicProbe"
 export type {MicProbeA2dpMode, MicProbeOptions, MicProbeSample} from "./services/GlassesMicProbe"
 
+export {
+  CAMERA_FOV_MAX,
+  CAMERA_FOV_MIN,
+  savedButtonPhotoSize,
+  savedButtonVideo,
+  savedCameraFov,
+  savedRecordingMinutes,
+} from "./services/cameraSettings"
+
 // Hardware types and capability profiles.
 export {
   HardwareType,

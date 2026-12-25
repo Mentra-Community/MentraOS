@@ -44,6 +44,7 @@ import android.os.SystemClock
 import com.mentra.bluetoothsdk.utils.NativeLog as Log
 import androidx.core.app.ActivityCompat
 import com.mentra.bluetoothsdk.BluetoothSdkDefaults
+import com.mentra.bluetoothsdk.CameraFov
 import com.mentra.bluetoothsdk.BluetoothSdkException
 import com.mentra.bluetoothsdk.Bridge
 import com.mentra.bluetoothsdk.GlassesHeat
@@ -103,6 +104,24 @@ private val CAMERA_COMMANDS = setOf(
     MessageType.BUTTON_PHOTO_SUBSCRIBE, MessageType.BUTTON_PHOTO_UNSUBSCRIBE,
 )
 
+private const val WARM_UP_DEFAULT_MS = 15_000
+private const val WARM_UP_MAX_MS = 300_000
+private const val FOV_LEASE_DEFAULT_MS = 300_000
+private const val FOV_LEASE_MAX_MS = 600_000
+
+/** [request] as Mentra Live takes it: a manual ISO only with a manual exposure, and no value that means nothing. */
+internal fun possible(request: PhotoRequest): PhotoRequest {
+    val exposureTimeNs = request.exposureTimeNs?.takeIf { it > 0 }
+    return request.copy(
+            exposureTimeNs = exposureTimeNs,
+            iso = request.iso?.takeIf { exposureTimeNs != null && it > 0 },
+            aeExposureDivisor = request.aeExposureDivisor?.takeIf { it > 1 },
+            isoCap = request.isoCap?.takeIf { it > 0 },
+    )
+}
+
+private fun possibleFov(fov: Int) = fov.coerceIn(CameraFov.MIN_FOV, CameraFov.MAX_FOV)
+
 /** Mentra Live: JSON and K900 frames on GATT. */
 open class MentraLive : MentraLiveBase() {
     override fun sendPhoneHello(reason: String) {
@@ -151,6 +170,89 @@ open class MentraLive : MentraLiveBase() {
         onSent?.invoke()
         return true
     }
+
+    // Mentra Live answers a camera value it can't do with one it can, or drops it, as released.
+    // The phone does the same here, before sending.
+
+    override fun uploadPhoto(request: PhotoRequest) = super.uploadPhoto(possible(request))
+
+    override fun capturePhoto(request: PhotoRequest, deferred: Boolean) =
+            super.capturePhoto(possible(request), deferred)
+
+    override fun subscribeButtonPhotos(request: PhotoRequest?) =
+            super.subscribeButtonPhotos(request?.let(::possible))
+
+    override fun warmUpCamera(
+            requestId: String,
+            size: PhotoSize,
+            mode: PhotoMode,
+            exposureTimeNs: Long?,
+            durationMs: Int,
+            zsl: Boolean?,
+            mfnr: Boolean?,
+    ) = super.warmUpCamera(
+            requestId,
+            size,
+            mode,
+            exposureTimeNs?.takeIf { it > 0 },
+            if (durationMs > 0) minOf(durationMs, WARM_UP_MAX_MS) else WARM_UP_DEFAULT_MS,
+            zsl,
+            mfnr,
+    )
+
+    override fun sendButtonPhotoSettings(
+            requestId: String?,
+            size: String?,
+            mfnr: Boolean?,
+            zsl: Boolean?,
+            noiseReduction: Boolean?,
+            edgeEnhancement: Boolean?,
+            ispDigitalGain: Int?,
+            ispAnalogGain: String?,
+            aeExposureDivisor: Int?,
+            isoCap: Int?,
+            compress: String?,
+            sound: Boolean?,
+            resetCaptureTuning: Boolean,
+    ) = super.sendButtonPhotoSettings(
+            requestId, size, mfnr, zsl, noiseReduction, edgeEnhancement, ispDigitalGain, ispAnalogGain,
+            aeExposureDivisor?.takeIf { it > 1 }, isoCap?.takeIf { it > 0 }, compress, sound, resetCaptureTuning,
+    )
+
+    override fun sendCameraFovSetting(requestId: String?, fov: Int, roiPosition: Int) =
+            super.sendCameraFovSetting(requestId, possibleFov(fov), roiPosition)
+
+    override fun sendCameraFovOverride(
+            requestId: String,
+            leaseId: String,
+            fov: Int,
+            roiPosition: Int,
+            ttlMs: Int,
+    ) = super.sendCameraFovOverride(
+            requestId,
+            leaseId,
+            possibleFov(fov),
+            roiPosition,
+            if (ttlMs > 0) minOf(ttlMs, FOV_LEASE_MAX_MS) else FOV_LEASE_DEFAULT_MS,
+    )
+
+    override fun startVideoRecording(
+            requestId: String,
+            save: Boolean,
+            sound: Boolean,
+            width: Int?,
+            height: Int?,
+            fps: Int?,
+            maxRecordingTimeMinutes: Int,
+    ) = super.startVideoRecording(
+            requestId,
+            save,
+            sound,
+            width?.takeIf { it > 0 },
+            height?.takeIf { it > 0 },
+            fps?.takeIf { it > 0 },
+            maxOf(maxRecordingTimeMinutes, 0),
+    )
 
     override fun newFileChannel(): MentraLiveL2capChannel {
         // The ##…$$ K900 file frame is Mentra Live 1's, frozen in the field: same code

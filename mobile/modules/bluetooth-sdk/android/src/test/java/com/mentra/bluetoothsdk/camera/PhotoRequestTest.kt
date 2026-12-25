@@ -175,4 +175,15 @@ class PhotoRequestTest {
             .isInstanceOf(IllegalArgumentException::class.java)
             .hasMessage("Invalid transferMethod \"wifi\". Expected auto, direct, or ble.")
     }
+
+    @Test
+    fun `a given value is kept for the glasses to answer`() {
+        val given = PhotoRequest.fromMap(
+            mapOf("exposureTimeNs" to 0, "iso" to -1, "aeExposureDivisor" to 0, "isoCap" to 0))
+
+        assertThat(given.exposureTimeNs).isEqualTo(0.0)
+        assertThat(given.iso).isEqualTo(-1)
+        assertThat(given.aeExposureDivisor).isEqualTo(0)
+        assertThat(given.isoCap).isEqualTo(0)
+    }
 }

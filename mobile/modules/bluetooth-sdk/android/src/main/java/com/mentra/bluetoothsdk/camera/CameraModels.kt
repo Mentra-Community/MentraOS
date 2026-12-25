@@ -130,13 +130,11 @@ enum class CameraRoiPosition(val value: Int, val label: String) {
     }
 }
 
+/** Mentra Live 2 refuses a [fov] outside [MIN_FOV]..[MAX_FOV]; Mentra Live takes the nearest one. */
 class CameraFov @JvmOverloads constructor(
-    fov: Int = DEFAULT_FOV,
-    roiPosition: CameraRoiPosition = DEFAULT_ROI_POSITION,
+    val fov: Int = DEFAULT_FOV,
+    val roiPosition: CameraRoiPosition = DEFAULT_ROI_POSITION,
 ) {
-    val fov: Int = fov.coerceIn(MIN_FOV, MAX_FOV)
-    val roiPosition: CameraRoiPosition = roiPosition
-
     companion object {
         const val MIN_FOV = 62
         const val MAX_FOV = 118
@@ -262,13 +260,13 @@ data class PhotoRequest @JvmOverloads constructor(
             val rawExp = values["exposureTimeNs"] ?: values["exposure_time_ns"]
             val exposureTimeNs: Double? =
                 when (rawExp) {
-                    is Number -> rawExp.toDouble().takeIf { it.isFinite() && it > 0 }
+                    is Number -> rawExp.toDouble().takeIf { it.isFinite() }
                     else -> null
                 }
             val rawIso = values["iso"]
             val iso: Int? =
                 when (rawIso) {
-                    is Number -> rawIso.toDouble().takeIf { it.isFinite() && it > 0 }?.let { value ->
+                    is Number -> rawIso.toDouble().takeIf { it.isFinite() }?.let { value ->
                         when {
                             value > Int.MAX_VALUE.toDouble() -> Int.MAX_VALUE
                             else -> value.toInt()
@@ -276,9 +274,8 @@ data class PhotoRequest @JvmOverloads constructor(
                     }
                     else -> null
                 }
-            val aeDivisor =
-                numberValue(values, "aeExposureDivisor")?.takeIf { it > 1 }
-            val isoCap = numberValue(values, "isoCap")?.takeIf { it > 0 }
+            val aeDivisor = numberValue(values, "aeExposureDivisor")
+            val isoCap = numberValue(values, "isoCap")
             val ispDigitalGain = numberValue(values, "ispDigitalGain")
             val ispAnalogGain = stringValue(values, "ispAnalogGain")
 
@@ -366,10 +363,10 @@ data class VideoRecordingRequest(
     val requestId: String,
     val save: Boolean,
     val sound: Boolean,
-    // Optional per-recording overrides; 0 means "use the saved button-video default".
-    val width: Int = 0,
-    val height: Int = 0,
-    val fps: Int = 0,
+    // Optional per-recording overrides; null means "use the saved button-video default".
+    val width: Int? = null,
+    val height: Int? = null,
+    val fps: Int? = null,
     // Optional auto-stop timer in minutes; 0 = record until stopped/interrupted.
     val maxRecordingTimeMinutes: Int = 0,
 )

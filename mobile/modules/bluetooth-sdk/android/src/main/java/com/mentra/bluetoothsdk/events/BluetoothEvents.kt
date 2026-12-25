@@ -183,6 +183,7 @@ data class RgbLedControlResponseEvent(
     val requestId: String get() = stringValue(values, "requestId").orEmpty()
     val state: String get() = stringValue(values, "state") ?: "error"
     val errorCode: String? get() = stringValue(values, "errorCode")
+    val errorMessage: String? get() = stringValue(values, "errorMessage")
 }
 
 interface MentraBluetoothSdkListener {

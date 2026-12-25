@@ -1831,11 +1831,11 @@ struct ViewState {
     }
 
     func capturePhoto(_ request: PhotoRequest, deferred: Bool) throws {
-        try liveSgc().capturePhoto(request.routedForCapture(), deferred: deferred)
+        try liveSgc().capturePhoto(request, deferred: deferred)
     }
 
     func subscribeButtonPhotos(_ request: PhotoRequest?) throws {
-        try liveSgc().subscribeButtonPhotos(request?.routedForCapture())
+        try liveSgc().subscribeButtonPhotos(request)
     }
 
     func fetchPhoto(_ request: PhotoRequest, preview: Bool) throws {
@@ -1872,11 +1872,11 @@ struct ViewState {
     }
 
     func startVideoRecording(
-        _ requestId: String, _ save: Bool, _ sound: Bool, _ width: Int = 0, _ height: Int = 0,
-        _ fps: Int = 0, _ maxRecordingTimeMinutes: Int = 0
+        _ requestId: String, _ save: Bool, _ sound: Bool, _ width: Int? = nil, _ height: Int? = nil,
+        _ fps: Int? = nil, _ maxRecordingTimeMinutes: Int = 0
     ) {
         Bridge.log(
-            "MAN: onStartVideoRecording: requestId=\(requestId), save=\(save), sound=\(sound), resolution=\(width)x\(height)@\(fps)fps, maxRecordingTimeMinutes=\(maxRecordingTimeMinutes)"
+            "MAN: onStartVideoRecording: requestId=\(requestId), save=\(save), sound=\(sound), resolution=\(width ?? 0)x\(height ?? 0)@\(fps ?? 0)fps, maxRecordingTimeMinutes=\(maxRecordingTimeMinutes)"
         )
         sgc?.startVideoRecording(
             requestId: requestId, save: save, sound: sound, width: width, height: height,
@@ -1961,17 +1961,16 @@ struct ViewState {
     }
 
     func uploadPhoto(_ request: PhotoRequest) {
-        let routed = request.routedForCapture()
         Bridge.log(
-            "MAN: PHOTO PIPELINE [4/6] DeviceManager.uploadPhoto requestId=\(routed.requestId) webhookUrl=\(routed.webhookUrl ?? "nil") size=\(routed.size.rawValue) compress=\(routed.compress.rawValue) save=\(routed.save) sound=\(routed.sound) exposureTimeNs=\(routed.exposureTimeNs.map { String($0) } ?? "nil") iso=\(routed.iso.map { String($0) } ?? "auto") aeDivisor=\(routed.aeExposureDivisor.map { String($0) } ?? "nil") isoCap=\(routed.isoCap.map { String($0) } ?? "nil") sgc=\(sgc != nil ? String(describing: type(of: sgc!)) : "null")"
+            "MAN: PHOTO PIPELINE [4/6] DeviceManager.uploadPhoto requestId=\(request.requestId) webhookUrl=\(request.webhookUrl ?? "nil") size=\(request.size.rawValue) compress=\(request.compress.rawValue) save=\(request.save) sound=\(request.sound) exposureTimeNs=\(request.exposureTimeNs.map { String($0) } ?? "nil") iso=\(request.iso.map { String($0) } ?? "auto") aeDivisor=\(request.aeExposureDivisor.map { String($0) } ?? "nil") isoCap=\(request.isoCap.map { String($0) } ?? "nil") sgc=\(sgc != nil ? String(describing: type(of: sgc!)) : "null")"
         )
         guard let sgc else {
             Bridge.log(
-                "MAN: PHOTO PIPELINE - sgc is null (glasses not connected); dropping requestId=\(routed.requestId)"
+                "MAN: PHOTO PIPELINE - sgc is null (glasses not connected); dropping requestId=\(request.requestId)"
             )
             return
         }
-        sgc.uploadPhoto(routed)
+        sgc.uploadPhoto(request)
     }
 
     func connectDefault(requiresAncs: Bool = true) {

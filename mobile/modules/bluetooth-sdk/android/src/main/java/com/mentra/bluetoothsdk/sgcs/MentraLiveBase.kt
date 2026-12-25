@@ -7092,13 +7092,13 @@ abstract class MentraLiveBase : SGCManager() {
      * and send it once taken, or its preview first and the photo on [fetchPhoto]; on older glasses it comes
      * whole now, as a file.
      */
-    fun capturePhoto(request: PhotoRequest, deferred: Boolean) = sendTakePhoto(request, localFile = !deferred, deferred)
+    open fun capturePhoto(request: PhotoRequest, deferred: Boolean) = sendTakePhoto(request, localFile = !deferred, deferred)
 
     /**
      * Short presses of the camera button take a photo with these settings and name it, until
      * [request] is null. The glasses drop it when the phone goes.
      */
-    fun subscribeButtonPhotos(request: PhotoRequest?) {
+    open fun subscribeButtonPhotos(request: PhotoRequest?) {
         val json = JSONObject()
         if (request == null) {
             json.put("type", MessageType.BUTTON_PHOTO_UNSUBSCRIBE)
@@ -7117,8 +7117,8 @@ abstract class MentraLiveBase : SGCManager() {
         json.put("compress", request.compress.value)
         json.put("save", request.save)
         json.put("sound", request.sound)
-        request.exposureTimeNs?.takeIf { it > 0 }?.let { json.put("exposureTimeNs", it) }
-        request.iso?.takeIf { it > 0 }?.let { json.put("iso", it) }
+        request.exposureTimeNs?.let { json.put("exposureTimeNs", it.toLong()) }
+        request.iso?.let { json.put("iso", it) }
         PhotoRequest.appendScanFields(json, request)
     }
 
@@ -7259,7 +7259,7 @@ abstract class MentraLiveBase : SGCManager() {
         }
     }
 
-    fun warmUpCamera(
+    open fun warmUpCamera(
         requestId: String,
         size: PhotoSize,
         mode: PhotoMode = PhotoMode.PHOTO,
@@ -7286,7 +7286,7 @@ abstract class MentraLiveBase : SGCManager() {
             val sizeValue = size.value
             json.put("size", if (sizeValue.isNotEmpty()) sizeValue else "medium")
             json.put("mode", mode.value)
-            if (exposureTimeNs != null && exposureTimeNs > 0L) {
+            if (exposureTimeNs != null) {
                 json.put("exposureTimeNs", exposureTimeNs)
             }
             if (mfnr != null) {
@@ -7295,7 +7295,7 @@ abstract class MentraLiveBase : SGCManager() {
             if (zsl != null) {
                 json.put("zsl", zsl)
             }
-            json.put("durationMs", if (durationMs > 0) durationMs else 15000)
+            json.put("durationMs", durationMs)
             sendJson(json, true)
         } catch (e: JSONException) {
             Log.e(TAG, "Error creating camera warm up JSON", e)
@@ -8763,7 +8763,7 @@ abstract class MentraLiveBase : SGCManager() {
         )
     }
 
-    fun sendButtonPhotoSettings(
+    open fun sendButtonPhotoSettings(
         requestId: String?,
         size: String?,
         mfnr: Boolean?,
@@ -8805,10 +8805,10 @@ abstract class MentraLiveBase : SGCManager() {
             if (!ispAnalogGain.isNullOrEmpty()) {
                 command.put("ispAnalogGain", ispAnalogGain)
             }
-            if (aeExposureDivisor != null && aeExposureDivisor > 1) {
+            if (aeExposureDivisor != null) {
                 command.put("aeExposureDivisor", aeExposureDivisor)
             }
-            if (isoCap != null && isoCap > 0) {
+            if (isoCap != null) {
                 command.put("isoCap", isoCap)
             }
             if (!compress.isNullOrEmpty()) {
@@ -11592,7 +11592,7 @@ abstract class MentraLiveBase : SGCManager() {
         sendCameraFovSetting(null, fov, roiPosition)
     }
 
-    fun sendCameraFovSetting(requestId: String?, fov: Int, roiPosition: Int) {
+    open fun sendCameraFovSetting(requestId: String?, fov: Int, roiPosition: Int) {
         Bridge.log("LIVE: Sending camera FOV setting: fov=" + fov + ", roiPosition=" + roiPosition)
 
         if (!GlassesTransport.shared.reachable()) {
@@ -11616,7 +11616,7 @@ abstract class MentraLiveBase : SGCManager() {
         }
     }
 
-    fun sendCameraFovOverride(
+    open fun sendCameraFovOverride(
         requestId: String,
         leaseId: String,
         fov: Int,
@@ -11711,7 +11711,7 @@ abstract class MentraLiveBase : SGCManager() {
             save: Boolean,
             sound: Boolean
     ) {
-        startVideoRecording(requestId, save, sound, 0, 0, 0, 0) // Use defaults
+        startVideoRecording(requestId, save, sound, null, null, null, 0) // Use defaults
     }
 
     /**
@@ -11719,18 +11719,18 @@ abstract class MentraLiveBase : SGCManager() {
      * @param requestId Request ID for tracking
      * @param save Whether to save the video
      * @param sound Whether to enable start/stop sounds
-     * @param width Video width (0 for default)
-     * @param height Video height (0 for default)
-     * @param fps Video frame rate (0 for default)
+     * @param width Video width (null for default)
+     * @param height Video height (null for default)
+     * @param fps Video frame rate (null for default)
      * @param maxRecordingTimeMinutes Auto-stop timer in minutes (0 = record until stopped)
      */
     override fun startVideoRecording(
             requestId: String,
             save: Boolean,
             sound: Boolean,
-            width: Int,
-            height: Int,
-            fps: Int,
+            width: Int?,
+            height: Int?,
+            fps: Int?,
             maxRecordingTimeMinutes: Int
     ) {
         Bridge.log(
@@ -11763,20 +11763,20 @@ abstract class MentraLiveBase : SGCManager() {
             json.put("save", save)
             json.put("sound", sound)
 
-            // Auto-stop timer; only sent when set (> 0). 0 = record until stopped.
-            if (maxRecordingTimeMinutes > 0) {
+            // Auto-stop timer; only sent when set. 0 = record until stopped.
+            if (maxRecordingTimeMinutes != 0) {
                 json.put("maxRecordingTimeMinutes", maxRecordingTimeMinutes)
             }
 
             // Add video settings when any field is overridden. Each field is sent
-            // only when > 0; the glasses merge the missing fields onto their saved
+            // only when given; the glasses merge the missing fields onto their saved
             // button-video defaults, so a partial override (e.g. fps-only) still
             // takes effect instead of being dropped here.
-            if (width > 0 || height > 0 || fps > 0) {
+            if (width != null || height != null || fps != null) {
                 val settings = JSONObject()
-                if (width > 0) settings.put("width", width)
-                if (height > 0) settings.put("height", height)
-                if (fps > 0) settings.put("fps", fps)
+                width?.let { settings.put("width", it) }
+                height?.let { settings.put("height", it) }
+                fps?.let { settings.put("fps", it) }
                 json.put("settings", settings)
             }
 

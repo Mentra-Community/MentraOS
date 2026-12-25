@@ -2139,8 +2139,8 @@ class MentraLiveBase: NSObject, SGCManager {
         json["compress"] = request.compress.rawValue
         json["save"] = request.save
         json["sound"] = request.sound
-        if let e = request.exposureTimeNs, e.isFinite, e > 0, e <= Double(Int64.max) { json["exposureTimeNs"] = Int64(e) }
-        if let iso = request.iso, iso > 0 { json["iso"] = iso }
+        if let ns = request.exposureTimeNs, ns.isFinite { json["exposureTimeNs"] = ns.rounded(.towardZero) }
+        if let iso = request.iso { json["iso"] = iso }
         request.appendScanFields(to: &json)
     }
 
@@ -2249,11 +2249,11 @@ class MentraLiveBase: NSObject, SGCManager {
             "requestId": requestId,
             "size": allowedSizes.contains(sizeRaw) ? sizeRaw : "medium",
             "mode": mode.rawValue,
-            "durationMs": durationMs > 0 ? durationMs : 15000,
+            "durationMs": durationMs,
         ]
 
-        if let e = exposureTimeNs, e.isFinite, e > 0, e <= Double(Int64.max) {
-            json["exposureTimeNs"] = Int64(e)
+        if let exposureTimeNs, exposureTimeNs.isFinite {
+            json["exposureTimeNs"] = exposureTimeNs.rounded(.towardZero)
         }
         if let mfnr {
             json["mfnr"] = mfnr
@@ -6234,6 +6234,173 @@ class MentraLiveBase: NSObject, SGCManager {
         resetSecurePairingSession()
         stopObservingAudioSetupInputs()
     }
+
+    // MARK: - Camera commands Mentra Live overrides
+
+    func sendButtonPhotoSettings(requestId: String?, settings: PhotoCaptureDefaults) {
+        var details = settings.size.map { "size=\($0.rawValue)" } ?? "size=unchanged"
+        if let mfnr = settings.mfnr {
+            details += ", mfnr=\(mfnr)"
+        }
+        if let zsl = settings.zsl {
+            details += ", zsl=\(zsl)"
+        }
+        if let noiseReduction = settings.noiseReduction {
+            details += ", noiseReduction=\(noiseReduction)"
+        }
+        if let edgeEnhancement = settings.edgeEnhancement {
+            details += ", edgeEnhancement=\(edgeEnhancement)"
+        }
+        if let ispDigitalGain = settings.ispDigitalGain {
+            details += ", ispDigitalGain=\(ispDigitalGain)"
+        }
+        if let ispAnalogGain = settings.ispAnalogGain {
+            details += ", ispAnalogGain=\(ispAnalogGain)"
+        }
+        if let aeExposureDivisor = settings.aeExposureDivisor {
+            details += ", aeExposureDivisor=\(aeExposureDivisor)"
+        }
+        if let isoCap = settings.isoCap {
+            details += ", isoCap=\(isoCap)"
+        }
+        if let compress = settings.compress {
+            details += ", compress=\(compress)"
+        }
+        if let sound = settings.sound {
+            details += ", sound=\(sound)"
+        }
+        Bridge.log("Sending button photo setting: \(details)")
+
+        guard GlassesTransport.shared.reachable() else {
+            Bridge.log("Cannot send button photo settings - not connected")
+            return
+        }
+
+        var json: [String: Any] = [
+            "type": "button_photo_setting",
+        ]
+        if let size = settings.size {
+            json["size"] = size.rawValue
+        }
+        if let requestId, !requestId.isEmpty {
+            json["request_id"] = requestId
+        }
+        if let mfnr = settings.mfnr {
+            json["mfnr"] = mfnr
+        }
+        if let zsl = settings.zsl {
+            json["zsl"] = zsl
+        }
+        if let noiseReduction = settings.noiseReduction {
+            json["noiseReduction"] = noiseReduction
+        }
+        if let edgeEnhancement = settings.edgeEnhancement {
+            json["edgeEnhancement"] = edgeEnhancement
+        }
+        if let ispDigitalGain = settings.ispDigitalGain {
+            json["ispDigitalGain"] = ispDigitalGain
+        }
+        if let ispAnalogGain = settings.ispAnalogGain, !ispAnalogGain.isEmpty {
+            json["ispAnalogGain"] = ispAnalogGain
+        }
+        if let aeExposureDivisor = settings.aeExposureDivisor {
+            json["aeExposureDivisor"] = aeExposureDivisor
+        }
+        if let isoCap = settings.isoCap {
+            json["isoCap"] = isoCap
+        }
+        if let compress = settings.compress {
+            json["compress"] = compress.rawValue
+        }
+        if let sound = settings.sound {
+            json["sound"] = sound
+        }
+        if settings.resetCaptureTuning == true {
+            json["resetCaptureTuning"] = true
+        }
+        sendJson(json, wakeUp: true)
+    }
+
+    func sendCameraFovSetting(requestId: String?, fov: Int, roiPosition: Int) {
+        Bridge.log("Sending camera FOV setting: fov=\(fov), roiPosition=\(roiPosition)")
+
+        guard GlassesTransport.shared.reachable() else {
+            Bridge.log("Cannot send camera FOV setting - not connected")
+            return
+        }
+
+        var json: [String: Any] = [
+            "type": "camera_fov_setting",
+            "params": [
+                "fov": fov,
+                "roi_position": roiPosition,
+            ],
+        ]
+        if let requestId, !requestId.isEmpty {
+            json["request_id"] = requestId
+        }
+        sendJson(json, wakeUp: true)
+    }
+
+    func sendCameraFovOverride(
+        requestId: String,
+        leaseId: String,
+        fov: Int,
+        roiPosition: Int,
+        ttlMs: Int
+    ) {
+        sendJson(
+            [
+                "type": "camera_fov_override",
+                "request_id": requestId,
+                "params": [
+                    "lease_id": leaseId,
+                    "fov": fov,
+                    "roi_position": roiPosition,
+                    "ttl_ms": ttlMs,
+                ],
+            ],
+            wakeUp: true
+        )
+    }
+
+    func startVideoRecording(
+        requestId: String, save: Bool, sound: Bool, width: Int?, height: Int?, fps: Int?,
+        maxRecordingTimeMinutes: Int
+    ) {
+        Bridge.log(
+            "Starting video recording on glasses: requestId=\(requestId), save=\(save), sound=\(sound), resolution=\(width ?? 0)x\(height ?? 0)@\(fps ?? 0)fps, maxRecordingTimeMinutes=\(maxRecordingTimeMinutes)"
+        )
+
+        guard GlassesTransport.shared.reachable() else {
+            Bridge.log("Cannot start video recording - not connected")
+            return
+        }
+
+        var json: [String: Any] = [
+            "type": "start_video_recording",
+            "requestId": requestId,
+            "save": save,
+            "sound": sound,
+        ]
+        // Auto-stop timer; only sent when set. 0 = record until stopped.
+        if maxRecordingTimeMinutes != 0 {
+            json["maxRecordingTimeMinutes"] = maxRecordingTimeMinutes
+        }
+
+        // Add video settings when any field is overridden. Each field is sent
+        // only when given; the glasses merge the missing fields onto their saved
+        // button-video defaults, so a partial override (e.g. fps-only) still
+        // takes effect instead of being dropped here.
+        if width != nil || height != nil || fps != nil {
+            var settings: [String: Any] = [:]
+            if let width { settings["width"] = width }
+            if let height { settings["height"] = height }
+            if let fps { settings["fps"] = fps }
+            json["settings"] = settings
+        }
+        sendJson(json, wakeUp: true)
+    }
 }
 
 // MARK: - Audio setup
@@ -7195,138 +7362,11 @@ extension MentraLiveBase {
         sendButtonPhotoSettings(requestId: requestId, settings: PhotoCaptureDefaults(size: PhotoSize(normalizedRawValue: size)))
     }
 
-    func sendButtonPhotoSettings(requestId: String?, settings: PhotoCaptureDefaults) {
-        var details = settings.size.map { "size=\($0.rawValue)" } ?? "size=unchanged"
-        if let mfnr = settings.mfnr {
-            details += ", mfnr=\(mfnr)"
-        }
-        if let zsl = settings.zsl {
-            details += ", zsl=\(zsl)"
-        }
-        if let noiseReduction = settings.noiseReduction {
-            details += ", noiseReduction=\(noiseReduction)"
-        }
-        if let edgeEnhancement = settings.edgeEnhancement {
-            details += ", edgeEnhancement=\(edgeEnhancement)"
-        }
-        if let ispDigitalGain = settings.ispDigitalGain {
-            details += ", ispDigitalGain=\(ispDigitalGain)"
-        }
-        if let ispAnalogGain = settings.ispAnalogGain {
-            details += ", ispAnalogGain=\(ispAnalogGain)"
-        }
-        if let aeExposureDivisor = settings.aeExposureDivisor {
-            details += ", aeExposureDivisor=\(aeExposureDivisor)"
-        }
-        if let isoCap = settings.isoCap {
-            details += ", isoCap=\(isoCap)"
-        }
-        if let compress = settings.compress {
-            details += ", compress=\(compress)"
-        }
-        if let sound = settings.sound {
-            details += ", sound=\(sound)"
-        }
-        Bridge.log("Sending button photo setting: \(details)")
-
-        guard GlassesTransport.shared.reachable() else {
-            Bridge.log("Cannot send button photo settings - not connected")
-            return
-        }
-
-        var json: [String: Any] = [
-            "type": "button_photo_setting",
-        ]
-        if let size = settings.size {
-            json["size"] = size.rawValue
-        }
-        if let requestId, !requestId.isEmpty {
-            json["request_id"] = requestId
-        }
-        if let mfnr = settings.mfnr {
-            json["mfnr"] = mfnr
-        }
-        if let zsl = settings.zsl {
-            json["zsl"] = zsl
-        }
-        if let noiseReduction = settings.noiseReduction {
-            json["noiseReduction"] = noiseReduction
-        }
-        if let edgeEnhancement = settings.edgeEnhancement {
-            json["edgeEnhancement"] = edgeEnhancement
-        }
-        if let ispDigitalGain = settings.ispDigitalGain {
-            json["ispDigitalGain"] = ispDigitalGain
-        }
-        if let ispAnalogGain = settings.ispAnalogGain, !ispAnalogGain.isEmpty {
-            json["ispAnalogGain"] = ispAnalogGain
-        }
-        if let aeExposureDivisor = settings.aeExposureDivisor, aeExposureDivisor > 1 {
-            json["aeExposureDivisor"] = aeExposureDivisor
-        }
-        if let isoCap = settings.isoCap, isoCap > 0 {
-            json["isoCap"] = isoCap
-        }
-        if let compress = settings.compress {
-            json["compress"] = compress.rawValue
-        }
-        if let sound = settings.sound {
-            json["sound"] = sound
-        }
-        if settings.resetCaptureTuning == true {
-            json["resetCaptureTuning"] = true
-        }
-        sendJson(json, wakeUp: true)
-    }
-
     func sendCameraFovSetting() {
         let settings = DeviceStore.shared.get("bluetooth", "camera_fov") as? [String: Any] ?? ["fov": 118, "roi_position": 0]
         let fov = settings["fov"] as? Int ?? CameraFov.defaultFov
         let roiPosition = settings["roi_position"] as? Int ?? 0
         sendCameraFovSetting(requestId: nil, fov: fov, roiPosition: roiPosition)
-    }
-
-    func sendCameraFovSetting(requestId: String?, fov: Int, roiPosition: Int) {
-        Bridge.log("Sending camera FOV setting: fov=\(fov), roiPosition=\(roiPosition)")
-
-        guard GlassesTransport.shared.reachable() else {
-            Bridge.log("Cannot send camera FOV setting - not connected")
-            return
-        }
-
-        var json: [String: Any] = [
-            "type": "camera_fov_setting",
-            "params": [
-                "fov": fov,
-                "roi_position": roiPosition,
-            ],
-        ]
-        if let requestId, !requestId.isEmpty {
-            json["request_id"] = requestId
-        }
-        sendJson(json, wakeUp: true)
-    }
-
-    func sendCameraFovOverride(
-        requestId: String,
-        leaseId: String,
-        fov: Int,
-        roiPosition: Int,
-        ttlMs: Int
-    ) {
-        sendJson(
-            [
-                "type": "camera_fov_override",
-                "request_id": requestId,
-                "params": [
-                    "lease_id": leaseId,
-                    "fov": fov,
-                    "roi_position": roiPosition,
-                    "ttl_ms": ttlMs,
-                ],
-            ],
-            wakeUp: true
-        )
     }
 
     func releaseCameraFovOverride(requestId: String, leaseId: String) {
@@ -7361,7 +7401,7 @@ extension MentraLiveBase {
 
     func startVideoRecording(requestId: String, save: Bool, sound: Bool) {
         startVideoRecording(
-            requestId: requestId, save: save, sound: sound, width: 0, height: 0, fps: 0,
+            requestId: requestId, save: save, sound: sound, width: nil, height: nil, fps: nil,
             maxRecordingTimeMinutes: 0
         )
     }
@@ -7447,44 +7487,6 @@ extension MentraLiveBase {
 
     func sendButtonMaxRecordingTime(_ minutes: Int) {
         sendButtonMaxRecordingTime(requestId: nil, minutes: minutes)
-    }
-
-    func startVideoRecording(
-        requestId: String, save: Bool, sound: Bool, width: Int, height: Int, fps: Int,
-        maxRecordingTimeMinutes: Int
-    ) {
-        Bridge.log(
-            "Starting video recording on glasses: requestId=\(requestId), save=\(save), sound=\(sound), resolution=\(width)x\(height)@\(fps)fps, maxRecordingTimeMinutes=\(maxRecordingTimeMinutes)"
-        )
-
-        guard GlassesTransport.shared.reachable() else {
-            Bridge.log("Cannot start video recording - not connected")
-            return
-        }
-
-        var json: [String: Any] = [
-            "type": "start_video_recording",
-            "requestId": requestId,
-            "save": save,
-            "sound": sound,
-        ]
-        // Auto-stop timer; only sent when set (> 0). 0 = record until stopped.
-        if maxRecordingTimeMinutes > 0 {
-            json["maxRecordingTimeMinutes"] = maxRecordingTimeMinutes
-        }
-
-        // Add video settings when any field is overridden. Each field is sent
-        // only when > 0; the glasses merge the missing fields onto their saved
-        // button-video defaults, so a partial override (e.g. fps-only) still
-        // takes effect instead of being dropped here.
-        if width > 0 || height > 0 || fps > 0 {
-            var settings: [String: Any] = [:]
-            if width > 0 { settings["width"] = width }
-            if height > 0 { settings["height"] = height }
-            if fps > 0 { settings["fps"] = fps }
-            json["settings"] = settings
-        }
-        sendJson(json, wakeUp: true)
     }
 
     func stopVideoRecording(requestId: String) {
