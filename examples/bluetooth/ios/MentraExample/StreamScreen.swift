@@ -412,7 +412,7 @@ struct StreamScreen: View {
                     .foregroundColor(AppColor.ink)
             }
             HStack(spacing: 10) {
-                StreamSliderNudgeButton(label: "-", disabled: streamActive || model.streamFps <= 1) {
+                StreamSliderNudgeButton(label: "-", disabled: streamActive || model.streamFps <= BluetoothViewModel.streamMinFps) {
                     model.setStreamFps(model.streamFps - 1)
                 }
                 Slider(
@@ -420,23 +420,23 @@ struct StreamScreen: View {
                         get: { Double(model.streamFps) },
                         set: { model.setStreamFps(Int($0.rounded())) }
                     ),
-                    in: 1 ... 24,
+                    in: Double(BluetoothViewModel.streamMinFps) ... Double(BluetoothViewModel.streamMaxFps),
                     step: 1
                 )
                 .tint(AppColor.greenAccent)
                 .disabled(streamActive)
-                StreamSliderNudgeButton(label: "+", disabled: streamActive || model.streamFps >= 24) {
+                StreamSliderNudgeButton(label: "+", disabled: streamActive || model.streamFps >= BluetoothViewModel.streamMaxFps) {
                     model.setStreamFps(model.streamFps + 1)
                 }
             }
             HStack {
-                Text("1")
+                Text("\(BluetoothViewModel.streamMinFps)")
                 Spacer()
                 if streamActive {
                     Text("Read-only while streaming")
                 }
                 Spacer()
-                Text("24")
+                Text("\(BluetoothViewModel.streamMaxFps)")
             }
             .font(.system(size: 11, weight: .medium))
             .foregroundColor(AppColor.muted)

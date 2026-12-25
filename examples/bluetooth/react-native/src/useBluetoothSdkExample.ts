@@ -277,7 +277,8 @@ export const PHOTO_ISO_CAP_OPTIONS: PhotoIsoCap[] = [400, 800, 1600];
 export const PHOTO_ISP_DIGITAL_GAIN_OPTIONS: PhotoIspDigitalGain[] = [0, 1, 2, 4];
 export const PHOTO_ISP_ANALOG_GAIN_OPTIONS: PhotoIspAnalogGain[] = ['low'];
 export const PHOTO_TUNING_FLAG_OPTIONS: PhotoTuningFlag[] = ['unset', 'on', 'off'];
-export const STREAM_MIN_FPS = 1;
+/** The slowest stream Mentra Live and Mentra Live 2 do. */
+export const STREAM_MIN_FPS = 5;
 export const STREAM_MAX_FPS = 24;
 export const STREAM_DEFAULT_FPS = 15;
 export const PHOTO_EXPOSURE_MIN_NS = 1_000_000;
@@ -2581,7 +2582,10 @@ export function useBluetoothSdkExample(options: BluetoothSdkExampleOptions = {})
       type: 'start_stream',
       video: {fps: streamFps},
     } satisfies StreamStartRequest;
-    const status = await BluetoothSdk.startStream(params);
+    const status = await BluetoothSdk.startStream(params).catch((error) => {
+      setStreamStatus(`Stream start failed: ${formatError(error)}`);
+      throw error;
+    });
     addEvent('LIVE', `stream ${status.status}`);
     activeStreamIdRef.current = streamId;
     setStreamRequested(true);
@@ -2613,6 +2617,7 @@ export function useBluetoothSdkExample(options: BluetoothSdkExampleOptions = {})
       setStreamPreviewReady(false);
       setStreamStatus('Starting WebRTC stream to phone; waiting for preview');
     } catch (error) {
+      setStreamStatus(`Stream start failed: ${formatError(error)}`);
       await MentraVideoStreamReceiver.stopWebRtcReceiver().catch(() => undefined);
       setDirectStreamReceiverRunning(false);
       setDirectStreamWhipUrl(null);

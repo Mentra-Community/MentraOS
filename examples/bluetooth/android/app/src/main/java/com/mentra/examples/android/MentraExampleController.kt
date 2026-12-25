@@ -219,6 +219,9 @@ const val PHOTO_EXPOSURE_DEFAULT_NS = 8_333_333
 const val PHOTO_ISO_MIN = 100
 const val PHOTO_ISO_MAX = 6400
 const val PHOTO_ISO_DEFAULT = 200
+/** The slowest stream Mentra Live and Mentra Live 2 do. */
+const val STREAM_MIN_FPS = 5
+const val STREAM_MAX_FPS = 24
 const val CAMERA_FOV_MIN = 62
 const val CAMERA_FOV_MAX = 118
 const val CAMERA_FOV_DEFAULT = 102
@@ -1548,7 +1551,7 @@ class MentraExampleController(context: Context) : MentraBluetoothSdkCallback(), 
         if (state.streamRequested || state.streamStartedAt != null) {
             return
         }
-        state = state.copy(streamFps = fps.coerceIn(1, 24))
+        state = state.copy(streamFps = fps.coerceIn(STREAM_MIN_FPS, STREAM_MAX_FPS))
     }
 
     fun toggleStream() {
@@ -1653,14 +1656,19 @@ class MentraExampleController(context: Context) : MentraBluetoothSdkCallback(), 
     }
 
     private suspend fun startStream(streamUrl: String, streamId: String, protocol: String) {
-        val status = withContext(Dispatchers.IO) {
-            mentraBluetoothSdk.startStream(
-                StreamRequest(
-                    streamUrl = streamUrl,
-                    streamId = streamId,
-                    video = StreamVideoConfig(fps = state.streamFps),
+        val status = try {
+            withContext(Dispatchers.IO) {
+                mentraBluetoothSdk.startStream(
+                    StreamRequest(
+                        streamUrl = streamUrl,
+                        streamId = streamId,
+                        video = StreamVideoConfig(fps = state.streamFps),
+                    )
                 )
-            )
+            }
+        } catch (error: Throwable) {
+            state = state.copy(streamStatus = "Stream start failed: ${error.message}")
+            throw error
         }
         addEvent("LIVE", "stream ${summarize(status.values)}")
         activeStreamId = streamId

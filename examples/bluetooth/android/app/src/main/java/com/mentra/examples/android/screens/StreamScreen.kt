@@ -50,6 +50,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mentra.examples.android.MentraExampleController
+import com.mentra.examples.android.STREAM_MAX_FPS
+import com.mentra.examples.android.STREAM_MIN_FPS
 import com.mentra.bluetoothsdk.StreamResolvedConfig
 import com.mentra.examples.android.elapsedText
 import com.mentra.examples.android.isGlassesConnected
@@ -648,27 +650,27 @@ private fun StreamFpsSlider(enabled: Boolean, value: Int, onValueChange: (Int) -
             Text("$value fps", color = AppColor.ink, fontSize = 13.sp, fontWeight = FontWeight.Bold)
         }
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-            SliderNudgeButton("-", enabled = enabled && value > 1) {
+            SliderNudgeButton("-", enabled = enabled && value > STREAM_MIN_FPS) {
                 onValueChange(value - 1)
             }
             Slider(
                 enabled = enabled,
                 value = value.toFloat(),
                 onValueChange = { onValueChange(it.roundToInt()) },
-                valueRange = 1f..24f,
-                steps = 22,
+                valueRange = STREAM_MIN_FPS.toFloat()..STREAM_MAX_FPS.toFloat(),
+                steps = STREAM_MAX_FPS - STREAM_MIN_FPS - 1,
                 modifier = Modifier.weight(1f),
             )
-            SliderNudgeButton("+", enabled = enabled && value < 24) {
+            SliderNudgeButton("+", enabled = enabled && value < STREAM_MAX_FPS) {
                 onValueChange(value + 1)
             }
         }
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text("1", color = AppColor.muted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+            Text("$STREAM_MIN_FPS", color = AppColor.muted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
             if (!enabled) {
                 Text("Read-only while streaming", color = AppColor.muted, fontSize = 11.sp, fontWeight = FontWeight.Medium)
             }
-            Text("24", color = AppColor.muted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+            Text("$STREAM_MAX_FPS", color = AppColor.muted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
         }
     }
 }

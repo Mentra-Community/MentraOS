@@ -418,6 +418,9 @@ final class BluetoothViewModel: NSObject, ObservableObject, MentraBluetoothSDKDe
             savePersistedCloudUrls()
         }
     }
+    /// The slowest stream Mentra Live and Mentra Live 2 do.
+    static let streamMinFps = 5
+    static let streamMaxFps = 24
     @Published private(set) var streamFps = 15
     @Published private(set) var streamCloudServerEnabled = false
     @Published private(set) var directStreamReceiverRunning = false
@@ -1759,7 +1762,12 @@ final class BluetoothViewModel: NSObject, ObservableObject, MentraBluetoothSDKDe
                     do {
                         try await self.sendDirectPhoneStartStream(streamUrl: url, streamId: streamId)
                     } catch {
-                        self.streamStatus = "WebRTC stream failed: \(error.localizedDescription)"
+                        guard self.activeStreamId == streamId else { return }
+                        self.activeStreamId = nil
+                        self.stopDirectPhoneStreamReceiver(status: "WebRTC stream failed: \(error.localizedDescription)")
+                        self.streamRequested = false
+                        self.streamResolvedConfig = nil
+                        self.streamStartedAt = nil
                         self.append(tag: "TX", text: "direct phone stream failed: \(error.localizedDescription)")
                     }
                 }
@@ -1840,13 +1848,19 @@ final class BluetoothViewModel: NSObject, ObservableObject, MentraBluetoothSDKDe
     }
 
     private func startStream(streamUrl: String, streamId: String, protocol selectedProtocol: ExampleStreamProtocol) async throws {
-        let status = try await mentraBluetoothSdk.startStream(
-            StreamRequest(
-                streamUrl: streamUrl,
-                streamId: streamId,
-                video: StreamVideoConfig(fps: streamFps)
+        let status: StreamStatusEvent
+        do {
+            status = try await mentraBluetoothSdk.startStream(
+                StreamRequest(
+                    streamUrl: streamUrl,
+                    streamId: streamId,
+                    video: StreamVideoConfig(fps: streamFps)
+                )
             )
-        )
+        } catch {
+            streamStatus = "Stream start failed: \(error.localizedDescription)"
+            throw error
+        }
         append(tag: "LIVE", text: "stream \(summarize(status.values))")
         activeStreamId = streamId
         streamRequested = true
@@ -2006,7 +2020,7 @@ final class BluetoothViewModel: NSObject, ObservableObject, MentraBluetoothSDKDe
 
     func setStreamFps(_ fps: Int) {
         guard !streamRequested, streamStartedAt == nil else { return }
-        streamFps = min(24, max(1, fps))
+        streamFps = min(Self.streamMaxFps, max(Self.streamMinFps, fps))
     }
 
     func requestWifiScan() {
