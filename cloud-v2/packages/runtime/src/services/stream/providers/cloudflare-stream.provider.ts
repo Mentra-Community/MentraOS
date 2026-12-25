@@ -36,31 +36,14 @@
 import type { ManagedStream, StreamOptions, StreamStatusResult } from "@mentra/cloud-protocol/camera";
 import type {
   StreamCleanupResult,
-  StreamDiscoveryResult,
   StreamProvider,
 } from "../stream.service";
+import { StreamRateLimitError } from "../stream-rate-limit.error";
 
 const CF_API = "https://api.cloudflare.com/client/v4";
 
 /** Cloudflare's minimum for `deleteRecordingAfterDays`. A floor, not the policy. */
 const RECORDING_RETENTION_DAYS = 30;
-
-interface LiveInputSummary {
-  uid?: string;
-  created?: string;
-  modified?: string;
-  meta?: unknown;
-}
-
-/** `GET /live_inputs` -- every input on the account. */
-interface LiveInputListResult {
-  result?: {
-    liveInputs?: LiveInputSummary[];
-    range?: number;
-    total?: number;
-  };
-  success: boolean;
-}
 
 /** `GET /live_inputs/:uid/videos` -- the recordings produced by an input. */
 interface VideoListResult {
@@ -122,6 +105,13 @@ export function createCloudflareStreamProvider(): StreamProvider {
   const base = `${CF_API}/accounts/${accountId}/stream/live_inputs`;
   const authHeaders = { Authorization: `Bearer ${apiToken}` };
 
+  /** Authed fetch that names a 429, whose body Cloudflare can leave as `null`. */
+  async function request(url: string, init: RequestInit = {}): Promise<Response> {
+    const res = await fetch(url, { ...init, headers: { ...authHeaders, ...init.headers } });
+    if (res.status === 429) throw new StreamRateLimitError(res.headers.get("Retry-After"));
+    return res;
+  }
+
   /** Playback host for a live input. Falls back to Cloudflare's shared host. */
   function playbackUrls(uid: string): { hls: string; dash: string } {
     const host = customerSubdomain
@@ -161,28 +151,22 @@ export function createCloudflareStreamProvider(): StreamProvider {
     return state === "connected" || state === "reconnected" || state === "live";
   }
 
-  function isMentraInput(input: LiveInputSummary): boolean {
-    if (!input.meta || typeof input.meta !== "object") return false;
-    const name = (input.meta as Record<string, unknown>).name;
-    return typeof name === "string" && name.startsWith("mentra-");
-  }
-
   async function getLiveInput(inputUid: string): Promise<NonNullable<LiveInputResult["result"]> | null> {
-    const res = await fetch(`${base}/${inputUid}`, { headers: authHeaders });
+    const res = await request(`${base}/${inputUid}`);
     if (res.status === 404) return null;
 
-    const body = (await res.json()) as LiveInputResult;
-    if (!res.ok || !body.success || !body.result) {
-      const detail = body.errors?.map((e) => e.message).join("; ") ?? res.statusText;
+    const body = (await res.json()) as LiveInputResult | null;
+    if (!res.ok || !body?.success || !body.result) {
+      const detail = body?.errors?.map((e) => e.message).join("; ") ?? res.statusText;
       throw new Error(`cloudflare live input get failed: ${detail}`);
     }
     return body.result;
   }
 
   async function disableInput(inputUid: string): Promise<boolean> {
-    const res = await fetch(`${base}/${inputUid}`, {
+    const res = await request(`${base}/${inputUid}`, {
       method: "PUT",
-      headers: { ...authHeaders, "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ enabled: false }),
     });
     if (res.status === 404) return false;
@@ -191,10 +175,7 @@ export function createCloudflareStreamProvider(): StreamProvider {
   }
 
   async function deleteInput(inputUid: string): Promise<void> {
-    const res = await fetch(`${base}/${inputUid}`, {
-      method: "DELETE",
-      headers: authHeaders,
-    });
+    const res = await request(`${base}/${inputUid}`, { method: "DELETE" });
     if (!res.ok && res.status !== 404) {
       throw new Error(`cloudflare live input delete failed: ${res.status}`);
     }
@@ -218,7 +199,7 @@ export function createCloudflareStreamProvider(): StreamProvider {
    * from a safe deferral.
    */
   async function cleanupRecordings(inputUid: string): Promise<RecordingCleanupResult> {
-    const listed = await fetch(`${base}/${inputUid}/videos`, { headers: authHeaders });
+    const listed = await request(`${base}/${inputUid}/videos`);
     if (!listed.ok) {
       throw new Error(`cloudflare recording list failed: ${listed.status}`);
     }
@@ -242,29 +223,13 @@ export function createCloudflareStreamProvider(): StreamProvider {
         continue;
       }
 
-      const res = await fetch(`${CF_API}/accounts/${accountId}/stream/${video.uid}`, {
+      const res = await request(`${CF_API}/accounts/${accountId}/stream/${video.uid}`, {
         method: "DELETE",
-        headers: authHeaders,
       });
       if (res.ok || res.status === 404) deleted += 1;
       else failed += 1;
     }
     return { deleted, failed, pending, seen: videos.length };
-  }
-
-  async function listLiveInputs(): Promise<{
-    inputs: LiveInputSummary[];
-    total: number;
-  }> {
-    const listed = await fetch(base, { headers: authHeaders });
-    if (!listed.ok) throw new Error(`cloudflare live input list failed: ${listed.status}`);
-
-    const body = (await listed.json()) as LiveInputListResult;
-    const inputs = body.result?.liveInputs;
-    if (!body.success || !Array.isArray(inputs)) {
-      throw new Error("cloudflare live input list returned an invalid response");
-    }
-    return { inputs, total: body.result?.total ?? inputs.length };
   }
 
   /**
@@ -276,8 +241,9 @@ export function createCloudflareStreamProvider(): StreamProvider {
   async function cleanupInput(
     inputUid: string,
     allowEmpty: boolean,
+    alreadyDisabled = false,
   ): Promise<StreamCleanupResult> {
-    if (!(await disableInput(inputUid))) return { recordings: 0, input: "missing" };
+    if (!alreadyDisabled && !(await disableInput(inputUid))) return { recordings: 0, input: "missing" };
 
     const cleanup = await cleanupRecordings(inputUid);
     if (cleanup.failed > 0) {
@@ -296,30 +262,23 @@ export function createCloudflareStreamProvider(): StreamProvider {
     // abandonment grace period. Verify provider state before disabling it.
     const current = await getLiveInput(inputUid);
     if (!current) return { recordings: 0, input: "missing" };
-    if (isReclaimProtectedState(currentStatus(current).state)) {
-      return { recordings: 0, input: "retained" };
+    // Cloudflare can report a disabled input as connected long after its stream
+    // ended. Only cleanup disables inputs, and nobody can publish to one, so
+    // the status protects enabled inputs only.
+    const disabled = current.enabled === false;
+    if (!disabled && isReclaimProtectedState(currentStatus(current).state)) {
+      return { recordings: 0, input: "retained", live: true };
     }
-    return await cleanupInput(inputUid, true);
-  }
-
-  async function discover(): Promise<StreamDiscoveryResult> {
-    const listed = await listLiveInputs();
-    const inputs = listed.inputs.flatMap((input) => {
-      if (!input.uid || !isMentraInput(input)) return [];
-      const createdAt = Date.parse(input.created ?? input.modified ?? "");
-      if (!Number.isFinite(createdAt)) return [];
-      return [{ streamId: input.uid, createdAt }];
-    });
-    return { inputs, truncated: listed.total > listed.inputs.length };
+    return await cleanupInput(inputUid, true, disabled);
   }
 
   return {
     name: "cloudflare",
 
     async provision(mentraUserId: string, opts: StreamOptions): Promise<ManagedStream> {
-      const res = await fetch(base, {
+      const res = await request(base, {
         method: "POST",
-        headers: { ...authHeaders, "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           meta: { name: `mentra-${mentraUserId}` },
           // `automatic` is required: HLS/DASH playback does not work with
@@ -332,9 +291,9 @@ export function createCloudflareStreamProvider(): StreamProvider {
           deleteRecordingAfterDays: RECORDING_RETENTION_DAYS,
         }),
       });
-      const body = (await res.json()) as LiveInputResult;
-      if (!res.ok || !body.success || !body.result) {
-        const detail = body.errors?.map((e) => e.message).join("; ") ?? res.statusText;
+      const body = (await res.json()) as LiveInputResult | null;
+      if (!res.ok || !body?.success || !body.result) {
+        const detail = body?.errors?.map((e) => e.message).join("; ") ?? res.statusText;
         throw new Error(`cloudflare live input create failed: ${detail}`);
       }
       const { uid, rtmps, srt, webRTC, webRTCPlayback } = body.result;
@@ -402,6 +361,5 @@ export function createCloudflareStreamProvider(): StreamProvider {
     },
 
     reclaim,
-    discover,
   };
 }
