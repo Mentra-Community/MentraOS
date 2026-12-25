@@ -59,4 +59,12 @@ RUN bun run build:admin && mkdir -p /app/admin-dist && cp -R websites/admin/dist
 # the right one per-service from deploy/porter.shared.yaml.
 EXPOSE 3000 3001 3002 8000
 
+# The services run as the base image's own user (uid 1000), and write temporary
+# files under /tmp. In /app that user can add files to packages/core only: the
+# Azure installer (execute_admin_script in installer/setup.py) puts its script
+# there. A number, not a name, so Kubernetes can check it when runAsNonRoot is
+# set.
+RUN chown 1000:1000 /app/cloud-v2/packages/core
+USER 1000:1000
+
 # No CMD — rendered Porter services set their own `run:`.
