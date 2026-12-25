@@ -114,7 +114,7 @@ console.log(`Exported ${exportedXcodeVariables - 1} build variables for Xcode ch
 console.log(`Passing ${archiveBuildSettings.length - 1} build variables as Xcode archive settings`);
 
 // In CI, switch the Mentra app target's Release config to MANUAL signing
-// with the fastlane match-installed AppStore profile. Without this,
+// with the App Store profile the job installed. Without this,
 // Expo's prebuild leaves the project in Automatic mode which on a CI
 // runner picks a lingering Apple Development cert from the login keychain
 // (instead of the match-installed Apple Distribution cert) and fails
@@ -125,10 +125,11 @@ console.log(`Passing ${archiveBuildSettings.length - 1} build variables as Xcode
 // Static libs and Debug configs are untouched.
 const isCIForSigning = process.env.CI === 'true' || process.env.GITHUB_ACTIONS === 'true';
 // The app this build is (MENTRA_APP_TRACK; the iOS bundle ID is the Android
-// package), and its App Store profile: match's for the Mentra App, the one
-// release-ios.yml installs for the dev app.
+// package), its App Store profile, and its certificate: the ones the release
+// installs (install-ios-signing.sh, the certificate by SHA-1), or match's.
 const bundleId = createRequire(import.meta.url)('./android-package-name.cjs').resolveAndroidPackageName();
-const appStoreProfile = process.env.MENTRA_IOS_APPSTORE_PROFILE || `match AppStore ${bundleId}`;
+const appStoreProfile = process.env.MENTRA_CI_PROVISIONING_PROFILE_NAME || `match AppStore ${bundleId}`;
+const signingIdentity = process.env.MENTRA_CI_CODE_SIGN_IDENTITY || 'Apple Distribution';
 if (isCIForSigning) {
   const pbxprojPath = path.resolve('ios/Mentra.xcodeproj/project.pbxproj');
   let pbxproj = await (await import('fs/promises')).readFile(pbxprojPath, 'utf-8');
@@ -151,8 +152,8 @@ if (isCIForSigning) {
     releaseConfigStart,
     `${releaseConfigStart}
 \t\t\t\tCODE_SIGN_STYLE = Manual;
-\t\t\t\tCODE_SIGN_IDENTITY = "Apple Distribution";
-\t\t\t\t"CODE_SIGN_IDENTITY[sdk=iphoneos*]" = "Apple Distribution";
+\t\t\t\tCODE_SIGN_IDENTITY = "${signingIdentity}";
+\t\t\t\t"CODE_SIGN_IDENTITY[sdk=iphoneos*]" = "${signingIdentity}";
 \t\t\t\tPROVISIONING_PROFILE_SPECIFIER = "${appStoreProfile}";`,
   );
   pbxproj = before + updatedAfter;
@@ -295,6 +296,8 @@ if (isCIForSigning) {
 	<string>T5XXXL6N36</string>
 	<key>signingStyle</key>
 	<string>manual</string>
+	<key>signingCertificate</key>
+	<string>${signingIdentity}</string>
 	<key>provisioningProfiles</key>
 	<dict>
 		<key>${bundleId}</key>
