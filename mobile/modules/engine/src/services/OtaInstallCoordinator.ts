@@ -529,11 +529,19 @@ class OtaInstallCoordinator {
       this.emitInternalChange()
       return
     }
+    // The phone runs a Live 2 update itself: once a watchdog failed it and its link was taken down, that
+    // run can't go on, and no glasses session is there to reconcile with. A BES write still under way
+    // is left alone.
+    const legs = this.phoneLegs
+    if (this.errorMsg && legs && !legs.failed && (!legs.hasBes || legs.besDone)) {
+      legs.failed = true
+      if (this.otaStartOwnership) this.otaStartOwnership.outcome = "rejected"
+    }
     const store = useGlassesStore.getState()
     // A failed phone-run step is this session's authoritative status, not the idle glasses.
     const otaStatus = this.phoneStepStatus ?? store.otaStatus
     const otaProgress = store.otaProgress
-    const authoritativeFailure = otaStatus?.status === "failed" || otaProgress?.status === "FAILED"
+    const authoritativeFailure = legs?.failed || otaStatus?.status === "failed" || otaProgress?.status === "FAILED"
     const hasUnfinishedSession =
       (!!otaStatus &&
         otaStatus.status !== "idle" &&
@@ -2207,6 +2215,12 @@ class OtaInstallCoordinator {
               },
               (sent) => onProgress(sent),
             )
+          },
+          restartLink: async (component) => {
+            // A watchdog already failed this update and took its link down: its reason stands.
+            if (this.errorMsg) throw new Error(this.errorMsg)
+            await hotspotOtaTransport.restartLink(checked, component)
+            if (running() && this.progressTimeout) this.armProgressTimeout(this.progressTimeoutMs)
           },
           releaseSource: () => this.teardownHotspotTransport(),
           publish: (status) => {

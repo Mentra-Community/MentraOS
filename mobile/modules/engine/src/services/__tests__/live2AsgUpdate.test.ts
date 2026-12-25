@@ -6,6 +6,7 @@ import type {OtaStatus} from "@mentra/bluetooth-sdk"
 import {
   type Live2AsgRequestType,
   type Live2AsgStep,
+  LINK_RESTARTS,
   planLive2AsgStep,
   runLive2AsgStep,
   STREAM_RANGE_BYTES,
@@ -189,6 +190,9 @@ function run(
         onProgress(length)
         receive(offset, length)
       },
+      restartLink: async (_component: Live2AsgStep["component"]) => {
+        order.push("restartLink")
+      },
       releaseSource: async () => {
         order.push("releaseSource")
       },
@@ -307,6 +311,139 @@ describe("runLive2AsgStep", () => {
     await expect(settle(runLive2AsgStep(systemStep, run(request, receive).run))).rejects.toThrow("update_engine_error=9")
     expect(g.installs).toBe(STREAM_RESUMES + 1)
     expect(g.requests.map((q) => q.type)).not.toContain("reboot")
+  })
+
+  /** Glasses whose reader waits on a dead connection after a cut: they drop the range sent again and ask for nothing. */
+  function deafAfterCuts(cuts: number[], hearAgain = true) {
+    const fake = glasses()
+    let deaf = false
+    const left = [...cuts]
+    const r = run(
+      async (type, body, timeoutMs, onProgress) => {
+        const answer = await fake.request(type, body, timeoutMs, onProgress)
+        if (deaf && type === "state") answer.stream = {sha256: systemSha}
+        return answer
+      },
+      (offset, length) => {
+        if (deaf) return
+        if (left.length && offset >= left[0]) {
+          left.shift()
+          deaf = true
+          return
+        }
+        fake.receive(offset, length)
+      },
+    )
+    r.run.restartLink = async () => {
+      r.order.push("restartLink")
+      if (hearAgain) deaf = false
+    }
+    return {g: fake.g, r}
+  }
+
+  test("system: glasses that ask for nothing after a cut go on once the link restarts, for every cut", async () => {
+    const {g, r} = deafAfterCuts([2 * STREAM_RANGE_BYTES, 10 * STREAM_RANGE_BYTES])
+    const started = Date.now()
+    await settle(runLive2AsgStep(systemStep, r.run))
+    expect(r.order.filter((o) => o === "restartLink")).toHaveLength(2)
+    // One install: update_engine went on reading, from where it was.
+    expect(g.installs).toBe(1)
+    expect(g.ranges.filter(([offset]) => offset === 0)).toHaveLength(1)
+    expect(g.system).toBe(systemStep.version)
+    expect(Date.now() - started).toBeLessThan(3 * 60_000)
+  })
+
+  test("system: a stream that stays silent fails after its link restarts", async () => {
+    const {g, r} = deafAfterCuts([STREAM_RANGE_BYTES], false)
+    await expect(settle(runLive2AsgStep(systemStep, r.run))).rejects.toThrow("stopped reaching the glasses")
+    expect(r.order.filter((o) => o === "restartLink")).toHaveLength(LINK_RESTARTS)
+    expect(g.requests.map((q) => q.type)).not.toContain("reboot")
+  })
+
+  test("system: a range still waiting for the network is no reason to restart the link", async () => {
+    const {g, request, receive} = glasses()
+    const r = run(request, receive)
+    const send = r.run.sendRange
+    let waited = false
+    r.run.sendRange = async (step, offset, length, onProgress) => {
+      if (offset > 0 && !waited) {
+        waited = true
+        await new Promise((resolve) => setTimeout(resolve, 100_000))
+      }
+      return send(step, offset, length, onProgress)
+    }
+    await settle(runLive2AsgStep(systemStep, r.run))
+    expect(r.order).not.toContain("restartLink")
+    expect(g.system).toBe(systemStep.version)
+  })
+
+  test("system: asks again, a bounded number of times, when the glasses gave up waiting for bytes", async () => {
+    const {g, request} = glasses({installError: "apply_refused: stream_stalled"})
+    const r = run(request)
+    await expect(settle(runLive2AsgStep(systemStep, r.run))).rejects.toThrow("apply_refused: stream_stalled")
+    expect(r.order.filter((o) => o === "restartLink")).toHaveLength(LINK_RESTARTS)
+    expect(g.requests.filter((q) => q.type === "install")).toHaveLength(LINK_RESTARTS + 1)
+  })
+
+  test("client: glasses that dropped the last range get it once the link restarts", async () => {
+    const {g, request} = glasses()
+    let deaf = true
+    let progress: ((p: Record<string, unknown>) => void) | undefined
+    const r = run(
+      async (type, body, timeoutMs, onProgress) => {
+        if (type === "install") {
+          progress = onProgress
+          onProgress?.({need: 0, length: clientStep.size})
+          return new Promise(() => {})
+        }
+        return request(type, body, timeoutMs, onProgress)
+      },
+      () => {
+        if (!deaf) g.asg = Number(clientStep.version)
+      },
+    )
+    r.run.restartLink = async () => {
+      r.order.push("restartLink")
+      deaf = false
+      progress?.({need: 0, length: clientStep.size})
+    }
+    await settle(runLive2AsgStep(clientStep, r.run))
+    expect(r.order.filter((o) => o === "restartLink")).toHaveLength(1)
+    expect(r.published.at(-1)).toMatchObject({stepType: "apk", status: "complete"})
+  })
+
+  test("client: bytes sent again after a cut don't begin the install before the last range", async () => {
+    const size = 3 * STREAM_RANGE_BYTES
+    const step = {...clientStep, size}
+    const {g, request} = glasses()
+    let progress: ((p: Record<string, unknown>) => void) | undefined
+    let at = 0
+    let lost = 2
+    const need = () => progress?.({need: at, length: size - at})
+    const r = run(
+      async (type, body, timeoutMs, onProgress) => {
+        if (type !== "install") return request(type, body, timeoutMs, onProgress)
+        progress = onProgress
+        need()
+        return new Promise(() => {})
+      },
+      (offset, length) => {
+        // The second range is sent whole and lost, twice.
+        if (offset === STREAM_RANGE_BYTES && lost-- > 0) {
+          setTimeout(need, 1_000)
+          throw new GlassesError("unreachable")
+        }
+        const installing = r.published.some((status) => status.phase === "install")
+        expect(installing).toBe(false)
+        at = offset + length
+        if (at < size) setTimeout(need, 0)
+        else setTimeout(() => (g.asg = Number(step.version)), 5_000)
+      },
+    )
+    await settle(runLive2AsgStep(step, r.run))
+    expect(at).toBe(size)
+    expect(r.published.some((status) => status.phase === "install" && status.status === "in_progress")).toBe(true)
+    expect(r.published.at(-1)).toMatchObject({stepType: "apk", status: "complete"})
   })
 
   test("client: installs with no answer and completes once the restarted client reports its version", async () => {

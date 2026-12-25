@@ -90,6 +90,43 @@ it.each(["client", "system"] as const)(
   },
 )
 
+it("restarts the link for a Live 2 update once the old one is down, keeping the phone's files", async () => {
+  jest.useFakeTimers()
+  try {
+    let fast = "up"
+    service.linkState = jest.fn(() => ({fast}))
+    service.backgroundDelay = jest.fn((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)))
+    await hotspotOtaTransport.prepare(check, undefined, undefined, "system")
+    downloader.cleanupArtifacts.mockClear()
+    const restart = hotspotOtaTransport.restartLink(check, "system")
+    await jest.advanceTimersByTimeAsync(5_000)
+    expect(release).toHaveBeenCalledTimes(1)
+    expect(service.openFastLink).toHaveBeenCalledTimes(1)
+    fast = "down"
+    await jest.advanceTimersByTimeAsync(500)
+    await restart
+    expect(service.openFastLink).toHaveBeenCalledTimes(2)
+    expect(downloader.prepareArtifacts).toHaveBeenCalledTimes(2)
+    expect(downloader.cleanupArtifacts).not.toHaveBeenCalled()
+    expect(hotspotOtaTransport.serves(check)).toBe(true)
+  } finally {
+    jest.useRealTimers()
+  }
+})
+
+it("a teardown during a link restart ends it and removes the files", async () => {
+  service.linkState = jest.fn(() => ({fast: "up"}))
+  service.backgroundDelay = jest.fn(() => new Promise((resolve) => setImmediate(resolve)))
+  await hotspotOtaTransport.prepare(check, undefined, undefined, "system")
+  downloader.cleanupArtifacts.mockClear()
+  const restart = hotspotOtaTransport.restartLink(check, "system").catch((error: Error) => error)
+  await new Promise((resolve) => setImmediate(resolve))
+  await hotspotOtaTransport.teardown()
+  expect(await restart).toEqual(expect.objectContaining({message: expect.stringContaining("torn down")}))
+  expect(downloader.cleanupArtifacts).toHaveBeenCalled()
+  expect(service.openFastLink).toHaveBeenCalledTimes(1)
+})
+
 it("holds the link for the glasses to download from, serves on the phone's address, and releases it", async () => {
   expect(await hotspotOtaTransport.prepare(check)).toBe("http://192.168.43.2/version.json")
   expect(service.openFastLink).toHaveBeenCalledWith(

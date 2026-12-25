@@ -23,6 +23,7 @@ import {
   GlassesWifiError,
   openFastLink,
   backgroundDelay,
+  linkState,
   type FastLink,
 } from "@mentra/bluetooth-sdk/glasses-wifi"
 import {joinedGlassesIdentity} from "./HotspotGlassesIdentity"
@@ -54,6 +55,8 @@ const MAC_LOCATION_CAUSE =
 /** Joins after the first that may land on other glasses before the update stops and says so. */
 const WRONG_GLASSES_REJOINS = 2
 const OTA_LINK_WAIT_MS = 3 * 60_000
+/** How long a restart waits for the released link to go down: it lingers 5 s, then the glasses are told. */
+const LINK_DOWN_WAIT_MS = 15_000
 
 export class HotspotOtaTransportError extends Error {
   constructor(
@@ -144,6 +147,24 @@ class HotspotOtaTransport {
     } finally {
       if (this.preparing === preparation) this.preparing = null
     }
+  }
+
+  /**
+   * Take the link down and bring it up again for the Live 2 update being sent, whose files stay on the
+   * phone (each is verified again). A hold that followed the release at once would get the same link, so
+   * this waits for it to go; one that another feature holds stays up.
+   */
+  async restartLink(checkResult: OtaCheckCurrentGlassesResult, live2: "client" | "system"): Promise<void> {
+    if (!this.serves(checkResult)) throw new Error("The OTA transfer is no longer active")
+    const teardown = this.teardown(true)
+    const generation = this.generation
+    await teardown
+    const deadline = Date.now() + LINK_DOWN_WAIT_MS
+    while (linkState().fast === "up" && Date.now() < deadline && generation === this.generation) {
+      await backgroundDelay(250)
+    }
+    if (generation !== this.generation) throw new Error("The hotspot OTA transport was torn down")
+    await this.prepare(checkResult, undefined, undefined, live2)
   }
 
   /** Outbound ranges wait on the Wi-Fi hold, never on a phone HTTP listener. */
@@ -407,7 +428,7 @@ class HotspotOtaTransport {
     }
   }
 
-  async teardown(): Promise<void> {
+  async teardown(keepArtifacts = false): Promise<void> {
     this.generation += 1
     this.served = null
     this.url = null
@@ -429,7 +450,7 @@ class HotspotOtaTransport {
       if (!this.serverStarted) {
         // A server that has not stopped can still read these files.
         try {
-          await cleanupArtifacts()
+          if (!keepArtifacts) await cleanupArtifacts()
           this.prepared = []
         } catch (error) {
           errors.push(error)

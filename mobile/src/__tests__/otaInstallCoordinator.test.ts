@@ -66,11 +66,18 @@ jest.mock("../../modules/engine/src/services/HotspotOtaTransport", () => {
   const state: {served: unknown; url: string | null} = {served: null, url: null}
   const prepareImpl = jest.fn()
   const teardownImpl = jest.fn()
+  const restartImpl = jest.fn()
   return {
     hotspotOtaTransport: {
       state,
       prepareImpl,
       teardownImpl,
+      restartImpl,
+      restartLink: async (checkResult: unknown, mode: string) => {
+        if (checkResult === null || state.served !== checkResult)
+          throw new Error("The OTA transfer is no longer active")
+        await restartImpl(mode)
+      },
       prepare: async (checkResult: unknown, onProgress: unknown, onEndpoint: unknown, mode?: string) => {
         const url = await prepareImpl(checkResult, onProgress, onEndpoint, ...(mode ? [mode] : []))
         state.served = checkResult
@@ -113,6 +120,7 @@ const mockedHotspotTransport = jest.requireMock("../../modules/engine/src/servic
   state: {served: unknown; url: string | null}
   prepareImpl: jest.Mock
   teardownImpl: jest.Mock
+  restartImpl: jest.Mock
   endpoint: jest.Mock
 }
 const mockHotspotPrepare = mockedHotspotTransport.prepareImpl
@@ -3843,6 +3851,54 @@ describe("OtaInstallCoordinator Live 2 over the update requests", () => {
     await jest.advanceTimersByTimeAsync(180_000)
     expect(glasses.system).toBe("306000267")
     expect(otaInstallCoordinator.snapshot().displayState).toBe("complete")
+  })
+
+  it("recovers by itself when the glasses ask for nothing after a cut", async () => {
+    const glasses = live2Glasses()
+    const send = transport.sendFile.getMockImplementation()!
+    let lost: {need: number; length: number} | null = null
+    let cut = false
+    transport.sendFile.mockImplementation(async (to, file, onProgress) => {
+      if (file.offset === 16 * 1024 * 1024 && !cut) {
+        cut = true
+        lost = glasses.need
+        glasses.need = null
+      }
+      return send(to, file, onProgress)
+    })
+    mockedHotspotTransport.restartImpl.mockReset().mockImplementation(async () => {
+      glasses.need = lost
+    })
+    prepareLive2("mtk")
+    await jest.advanceTimersByTimeAsync(180_000)
+    expect(mockedHotspotTransport.restartImpl.mock.calls).toEqual([["system"]])
+    expect(glasses.requests.filter((r) => r.type === "install")).toHaveLength(1)
+    expect(glasses.system).toBe("306000267")
+    expect(otaInstallCoordinator.snapshot()).toMatchObject({displayState: "complete", errorMsg: ""})
+  })
+
+  it("starts a fresh run on the first Retry after the stall watchdog failed the update", async () => {
+    const glasses = live2Glasses()
+    const send = transport.sendFile.getMockImplementation()!
+    let cut = true
+    transport.sendFile.mockImplementation(async (to, file, onProgress) => {
+      // The network stays away for longer than the watchdog allows.
+      if (cut && file.offset > 0 && file.offset < systemSize - tail) return new Promise(() => {})
+      return send(to, file, onProgress)
+    })
+    prepareLive2("mtk")
+    await jest.advanceTimersByTimeAsync(130_000)
+    expect(otaInstallCoordinator.snapshot().displayState).toBe("failed")
+    expect(glasses.requests.filter((r) => r.type === "install")).toHaveLength(1)
+
+    cut = false
+    mockHotspotPrepare.mockResolvedValueOnce(null)
+    otaInstallCoordinator.retry()
+    await jest.advanceTimersByTimeAsync(180_000)
+    expect(glasses.requests.filter((r) => r.type === "install")).toHaveLength(2)
+    expect(bluetoothSdkMock.queryOtaStatus).not.toHaveBeenCalled()
+    expect(glasses.system).toBe("306000267")
+    expect(otaInstallCoordinator.snapshot()).toMatchObject({displayState: "complete", errorMsg: ""})
   })
 
   it("asks again for a reboot the glasses never got", async () => {

@@ -39,6 +39,17 @@ const ENGINE_TRANSFER_ERROR = 9
 export const STREAM_RANGE_BYTES = 16 * 1024 * 1024
 /** How many times a system's stream may stop for a dropped link and resume before the step fails. */
 export const STREAM_RESUMES = 10
+/** How long a stream may stand still, with the phone sending nothing, before its Wi-Fi link is restarted. */
+export const STREAM_STALL_MS = 30_000
+/**
+ * The same once the glasses took a client's last byte. They normally install and restart sooner, and the
+ * install itself needs no link; glasses that dropped the last range as it came are waiting for it.
+ */
+const CLIENT_TAKEN_STALL_MS = 60_000
+/** How many times a step restarts its Wi-Fi link before it fails. */
+export const LINK_RESTARTS = 5
+/** The glasses' package reader waited minutes for bytes: nothing was applied, so it can be asked again. */
+const STREAM_STALLED = "apply_refused: stream_stalled"
 /** How long after asking again the run waits before reading update_engine's error as a new one. */
 const RESUME_SETTLE_MS = 10_000
 
@@ -74,6 +85,11 @@ export type Live2AsgRun = {
    * transport; resolves once they took them. `onProgress` hears the bytes sent.
    */
   sendRange(step: Live2AsgStep, offset: number, length: number, onProgress: (sent: number) => void): Promise<void>
+  /**
+   * Takes the Wi-Fi link down and up, keeping the phone's files. Glasses clients whose reader waits on
+   * the connection of a link that dropped let go of it only then, and ask for the rest.
+   */
+  restartLink(component: Live2AsgStep["component"]): Promise<void>
   /** The glasses hold the image, or update_engine read it all: they need no link to the phone's files any more. */
   releaseSource(): Promise<void>
   /** Progress, as the glasses' own ota_status would show it. */
@@ -219,6 +235,8 @@ export async function runLive2AsgStep(step: Live2AsgStep, run: Live2AsgRun): Pro
       "in_progress",
       received,
     )
+  /** Where the furthest range the glasses took ends. */
+  let taken = 0
   let sending = false
   let pending: StreamNeed | null = null
   const send = (need: StreamNeed) => {
@@ -229,16 +247,26 @@ export async function runLive2AsgStep(step: Live2AsgStep, run: Live2AsgRun): Pro
       return
     }
     sending = true
-    // Bytes sent so far, whatever their offsets: the glasses read the package's end first.
+    // A client is read in order: the glasses have what comes before the range they ask for, and no
+    // more. A system's end is read first, so its bytes sent so far count whatever their offsets.
     let counted = 0
+    if (client) taken = need.offset
+    const length = Math.min(need.length, STREAM_RANGE_BYTES, step.size - need.offset)
     run
-      .sendRange(step, need.offset, Math.min(need.length, STREAM_RANGE_BYTES, step.size - need.offset), (sent) => {
-        if (sent <= counted) return
-        received = Math.min(step.size, received + sent - counted)
-        counted = sent
+      .sendRange(step, need.offset, length, (sent) => {
         lastTransfer = Date.now()
+        if (sent <= counted) return
+        received = client
+          ? Math.max(received, need.offset + sent)
+          : Math.min(step.size, received + sent - counted)
+        counted = sent
         publishTransfer()
-        if (client && received === step.size) publish("install", 0)
+      })
+      .then(() => {
+        lastTransfer = Date.now()
+        taken = Math.max(taken, need.offset + length)
+        // The Wi-Fi link goes once the install begins: only when the glasses took the last byte.
+        if (client && taken === step.size && run.isCurrent()) publish("install", 0)
       })
       // The glasses ask again for what didn't arrive.
       .catch((error: unknown) =>
@@ -275,6 +303,7 @@ export async function runLive2AsgStep(step: Live2AsgStep, run: Live2AsgRun): Pro
     if (factory && status === ENGINE_UPDATING) {
       publish("install", Math.min(99, percent))
     } else if (status === ENGINE_UPDATING) {
+      if (percent > applied) lastTransfer = Date.now()
       applied = Math.max(applied, percent)
       publishTransfer()
     } else if (status === ENGINE_VERIFYING || status === ENGINE_FINALIZING) {
@@ -311,8 +340,28 @@ export async function runLive2AsgStep(step: Live2AsgStep, run: Live2AsgRun): Pro
   let idleSince: number | null = null
   let resumes = 0
   let resumedAt = Date.now()
+  let linkRestarts = 0
+  const restartLink = async (why: string) => {
+    linkRestarts++
+    console.log(
+      `[OTA_PROGRESS] Live 2 ${step.component} ${why}: restarting the Wi-Fi link (${linkRestarts}/${LINK_RESTARTS})`,
+    )
+    await run.restartLink(step.component)
+    lastTransfer = Date.now()
+    idleSince = null
+  }
   while (run.isCurrent()) {
-    if (refused) throw new Error(`The glasses couldn't install ${step.component} ${step.version}: ${refused}`)
+    if (refused) {
+      if (factory || refused !== STREAM_STALLED || linkRestarts >= LINK_RESTARTS)
+        throw new Error(`The glasses couldn't install ${step.component} ${step.version}: ${refused}`)
+      await restartLink(refused)
+      if (!run.isCurrent()) return
+      refused = undefined
+      // A client starts over; a system goes on from what update_engine applied.
+      if (client) received = taken = 0
+      resumedAt = Date.now()
+      void install()
+    }
     if (client && Date.now() - lastTransfer > CLIENT_RESTART_MS)
       throw new Error(`The glasses did not start client ${step.version}`)
     let now: Live2State
@@ -329,6 +378,16 @@ export async function runLive2AsgStep(step: Live2AsgStep, run: Live2AsgRun): Pro
       return
     }
     const need = streamNeed(now.stream, step.sha256)
+    // While a range waits for a link that is down, it is sending. Once the link is back and nothing is
+    // on its way, a stream that stands still won't start again by itself.
+    const clientTaken = client && taken >= step.size
+    const streaming = client ? !clientTaken || linkRestarts === 0 : Number(now.engine?.status) === ENGINE_UPDATING
+    const stallMs = clientTaken ? CLIENT_TAKEN_STALL_MS : STREAM_STALL_MS
+    if (!factory && streaming && !sending && Date.now() - lastTransfer > stallMs) {
+      if (linkRestarts >= LINK_RESTARTS) throw new Error(`The ${step.component} update stopped reaching the glasses`)
+      await restartLink("stream stands still")
+      continue
+    }
     if (need) send(need)
     if (client) {
       // PackageInstaller replaces the process. Only the version reported after restart confirms success.
