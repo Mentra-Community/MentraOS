@@ -1,7 +1,12 @@
 /* eslint-disable no-restricted-imports */
 import * as RNFS from "@dr.pogodin/react-native-fs"
 
-import {acknowledgeCapture, fetchFile, listCaptures} from "../../../modules/engine/src/services/asg/glassesGallery"
+import {
+  acknowledgeCapture,
+  fetchFile,
+  listCaptures,
+  WIFI_ROUTE_WAIT_MS,
+} from "../../../modules/engine/src/services/asg/glassesGallery"
 
 jest.mock("@dr.pogodin/react-native-fs", () => ({
   unlink: jest.fn(() => Promise.resolve()),
@@ -18,6 +23,7 @@ type FileListener = (file: {
 }) => void
 const mockTransport = {
   request: jest.fn(),
+  routes: jest.fn(() => ({messages: ["bluetooth"], files: ["wifi"]})),
   fileListeners: new Set<FileListener>(),
   onFile: jest.fn((listener: FileListener) => {
     mockTransport.fileListeners.add(listener)
@@ -26,6 +32,10 @@ const mockTransport = {
 }
 
 jest.mock("@mentra/bluetooth-sdk/transport", () => ({glassesTransport: () => mockTransport}))
+
+jest.mock("../../../modules/engine/src/utils/timers", () => ({
+  BgTimer: {setTimeout: (callback: () => void, ms: number) => setTimeout(callback, ms)},
+}))
 
 const capture = (id: string) => ({
   capture_id: id,
@@ -82,11 +92,50 @@ describe("the glasses gallery over the transport", () => {
     expect(mockTransport.request).toHaveBeenLastCalledWith("asg", "gallery_ack", {capture_id: "IMG_1", ack_id: "ack-1"})
   })
 
+  it("asks for a file only once the transport's Wi-Fi socket is open", async () => {
+    jest.useFakeTimers()
+    try {
+      mockTransport.routes.mockReturnValueOnce({messages: ["bluetooth"], files: ["bluetooth"]})
+      mockTransport.request.mockImplementationOnce(async () => {
+        send({from: "asg", name: "gallery/VID_1/base.mp4", received: 10, size: 10, path: "/tmp/f4", sha256: "AB"})
+        return {}
+      })
+
+      const fetching = fetchFile("VID_1/base.mp4", 10, "/gallery/VID_1/base.mp4")
+      expect(mockTransport.request).not.toHaveBeenCalled()
+      await jest.advanceTimersByTimeAsync(100)
+
+      await expect(fetching).resolves.toBe("ab")
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  it("asks over what is up when the Wi-Fi socket never opens", async () => {
+    jest.useFakeTimers()
+    try {
+      mockTransport.routes.mockReturnValue({messages: ["bluetooth"], files: ["bluetooth"]})
+      mockTransport.request.mockRejectedValueOnce(new Error("unreachable"))
+
+      const failed = expect(fetchFile("VID_2/base.mp4", 10, "/gallery/VID_2/base.mp4")).rejects.toThrow("unreachable")
+      await jest.advanceTimersByTimeAsync(WIFI_ROUTE_WAIT_MS - 100)
+      expect(mockTransport.request).not.toHaveBeenCalled()
+      await jest.advanceTimersByTimeAsync(100)
+
+      await failed
+      expect(mockTransport.request).toHaveBeenCalled()
+    } finally {
+      mockTransport.routes.mockReturnValue({messages: ["bluetooth"], files: ["wifi"]})
+      jest.useRealTimers()
+    }
+  })
+
   it("deletes a gallery file that arrives after its fetch was cancelled", async () => {
     mockTransport.request.mockImplementationOnce(() => new Promise(() => {}))
     const controller = new AbortController()
 
     const fetching = fetchFile("IMG_2/base.mp4", 10, "/gallery/IMG_2/base.mp4", undefined, controller.signal)
+    await Promise.resolve()
     controller.abort()
     await expect(fetching).rejects.toThrow("Sync cancelled")
 

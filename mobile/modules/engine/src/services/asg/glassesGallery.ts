@@ -8,6 +8,7 @@ import * as RNFS from "@dr.pogodin/react-native-fs"
 import {glassesTransport, type IncomingFile} from "@mentra/bluetooth-sdk/transport"
 
 import {type CaptureGroup} from "../../types/asg"
+import {BgTimer} from "../../utils/timers"
 
 /** The name prefix of gallery files from the glasses. */
 const FILE_PREFIX = "gallery/"
@@ -25,6 +26,23 @@ function aborted(): Error {
   const error = new Error("Sync cancelled")
   error.name = "AbortError"
   return error
+}
+
+/** How long a fetch waits for the transport's Wi-Fi socket: past its 5 s retry. */
+export const WIFI_ROUTE_WAIT_MS = 10_000
+const WIFI_ROUTE_POLL_MS = 100
+
+/**
+ * The transport's Wi-Fi socket opens a moment after the glasses Wi-Fi link comes up, and the
+ * glasses pick a file's route once, when they start sending it: a fetch sent before the socket is
+ * open goes over Bluetooth for good. After the wait the fetch goes anyway, over what is up.
+ */
+async function waitForWifiRoute(signal?: AbortSignal): Promise<void> {
+  const deadline = Date.now() + WIFI_ROUTE_WAIT_MS
+  while (!glassesTransport().routes("asg").files.includes("wifi") && Date.now() < deadline) {
+    await new Promise<void>((resolve) => BgTimer.setTimeout(() => resolve(), WIFI_ROUTE_POLL_MS))
+    if (signal?.aborted) throw aborted()
+  }
 }
 
 /** Every page of the glasses' gallery list. */
@@ -88,6 +106,7 @@ export async function fetchFile(
   signal?: AbortSignal,
 ): Promise<string> {
   if (signal?.aborted) throw aborted()
+  await waitForWifiRoute(signal)
   listen()
   const key = FILE_PREFIX + name
   let waiter: Waiter | undefined
