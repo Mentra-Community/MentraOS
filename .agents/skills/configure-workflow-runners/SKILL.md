@@ -68,18 +68,12 @@ In the monorepo, `.github/AGENTS.md` gives the CI's intent and constraints
   Preserve the iOS build's concurrency pattern so newer commits can cancel superseded builds
   without cancelling another branch's work. Check the runner's repository access
   and required Xcode/toolchain before relying on it in another repo.
-- In the monorepo's pr.yml, pick by job size and signing:
-  - a short Mac job (a few minutes: Swift tests, SwiftPM exports) asks for
-    plan's `mac_light` (`runs-on: ${{ fromJSON(needs.plan.outputs.mac_light) }}`),
-    or `[light, mac-mini]` when it needs a logged-in macOS user (a
-    simulator) or secrets. The light runners (labels `light`, plus `mac-mini`
-    on the Mac mini's big-bob-light) have no `self-hosted`, `macOS` or
-    `shared` label, so no build lands on them; never put a build there.
-  - an unsigned build asks for plan's `mac_build`: `unsigned` (big-bob-2,
-    big-bob-3, and lab Mac CI runners without signing secrets) for
-    same-repository code, the `shared` runners for imported MentraOS PRs and
-    forks.
-  - a signing job keeps `[self-hosted, macOS, ARM64, shared]`.
+- In the monorepo's pr.yml, unsigned Mac jobs run on GitHub's own Macs, a new
+  machine for each job, billed by the minute. A build asks for plan's
+  `mac_build` (`runs-on: ${{ fromJSON(needs.plan.outputs.mac_build) }}`), a
+  short job for its `mac_light`. Both are `xcode-27`, the image with
+  `.xcode-version`'s Xcode on the smallest Mac: change them there, and never
+  give these jobs a signing key.
 - In the monorepo's release.yml, Mac jobs take their labels from the
   `channel` job: `mac_runner` for signed builds (`release-mac-dev`: big-bob-2,
   big-bob-3 and the lab MacBook's pro-1-build and pro-1-build-2; `release-mac`
@@ -95,8 +89,9 @@ no checkout; it never builds. Use the Linux runners above for general CI compute
 
 Do not introduce `ubuntu-latest`, `ubuntu-24.04`, `ubuntu-22.04`, or another
 GitHub-hosted Linux label unless the user explicitly requests an exception.
-Do not fall back to GitHub-hosted macOS when the office runner is unavailable;
-report the missing runner access or toolchain and continue independent work.
+GitHub-hosted macOS is for the monorepo jobs named above. For any other job,
+do not fall back to it when the office runner is unavailable: report the
+missing runner access or toolchain and continue independent work.
 
 ## Select Xcode in every self-hosted Mac job that builds
 
