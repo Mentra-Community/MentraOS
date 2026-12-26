@@ -547,6 +547,18 @@ test("iOS-only retry refreshes an already-completed incomplete notification with
   assert.equal(h.posts.length, 2)
 })
 
+test("a skipped iPhone build doesn't make the pull request's builds incomplete", async () => {
+  const h = harness({
+    files: [{filename: "mobile/app.config.ts"}],
+    ios: iosRun,
+    jobs: {3: [job("build", "skipped"), job("publish", "skipped")]},
+  })
+  await reconcileFromWorkflow("mentra-app-ios-build.yml", h, 3)
+  assert.match(h.posts[0].text, /ready to test/)
+  assert.match(h.written[0].body, /iPhone \/ Mac:\*\* built in the Mentra repository, not here\./)
+  assert.doesNotMatch(h.written[0].body, /incomplete/)
+})
+
 test("ASG-only recovery and reused ASG completion use the same reconciliation route", async () => {
   const h = harness({asg: {...run, conclusion: "failure"}})
   await reconcileFromWorkflow("mentra-app-android-build.yml", h, 2)

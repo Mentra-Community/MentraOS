@@ -30,6 +30,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 70
     steps:
+      # The Mentra App and its example are built and released from the Mentra
+      # repository. Stop before anything is built, deployed or uploaded.
+      - name: Stop, the example is released from the Mentra repository
+        run: |
+          echo "::error::The example app is released from the Mentra repository. Submit its beta review in App Store Connect. Nothing was submitted here."
+          exit 1
       - uses: actions/checkout@v4
 
       - uses: actions/setup-node@v4

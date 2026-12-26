@@ -86,6 +86,18 @@ jobs:
       merge_sha: ${{ steps.resolve.outputs.merge_sha }}
       head_ref: ${{ steps.resolve.outputs.head_ref }}
     steps:
+      # iPhone and Mac builds run in the Mentra repository. A pull request here
+      # skips them. A build somebody asked for by hand fails with the reason.
+      - name: Say where iPhone builds run
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          message="iPhone and Mac builds run in the Mentra repository, not here."
+          if [[ "$EVENT" == workflow_dispatch ]]; then
+            echo "::error::$message"
+            exit 1
+          fi
+          echo "::notice::$message"
       - uses: actions/checkout@v4
         with:
           ref: dev
@@ -106,6 +118,8 @@ jobs:
 
   build:
     needs: routine-pr
+    # Off here: see routine-pr. Skipping it also skips publish.
+    if: github.repository == 'Mentra-Community/Mentra'
     runs-on: [self-hosted, macOS, ARM64, shared]
     timeout-minutes: 90
     outputs:

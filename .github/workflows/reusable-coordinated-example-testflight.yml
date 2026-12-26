@@ -62,6 +62,12 @@ jobs:
       review_state: ${{ steps.preflight.outputs.review_state }}
       review_build_id: ${{ steps.preflight.outputs.review_build_id }}
     steps:
+      # The Mentra App and its example are built and released from the Mentra
+      # repository. Stop before anything is built, deployed or uploaded.
+      - name: Stop, the example is released from the Mentra repository
+        run: |
+          echo "::error::The example app is released to TestFlight from the Mentra repository. Nothing was uploaded here."
+          exit 1
       - name: Checkout MentraOS release source
         uses: actions/checkout@v4
         with:

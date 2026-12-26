@@ -154,7 +154,7 @@ export function prBuildComment({identity, sha, androidUrl, manifestUrl, targets,
           ...(ios.macInstallUrl ? [["Install on Mac", ios.macInstallUrl]] : []),
           [ios.macInstallUrl ? "Download Mac app (first-time setup)" : "Download Mac app", ios.assets.mac],
         ])}`
-      : `**iPhone / Mac:** ${ios.error || "not built for these changed paths."}`,
+      : `**iPhone / Mac:** ${ios.error || ios.note || "not built for these changed paths."}`,
     ...(example ? [`**Bluetooth example:** ${example.error || links([
       ...(example.androidUrl ? [["Download Android APK", example.androidUrl]] : []),
       ...(example.iphoneUrl ? [["Install on iPhone", example.iphoneUrl]] : []),
@@ -268,7 +268,9 @@ async function readBuild(github, context, pr, sha, lane) {
       )
       .map((job) => job.run_attempt),
   )
-  return {run, attempt, conclusion: cancelled ? "cancelled" : success ? "success" : "failure"}
+  // MentraOS skips its iPhone build: those run in the Mentra repository.
+  const skipped = lane === "ios" && jobs.every((job) => job.conclusion === "skipped")
+  return {run, attempt, conclusion: cancelled ? "cancelled" : success ? "success" : skipped ? "skipped" : "failure"}
 }
 
 export async function notifyPrBuilds({github, context, core, fetchImpl = fetch}) {
@@ -322,6 +324,10 @@ export async function notifyPrBuilds({github, context, core, fetchImpl = fetch})
       : asgBuild.conclusion !== "success"
         ? `ASG + OTA ${asgBuild.conclusion}; Android is not ready to test.`
         : null
+  if (iosBuild?.conclusion === "skipped") {
+    ios.required = false
+    ios.note = "built in the Mentra repository, not here."
+  }
   if (ios.required) {
     ios.runUrl = iosRun.html_url
     if (iosBuild.conclusion !== "success") ios.error = `iOS ${iosBuild.conclusion}; downloads are not ready.`

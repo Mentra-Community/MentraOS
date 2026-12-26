@@ -159,6 +159,12 @@ jobs:
       ios_asset_exists: ${{ steps.container.outputs.ios_asset_exists }}
       ipa_asset_id: ${{ steps.container.outputs.ipa_asset_id }}
     steps:
+      # The Mentra App and its example are built and released from the Mentra
+      # repository. Stop before anything is built, deployed or uploaded.
+      - name: Stop, mobile releases come from the Mentra repository
+        run: |
+          echo "::error::The Mentra App is built and released from the Mentra repository. Nothing was built here."
+          exit 1
       - uses: actions/setup-node@v4
         with:
           node-version: "24"

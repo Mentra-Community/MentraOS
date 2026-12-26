@@ -56,6 +56,12 @@ jobs:
       testflight_audience: ${{ steps.release.outputs.testflight_audience }}
       dry_run: ${{ steps.release.outputs.dry_run }}
     steps:
+      # The Mentra App and its example are built and released from the Mentra
+      # repository. Stop before anything is built, deployed or uploaded.
+      - name: Stop, releases come from the Mentra repository
+        run: |
+          echo "::error::Releases come from the Mentra repository (release.yml). Nothing was released here."
+          exit 1
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
