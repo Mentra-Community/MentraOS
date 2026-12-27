@@ -45,6 +45,13 @@ function parseSpeakRequest(c: Context): SpeakRequest {
     };
   }
 
+  if (voiceId && !/^[A-Za-z0-9_-]{1,64}$/.test(voiceId)) {
+    return {
+      ok: false,
+      response: c.json({ success: false, message: "Invalid voice_id" }, 400),
+    };
+  }
+
   if (!isTtsAudioFormat(formatRaw)) {
     return {
       ok: false,

@@ -63,6 +63,16 @@ describe("runtime TTS formats", () => {
     expect(requestedUrls).toEqual([]);
   });
 
+  test("accepts a voice ID and rejects other text in its place", async () => {
+    expect((await app().request("/api/tts/speak?text=Hi&voice_id=8IRrZoKuYTPnpLc6lM6a")).status).toBe(200);
+    for (const voice of ["a b", "a.b", "a/b", "a?b", "a%2Fb", "x".repeat(65)]) {
+      const url = `/api/tts/speak?text=Hi&voice_id=${encodeURIComponent(voice)}`;
+      expect((await app().request(url)).status).toBe(400);
+      expect((await app().request(url, { method: "HEAD" })).status).toBe(400);
+    }
+    expect(requestedUrls).toHaveLength(1);
+  });
+
   test("builds the stream URL per format", () => {
     expect(elevenLabsStreamUrl("voice", "mp3")).toBe(
       "https://api.elevenlabs.io/v1/text-to-speech/voice/stream",
