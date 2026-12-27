@@ -21,7 +21,7 @@ import {withTransaction} from "../../connections/mongo.connection"
 import {countActiveOwnersOf, touchWorkspace} from "../workspaces/workspace.service"
 import * as otc from "./one-time-code.service"
 import {AccountError} from "./account-error"
-import {lockTimes, putEmailBack, withAccountLock} from "./account-lock"
+import {lockTimes, putEmailBack, tryAgain, withAccountLock} from "./account-lock"
 import {requireStandingSignIn} from "./subject-session"
 import {forgetAccountEmail, markAccountEmailChanged} from "./account-email.service"
 import {removeDeletedUserFromWorkspaces} from "../workspaces/account-deletion.service"
@@ -114,10 +114,12 @@ export async function resetPassword(email: string, code: string, newPassword: st
     if ((await accountEmail(userId)).toLowerCase() !== subject) throw codeInvalid()
     await otc.consumeCode({code, purpose: "password_reset", expectSubject: subject})
     await cancelEmailChanges(user.mentraUserId)
-    await lock.write(signal => gotrue.setPassword(userId, newPassword, signal))
     // Reset kills ALL existing sessions, then logs the user in fresh. Revoke
-    // before minting so the new session is the only survivor.
-    await revokeAllSessionsForUser({mentraUserId: user.mentraUserId})
+    // before minting so the new session is the only survivor. Without a clear
+    // answer the password may still have changed, so they end then too.
+    const endSessions = () => revokeAllSessionsForUser({mentraUserId: user.mentraUserId})
+    await lock.write(signal => gotrue.setPassword(userId, newPassword, signal), endSessions)
+    await endSessions()
   })
   if (opts.signIn === false) return null
   const startedAt = new Date()
@@ -138,8 +140,9 @@ export async function changePassword(
     // Re-verify the current password before allowing a change.
     await gotrue.verifyPassword(email, currentPassword)
     await cancelEmailChanges(mentraUserId)
-    await lock.write(signal => gotrue.setPassword(tenantUserId, newPassword, signal))
-    await revokeAllSessionsForUser({mentraUserId, exceptSessionId: currentSessionId})
+    const endOtherSessions = () => revokeAllSessionsForUser({mentraUserId, exceptSessionId: currentSessionId})
+    await lock.write(signal => gotrue.setPassword(tenantUserId, newPassword, signal), endOtherSessions)
+    await endOtherSessions()
   })
 }
 
@@ -212,21 +215,22 @@ export async function confirmEmailChange(mentraUserId: string, tenantUserId: str
     const {payload, createdAt} = await otc.consumeCode({code, purpose: "email_change", expectSubject: tenantUserId})
     const {newEmail, requestedAt = createdAt.getTime()} = (payload ?? {}) as {newEmail?: string; requestedAt?: number}
     if (!newEmail) throw codeInvalid()
-    const user = await UserModel.findOneAndUpdate({mentraUserId}, {$set: {emailPutBack: oldEmail}}, {new: true}).lean()
-    const {webSignInsRevokedAt = null, emailChangesCancelledAt = null} = user ?? {}
-    if (!user || requestedAt <= Math.max(webSignInsRevokedAt?.getTime() ?? 0, emailChangesCancelledAt?.getTime() ?? 0)) {
-      await UserModel.updateOne({mentraUserId}, {$unset: {emailPutBack: 1}})
+    const user = await UserModel.findOneAndUpdate({mentraUserId, ...lock.held}, {$set: {emailPutBack: oldEmail}}, {new: true}).lean()
+    if (!user) throw tryAgain("the change took too long and was not made, try again")
+    const {webSignInsRevokedAt = null, emailChangesCancelledAt = null} = user
+    if (requestedAt <= Math.max(webSignInsRevokedAt?.getTime() ?? 0, emailChangesCancelledAt?.getTime() ?? 0)) {
+      await UserModel.updateOne({mentraUserId, ...lock.held}, {$unset: {emailPutBack: 1}})
       throw codeInvalid()
     }
     try {
       await lock.write(signal => gotrue.setEmail(tenantUserId, newEmail, signal))
     } catch (err) {
       // Refused: the old address still stands, so there is nothing to put back.
-      if (err instanceof AccountError && err.httpStatus < 500) await UserModel.updateOne({mentraUserId}, {$unset: {emailPutBack: 1}})
+      if (err instanceof AccountError && err.httpStatus < 500) await UserModel.updateOne({mentraUserId, ...lock.held}, {$unset: {emailPutBack: 1}})
       throw err
     }
     const {matchedCount} = await UserModel.updateOne(
-      {mentraUserId, webSignInsRevokedAt, emailChangesCancelledAt},
+      {mentraUserId, ...lock.held, webSignInsRevokedAt, emailChangesCancelledAt},
       {$unset: {emailPutBack: 1}},
     )
     if (matchedCount === 0) {

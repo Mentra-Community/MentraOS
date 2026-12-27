@@ -46,7 +46,7 @@ import {
 } from "../types/oauth.types"
 import {isBlockedAccount} from "./account/blocked-account"
 import {checkPhoneSession} from "./account/session-check"
-import {requireNoRevocationSince, requireStandingSignIn, type SubjectSession} from "./account/subject-session"
+import {requireNoRevocationSince, requireSettledPassword, requireStandingSignIn, type SubjectSession} from "./account/subject-session"
 import {currentCaller} from "./request-context"
 import {findOrCreateUser, getUser, isDeletedAccount, isDeletedAccountId} from "./user.service"
 import {isConfiguredOidcTenant, recordSeenJti, verifyTenantJwt} from "./oem.service"
@@ -187,6 +187,7 @@ export async function createSession(args: {
     await refuseBlockedAccount(found)
     if (identity.signIn) await requireStandingSignIn(identity.signIn, found)
     if (args.signInStartedAt) requireNoRevocationSince(args.signInStartedAt, found)
+    if (identity.signIn?.kind !== "phone") requireSettledPassword(found)
     user = found
     revokedAt = found.webSignInsRevokedAt?.getTime() ?? null
   }

@@ -25,8 +25,8 @@ import {findUserByEmail, getUserById} from "../packages/core/src/services/accoun
 import {resetAccountRateLimits} from "../packages/core/src/api/account/rate-limit"
 import {ensureOidcCollections} from "../packages/core/src/services/oidc/mongo-adapter"
 import {stopOidcBridge} from "../packages/core/src/services/oidc/bridge"
-import {revokeAllSessionsForUser} from "../packages/core/src/services/session.service"
-import {resetIdpTokenCaches} from "../packages/core/src/services/signin/idp-tokens"
+import {refreshSession, revokeAllSessionsForUser} from "../packages/core/src/services/session.service"
+import {resetIdpTokenCaches, verifySupabaseHandoffToken} from "../packages/core/src/services/signin/idp-tokens"
 import {installFakeIdp, type FakeIdp} from "./support/fake-idp"
 import {resetCoreKeyCaches} from "./support/key-caches"
 import {assertConnectedTo, localTestMongoUrl} from "./support/local-mongo"
@@ -628,6 +628,111 @@ describe("one credential change at a time", () => {
     expect(await lockOf(userId)).toBeTruthy()
     expect((await reset(await resetCode(), "weak")).status).toBe(400)
     expect(await lockOf(userId)).toBeUndefined()
+  })
+
+  test("a password that was set without a timely answer still ends the sessions it would have ended", async () => {
+    Object.assign(lockTimes, {ttlMs: 500, writeMs: 200})
+    const setButUnanswered: Write = async (go, signal) => {
+      await go()
+      return new Promise<Response>((_resolve, reject) => signal!.addEventListener("abort", () => reject(signal!.reason)))
+    }
+    onWrites({
+      "reset-password": setButUnanswered,
+      "change-password": setButUnanswered,
+      weak: async () => Response.json({msg: "Password is too weak"}, {status: 422}),
+    })
+    const open = async () => (await RefreshTokenModel.find({}).lean()).map(session => session.sessionId as string)
+    const [mine, other] = [await signedIn(), await signedIn()]
+    expect((await changeTo(mine.access, "change-password")).status).toBe(503)
+    expect(await open()).toEqual([mine.sessionId])
+    expect((await reset(await resetCode(), "reset-password")).status).toBe(503)
+    expect(await open()).toEqual([])
+    await wait(500)
+    const revokedAt = (await UserModel.findOne({mentraUserId: other.userId}).lean())?.webSignInsRevokedAt
+    expect(revokedAt).toBeTruthy()
+    // A password that was refused ends nothing.
+    const {sessionId} = await signedIn("reset-password")
+    expect((await reset(await resetCode(), "weak")).status).toBe(400)
+    expect(await open()).toEqual([sessionId])
+    expect((await UserModel.findOne({mentraUserId: other.userId}).lean())?.webSignInsRevokedAt).toEqual(revokedAt!)
+  })
+
+  test("nobody signs in on the old password while a new one may still land", async () => {
+    Object.assign(lockTimes, {ttlMs: 1500, writeMs: 200})
+    const {access_token: access, refresh_token: refreshToken} = await login(EMAIL, "old-password")
+    const {sub: userId, session_id: sessionId} = jose.decodeJwt(access) as {sub: string; session_id: string}
+    // A change that is merely under way keeps nobody waiting.
+    await heldElsewhere(userId, 100)
+    expect(await signsIn("old-password")).toBe(true)
+    await wait(100)
+    onWrite("late-password", landsLate(600))
+    expect((await changeTo(access, "late-password")).status).toBe(503)
+    await expect(login(EMAIL, "old-password")).rejects.toMatchObject({httpStatus: 503})
+    const web = await supabaseSignIn(nowSec() + 1)
+    expect((await exchange(web.token)).status).toBe(503)
+    await expect(verifySupabaseHandoffToken(web.token)).rejects.toThrow("not settled")
+    // The phone that made the change goes on.
+    expect((await exchange(await mintedSubjectToken(access))).status).toBe(200)
+    expect((await refreshSession({refreshToken})).access_token).toBeTruthy()
+    await RefreshTokenModel.deleteMany({sessionId: {$ne: sessionId}})
+    await wait(1500)
+    expect(await signsIn("old-password")).toBe(false)
+    expect(await signsIn("late-password")).toBe(true)
+    // Nor later, with the sign-in from then.
+    expect(await verifySupabaseHandoffToken(web.token)).toBeNull()
+    expect((await exchange(web.token)).status).toBe(400)
+    const later = await supabaseSignIn(nowSec() + 1)
+    expect((await verifySupabaseHandoffToken(later.token))?.subject).toBe(SUB)
+    // Without an answer the sign-in goes on, as before.
+    for (const spy of spies.splice(0).reverse()) spy.mockRestore()
+    userAnswers(async () => new Response("{}", {status: 500}))
+    expect((await verifySupabaseHandoffToken(later.token))?.subject).toBe(SUB)
+  })
+
+  test("the sessions end after an unanswered password change even when sign-ins could not be held back", async () => {
+    Object.assign(lockTimes, {ttlMs: 500, writeMs: 200})
+    const {userId} = await signedIn()
+    onWrite("late-password", landsLate(100))
+    const inner = UserModel.updateOne.bind(UserModel) as (...args: unknown[]) => unknown
+    spies.push(spyOn(UserModel, "updateOne").mockImplementation(((...args: unknown[]) => {
+      if (JSON.stringify(args[1]).includes("passwordUnclear")) throw new Error("no database")
+      return inner(...args)
+    }) as never))
+    expect((await reset(await resetCode(), "late-password")).status).toBe(503)
+    expect(await RefreshTokenModel.countDocuments({mentraUserId: userId})).toBe(0)
+  })
+
+  test("an email change that outlived its lock leaves a later one standing", async () => {
+    const {access, userId} = await signedIn()
+    const putBack = async () => (await UserModel.findOne({mentraUserId: userId}).lean())?.emailPutBack
+    // It stalls before it notes the old address, or after its own address was set.
+    for (const stall of ["before", "after"] as const) {
+      const [own, later] = [`${stall}-own@example.com`, `${stall}-later@example.com`]
+      const [one, two] = [await changeCode(own), await changeCode(later)]
+      let second: number | undefined
+      const overtaken = async () => {
+        await UserModel.updateOne({mentraUserId: userId}, {$set: {"credentialLock.until": new Date(0)}})
+        second = (await call("/email/change/confirm", access, {code: two})).status
+      }
+      if (stall === "after") onWrite(own, async go => { const response = await go(); await overtaken(); return response })
+      else {
+        const inner = UserModel.findOneAndUpdate.bind(UserModel) as (...args: unknown[]) => unknown
+        const spy = spyOn(UserModel, "findOneAndUpdate").mockImplementation(((...args: unknown[]) => {
+          if (!JSON.stringify(args[1]).includes("emailPutBack")) return inner(...args)
+          spy.mockRestore()
+          return {lean: () => overtaken().then(() => (inner(...args) as {lean(): Promise<unknown>}).lean())}
+        }) as never)
+        spies.push(spy)
+      }
+      expect((await call("/email/change/confirm", access, {code: one})).status).toBe(503)
+      expect(second).toBe(204)
+      expect(await address()).toBe(later)
+      expect(await putBack()).toBeUndefined()
+      for (const spy of spies.splice(0).reverse()) spy.mockRestore()
+    }
+    // The next change has nothing to undo.
+    expect((await changeTo(access, "change-password")).status).toBe(204)
+    expect(await address()).toBe("after-later@example.com")
   })
 
   test("a reset code counts only while the address it was sent to is the account's", async () => {

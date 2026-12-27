@@ -29,6 +29,7 @@ import {createLogger} from "@mentra/cloud-shared"
 
 import {InvalidGrant, OauthError} from "../../types/oauth.types"
 import {findSupabaseSession} from "./gotrue.client"
+import {passwordUnsettled, type PasswordChange} from "./password-unsettled"
 import {phoneSessionAnswer} from "./session-check"
 
 const logger = createLogger("core").child({service: "subject-session"})
@@ -82,6 +83,11 @@ export async function requireStandingSignIn(session: SubjectSession, person: Per
 /** Throws a 503 when the person's sign-ins were revoked since `startedAt`: the credentials checked then may be old ones. */
 export function requireNoRevocationSince(startedAt: Date, person: Person): void {
   if (person.webSignInsRevokedAt && person.webSignInsRevokedAt >= startedAt) throw tryAgain()
+}
+
+/** Throws a 503 for a new sign-in while `passwordUnsettled`. */
+export function requireSettledPassword(person: PasswordChange): void {
+  if (passwordUnsettled(person)) throw tryAgain()
 }
 
 function refused(kind: SubjectSession["kind"], reason: string, person: Person): InvalidGrant {

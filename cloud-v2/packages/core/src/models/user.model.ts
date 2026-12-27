@@ -60,7 +60,7 @@ const UserSchema = new Schema(
     emailChangesCancelledAt: {type: Date, default: null},
 
     /** Held while the account's password or email is being changed (`account-lock.ts`). */
-    credentialLock: {type: new Schema({id: String, until: Date}, {_id: false}), default: undefined},
+    credentialLock: {type: new Schema({id: String, until: Date, passwordUnclear: Boolean}, {_id: false}), default: undefined},
 
     /** A password reset is waiting for the lock and goes first. Runs out by itself. */
     resetWaitingUntil: {type: Date, default: undefined},
