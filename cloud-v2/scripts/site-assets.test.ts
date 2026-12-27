@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { finishSiteBuild, missingReferences } from "./site-assets";
+import { finishSiteBuild, missingReferences, sourceMaps } from "./site-assets";
 
 let dist = "";
 
@@ -41,5 +41,17 @@ describe("a site's build", () => {
       { from: "/assets/index-a.js", to: "/entry-e.js" },
     ]);
     await expect(finishSiteBuild(dist)).rejects.toThrow("/index-b.js");
+  });
+
+  test("has no source maps", async () => {
+    await site({
+      "index.html": '<script type="module" src="/assets/index-a.js"></script>',
+      "assets/index-a.js": "export const x=1\n//# sourceMappingURL=index-a.js.map\n",
+      "assets/index-a.js.map": "{}",
+      "assets/index-b.css": "body{color:red}\n/*# sourceMappingURL=data:application/json;base64,e30= */",
+      "assets/index-c.js": 'export const text="//# sourceMappingURL=x.map";',
+    });
+    expect(await sourceMaps(dist)).toEqual(["/assets/index-a.js", "/assets/index-a.js.map", "/assets/index-b.css"]);
+    await expect(finishSiteBuild(dist)).rejects.toThrow("without source maps");
   });
 });

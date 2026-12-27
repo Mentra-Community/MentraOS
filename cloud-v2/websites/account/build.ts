@@ -46,7 +46,6 @@ async function build() {
     publicPath: ASSETS_PUBLIC_PATH,
     minify: true,
     target: "browser",
-    sourcemap: "linked",
     // The self-hosted fonts are copied from public/fonts. Bun would otherwise
     // inline them as data: URLs, which the CSP does not allow.
     external: ["/fonts/*"],

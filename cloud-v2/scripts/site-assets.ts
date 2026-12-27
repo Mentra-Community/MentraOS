@@ -4,7 +4,7 @@
  *
  * Bun builds into `<dist>/assets` with `publicPath: ASSETS_PUBLIC_PATH`, so every script, stylesheet and picture, and
  * every import between them, is under `/assets/`. `placeSitePage` then moves the page up to `<dist>/index.html`, and
- * `finishSiteBuild` writes `assets/404.html` and checks every reference.
+ * `finishSiteBuild` writes `assets/404.html`, checks every reference and that the build has no source maps.
  *
  * Pages answers an unknown address with `index.html` (the app routes in the browser), except under a folder with its
  * own `404.html`. So a script from an earlier or later deploy is a 404, never the app's page as a 200, which a browser
@@ -21,13 +21,32 @@ export async function placeSitePage(dist: string): Promise<void> {
   await rename(path.join(dist, ASSETS_DIR, "index.html"), path.join(dist, "index.html"));
 }
 
-/** Writes `assets/404.html`, then throws when the page, a script or a stylesheet names a file the build doesn't have. */
+/**
+ * Writes `assets/404.html`, then throws when the page, a script or a stylesheet names a file the build doesn't have, or
+ * when the build has a source map.
+ */
 export async function finishSiteBuild(dist: string): Promise<void> {
   await writeFile(path.join(dist, ASSETS_DIR, "404.html"), "Not found\n");
   const missing = await missingReferences(dist);
   if (missing.length > 0) {
     throw new Error(`The build names files it doesn't have:\n${missing.map(m => `  ${m.from}: ${m.to}`).join("\n")}`);
   }
+  const maps = await sourceMaps(dist);
+  if (maps.length > 0) throw new Error(`A site is published without source maps, but the build has:\n  ${maps.join("\n  ")}`);
+}
+
+// The comment a bundler ends a script or a stylesheet with to name its map, or to carry it as a data: URL.
+const SOURCE_MAP_COMMENT = /(?:\/\/|\/\*)[#@]\s*sourceMappingURL=[^\s*"'`]+\s*(?:\*\/)?\s*$/;
+
+/** The build's source maps, and its scripts and stylesheets that name or carry one. */
+export async function sourceMaps(dist: string): Promise<string[]> {
+  const found: string[] = [];
+  for (const name of await readdir(dist, { recursive: true })) {
+    const file = `/${name.split(path.sep).join("/")}`;
+    if (file.endsWith(".map")) found.push(file);
+    else if (/\.(?:js|mjs|css)$/.test(file) && SOURCE_MAP_COMMENT.test(await readFile(path.join(dist, name), "utf8"))) found.push(file);
+  }
+  return found.sort();
 }
 
 // The page's own scripts, stylesheets, preloads and icon.
