@@ -145,7 +145,7 @@ app.put(
 app.post("/subject-token", userAuth, async (c) => {
   const u = c.var.user!;
   const tenantUserId = await tenantUserIdFor(u.mentraUserId);
-  const token = await mintAccountSubjectToken({ tenantUserId });
+  const token = await mintAccountSubjectToken({ tenantUserId, phoneSessionId: u.sessionId });
   return c.json({ token, type: "oem-jwt" });
 });
 
@@ -178,6 +178,7 @@ app.post(
     const password = str(body.password);
     if (!newEmail || !password) throw new InvalidRequest("newEmail, password required");
     const { tenantUserId, email } = await authedIdentity(u.mentraUserId);
+    await account.requireOpenPhoneSession(u.mentraUserId, u.sessionId);
     await account.requestEmailChange(tenantUserId, email, password, newEmail);
     return c.json({ status: "verification_sent" }, 202);
   },
@@ -193,7 +194,7 @@ app.post(
     const code = str(body.code);
     if (!code) throw new InvalidRequest("code required");
     const tenantUserId = await tenantUserIdFor(u.mentraUserId);
-    await account.confirmEmailChange(u.mentraUserId, tenantUserId, code);
+    await account.confirmEmailChange(u.mentraUserId, tenantUserId, code, u.sessionId);
     return c.body(null, 204);
   },
 );

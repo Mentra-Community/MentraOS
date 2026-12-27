@@ -15,7 +15,8 @@ import {createLogger} from "@mentra/cloud-shared"
 import * as jose from "jose"
 
 import {AccountError} from "../account/account-error"
-import {findAccountById, isGotrueAdminConfigured} from "../account/gotrue.client"
+import {findAccountById, findSupabaseSession, isGotrueAdminConfigured} from "../account/gotrue.client"
+import {passwordUnsettled} from "../account/password-unsettled"
 import {findOrCreateUser, isDeletedAccount} from "../user.service"
 import {supabaseProvider, type WebIdentityProvider} from "./config"
 import {canonicalEmail, trustedEmail} from "./email-trust"
@@ -24,6 +25,9 @@ import {KeySetUnavailableError, resetKeySets, verifyWithKeySet} from "./key-sets
 const logger = createLogger("core").child({service: "idp-tokens"})
 
 const SUPABASE_CLOCK_TOLERANCE_SEC = 30
+
+/** Longer than an account change holds its lock (`account-lock.ts`). */
+const AFTER_REVOCATION_MS = 60_000
 
 export class IdentityProviderUnavailableError extends Error {
   override name = "IdentityProviderUnavailableError"
@@ -38,7 +42,8 @@ function stringClaim(value: unknown): string | null {
   return typeof value === "string" && value.length > 0 ? value : null
 }
 
-function earliestAmrTimestamp(amr: unknown): number | null {
+/** A Supabase session's start: the earliest `amr[].timestamp`, which a refresh keeps. */
+export function earliestAmrTimestamp(amr: unknown): number | null {
   if (!Array.isArray(amr)) return null
   const timestamps = amr
     .map(entry => (entry && typeof entry === "object" ? (entry as {timestamp?: unknown}).timestamp : undefined))
@@ -73,7 +78,9 @@ export interface SupabaseHandoff {
  *  - a non-empty `sub`, and an `amr` entry with a numeric timestamp whose
  *    earliest value (the session's start) is not before the person's
  *    `webSignInsRevokedAt`; a refresh keeps it, so a session from before a
- *    revocation stays refused however often it was refreshed.
+ *    revocation stays refused however often it was refreshed;
+ *  - for a session from the minute after that revocation, that Supabase has
+ *    not ended it since.
  * Email verification comes from the account's `email_confirmed_at`, read
  * fresh; the token's `user_metadata` is never read.
  *
@@ -123,6 +130,13 @@ export async function verifySupabaseHandoffToken(token: string, opts: {now?: Dat
   if (isDeletedAccount(user)) return null
   const revokedAt = (user as {webSignInsRevokedAt?: Date | null}).webSignInsRevokedAt
   if (revokedAt && sessionStart * 1000 < revokedAt.getTime()) return null
+  if (passwordUnsettled(user)) throw new IdentityProviderUnavailableError("a password change is not settled yet")
+  // A password change without a timely answer lands after its revocation, and ends the sessions from in between.
+  if (revokedAt && sessionStart * 1000 < revokedAt.getTime() + AFTER_REVOCATION_MS) {
+    const exists = await findSupabaseSession(token)
+    if (exists === "ended") return null
+    if (exists === "unknown") logger.warn({mentraUserId: user.mentraUserId}, "could not check whether the Supabase session still exists")
+  }
 
   let email: string | null
   let emailConfirmed = false
