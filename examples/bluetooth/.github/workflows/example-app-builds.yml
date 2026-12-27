@@ -1,21 +1,16 @@
 name: Example App Builds
 
 # Builds the Android examples from the published SDK packages the kit pins. The
-# iOS and macOS examples aren't built here: build them in Xcode. Besides pull
-# requests, it runs on each push to dev, staging and main: the MentraOS Starter
-# Kit export pushes one "Release <version>" commit per release there, and this
-# run validates its Android examples.
+# iOS and macOS examples aren't built here: build them in Xcode. It runs on pull
+# requests. Mentra's Starter Kit export, which pushes one "Release <version>"
+# commit per release, builds the Android examples of beta and production
+# releases itself.
 #
 # The kit's CI is exported with the examples, from examples/bluetooth/.github
 # in MentraOS: change it there, not in the kit.
 
 "on":
   pull_request:
-    branches:
-      - main
-      - dev
-      - staging
-  push:
     branches:
       - main
       - dev

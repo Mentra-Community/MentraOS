@@ -166,5 +166,5 @@ production's values.
 - Mintlify's production deployment (`docs.mentraglass.com`) follows MentraOS
   `production-docs`, not `main`.
 - npm trusts `coordinated-release.yml` on MentraOS for every package, and the
-  Bluetooth Starter Kit export (`bluetooth-starter-kit-export.yml`) moves the
-  kit's `main` once npm `latest` and the production record are served.
+  Mentra repository's `bluetooth-starter-kit-export.yml` moves the Starter
+  Kit's `main` once npm `latest` and the production record are served.
