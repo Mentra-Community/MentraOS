@@ -98,7 +98,7 @@ app.get("/callback", async (c) => {
 
   const identity = await gotrue.exchangeOAuthCode(code, coreVerifier);
   const subjectToken = await mintAccountSubjectToken({ tenantUserId: identity.id });
-  const session = await createSession({ subjectToken });
+  const session = await createSession({ subjectToken, signInStartedAt: start.createdAt });
 
   // Store the session under a one-time code bound to the APP's PKCE challenge.
   const handoff = await otc.issueOAuthHandoff({

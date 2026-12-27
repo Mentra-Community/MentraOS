@@ -52,6 +52,19 @@ const UserSchema = new Schema(
      */
     webSignInsRevokedAt: {type: Date, default: null},
 
+    /** The `webSignInsRevokedAt` whose revocation has ended the person's Supabase sessions. Any other value, or none:
+     * that step is still running or failed, so a Supabase session from around then may outlive its revocation. */
+    idpSessionsEndedFor: {type: Date, default: null},
+
+    /** Set when a password change or reset begins. An email change requested before it is no longer applied. */
+    emailChangesCancelledAt: {type: Date, default: null},
+
+    /** Held while the account's password or email is being changed (`account-lock.ts`). */
+    credentialLock: {type: new Schema({id: String, until: Date, passwordUnclear: Boolean}, {_id: false}), default: undefined},
+
+    /** A password reset is waiting for the lock and goes first. Runs out by itself. */
+    resetWaitingUntil: {type: Date, default: undefined},
+
     /**
      * When the person last asked for their workspace (`POST /workspaces/ensure`,
      * `automatic-workspace.service`). The write is what serializes those asks:
