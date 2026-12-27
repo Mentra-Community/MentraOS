@@ -4,6 +4,7 @@ import { OemModel } from "../../models/oem.model";
 import { TrustedIssuerModel, type TrustedIssuer } from "../../models/trusted-issuer.model";
 import { isConfiguredOidcTenant } from "../oem.service";
 import { revokePortalSessionsForSource } from "../signin/browser-session.service";
+import { trustedIssuersClosed } from "./trusted-issuers-closed";
 
 /** The Core user acting in the enterprise portal. Enterprise orgs are owned by Core users. */
 export interface EnterpriseUserIdentity {
@@ -73,6 +74,7 @@ export class EnterpriseService {
   }
 
   async upsertTrustedIssuer(user: EnterpriseUserIdentity, input: UpsertTrustedIssuerInput) {
+    assertTrustedIssuersOpen();
     const org = await this.requirePrimaryOrg(user);
     const environmentName = normalizeEnvironmentName(input.environmentName);
     const issuer = normalizeHttpsUrl(input.issuer, "issuer");
@@ -105,6 +107,7 @@ export class EnterpriseService {
   }
 
   async setTrustedIssuerEnabled(user: EnterpriseUserIdentity, trustedIssuerId: string, enabled: boolean) {
+    assertTrustedIssuersOpen();
     const org = await this.requirePrimaryOrg(user);
     const issuer = await TrustedIssuerModel.findOne({ trustedIssuerId, enterpriseOrgId: org.id });
     if (!issuer) throw new EnterpriseServiceError("not_found", "trusted issuer not found", 404);
@@ -127,6 +130,7 @@ export class EnterpriseService {
     algorithms: string[];
     error?: string;
   }> {
+    assertTrustedIssuersOpen();
     const url = normalizeHttpsUrl(jwksUrl, "JWKS URL");
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 5000);
@@ -165,6 +169,11 @@ export class EnterpriseServiceError extends Error {
     super(message);
     this.name = "EnterpriseServiceError";
   }
+}
+
+function assertTrustedIssuersOpen(): void {
+  if (!trustedIssuersClosed()) return;
+  throw new EnterpriseServiceError("trusted_issuers_closed", "Trusted issuers are not available on this deployment", 410);
 }
 
 // Tenant IDs are a single namespace shared with OEMs and the built-in "mentra"

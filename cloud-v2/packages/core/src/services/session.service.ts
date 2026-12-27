@@ -44,6 +44,7 @@ import {
 } from "../types/oauth.types"
 import {findOrCreateUser, isDeletedAccount, isDeletedAccountId} from "./user.service"
 import {isConfiguredOidcTenant, recordSeenJti, verifyTenantJwt} from "./oem.service"
+import {trustedIssuersClosed} from "./enterprise/trusted-issuers-closed"
 import {SUPABASE_ASYMMETRIC_ALGORITHMS, supabaseIssuer, supabaseJwksUrl} from "./signin/config"
 import {KeySetUnavailableError, verifyWithKeySet} from "./signin/key-sets"
 import {revokePortalSessionsForUser} from "./signin/browser-session.service"
@@ -292,7 +293,7 @@ export async function refreshSession(args: {refreshToken: string}): Promise<Toke
  *     `mentra` tenant, whose account module registers a real oems row (issue
  *     019) so Mentra is validated exactly like any other OEM,
  *   - an enterprise trusted-issuer org: allowed while its `enterprise_orgs` row
- *     has status "active".
+ *     has status "active", on a deployment that has trusted issuers.
  * Enterprise tenants have NO `oems` row (their tenantId comes from EnterpriseOrg,
  * see verifyTrustedIssuerJwt in oem.service), so checking only OemModel would
  * reject every enterprise session on its first refresh once the access token
@@ -316,6 +317,9 @@ async function assertTenantStillAuthorized(tenantId: string): Promise<void> {
 
   const enterpriseOrg = await EnterpriseOrgModel.findOne({tenantId}).lean()
   if (enterpriseOrg) {
+    if (trustedIssuersClosed()) {
+      throw new UnauthorizedClient("trusted issuers are not available on this deployment")
+    }
     if (enterpriseOrg.status !== "active") {
       throw new UnauthorizedClient(`enterprise org ${tenantId} disabled`)
     }

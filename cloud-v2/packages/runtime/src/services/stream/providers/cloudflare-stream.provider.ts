@@ -62,6 +62,9 @@ interface LiveInputListResult {
   success: boolean;
 }
 
+/** Live inputs are named after the user they were provisioned for. */
+const OWNER_NAME_PREFIX = "mentra-";
+
 /** `GET /live_inputs/:uid/videos` -- the recordings produced by an input. */
 interface VideoListResult {
   result?: Array<{
@@ -321,7 +324,7 @@ export function createCloudflareStreamProvider(): StreamProvider {
         method: "POST",
         headers: { ...authHeaders, "Content-Type": "application/json" },
         body: JSON.stringify({
-          meta: { name: `mentra-${mentraUserId}` },
+          meta: { name: `${OWNER_NAME_PREFIX}${mentraUserId}` },
           // `automatic` is required: HLS/DASH playback does not work with
           // recording off, and Mentra Call needs the live HLS URL.
           recording: { mode: "automatic" },
@@ -380,6 +383,14 @@ export function createCloudflareStreamProvider(): StreamProvider {
           webrtc: webRTCPlayback?.url,
         },
       };
+    },
+
+    async owner(streamId: string): Promise<string | null> {
+      const meta = (await getLiveInput(streamId))?.meta;
+      if (!meta || typeof meta !== "object") return null;
+      const name = (meta as Record<string, unknown>).name;
+      if (typeof name !== "string" || !name.startsWith(OWNER_NAME_PREFIX)) return null;
+      return name.slice(OWNER_NAME_PREFIX.length) || null;
     },
 
     async status(streamId: string): Promise<StreamStatusResult> {
