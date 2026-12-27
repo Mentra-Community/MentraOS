@@ -795,34 +795,12 @@ test("example builds outside releases compile one architecture and reuse caches"
   )
 })
 
-test("the Starter Kit export is scheduled, stops cheaply, and pushes only to the kit", () => {
-  const exporter = workflow("bluetooth-starter-kit-export.yml")
-  assert.doesNotMatch(exporter, /workflow_call:|--timeout-minutes|missingPublications/)
-  assert.match(exporter, /schedule:\n    - cron: "7,37 \* \* \* \*"/)
-  assert.match(exporter, /workflow_dispatch:\n    inputs:\n      dry_run:/)
-  // The export always means each channel's latest completed release.
-  assert.doesNotMatch(exporter, /inputs\.identity|^      identity:/m)
-  assert.match(exporter, /channel: \[dev, beta, production\]/)
-  assert.match(exporter, /group: starter-kit-export-\$\{\{ matrix\.channel \}\}/)
-  assert.match(exporter, /cancel-in-progress: false/)
-  assert.match(exporter, /runs-on: blacksmith-2vcpu-ubuntu-2404/)
-  // The first step needs no checkout, Node or clone.
-  const steps = exporter.split("\n    steps:\n")[1]
-  const first = steps.split(/\n      - /)[1]
-  assert.match(first, /^name: Check whether the kit needs a release/)
-  assert.doesNotMatch(first, /actions\/checkout|setup-node|git clone|node /)
-  assert.match(first, /gh api "repos\/\$STARTER_KIT_REPOSITORY\/contents\/starter-kit-release\.json\?ref=\$branch"/)
-  assert.ok(steps.indexOf("Check whether the kit needs a release") < steps.indexOf("actions/checkout@v4"))
-  assert.match(exporter, /export-bluetooth-starter-kit\.mjs transform/)
-  assert.match(exporter, /repositories: Mentra-Bluetooth-SDK-Starter-Kit\n/)
-  assert.match(exporter, /permission-contents: write/)
-  // The export carries the kit's CI (examples/bluetooth/.github) and replaces the kit's.
-  assert.match(exporter, /permission-workflows: write/)
-  assert.doesNotMatch(exporter, /permission-actions|--force|push -f/)
-  assert.match(exporter, /find kit -mindepth 1 -maxdepth 1 ! -name \.git -exec rm -rf \{\} \+/)
-  // Branch and tag land together and failures are explicit.
-  assert.match(exporter, /git -C kit push --quiet --atomic "\$remote" "HEAD:refs\/heads\/\$BRANCH" "\$tag" \|\| push_status=\$\?/)
-  assert.match(exporter, /Could not push \$IDENTITY to \$BRANCH\.[^\n]*\n\s+exit 1/)
+test("the app's qualification builds stop before anything is built", () => {
+  for (const name of ["coordinated-mobile-qualification.yml", "coordinated-downloads-qualification.yml"]) {
+    const plan = jobBlock(workflow(name), "plan")
+    assert.match(plan.split("\n    steps:\n")[1], /^(?:      #[^\n]*\n)*      - name: Stop, builds come from the Mentra repository\n        run: \|\n[^\n]*\n          exit 1\n/)
+    assert.match(workflow(name), /\n  build:\n    needs: plan\n/)
+  }
 })
 
 test("release-family promotion advances MentraOS only; the Starter Kit is exported per release", () => {

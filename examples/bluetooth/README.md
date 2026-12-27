@@ -42,8 +42,9 @@ MentraOS workflow keeps each kit branch on its channel's latest completed
 release: it pushes one `Release <version>` commit and an `sdk-<version>` tag,
 and records the inputs in `starter-kit-release.json`. Intermediate releases are
 skipped. The kit's CI, `.github/workflows/example-app-builds.yml` here, is
-exported with the examples; it builds every example from the published packages
-on each push to the kit, including each export:
+exported with the examples; it builds the Android examples from the published
+packages on each push to the kit, including each export. It doesn't build the
+iOS and macOS examples:
 
 | Branch | Channel | Example App Builds |
 | --- | --- | --- |

@@ -22,6 +22,12 @@ jobs:
       source: ${{ steps.plan.outputs.source }}
       artifact: ${{ steps.plan.outputs.artifact }}
     steps:
+      # The Mentra App is built and released from the Mentra repository. Stop
+      # before anything is built.
+      - name: Stop, builds come from the Mentra repository
+        run: |
+          echo "::error::The Mentra App is built in the Mentra repository. Nothing was built here."
+          exit 1
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:

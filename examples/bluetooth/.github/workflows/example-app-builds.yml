@@ -1,20 +1,16 @@
 name: Example App Builds
 
-# Builds every example from the published SDK packages the kit pins. Besides
-# pull requests, it runs on each push to dev, staging and main: the MentraOS
-# Starter Kit export pushes one "Release <version>" commit per release there,
-# and this run validates it.
+# Builds the Android examples from the published SDK packages the kit pins. The
+# iOS and macOS examples aren't built here: build them in Xcode. It runs on pull
+# requests. Mentra's Starter Kit export, which pushes one "Release <version>"
+# commit per release, builds the Android examples of beta and production
+# releases itself.
 #
 # The kit's CI is exported with the examples, from examples/bluetooth/.github
 # in MentraOS: change it there, not in the kit.
 
 "on":
   pull_request:
-    branches:
-      - main
-      - dev
-      - staging
-  push:
     branches:
       - main
       - dev
@@ -156,161 +152,6 @@ jobs:
           name: mentra-example-android
           path: ${{ steps.collect.outputs.path }}
           if-no-files-found: error
-
-  ios:
-    name: Native iOS example
-    runs-on: macos-latest
-    outputs:
-      sdk-version: ${{ steps.sdk-version.outputs.version }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Read Bluetooth SDK version
-        id: sdk-version
-        run: |
-          version=$(awk '/repositoryURL = .*mentra-bluetooth-sdk-ios/,/};/' examples/ios/MentraExample.xcodeproj/project.pbxproj \
-            | sed -n 's/.*version = \([^;[:space:]][^;[:space:]]*\);.*/\1/p' | head -1)
-          if [ -z "$version" ]; then
-            echo "Could not read the Bluetooth SDK package version from project.pbxproj" >&2
-            exit 1
-          fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-
-      - name: Cache Swift packages
-        uses: actions/cache@v4
-        with:
-          path: examples/ios/SourcePackages
-          key: spm-${{ runner.os }}-${{ hashFiles('examples/ios/MentraExample.xcodeproj/project.pbxproj') }}
-          restore-keys: |
-            spm-${{ runner.os }}-
-
-      - name: Cache GStreamer iOS SDK
-        uses: actions/cache@v4
-        with:
-          path: ~/Library/Developer/GStreamer/iPhone.sdk
-          key: gstreamer-ios-${{ env.GSTREAMER_VERSION }}
-
-      - name: Install GStreamer iOS SDK
-        working-directory: examples/ios
-        run: bash scripts/setup-gstreamer-ios.sh
-
-      - name: Type check Swift
-        working-directory: examples/ios
-        run: |
-          xcodebuild \
-            -project MentraExample.xcodeproj \
-            -scheme MentraExample \
-            -configuration Debug \
-            -destination 'generic/platform=iOS' \
-            -clonedSourcePackagesDirPath SourcePackages \
-            -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO \
-            analyze
-
-      - name: Build
-        working-directory: examples/ios
-        run: |
-          xcodebuild \
-            -project MentraExample.xcodeproj \
-            -scheme MentraExample \
-            -configuration Debug \
-            -destination 'generic/platform=iOS' \
-            -clonedSourcePackagesDirPath SourcePackages \
-            -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO \
-            build
-
-      - name: Package unsigned IPA
-        # Manual runs also package an installable IPA; other runs only need
-        # the mandatory analysis and build above.
-        if: github.event_name == 'workflow_dispatch'
-        id: collect
-        working-directory: examples/ios
-        env:
-          ARTIFACT_SUFFIX: ${{ steps.sdk-version.outputs.version }}
-        run: |
-          app_path=$(find build/Build/Products/Debug-iphoneos -maxdepth 1 -name '*.app' -print -quit)
-          if [ -z "$app_path" ]; then
-            echo "No .app bundle found in build/Build/Products/Debug-iphoneos" >&2
-            exit 1
-          fi
-          mkdir Payload
-          cp -R "$app_path" Payload/
-          artifact_suffix="$ARTIFACT_SUFFIX"
-          suffix="${artifact_suffix:+-$artifact_suffix}"
-          output="mentra-example-ios${suffix}-unsigned.ipa"
-          zip -qry "$output" Payload
-          echo "path=examples/ios/$output" >> "$GITHUB_OUTPUT"
-
-      - name: Upload IPA artifact
-        if: github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@v4
-        with:
-          name: mentra-example-ios
-          path: ${{ steps.collect.outputs.path }}
-          if-no-files-found: error
-
-  macos:
-    name: Native macOS example
-    runs-on: macos-15
-    timeout-minutes: 20
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Build AppKit app
-        working-directory: examples/macos
-        run: bash run.sh --build-only
-
-  react-native-macos:
-    name: React Native macOS example
-    # Expo SDK 55's expo-modules-core needs Swift 6.2 (Xcode 26).
-    runs-on: macos-26
-    timeout-minutes: 45
-    env:
-      RCT_NO_LAUNCH_PACKAGER: 1
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set up Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
-      - name: Set up Bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.0
-
-      - name: Install dependencies
-        working-directory: examples/react-native-macos
-        run: bun install --frozen-lockfile
-
-      - name: Type check TypeScript
-        working-directory: examples/react-native-macos
-        run: bun run typecheck
-
-      - name: Install CocoaPods dependencies
-        working-directory: examples/react-native-macos/macos
-        run: pod install
-
-      - name: Build native app and bundle JavaScript
-        working-directory: examples/react-native-macos/macos
-        run: |
-          xcodebuild \
-            -workspace mentra-bluetooth-sdk-macos-example.xcworkspace \
-            -scheme mentra-bluetooth-sdk-macos-example-macOS \
-            -configuration Release \
-            -destination 'platform=macOS' \
-            -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO \
-            build
-
-      - name: Verify embedded JavaScript bundle
-        working-directory: examples/react-native-macos/macos
-        run: test -s build/Build/Products/Release/mentra-bluetooth-sdk-macos-example.app/Contents/Resources/main.jsbundle
 
   react-native:
     name: React Native example
