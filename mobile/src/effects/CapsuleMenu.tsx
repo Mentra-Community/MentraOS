@@ -63,6 +63,7 @@ import {
 import {Directory, File, Paths} from "expo-file-system"
 import * as ImageManipulator from "expo-image-manipulator"
 import {captureMiniappPreview} from "@/utils/captureMiniappPreview"
+import {loopingArcDash} from "@/utils/loopingArc"
 import {enqueueScreenshotPersistence} from "@/effects/screenshotPersistenceQueue"
 
 interface CapsuleButtonProps {
@@ -260,7 +261,7 @@ function ReconnectingRing({width}: {width: number}) {
         stroke={theme.colors.muted_foreground}
         strokeWidth={RING_WIDTH}
         strokeLinecap="round"
-        strokeDasharray={`${perimeter * RING_ARC} ${perimeter}`}
+        strokeDasharray={loopingArcDash(perimeter, RING_ARC)}
         animatedProps={arcProps}
       />
     </Svg>

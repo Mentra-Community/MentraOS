@@ -28,6 +28,7 @@ import {translate} from "@/i18n"
 import {useNavigationStore} from "@/stores/navigation"
 import {cancelPairingModeConnect, connectInPairingMode, usePairingModeConnect} from "@/stores/pairingModeConnect"
 import {showAlert} from "@/utils/AlertUtils"
+import {loopingArcDash} from "@/utils/loopingArc"
 import {
   getAr99DisplayName,
   getAr99ImageSource,
@@ -786,7 +787,7 @@ export const GlassesStatus = ({
               stroke={muted}
               strokeWidth={3}
               strokeLinecap="round"
-              strokeDasharray={`${RING_LENGTH * RECONNECT_ARC} ${RING_LENGTH}`}
+              strokeDasharray={loopingArcDash(RING_LENGTH, RECONNECT_ARC)}
               animatedProps={arcProps}
             />
           </Svg>
