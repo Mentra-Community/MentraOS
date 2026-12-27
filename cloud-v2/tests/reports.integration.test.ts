@@ -238,6 +238,34 @@ describe("reports artifact asset store", () => {
     expect(await complete.json()).toEqual({ status: "ready" });
   });
 
+  test("stores reports and log lines without credentials", async () => {
+    const submitted = await coreApp.fetch(new Request(REPORTS_PATH, {
+      method: "POST",
+      headers: { authorization: `Bearer ${accessToken}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        kind: "bug",
+        trigger: { type: "manual", source: "test", reason: "user_submitted" },
+        report: { actualBehavior: `It failed with ${accessToken}`, expectedBehavior: "It works", userSeverity: 3 },
+        context: { app: { version: "1.2.3" }, runtime: { core: { core_token: accessToken, connected: true } } },
+      }),
+    }));
+    expect(submitted.status).toBe(200);
+    const { reportId } = (await submitted.json()) as { reportId: string };
+    const uploaded = await coreApp.fetch(new Request(`${REPORTS_PATH}/${reportId}/artifacts`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${accessToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ type: "logs", source: "phone", entries: [{ timestamp: 1, level: "info", message: `sent ${accessToken} ok` }] }),
+    }));
+    expect(uploaded.status).toBe(200);
+
+    const row = await ReportModel.findOne({ reportId }).lean();
+    expect(JSON.stringify(row)).not.toContain(accessToken);
+    expect(row?.context).toEqual({ app: { version: "1.2.3" }, runtime: { core: { core_token: "[REDACTED]", connected: true } } });
+    const asset = await ReportAssetModel.findOne({ reportId }).lean();
+    const stored = await createStorageService().getObject(asset!.storageKey);
+    expect(JSON.parse(Buffer.from(stored).toString("utf8")).entries[0].message).toBe("sent [REDACTED] ok");
+  });
+
   test("returns 404 for an unknown report without storing anything", async () => {
     const form = new FormData();
     form.append("files", new File([crypto.randomBytes(16)], "s.jpg", { type: "image/jpeg" }));

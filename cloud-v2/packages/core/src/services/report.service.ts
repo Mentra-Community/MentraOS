@@ -23,6 +23,7 @@ import { getAdminEmailAllowlist, isInternalReporterEmail } from "./admin-email-p
 import { createStorageService, type StorageService } from "./storage/storage.service";
 import type { ByteRange } from "./storage/byte-range";
 import {REPORT_LOG_SOURCES, initialReportLogCollection, isReportLogSource, visibleReportLogCollection, type ReportLogCollection, type ReportLogSource} from './report-log-collection';
+import {redactReportText, redactReportValue} from "./report-redaction";
 import {reportAutomationCorrelation, type ReportAutomationCorrelation} from '@mentra/cloud-protocol/report-automation';
 
 const logger = createLogger("core").child({ service: "report.service" });
@@ -210,18 +211,19 @@ export async function submitReport(input: SubmitReportInput): Promise<SubmitRepo
   const reportId = incidentKey !== undefined ? incidentReportId(input.mentraUserId, incidentKey) : `rep_${ulid()}`;
   const status: ReportStatus = input.kind === "feedback" ? "ready" : "collecting";
   const feedback = "feedback" in input
-    ? typeof input.feedback === "string"
+    ? redactReportValue(typeof input.feedback === "string"
       ? { message: input.feedback }
-      : input.feedback
+      : input.feedback)
     : null;
+  const context = redactReportValue(input.context);
   const document = {
     reportId,
     mentraUserId: input.mentraUserId,
     kind: input.kind,
-    trigger: "trigger" in input ? input.trigger : null,
-    report: "report" in input ? input.report : null,
+    trigger: "trigger" in input ? redactReportValue(input.trigger) : null,
+    report: "report" in input ? redactReportValue(input.report) : null,
     feedback,
-    context: input.context,
+    context,
     ...(correlation ? {automationCorrelation: correlation} : {}),
     ...(incidentKey !== undefined ? {incidentKey} : {}),
     artifacts: [],
@@ -262,7 +264,7 @@ export async function submitReport(input: SubmitReportInput): Promise<SubmitRepo
           userEmail,
           kind: input.kind,
           feedback,
-          context: input.context,
+          context,
         }),
       )
       .catch(() => {});
@@ -336,6 +338,7 @@ export async function addLogArtifact(input: {
   source: string;
   entries: ReportLogEntry[];
 }, retry?: { key: string; storage?: StorageService }): Promise<AddReportArtifactsResult | null> {
+  input = {...input, entries: input.entries.map(entry => ({...entry, message: redactReportText(entry.message)}))};
   if (retry) return addRetryableLogArtifact(input, retry.key, retry.storage ?? getStorage());
   return await addArtifacts({
     reportId: input.reportId,
