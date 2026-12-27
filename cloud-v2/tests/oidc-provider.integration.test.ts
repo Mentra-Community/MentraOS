@@ -71,6 +71,8 @@ beforeAll(async () => {
   restoreEnv = applyEnv({
     ...keys,
     ...providerEnv(),
+    // Its phone tokens are made by hand, without a session behind them.
+    CLOUD_CORE_SESSION_CHECK: "log",
     CLOUD_CORE_SUPABASE_ISSUER: "https://signin.supabase.co/auth/v1",
     CLOUD_CORE_OIDC_PROVIDERS: undefined,
     REFRESH_TOKEN_PEPPER: "oidc-provider-pepper",
@@ -299,6 +301,51 @@ describe("refresh tokens (L14)", () => {
     expect(rotated.refresh_token).not.toBe(first)
     await expect(client.refreshTokenGrant(flow.config, first)).rejects.toMatchObject({error: "invalid_grant"})
     await expect(client.refreshTokenGrant(flow.config, rotated.refresh_token!)).rejects.toMatchObject({error: "invalid_grant"})
+  })
+
+  test("an account blocked in Supabase gets no tokens and no refresh; unblocked, its refresh token still works", async () => {
+    const {mentraUserId} = await person()
+    const subject = `supa-${personCounter}`
+    const consoleFlow = () =>
+      authorize({clientId: "console", secretEnv: "CLOUD_CORE_OIDC_CONSOLE_CLIENT_SECRET", redirectUri: CONSOLE_CALLBACK, mentraUserId})
+    const flow = await consoleFlow()
+    let refreshToken = (await redeem(flow)).refresh_token!
+
+    let answer: () => Response = () => Response.json({}, {status: 500})
+    let asked = 0
+    const restoreSupabase = applyEnv({SUPABASE_URL: "https://directory.test", SUPABASE_SERVICE_ROLE_KEY: "sb_secret_blocked_test"})
+    const inner = globalThis.fetch
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = input instanceof Request ? input.url : String(input)
+      if (!url.startsWith("https://directory.test/")) return inner(input as RequestInfo, init)
+      expect(url).toBe(`https://directory.test/auth/v1/admin/users/${subject}`)
+      asked++
+      return answer()
+    }) as typeof fetch
+    restoreCase = () => {
+      globalThis.fetch = inner
+      restoreSupabase()
+    }
+    const account = (banned_until: string | null) => () => Response.json({id: subject, email: "person@example.com", banned_until})
+    const refresh = async () => {
+      const tokens = await client.refreshTokenGrant(flow.config, refreshToken)
+      refreshToken = tokens.refresh_token!
+    }
+
+    answer = account(new Date(Date.now() + 3_600_000).toISOString())
+    await expect(refresh()).rejects.toMatchObject({error: "invalid_grant"})
+    await expect(redeem(await consoleFlow())).rejects.toMatchObject({error: "invalid_grant"})
+    expect(asked).toBe(2)
+
+    answer = account(null)
+    await refresh()
+    // Supabase failing refuses nobody.
+    answer = () => Response.json({}, {status: 503})
+    await refresh()
+    answer = () => {
+      throw new TypeError("fetch failed")
+    }
+    await refresh()
   })
 
   test("refresh tokens and codes are stored only as hashes", async () => {

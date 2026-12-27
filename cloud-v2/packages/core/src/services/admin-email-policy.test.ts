@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { isAdminEmail } from "./admin-email-policy";
+import { isInternalReporterEmail, isAdminEmail, isOrganizationAdminEmail } from "./admin-email-policy";
 
 const savedEmails = process.env.CLOUD_CORE_ADMIN_EMAILS;
 const savedDomains = process.env.CLOUD_CORE_ADMIN_EMAIL_DOMAINS;
@@ -21,21 +21,31 @@ test("admin matching normalizes allowlists and preserves exact mailbox and domai
   }
 });
 
-test("plus tags inherit an allowlisted base email for any domain", () => {
+test("listed addresses match exactly, tags included", () => {
+  process.env.CLOUD_CORE_ADMIN_EMAILS = "example-admin@gmail.com, named@personal.test";
+  delete process.env.CLOUD_CORE_ADMIN_EMAIL_DOMAINS;
+  expect(isAdminEmail(" EXAMPLE-ADMIN@GMAIL.COM ")).toBe(true);
+  for (const email of ["example-admin+test@gmail.com", " EXAMPLE-ADMIN+one+two@GMAIL.COM ", "named+test@personal.test",
+    "example-admin+@gmail.com", "+test@gmail.com", "example-admin+test@evil@gmail.com"]) {
+    expect(isAdminEmail(email)).toBe(false);
+  }
+});
+
+test("a report from an admin's tagged address counts as internal", () => {
   process.env.CLOUD_CORE_ADMIN_EMAILS = "example-admin@gmail.com, named@personal.test";
   delete process.env.CLOUD_CORE_ADMIN_EMAIL_DOMAINS;
   for (const email of ["example-admin@gmail.com", "example-admin+test@gmail.com",
     " EXAMPLE-ADMIN+one+two@GMAIL.COM ", "named+test@personal.test"]) {
-    expect(isAdminEmail(email)).toBe(true);
+    expect(isInternalReporterEmail(email)).toBe(true);
   }
   for (const email of ["example-admin2+test@gmail.com", "other+example-admin@gmail.com",
     "example-admin+test@evil.test", "example-admin+test@gmail.com.evil.test",
     "example-admin+@gmail.com", "example-admin+test@evil@gmail.com",
     "example-admin+test @gmail.com", "+test@gmail.com"]) {
-    expect(isAdminEmail(email)).toBe(false);
+    expect(isInternalReporterEmail(email)).toBe(false);
   }
   process.env.CLOUD_CORE_ADMIN_EMAILS = "";
-  expect(isAdminEmail("example-admin+test@gmail.com")).toBe(false);
+  expect(isInternalReporterEmail("example-admin+test@gmail.com")).toBe(false);
 });
 
 test("an explicitly allowlisted tagged address does not allow its base or sibling aliases", () => {
@@ -54,4 +64,19 @@ test("missing allowlists fail closed and changes are read at use time", () => {
   expect(isAdminEmail("user@personal.test")).toBe(true);
   process.env.CLOUD_CORE_ADMIN_EMAILS = "";
   expect(isAdminEmail("user@personal.test")).toBe(false);
+});
+
+test("with no allowlisted domain, a company address counts only when it is listed itself", () => {
+  process.env.CLOUD_CORE_ADMIN_EMAILS = "listed@mentraglass.com, listed@mentra.glass";
+  for (const domains of [undefined, "", " , "]) {
+    if (domains === undefined) delete process.env.CLOUD_CORE_ADMIN_EMAIL_DOMAINS;
+    else process.env.CLOUD_CORE_ADMIN_EMAIL_DOMAINS = domains;
+    for (const domain of ["mentraglass.com", "mentra.glass"]) {
+      expect(isAdminEmail(`listed@${domain}`)).toBe(true);
+      for (const local of ["someone", "someone+test", "listed+test"]) {
+        expect(isAdminEmail(`${local}@${domain}`)).toBe(false);
+        expect(isOrganizationAdminEmail({ email: `${local}@${domain}`, verified: true })).toBe(false);
+      }
+    }
+  }
 });

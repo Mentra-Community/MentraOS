@@ -63,7 +63,7 @@ import { createHealthApp, createLogger, type ReadinessCheck } from "@mentra/clou
 import type { AppEnv } from "../types/hono.types";
 import { OauthError } from "../types/oauth.types";
 import { AccountError } from "../services/account/account-error";
-import { requestContext } from "./middleware/context.middleware";
+import { callerContext, requestContext } from "./middleware/context.middleware";
 import adminApi from "./admin/admin.api";
 import reportAgent from "./agent/reports.api";
 import clientAuth from "./client/auth.api";
@@ -119,6 +119,8 @@ export function createApp(opts: CreateAppOptions): Hono<AppEnv> {
   // at the standard /.well-known/jwks.json. Unauthenticated by design: it only
   // exposes public keys.
   app.route("/", wellKnown);
+
+  app.use("/oidc/*", callerContext);
 
   // Core's sign-in server (OpenID Connect provider): discovery, /oidc/* and
   // /interaction/*. Answers 404 unless CLOUD_CORE_OIDC_ISSUER is set.

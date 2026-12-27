@@ -10,13 +10,21 @@ export function isAdminEmail(email: string, allowlist = getAdminEmailAllowlist()
   const normalized = email.trim().toLowerCase();
   const [local, domain, ...extra] = normalized.split("@");
   if (!local || !domain || extra.length || /\s/.test(normalized)) return false;
+  // Listed addresses match exactly; a tag (`name+tag@`) is part of the address.
+  return allowlist.emails.includes(normalized) || allowlist.domains.includes(domain);
+}
+
+/**
+ * Whether a report counts as our own ("internal"): an admin's, or one from a
+ * tagged address (`name+tag@`) of an admin's mailbox, which we test with. Only
+ * a label on reports; admin access is `isAdminEmail`.
+ */
+export function isInternalReporterEmail(email: string, allowlist = getAdminEmailAllowlist()): boolean {
+  if (isAdminEmail(email, allowlist)) return true;
+  const [local = "", domain, ...extra] = email.trim().toLowerCase().split("@");
   const plus = local.indexOf("+");
-  // Only the submitted address loses its tag. An explicitly allowlisted tagged
-  // address must not grant access to its base mailbox or sibling tags.
-  const base = plus > 0 && plus < local.length - 1 ? `${local.slice(0, plus)}@${domain}` : normalized;
-  return allowlist.emails.includes(normalized)
-    || allowlist.emails.includes(base)
-    || allowlist.domains.includes(domain);
+  if (!domain || extra.length || /\s/.test(email.trim()) || plus < 1 || plus === local.length - 1) return false;
+  return allowlist.emails.includes(`${local.slice(0, plus)}@${domain}`);
 }
 
 function parseList(value: string | undefined): string[] {

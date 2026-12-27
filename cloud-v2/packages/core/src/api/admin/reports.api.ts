@@ -18,6 +18,7 @@ import {
   listReports,
   readReportArtifact,
 } from "../../services/report.service";
+import { AdminActionAuditLogModel } from "../../models/admin-action-audit-log.model";
 import { streamedRangeResponse } from "../../services/storage/byte-range";
 import type { AppContext, AppEnv } from "../../types/hono.types";
 import { InvalidRequest } from "../../types/oauth.types";
@@ -50,15 +51,30 @@ async function getReportsList(c: AppContext) {
   return c.json({ reports: await listReports(parsed.data) });
 }
 
+/** Written before anything is served, so a report is never read without a record. */
+async function recordReportRead(c: AppContext, action: "report.read" | "report.read_artifact", reportId: string, artifactId?: string) {
+  await AdminActionAuditLogModel.create({
+    adminId: c.var.developer?.email || c.var.developer?.developerId || c.var.reportReader || "admin",
+    action,
+    targetType: "report",
+    targetId: reportId,
+    reason: null,
+    metadata: artifactId ? { artifactId } : null,
+  });
+}
+
 export async function getReportDetail(c: AppContext) {
   const detail = await getReport(requiredParam(c, "reportId"));
   if (!detail) return c.json({ error: "not_found", error_description: "report not found" }, 404);
+  await recordReportRead(c, "report.read", detail.report.reportId);
   return c.json(detail);
 }
 
 export async function getReportArtifact(c: AppContext) {
   const reportId = requiredParam(c, "reportId");
   const artifactId = requiredParam(c, "artifactId");
+  // HEAD returns no content. Every GET counts, including each part of a video.
+  if (c.req.method === "GET") await recordReportRead(c, "report.read_artifact", reportId, artifactId);
 
   try {
     const payload = await readReportArtifact(reportId, artifactId);

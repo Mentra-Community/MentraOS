@@ -197,6 +197,8 @@ app.post("/archive", requireService("store"), async (c) => {
 app.post("/register", requireService("store"), async (c) => {
   const body = signedBody(c, RegisterRequestSchema, "{token, url: a miniapp URL}")
   const principal = await principalFromToken(body.token)
+  // Recorded on the request, so one made for staff is logged as theirs.
+  if (principal) c.set("principal", principal)
   if (!principal) return c.json({error: INVALID_TOKEN_ERROR}, 401)
   if (principal.kind !== "user") {
     return c.json({error: "forbidden", reason: "not_a_person", error_description: "a person submits a miniapp, not a key"}, 403)

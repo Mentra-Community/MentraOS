@@ -34,7 +34,7 @@ import {Hono} from "hono"
 import {InvalidRequest, UnsupportedGrantType, type TokenResponse} from "../../types/oauth.types"
 import {MiniappTokenUnavailableError, mintMiniappTokenFor} from "../../services/miniapp-token.service"
 import {createSession, refreshSession, issueRuntimeToken, revokeSession} from "../../services/session.service"
-import {userAuth} from "../middleware/user-auth.middleware"
+import {signOutAuth, userAuth} from "../middleware/user-auth.middleware"
 import type {AppContext, AppEnv} from "../../types/hono.types"
 
 const TOKEN_EXCHANGE_GRANT = "urn:ietf:params:oauth:grant-type:token-exchange"
@@ -51,7 +51,7 @@ app.post("/refresh", postRefresh)
 // which populates `c.var.user` (mentraUserId + tenantId) from the Bearer token.
 app.post("/runtime-token", userAuth, postRuntimeToken)
 app.post("/miniapp-token", userAuth, postMiniappToken)
-app.post("/revoke", userAuth, postRevoke)
+app.post("/revoke", signOutAuth, postRevoke)
 
 // === Handlers ===
 
