@@ -97,6 +97,11 @@ beforeEach(async () => {
 afterEach(() => restoreEnv());
 
 describe("enterprise portal service", () => {
+  // These run as a Private Cloud; `restoreEnv` puts the setting back.
+  beforeEach(() => {
+    delete process.env.CLOUD_CORE_SUPABASE_ISSUER;
+  });
+
   test("creates an enterprise org and trusted issuer environments", async () => {
     const org = await enterprise.upsertPrimaryOrg(user, {
       displayName: "Acme Glass",
@@ -252,6 +257,22 @@ describe("enterprise portal API on Core users", () => {
     });
   }
 
+  /** A stored trusted issuer of the "acme" org. */
+  async function storedIssuer(): Promise<string> {
+    const org = await EnterpriseOrgModel.findOne({ tenantId: "acme" }).lean();
+    const row = await TrustedIssuerModel.create({
+      trustedIssuerId: "ti_stored",
+      enterpriseOrgId: org!.enterpriseOrgId,
+      environmentName: "prod",
+      issuer: "https://auth.acme.example/prod",
+      jwksUrl: "https://auth.acme.example/prod/jwks.json",
+      subjectClaim: "sub",
+      enabled: true,
+      createdBy: "mu_1",
+    });
+    return row.trustedIssuerId;
+  }
+
   test("PUT /org creates an org owned by the signed-in Core user", async () => {
     const owner = await portalSession("mu_1", "owner@acme.example");
     const created = await call("/org", owner, { method: "PUT", body: { displayName: "Acme Glass", tenantId: "acme" } });
@@ -266,30 +287,56 @@ describe("enterprise portal API on Core users", () => {
   test("a second person cannot read or update it", async () => {
     const owner = await portalSession("mu_1", "owner@acme.example");
     await call("/org", owner, { method: "PUT", body: { displayName: "Acme Glass", tenantId: "acme" } });
-    const issuer = (await (await call("/trusted-issuers", owner, {
-      method: "POST",
-      body: { environmentName: "prod", issuer: "https://auth.acme.example/prod", jwksUrl: "https://auth.acme.example/prod/jwks.json" },
-    })).json()) as { issuer: { id: string } };
+    const trustedIssuerId = await storedIssuer();
 
     const other = await portalSession("mu_2", "other@example.com");
     expect(((await (await call("/org", other)).json()) as { org: unknown }).org).toBeNull();
     expect((await call("/trusted-issuers", other)).status).toBe(428);
-    const update = await call(`/trusted-issuers/${issuer.issuer.id}`, other, { method: "PATCH", body: { enabled: false } });
-    expect(update.status).toBe(428);
-    expect((await TrustedIssuerModel.findOne({ trustedIssuerId: issuer.issuer.id }).lean())?.enabled).toBe(true);
+    const update = await call(`/trusted-issuers/${trustedIssuerId}`, other, { method: "PATCH", body: { enabled: false } });
+    expect(update.status).toBe(410);
+    expect((await TrustedIssuerModel.findOne({ trustedIssuerId }).lean())?.enabled).toBe(true);
+  });
+
+  test("hosted Core lists trusted issuers and answers 410 to writes; /org is unchanged", async () => {
+    const owner = await portalSession("mu_1", "owner@acme.example");
+    await call("/org", owner, { method: "PUT", body: { displayName: "Acme Glass", tenantId: "acme" } });
+    const trustedIssuerId = await storedIssuer();
+    const before = await TrustedIssuerModel.find({}).lean();
+
+    const prod = { environmentName: "prod", issuer: "https://other.example", jwksUrl: "https://other.example/jwks.json" };
+    for (const [method, path, body] of [
+      ["POST", "/trusted-issuers", prod],
+      ["POST", "/trusted-issuers", { ...prod, environmentName: "sandbox" }],
+      ["POST", "/trusted-issuers/validate", { jwksUrl: prod.jwksUrl }],
+      ["PATCH", `/trusted-issuers/${trustedIssuerId}`, { enabled: true }],
+      ["PATCH", `/trusted-issuers/${trustedIssuerId}`, { enabled: false }],
+    ] as const) {
+      const response = await call(path, owner, { method, body });
+      expect(response.status).toBe(410);
+      expect(((await response.json()) as { error: string }).error).toBe("trusted_issuers_closed");
+    }
+    expect(await TrustedIssuerModel.find({}).lean()).toEqual(before);
+
+    const listed = (await (await call("/trusted-issuers", owner)).json()) as { issuers: { id: string }[] };
+    expect(listed.issuers.map(issuer => issuer.id)).toEqual([trustedIssuerId]);
+    const org = (await (await call("/org", owner)).json()) as { org: { tenantId: string; status: string } };
+    expect(org.org).toMatchObject({ tenantId: "acme", status: "active" });
+    const renamed = await call("/org", owner, { method: "PUT", body: { displayName: "Acme Two", tenantId: "acme" } });
+    expect(renamed.status).toBe(200);
+    expect((await call("/me", owner)).status).toBe(200);
   });
 
   test("trusted-issuer writes record the Core user", async () => {
-    const owner = await portalSession("mu_1", "owner@acme.example");
-    await call("/org", owner, { method: "PUT", body: { displayName: "Acme Glass", tenantId: "acme" } });
-    const created = await call("/trusted-issuers", owner, {
-      method: "POST",
-      body: { environmentName: "prod", issuer: "https://auth.acme.example/prod", jwksUrl: "https://auth.acme.example/prod/jwks.json" },
+    delete process.env.CLOUD_CORE_SUPABASE_ISSUER;
+    await enterprise.upsertPrimaryOrg(user, { displayName: "Acme Glass", tenantId: "acme" });
+    await enterprise.upsertTrustedIssuer(user, {
+      environmentName: "prod",
+      issuer: "https://auth.acme.example/prod",
+      jwksUrl: "https://auth.acme.example/prod/jwks.json",
     });
-    expect(created.status).toBe(201);
     const row = await TrustedIssuerModel.findOne({ environmentName: "prod" }).lean();
-    expect(row?.createdBy).toBe("mu_1");
-    expect(row?.updatedBy).toBe("mu_1");
+    expect(row?.createdBy).toBe(user.mentraUserId);
+    expect(row?.updatedBy).toBe(user.mentraUserId);
   });
 
   test("a key gets 403 and the admin portal's cookie gets 401", async () => {
@@ -324,6 +371,7 @@ describe("enterprise portal API on Core users", () => {
   });
 
   test("disabling a trusted issuer ends the portal sessions of that sign-in source", async () => {
+    delete process.env.CLOUD_CORE_SUPABASE_ISSUER;
     await enterprise.upsertPrimaryOrg(user, { displayName: "Acme Glass", tenantId: "acme" });
     const issuer = await enterprise.upsertTrustedIssuer(user, {
       environmentName: "prod",

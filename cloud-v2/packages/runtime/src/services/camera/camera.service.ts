@@ -30,6 +30,7 @@ import {
   stopStream as stopManagedStream,
   streamStatus as getManagedStreamStatus,
 } from "../stream/stream.service";
+import { requireStreamOwner } from "../stream/stream-owner";
 import { forwardToUserSessions } from "../../net/ws";
 import { PROTOCOL_MAJOR } from "@mentra/cloud-protocol/envelope";
 import type {
@@ -167,17 +168,18 @@ export async function startStream(
   return stream;
 }
 
-/** The provider's view of a managed stream's ingest (is the push arriving?). */
+/** The provider's view of the user's own managed stream (is the push arriving?). */
 export async function streamStatus(
   mentraUserId: string,
   streamId: string,
 ): Promise<StreamStatusResult> {
-  void mentraUserId;
+  await requireStreamOwner(mentraUserId, streamId);
   return await getManagedStreamStatus(streamId);
 }
 
-/** Stop a managed stream. */
+/** Stop the user's own managed stream. */
 export async function stopStream(mentraUserId: string, streamId: string): Promise<void> {
+  await requireStreamOwner(mentraUserId, streamId);
   await stopManagedStream(streamId);
   logger.info({ mentraUserId, streamId }, "managed stream stopped");
 }

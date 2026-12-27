@@ -17,12 +17,15 @@ import type { ManagedStream, StreamOptions, StreamStatusResult } from "@mentra/c
 import { createLogger } from "@mentra/cloud-shared";
 import { getRedis } from "../../clients/redis.client";
 import { createCloudflareStreamProvider } from "./providers/cloudflare-stream.provider";
+import { rememberStreamOwner } from "./stream-owner";
 
 const logger = createLogger("audio").child({ service: "stream.service" });
 
 export interface StreamProvider {
   readonly name: string;
   provision(mentraUserId: string, opts: StreamOptions): Promise<ManagedStream>;
+  /** The user the stream was provisioned for, or null if that is not known. */
+  owner(streamId: string): Promise<string | null>;
   status(streamId: string): Promise<StreamStatusResult>;
   stop(streamId: string): Promise<StreamCleanupResult>;
   /**
@@ -113,6 +116,7 @@ export async function provisionStream(
     await p.reclaim?.(stream.streamId).catch(() => undefined);
     throw err;
   }
+  rememberStreamOwner(stream.streamId, mentraUserId);
   return stream;
 }
 

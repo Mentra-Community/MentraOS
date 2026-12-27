@@ -27,6 +27,7 @@ import {
 import { streamOptionsSchema } from "@mentra/cloud-protocol/camera";
 import { getStorageProvider } from "../services/storage/storage.service";
 import * as camera from "../services/camera/camera.service";
+import { StreamNotFoundError } from "../services/stream/stream-owner";
 
 const logger = createLogger("audio").child({ service: "camera.api" });
 
@@ -76,6 +77,12 @@ async function authUser(
   }
 }
 
+/** A stream that is missing and one that belongs to someone else answer alike. */
+function streamNotFound(c: Context, err: unknown): Response {
+  if (err instanceof StreamNotFoundError) return c.json({ error: err.message }, 404);
+  throw err;
+}
+
 cameraApi.post("/photo", async (c) => {
   const auth = await authUser(c);
   if ("error" in auth) return auth.error;
@@ -112,15 +119,22 @@ cameraApi.get("/stream/:id", async (c) => {
   const auth = await authUser(c);
   if ("error" in auth) return auth.error;
   const streamId = c.req.param("id");
-  const result = await camera.streamStatus(auth.mentraUserId, streamId);
-  return c.json(result, 200);
+  try {
+    return c.json(await camera.streamStatus(auth.mentraUserId, streamId), 200);
+  } catch (err) {
+    return streamNotFound(c, err);
+  }
 });
 
 cameraApi.delete("/stream/:id", async (c) => {
   const auth = await authUser(c);
   if ("error" in auth) return auth.error;
   const streamId = c.req.param("id");
-  await camera.stopStream(auth.mentraUserId, streamId);
+  try {
+    await camera.stopStream(auth.mentraUserId, streamId);
+  } catch (err) {
+    return streamNotFound(c, err);
+  }
   return c.json({ streamId, status: "stopped" }, 200);
 });
 

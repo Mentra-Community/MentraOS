@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, mock, test } from "bun:test";
 
 const zadd = mock(async (..._args: unknown[]) => 1);
 const zrem = mock(async (..._args: unknown[]) => 1);
@@ -6,7 +6,8 @@ const zrangebyscore = mock(async (..._args: unknown[]) => [] as string[]);
 const pipelineZadd = mock((..._args: unknown[]) => pipeline);
 const pipelineExec = mock(async () => []);
 const pipeline = { zadd: pipelineZadd, exec: pipelineExec };
-const redis = { zadd, zrem, zrangebyscore, pipeline: () => pipeline };
+const set = mock(async (..._args: unknown[]) => "OK");
+const redis = { zadd, zrem, zrangebyscore, set, pipeline: () => pipeline };
 
 const provision = mock(async () => ({
   streamId: "input-1",
@@ -17,8 +18,14 @@ const status = mock(async () => ({ streamId: "input-1", isConnected: false }));
 const stop = mock(async () => ({ recordings: 0, input: "retained" as const }));
 const reclaim = mock(async () => ({ recordings: 1, input: "deleted" as const }));
 const discover = mock(async () => ({ inputs: [], truncated: false }));
-const provider = { name: "test", provision, status, stop, reclaim, discover };
+const owner = mock(async () => null);
+const provider = { name: "test", provision, owner, status, stop, reclaim, discover };
 
+// Module mocks outlast this file, so keep the real modules to put back.
+const realRedisClient = { ...(await import("../packages/runtime/src/clients/redis.client")) };
+const realProvider = {
+  ...(await import("../packages/runtime/src/services/stream/providers/cloudflare-stream.provider")),
+};
 mock.module("../packages/runtime/src/clients/redis.client", () => ({ getRedis: () => redis }));
 mock.module(
   "../packages/runtime/src/services/stream/providers/cloudflare-stream.provider",
@@ -36,6 +43,7 @@ beforeEach(() => {
     zadd,
     zrem,
     zrangebyscore,
+    set,
     pipelineZadd,
     pipelineExec,
     provision,
@@ -57,6 +65,15 @@ afterEach(() => {
   streamService.stopStreamSweepLoop();
 });
 
+afterAll(() => {
+  streamService.resetStreamProvider();
+  mock.module("../packages/runtime/src/clients/redis.client", () => realRedisClient);
+  mock.module(
+    "../packages/runtime/src/services/stream/providers/cloudflare-stream.provider",
+    () => realProvider,
+  );
+});
+
 describe("managed stream cleanup queue", () => {
   test("provision registers every input before returning it", async () => {
     const before = Date.now();
@@ -69,6 +86,25 @@ describe("managed stream cleanup queue", () => {
     expect(key).toBe("managed-stream:cleanup");
     expect(cleanupAt as number).toBeGreaterThanOrEqual(before + 6 * 60 * 60 * 1000);
     expect(member).toBe("reclaim:input-1");
+    expect(set).toHaveBeenCalledWith(
+      "managed-stream:owner:input-1",
+      "user-1",
+      "EX",
+      7 * 24 * 60 * 60,
+    );
+  });
+
+  test("provision does not wait for the owner entry", async () => {
+    set.mockReturnValueOnce(new Promise<string>(() => undefined));
+
+    expect((await streamService.provisionStream("user-1", {})).streamId).toBe("input-1");
+  });
+
+  test("provision still succeeds when the owner entry cannot be written", async () => {
+    set.mockRejectedValueOnce(new Error("redis unavailable"));
+
+    expect((await streamService.provisionStream("user-1", {})).streamId).toBe("input-1");
+    expect(reclaim).not.toHaveBeenCalled();
   });
 
   test("provision reclaims an input when it cannot register recovery", async () => {
