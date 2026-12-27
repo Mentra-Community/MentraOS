@@ -48,7 +48,7 @@ channel's latest completed release; intermediate releases are skipped
 (`.github/workflows/bluetooth-starter-kit-export.yml`, script
 `.github/scripts/export-bluetooth-starter-kit.mjs`). The kit's CI,
 `bluetooth/.github/workflows/example-app-builds.yml`, is exported with it and
-validates each export push.
+builds the Android examples of each export push.
 
 CI: `Example App Builds` builds the Bluetooth examples; `OEM Host Boundary
 Gate` and `OEM Example App APK` cover `oem-app/`.
