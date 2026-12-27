@@ -71,6 +71,8 @@ async function developer(c: AppContext, body: JsonObject): Promise<Developer> {
   const token = body.token
   if (typeof token !== "string") throw new InvalidRequest("token must be a string")
   const principal = await principalFromToken(token)
+  // Recorded on the request, so one made for staff is logged as theirs.
+  if (principal) c.set("principal", principal)
   if (!principal) return {response: c.json({error: INVALID_TOKEN_ERROR}, 401)}
   if (principal.kind !== "user") {
     return {response: c.json({error: "forbidden", reason: "not_a_person", error_description: "a person registers a website, not a key"}, 403)}

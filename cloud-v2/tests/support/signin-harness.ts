@@ -57,6 +57,9 @@ export const HOSTED_ENV: Record<string, string | undefined> = {
   CLOUD_CORE_OIDC_COOKIE_KEYS: COOKIE_KEYS,
   CLOUD_CORE_OIDC_CLIENTS: JSON.stringify(CLIENTS),
   ...CLIENT_SECRETS,
+  // Tokens made by hand (`coreAccessToken`) have no sign-in behind them; `session-check.integration.test.ts` tests that.
+  CLOUD_CORE_SESSION_CHECK: "log",
+  CLOUD_CORE_STAFF_SESSION_CHECK: "log",
 }
 
 /** A Private Cloud: Core's sign-in server and the admin portal share Core's one host, in front of the customer's Entra. */

@@ -124,8 +124,11 @@ app.post("/authorize", async c => {
   const credential = parseCredential(body.credential)
   const request = authorizeFields(body)
 
+  const presented = credential.type === "bearer" ? await principalFromToken(credential.token) : null
+  // Recorded on the request, so one made for staff is logged as theirs.
+  if (presented) c.set("principal", presented)
   const principal: CorePrincipal | WirePrincipal | null =
-    credential.type === "bearer" ? await principalFromToken(credential.token) : await mentraUserPrincipal(credential)
+    credential.type === "bearer" ? presented : await mentraUserPrincipal(credential)
 
   const decision = wireDecision(await authorize(principal, request))
   // A Core credential that does not validate is a different failure from a person nobody knows.
@@ -141,6 +144,8 @@ app.post("/principal", async c => {
   if (typeof token !== "string") throw new InvalidRequest("token must be a string")
 
   const principal: CorePrincipal | null = await principalFromToken(token)
+  // Recorded on the request, so one made for staff is logged as theirs.
+  if (principal) c.set("principal", principal)
   // 401 `invalid_token` is the one 401 the client reads as "this bearer token is not valid".
   if (!principal) return c.json({error: INVALID_TOKEN_ERROR}, 401)
 

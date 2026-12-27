@@ -30,6 +30,7 @@ import {workspaceKeyCaller} from "../../services/mcp/workspace-key"
 import {isCredentialToken} from "../../services/workspaces/credential.service"
 import {MCP_SCOPE, mcpOrigin, mcpPath, mcpResource, oidcIssuer} from "../../services/oidc/config"
 import {bearerToken} from "../../services/signin/principal.service"
+import {callerContext} from "../middleware/context.middleware"
 import type {AppEnv} from "../../types/hono.types"
 
 const logger = createLogger("core").child({service: "mcp-api"})
@@ -105,7 +106,7 @@ export function createMcpApi(): Hono<AppEnv> {
   app.get(`${RESOURCE_METADATA_PATH}/mcp`, (c) => (mcpPath() === "/mcp" ? resourceMetadata(c) : notFound(c)))
   // `/` and `/mcp` are both registered; on the one the MCP doesn't own, `next()` goes on to Core's later routes.
   const limit = bodyLimit({maxSize: MCP_BODY_LIMIT_BYTES, onError: (c) => c.json({jsonrpc: "2.0", id: null, error: {code: -32600, message: "Request too large"}}, 413)})
-  app.on("POST", ["/", "/mcp"], async (c, next) => {
+  app.on("POST", ["/", "/mcp"], callerContext, async (c, next) => {
     if (!isMcpPath(c)) return next()
     // The limit answers 413 itself, or runs the message, whose answer becomes the response.
     return (await limit(c, async () => {

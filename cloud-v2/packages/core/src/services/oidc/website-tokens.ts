@@ -28,6 +28,7 @@ import {capabilitiesForRole, type WorkspaceRole} from "@mentra/workspace-contrac
 
 import {WorkspaceMembershipModel} from "../../models/workspace-membership.model"
 import {MiniappTokenUnavailableError, mintMiniappTokenFor} from "../miniapp-token.service"
+import {noteSession} from "../request-context"
 import {findClient, type OidcClient} from "./clients"
 import {verifyCoreAccessToken} from "./core-access-token"
 import {packageIsArchived} from "./website-clients.service"
@@ -70,6 +71,7 @@ export async function websiteTokenResponse(
   // The token must be the one the provider just issued this client.
   if (!identity || identity.clientId !== client.clientId) return {ok: false, error: "invalid_grant"}
   if (!(await personMayUseWebsite(client, identity.mentraUserId))) return {ok: false, error: "access_denied"}
+  noteSession(identity.grantId)
   try {
     const minted = await mintMiniappTokenFor({
       mentraUserId: identity.mentraUserId,

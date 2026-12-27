@@ -228,6 +228,8 @@ export function startFakeGotrue(opts: {
         return json(userJson(upsert({email, password: String(body!.password)})))
       }
       if (path === "/resend" || path === "/logout") return new Response(null, {status: 204})
+      // Core's account-wide sign-out. This stand-in keeps no sessions.
+      if (path === "/rest/v1/rpc/end_user_sessions" && req.method === "POST") return json(0)
       if (path === "/user" && req.method === "GET") {
         const token = (req.headers.get("authorization") ?? "").replace(/^Bearer /, "")
         try {

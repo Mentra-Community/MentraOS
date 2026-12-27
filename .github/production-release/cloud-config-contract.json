@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "contractVersion": "2026-12-25.1",
+  "contractVersion": "2026-12-26.1",
   "required": {
     "AUDIO_PROVIDER": {"kind": "enum", "values": ["soniox"], "acceptanceTest": "runtime-transcription"},
     "AUDIO_UDP_ADVERTISED_HOST": {"kind": "host", "acceptanceTest": "runtime-audio-transport"},
@@ -252,6 +252,8 @@
     "CLOUD_CORE_REGISTRY_STATUS_TTL_SEC",
     "CLOUD_CORE_RUNTIME_TOKEN_ISSUER",
     "CLOUD_CORE_SERVICE_SECRETS",
+    "CLOUD_CORE_SESSION_CHECK",
+    "CLOUD_CORE_STAFF_SESSION_CHECK",
     "CLOUD_CORE_STORAGE_PROVIDER",
     "CLOUD_CORE_SUPABASE_ISSUER",
     "CLOUD_CORE_SUPABASE_JWKS_URL",

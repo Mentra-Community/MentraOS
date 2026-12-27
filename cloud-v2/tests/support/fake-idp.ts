@@ -67,7 +67,7 @@ export interface FakeIdpOptions {
   kind?: FakeIdpKind
   hs256Secret?: string
   clients?: FakeClient[]
-  /** Supabase only: the project URL whose `/auth/v1/admin/users/:id` and `/auth/v1/logout` this fake answers. */
+  /** Supabase only: the project URL whose `/auth/v1/admin/users/:id`, `/auth/v1/logout` and `/rest/v1/rpc/end_user_sessions` this fake answers. */
   projectUrl?: string
   /** Access token lifetime in seconds. Default 3600. */
   accessTokenTtlSec?: number
@@ -131,8 +131,8 @@ export interface FakeIdp {
   discoveryFetches: number
   /** Make every request to this provider fail with 503 (an outage). */
   outage: boolean
-  /** Make GoTrue's logout answer 500. */
-  failLogout: boolean
+  /** Make GoTrue's logout answer 500, and `end_user_sessions` this status (`true` is 500). */
+  failLogout: boolean | number
 }
 
 interface CodeGrant {
@@ -276,7 +276,7 @@ export async function createFakeIdp(opts: FakeIdpOptions): Promise<FakeIdp> {
       const href = url.origin + url.pathname
       const issuerUrl = new URL(issuer)
       const ownsIssuer = url.origin === issuerUrl.origin && (url.pathname === issuerUrl.pathname || url.pathname.startsWith(`${issuerUrl.pathname}/`))
-      const ownsProject = projectUrl !== null && href.startsWith(`${projectUrl}/auth/v1/`)
+      const ownsProject = projectUrl !== null && [`${projectUrl}/auth/v1/`, `${projectUrl}/rest/v1/rpc/`].some(base => href.startsWith(base))
       if (!ownsIssuer && !ownsProject && href !== jwksUrl) return null
       if (idp.outage) return json({error: "unavailable"}, 503)
 
@@ -303,6 +303,9 @@ export async function createFakeIdp(opts: FakeIdpOptions): Promise<FakeIdp> {
       }
       if (request.method === "POST" && ownsIssuer && url.pathname.endsWith(kind === "supabase" ? "/oauth/token" : "/token")) {
         return tokenEndpoint(request)
+      }
+      if (request.method === "POST" && url.pathname.endsWith("/rest/v1/rpc/end_user_sessions")) {
+        return endUserSessions(request)
       }
       if (request.method === "POST" && url.pathname.endsWith("/logout")) {
         return logout(request, url)
@@ -476,6 +479,21 @@ export async function createFakeIdp(opts: FakeIdpOptions): Promise<FakeIdp> {
     const accessToken = await idp.mint({...claims, aud: "api://core", iat, azp: client.id}, {alg: "RS256"})
     idp.issuedSecrets.push(accessToken, idToken)
     return record(200, {access_token: accessToken, id_token: idToken, token_type: "Bearer", expires_in: ttl})
+  }
+
+  /** Core's `end_user_sessions` database function (`packages/core/supabase/end_user_sessions.sql`). */
+  async function endUserSessions(request: Request): Promise<Response> {
+    const {target_user: sub} = (await request.json()) as {target_user: string}
+    const status = idp.failLogout === true ? 500 : idp.failLogout || 200
+    idp.logoutCalls.push({scope: "global", sub, sessionId: null, apikey: request.headers.get("apikey"), status, claims: null})
+    if (status !== 200) return json({message: "failed"}, status)
+    let ended = 0
+    for (const session of idp.sessions.values()) {
+      if (session.sub !== sub || session.endedAt !== null) continue
+      session.endedAt = Date.now()
+      ended++
+    }
+    return json(ended)
   }
 
   async function logout(request: Request, url: URL): Promise<Response> {

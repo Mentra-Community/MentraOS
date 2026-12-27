@@ -459,9 +459,9 @@ account (`revokeAllSessionsForUser`):
 - end their sessions and grants at the sign-in server, so the sign-in site asks
   for credentials again and every client's next refresh fails;
 - on hosted Core, end every Supabase session of the person. Supabase has no
-  admin call for this, so Core signs a 60-second HS256 token for the person with
-  `SUPABASE_JWT_SECRET` and calls `POST /auth/v1/logout?scope=global`. A failure
-  is logged and never blocks the revocation.
+  admin call for this, so Core calls the project's `end_user_sessions` database
+  function (`packages/core/supabase/end_user_sessions.sql`) with its secret key.
+  A failure is logged and never blocks the revocation.
 
 Times are read strictly: a token issued in the revocation's own second counts as
 before it.
@@ -495,6 +495,8 @@ records that once all steps have run.
 | --- | --- | --- |
 | `CLOUD_CORE_OIDC_ISSUER` | Public | The issuer: the environment's sign-in site, or a Private Cloud's own host. An origin with no path. Unset: the sign-in server is off, its routes answer 404, and portal sign-in is not configured. |
 | `CLOUD_CORE_OIDC_COOKIE_KEYS` | Secret | Comma-separated keys, each at least 32 characters, that sign the sign-in server's cookies. The first signs; all verify. To rotate, add a new key in front, then remove the old one after 14 days. |
+| `CLOUD_CORE_SESSION_CHECK` | Setting | A token whose session has ended is refused; `log` records it instead. For phones and for people's website and CLI tokens. |
+| `CLOUD_CORE_STAFF_SESSION_CHECK` | Setting | The same for Organization Admins' website and CLI tokens. Unless it is `log`, their requests are answered 503 while the database can't confirm the session. |
 | `CLOUD_CORE_OIDC_CLIENTS` | Public | The registered clients (above). |
 | `CLOUD_CORE_OIDC_ADMIN_PORTAL_CLIENT_SECRET`, `CLOUD_CORE_OIDC_WORKSPACE_PORTAL_CLIENT_SECRET`, `CLOUD_CORE_OIDC_CONSOLE_CLIENT_SECRET` | Secret | Confidential clients' secrets, named by `secretEnv`. |
 | `CLOUD_CORE_ADMIN_PORTAL_URL`, `CLOUD_CORE_ENTERPRISE_PORTAL_URL` | Public | The portals' origins. |

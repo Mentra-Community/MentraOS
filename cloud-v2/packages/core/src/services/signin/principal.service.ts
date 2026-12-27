@@ -8,8 +8,8 @@
  *     through to the other kinds;
  *  2. any other bearer: a Core access token from Core's sign-in server
  *     (`verifyCoreAccessToken`: this Core's issuer, Core's API audience, an
- *     active first-party client, and not from before the person's
- *     revocation), giving a person;
+ *     active first-party client, not from before the person's revocation,
+ *     and a sign-in that still stands), giving a person;
  *  3. the portal session cookie of the route group, when the route group has
  *     one: `admin` for `/api/admin`, `portal` for `/api/portal`. Another group's
  *     cookie, or any identity provider's own cookie, authenticates nothing, and
@@ -42,7 +42,10 @@ import {isOrganizationAdminEmail} from "../admin-email-policy"
 import {isCredentialToken, validateCredentialToken} from "../workspaces/credential.service"
 import {claimLegacyIdentitiesOnce} from "../workspaces/membership-claim.service"
 import {readPortalSession, type PortalKind} from "./browser-session.service"
-import {verifyCoreAccessToken} from "../oidc/core-access-token"
+import {verifyCoreAccessToken, type CoreAccessIdentity} from "../oidc/core-access-token"
+import {checkGrant} from "../account/session-check"
+import {noteSession} from "../request-context"
+import {OauthError} from "../../types/oauth.types"
 import {portalSite, setPortalSessionCookie} from "./portal-signin.service"
 
 /** A person, with what Core knows of how they signed in. */
@@ -89,12 +92,27 @@ function userPrincipal(
   }
 }
 
+/**
+ * The person behind a Core access token whose sign-in still stands (`account/session-check.ts`), or null. For an
+ * Organization Admin it must be known to stand: without an answer from the database this throws a 503.
+ */
+export async function acceptCoreAccessToken(token: string): Promise<CoreAccessIdentity | null> {
+  const identity = await verifyCoreAccessToken(token)
+  if (!identity) return null
+  const staff = isOrganizationAdminEmail({tenantId: identity.tenantId, email: identity.email, verified: identity.emailVerified})
+  const {outcome} = await checkGrant(staff ? "staff" : "web", identity)
+  if (outcome === "retry") throw new OauthError("server_error", "temporarily_unavailable", 503)
+  if (outcome === "refuse") return null
+  noteSession(identity.grantId)
+  return identity
+}
+
 /** The principal a raw bearer token stands for, or null: a Core credential, or a Core access token. */
 export async function principalFromToken(token: string): Promise<CorePrincipal | null> {
   const trimmed = typeof token === "string" ? token.trim() : ""
   if (!trimmed) return null
   if (isCredentialToken(trimmed)) return validateCredentialToken(trimmed)
-  const identity = await verifyCoreAccessToken(trimmed)
+  const identity = await acceptCoreAccessToken(trimmed)
   if (!identity) return null
   await claimLegacyIdentitiesOnce({
     mentraUserId: identity.mentraUserId,
@@ -122,6 +140,7 @@ export async function principalFromBearerOrSession(
   const read = await readPortalSession(opts.sessionCookie, value)
   if (!read) return null
   if (read.rotatedCookieValue) setPortalSessionCookie(c, pc, read.rotatedCookieValue)
+  noteSession(read.session.sessionId)
   return userPrincipal(read.session, "session")
 }
 

@@ -44,7 +44,10 @@ import {
   UnauthorizedClient,
   type TokenResponse,
 } from "../types/oauth.types"
-import {findOrCreateUser, isDeletedAccount, isDeletedAccountId} from "./user.service"
+import {isBlockedAccount} from "./account/blocked-account"
+import {checkPhoneSession} from "./account/session-check"
+import {currentCaller} from "./request-context"
+import {findOrCreateUser, getUser, isDeletedAccount, isDeletedAccountId} from "./user.service"
 import {isConfiguredOidcTenant, recordSeenJti, verifyTenantJwt} from "./oem.service"
 import {microsoftAppConfigured} from "./microsoft/app"
 import {DeletedAccount, DirectoryNotConnected, signInFromDirectory} from "./microsoft/connection.service"
@@ -138,7 +141,7 @@ const ACCOUNT_SUBJECT_TOKEN_TTL_SEC = 60
  *   1–5. Delegated to `resolveSubjectIdentity`.
  *   6.   findOrCreateUser by (tenantId, tenantUserId); a deleted account is
  *        refused (`isDeletedAccount`). Core's account login and OAuth go
- *        through here too.
+ *        through here too. So is a blocked one (`refuseBlockedAccount`).
  *   7–8. Mint access + refresh, persist refresh-token hash, return.
  */
 export async function createSession(args: {subjectToken: string}): Promise<TokenResponse> {
@@ -172,6 +175,7 @@ export async function createSession(args: {subjectToken: string}): Promise<Token
       tenantUserId: identity.tenantUserId,
     })
     if (isDeletedAccount(found)) throw new InvalidGrant("account is deleted")
+    await refuseBlockedAccount(found)
     user = found
   }
 
@@ -263,6 +267,10 @@ export async function refreshSession(args: {refreshToken: string}): Promise<Toke
   }
   // Deletion revokes the account's refresh tokens; one that slipped past that is refused here.
   if (await isDeletedAccountId(oldDoc.mentraUserId)) throw new InvalidGrant("account is deleted")
+  if (oldDoc.tenantId === MENTRA_OEM_ID) {
+    const person = await getUser(oldDoc.mentraUserId)
+    if (person) await refuseBlockedAccount(person)
+  }
 
   // Mid-session revocation check. If the tenant's authority was terminated
   // after this session was issued, refuse to re-up. The tenant may be an OEM
@@ -340,6 +348,15 @@ export async function refreshSession(args: {refreshToken: string}): Promise<Toke
     token_type: "Bearer",
     expires_in: ACCESS_TOKEN_TTL_SEC,
   }
+}
+
+/** Refuse a Mentra account that is blocked in Supabase (`isBlockedAccount`: only on a clear answer). */
+async function refuseBlockedAccount(user: {
+  mentraUserId: string
+  tenantId: string
+  tenantUserId: string
+}): Promise<void> {
+  if (await isBlockedAccount({...user, supabaseUserId: user.tenantUserId})) throw new InvalidGrant("account is blocked")
 }
 
 /**
@@ -473,11 +490,16 @@ export async function revokeAllSessionsForUser(args: {
  * `Authorization: Bearer <token>`.
  *
  * Delegates signature/claims/expiry to the shared verifier and layers on
- * the core-only Mongo revocation blacklist check.
+ * the core-only Mongo checks: the revocation blacklist, and whether the
+ * session is still open (`account/session-check.ts`). `signingOut` accepts a
+ * session that has already ended.
  */
 export type {VerifiedAccessToken} from "@mentra/cloud-shared"
 
-export async function verifyAccessToken(token: string): Promise<VerifiedAccessToken> {
+export async function verifyAccessToken(
+  token: string,
+  opts: {signingOut?: boolean} = {},
+): Promise<VerifiedAccessToken> {
   // Signature + claims + expiry come from shared. Translate the shared error
   // type into the RFC 8693 InvalidGrant the API layer expects.
   let verified: VerifiedAccessToken
@@ -493,8 +515,14 @@ export async function verifyAccessToken(token: string): Promise<VerifiedAccessTo
   // Core-only blacklist check. Session logout writes the authorizing access
   // token's jti here so subsequent Core calls fail immediately. Audio/proxy do
   // not consult Mongo and therefore retain their bounded token lifetime.
-  const revoked = await RevokedJtiModel.findOne({jti: verified.jti}).lean()
+  const [revoked, session] = await Promise.all([
+    RevokedJtiModel.findOne({jti: verified.jti}).lean(),
+    checkPhoneSession(verified),
+  ])
   if (revoked) throw new InvalidGrant("access_token revoked")
+  if (session.outcome === "refuse" && !(opts.signingOut && session.answer === "ended")) {
+    throw new InvalidGrant("access_token session has ended")
+  }
 
   // A company person's session ends as soon as their directory is disconnected, not when the token runs out. The
   // answer is the exchange's, so the phone handles both the same way.
@@ -565,6 +593,7 @@ export async function issueMiniappToken(args: {
   ttlSec?: number
 }): Promise<{token: string; expiresAt: number}> {
   const {privateKey} = await getMiniappKeys()
+  const jti = ulid()
   const ttlSec = args.ttlSec ?? miniappTokenTtlSec()
   const expiresAt = Math.floor(Date.now() / 1000) + ttlSec
 
@@ -591,11 +620,21 @@ export async function issueMiniappToken(args: {
     .setIssuer(coreIssuer())
     .setAudience(args.packageName)
     .setSubject(args.mentraUserId)
-    .setJti(ulid())
+    .setJti(jti)
     .setIssuedAt()
     .setExpirationTime(expiresAt)
     .sign(privateKey)
 
+  logger.info(
+    {
+      mentraUserId: args.mentraUserId,
+      packageName: args.packageName,
+      tokenId: jti,
+      ...(args.clientId ? {clientId: args.clientId} : {}),
+      ...currentCaller(),
+    },
+    "miniapp token issued",
+  )
   return {token, expiresAt}
 }
 
@@ -612,6 +651,7 @@ export async function issueRuntimeToken(args: {
 }): Promise<{token: string; expiresAt: number}> {
   const ttl = isCompanyTenant(args.tenantId) ? COMPANY_RUNTIME_TOKEN_TTL_SEC : RUNTIME_TOKEN_TTL_SEC
   const expiresAt = Math.floor(Date.now() / 1000) + ttl
+  const jti = ulid()
   const token = await signRuntimeToken({
     privateKey: requireEnv("MENTRA_JWT_PRIVATE_KEY"),
     issuer: process.env.CLOUD_CORE_RUNTIME_TOKEN_ISSUER ?? coreIssuer(),
@@ -619,10 +659,11 @@ export async function issueRuntimeToken(args: {
     tenantId: args.tenantId,
     sessionId: args.sessionId,
     federatedIdentity: args.federatedIdentity,
-    jti: ulid(),
+    jti,
     expiresInSeconds: ttl,
     kid: RUNTIME_TOKEN_KID,
   })
+  logger.info({mentraUserId: args.mentraUserId, tokenId: jti, ...currentCaller()}, "runtime token issued")
   return {token, expiresAt}
 }
 

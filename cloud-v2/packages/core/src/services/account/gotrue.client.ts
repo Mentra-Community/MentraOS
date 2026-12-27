@@ -14,7 +14,6 @@
  * not JWTs, so they travel only in the `apikey` header; a legacy key also goes
  * in `Authorization: Bearer`, as GoTrue has always accepted it.
  */
-import * as jose from "jose";
 import { AccountError } from "./account-error";
 
 export interface GotrueIdentity {
@@ -30,6 +29,8 @@ export interface GotrueIdentity {
   emailConfirmed: boolean;
   name?: string;
   avatarUrl?: string;
+  /** Set while Supabase has the account blocked (`banned_until` in the future). */
+  blocked?: true;
 }
 
 export type SupabaseApiKeyFormat = "legacy_jwt" | "publishable" | "secret";
@@ -122,6 +123,7 @@ function identityFrom(user: any): GotrueIdentity {
     emailConfirmed: Boolean(user.email_confirmed_at),
     name: meta.full_name ?? meta.name ?? undefined,
     avatarUrl: meta.avatar_url ?? meta.picture ?? undefined,
+    ...(Date.parse(user.banned_until ?? "") > Date.now() ? { blocked: true as const } : {}),
   };
 }
 
@@ -393,38 +395,26 @@ export async function exchangeOAuthCode(code: string, codeVerifier: string): Pro
   throw new AccountError("invalid_grant", "oauth code exchange failed", 400);
 }
 
-const GLOBAL_SIGN_OUT_TOKEN_TTL_SEC = 60;
-
 /**
  * End every Supabase session of one person: the sign-in page's, every
  * website's and the CLI's. Refresh then fails, and the sign-in page asks for
  * credentials again.
  *
  * Supabase has no admin call that ends a person's sessions by user ID, so Core
- * signs a 60-second token for the person with the project's HS256 JWT secret
- * (`SUPABASE_JWT_SECRET`) and calls `POST /auth/v1/logout?scope=global` with
- * it and the secret key. The token carries no `session_id`, which GoTrue
- * treats as a sign-out of every session. This works only while Supabase still
- * trusts the legacy HS256 secret.
+ * calls the project's `end_user_sessions` database function
+ * (`packages/core/supabase/end_user_sessions.sql`) with its secret key. It
+ * works for an account without an email too. The function refuses a banned
+ * account, whose sessions Supabase no longer refreshes.
  */
 export async function signOutAllSessions(supabaseUserId: string, timeoutMs = 5_000): Promise<void> {
-  const secret = process.env.SUPABASE_JWT_SECRET?.trim();
-  if (!secret) throw new AccountError("server_error", "SUPABASE_JWT_SECRET not configured", 500);
-  const issuer = process.env.CLOUD_CORE_SUPABASE_ISSUER?.trim().replace(/\/+$/, "") || `${baseUrl()}/auth/v1`;
-  const iat = Math.floor(Date.now() / 1000);
-  const token = await new jose.SignJWT({ role: "authenticated" })
-    .setProtectedHeader({ alg: "HS256", typ: "JWT" })
-    .setSubject(supabaseUserId)
-    .setAudience("authenticated")
-    .setIssuer(issuer)
-    .setIssuedAt(iat)
-    .setExpirationTime(iat + GLOBAL_SIGN_OUT_TOKEN_TTL_SEC)
-    .sign(new TextEncoder().encode(secret));
+  const url = `${baseUrl()}/rest/v1/rpc/end_user_sessions`;
+  const headers = { ...keyHeaders(serviceKey()), "content-type": "application/json" };
   let status: number;
   try {
-    const res = await fetch(`${baseUrl()}/auth/v1/logout?scope=global`, {
+    const res = await fetch(url, {
       method: "POST",
-      headers: { apikey: serviceKey(), authorization: `Bearer ${token}` },
+      headers,
+      body: JSON.stringify({ target_user: supabaseUserId }),
       signal: AbortSignal.timeout(timeoutMs),
     });
     status = res.status;
@@ -432,5 +422,5 @@ export async function signOutAllSessions(supabaseUserId: string, timeoutMs = 5_0
   } catch {
     throw new AccountError("server_error", "Supabase sign-out failed", 502);
   }
-  if (status !== 204) throw new AccountError("server_error", `Supabase sign-out failed with HTTP ${status}`, 502);
+  if (status !== 200) throw new AccountError("server_error", `Supabase sign-out failed with HTTP ${status}`, 502);
 }
