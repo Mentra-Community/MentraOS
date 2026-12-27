@@ -865,8 +865,6 @@
         "WORKSPACE_DATA_BACKEND",
         "WORKSPACE_ORIGIN",
         "WORKSPACE_ROOT",
-        "ZENDESK_API_TOKEN",
-        "ZENDESK_EMAIL",
         "ZENDESK_SUBDOMAIN"
       ]
     },
@@ -923,8 +921,6 @@
         "WORKSPACE_DATA_BACKEND",
         "WORKSPACE_ORIGIN",
         "WORKSPACE_ROOT",
-        "ZENDESK_API_TOKEN",
-        "ZENDESK_EMAIL",
         "ZENDESK_SUBDOMAIN"
       ]
     },
