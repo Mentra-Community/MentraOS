@@ -40,6 +40,8 @@ const POLL_MS = 150
 const RESET_MARK_MS = 1_500
 
 export interface AccountLock {
+  /** Matches the person's record only while this lock is held. */
+  whileHeld: Record<string, unknown>
   write<T>(step: (signal: AbortSignal) => Promise<T>, ifUnclear?: () => Promise<unknown>): Promise<T>
 }
 
@@ -72,14 +74,13 @@ export async function withAccountLock<T>(
   const held = {"credentialLock.id": id}
   /** A write got no clear answer: the lock is left to run out. */
   let unanswered = false
+  const whileHeld = {mentraUserId, ...held, $expr: {$gt: ["$credentialLock.until", "$$NOW"]}}
   const lock: AccountLock = {
+    whileHeld,
     async write(step, ifUnclear) {
       if (unanswered) throw tryAgain("an earlier change to this account is still settling, try again in a moment")
       const askedAt = performance.now()
-      const renewed = await UserModel.updateOne(
-        {mentraUserId, ...held, $expr: {$gt: ["$credentialLock.until", "$$NOW"]}},
-        [{$set: {"credentialLock.until": until()}}],
-      )
+      const renewed = await UserModel.updateOne(whileHeld, [{$set: {"credentialLock.until": until()}}])
       if (renewed.matchedCount === 0 || performance.now() - askedAt > lockTimes.startMs) {
         throw tryAgain("the change took too long and was not made, try again")
       }

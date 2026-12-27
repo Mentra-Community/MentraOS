@@ -50,6 +50,35 @@ afterEach(() => {
 
 const confirmedUser = {user: {id: "u1", email: "a@b.co", email_confirmed_at: "2026-01-01T00:00:00Z"}}
 
+describe("verifyPassword", () => {
+  test("only an answer about the credentials says they are wrong", async () => {
+    process.env.SUPABASE_ANON_KEY = LEGACY_ANON
+    for (const [status, body] of [
+      [400, {error_code: "invalid_credentials"}],
+      [400, {error: "invalid_grant"}],
+      [403, {error_code: "user_banned"}],
+      [422, {error_code: "validation_failed"}],
+    ] as const) {
+      respondWith(status, body)
+      await expect(verifyPassword("a@b.co", "pw")).rejects.toMatchObject({code: "invalid_credentials", httpStatus: 401})
+    }
+    respondWith(400, {error_code: "email_not_confirmed"})
+    await expect(verifyPassword("a@b.co", "pw")).rejects.toMatchObject({code: "verification_required", httpStatus: 403})
+  })
+
+  test("an outage or a rate limit is a 503", async () => {
+    process.env.SUPABASE_ANON_KEY = LEGACY_ANON
+    for (const status of [200, 401, 404, 408, 429, 500, 502, 503, 504]) {
+      respondWith(status, {msg: "no answer about the password"})
+      await expect(verifyPassword("a@b.co", "pw")).rejects.toMatchObject({code: "server_error", httpStatus: 503})
+    }
+    globalThis.fetch = (async () => {
+      throw new TypeError("connection refused")
+    }) as unknown as typeof fetch
+    await expect(verifyPassword("a@b.co", "pw")).rejects.toMatchObject({code: "server_error", httpStatus: 503})
+  })
+})
+
 describe("Supabase API key headers", () => {
   test("a legacy anon key goes in apikey and Authorization, as before", async () => {
     process.env.SUPABASE_ANON_KEY = LEGACY_ANON
