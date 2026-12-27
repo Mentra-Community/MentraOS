@@ -19,7 +19,6 @@ const result = await Bun.build({
   plugins: [tailwind],
   minify: true,
   target: "browser",
-  sourcemap: "linked",
   // The self-hosted fonts are copied from public/fonts. Bun would otherwise inline them as data: URLs.
   // /api/* is Core's, reached at run time: the Fleet page imports its UI module from /api/admin/fleet/ui/.
   // The bundler must never try to resolve or inline that.

@@ -132,12 +132,17 @@ function identityFrom(user: any): GotrueIdentity {
  * "no such user" from "wrong password" — both surface as invalid_credentials.
  * The GoTrue password grant is used TRANSIENTLY: we read identity and discard
  * the Supabase session (the device only ever gets a Cloud V2 session).
+ * Only an answer about the credentials is invalid_credentials; an outage or a
+ * rate limit is a 503.
  */
 export async function verifyPassword(email: string, password: string): Promise<GotrueIdentity> {
+  const unavailable = () => new AccountError("server_error", "sign-in is unavailable, try again in a moment", 503);
   const { status, body } = await gotrue("/token", {
     method: "POST",
     query: { grant_type: "password" },
     body: { email, password },
+  }).catch((err) => {
+    throw err instanceof AccountError ? err : unavailable();
   });
   if (status === 200 && body?.user) {
     if (!identityFrom(body.user).emailVerified) {
@@ -145,6 +150,7 @@ export async function verifyPassword(email: string, password: string): Promise<G
     }
     return identityFrom(body.user);
   }
+  if (![400, 403, 422].includes(status)) throw unavailable();
   // 400 invalid_grant, 400 email_not_confirmed, etc. — collapse to uniform error.
   if (body?.error_code === "email_not_confirmed") {
     throw new AccountError("verification_required", "email not verified", 403);

@@ -18,7 +18,7 @@ import {RefreshTokenModel} from "../packages/core/src/models/refresh-token.model
 import {RevokedJtiModel} from "../packages/core/src/models/revoked-jti.model"
 import {SeenJtiModel} from "../packages/core/src/models/seen-jti.model"
 import {UserModel} from "../packages/core/src/models/user.model"
-import {changePassword, login, resetPassword} from "../packages/core/src/services/account/account.service"
+import {changePassword, finishDueSessionEnds, login, resetPassword} from "../packages/core/src/services/account/account.service"
 import {issueEmailCode} from "../packages/core/src/services/account/one-time-code.service"
 import {AccountEmailModel} from "../packages/core/src/models/account-email.model"
 import {lockTimes, withAccountLock} from "../packages/core/src/services/account/account-lock"
@@ -700,6 +700,123 @@ describe("one credential change at a time", () => {
     expect(await RefreshTokenModel.countDocuments({mentraUserId: userId})).toBe(0)
   })
 
+  describe("the sessions could not be ended after the new password was set", () => {
+    const dueOf = async (userId: string) => (await UserModel.findOne({mentraUserId: userId}).lean())?.sessionEndDue
+    const open = async () => (await RefreshTokenModel.find({}).lean()).map(session => session.sessionId as string).sort()
+    /** The database refuses to end sessions until the returned function is called. */
+    const endingFails = () => {
+      const inner = UserModel.findOneAndUpdate.bind(UserModel) as (...args: unknown[]) => unknown
+      const spy = spyOn(UserModel, "findOneAndUpdate").mockImplementation(((...args: unknown[]) => {
+        if (JSON.stringify(args[1]).includes("webSignInsRevokedAt")) throw new Error("no database")
+        return inner(...args)
+      }) as never)
+      spies.push(spy)
+      return () => {
+        spies.splice(spies.indexOf(spy), 1)
+        spy.mockRestore()
+      }
+    }
+
+    test("a reset: the sweep ends them all, once the database answers", async () => {
+      const {userId} = await signedIn()
+      const answers = endingFails()
+      expect((await reset(await resetCode(), "reset-password")).status).toBe(500)
+      expect(await open()).toHaveLength(1)
+      expect(await finishDueSessionEnds()).toEqual({ended: [], left: [userId]})
+      expect(await dueOf(userId)).toBeTruthy()
+      answers()
+      expect(await finishDueSessionEnds()).toEqual({ended: [userId], left: []})
+      expect(await open()).toEqual([])
+      expect(await dueOf(userId)).toBeUndefined()
+      expect(await lockOf(userId)).toBeUndefined()
+      // Done once: a sign-in after it stays.
+      const {sessionId} = await signedIn("reset-password")
+      expect(await finishDueSessionEnds()).toEqual({ended: [], left: []})
+      expect(await open()).toEqual([sessionId])
+    })
+
+    test("a password change: the sweep keeps the phone that made it", async () => {
+      const [mine] = [await signedIn(), await signedIn()]
+      const answers = endingFails()
+      expect((await changeTo(mine!.access, "change-password")).status).toBe(500)
+      expect(await open()).toHaveLength(2)
+      answers()
+      expect((await finishDueSessionEnds()).ended).toEqual([mine!.userId])
+      expect(await open()).toEqual([mine!.sessionId])
+    })
+
+    test("a password change after it keeps no session the reset still has to end", async () => {
+      const {userId, access} = await signedIn()
+      const answers = endingFails()
+      expect((await reset(await resetCode(), "old-password")).status).toBe(500)
+      expect(await open()).toHaveLength(1)
+      answers()
+      expect((await changeTo(access, "change-password")).status).toBeLessThan(300)
+      expect(await open()).toEqual([])
+      expect(await dueOf(userId)).toBeUndefined()
+    })
+
+    test("a refused password owes nothing new and keeps what was due", async () => {
+      const {userId, access, sessionId} = await signedIn()
+      onWrite("weak", async () => Response.json({msg: "Password is too weak"}, {status: 422}))
+      expect((await changeTo(access, "weak")).status).toBe(400)
+      expect(await dueOf(userId)).toBeUndefined()
+      expect(await finishDueSessionEnds()).toEqual({ended: [], left: []})
+      expect(await open()).toEqual([sessionId])
+      const answers = endingFails()
+      expect((await reset(await resetCode(), "reset-password")).status).toBe(500)
+      answers()
+      const due = await dueOf(userId)
+      expect((await reset(await resetCode(), "weak")).status).toBe(400)
+      expect(await dueOf(userId)).toEqual(due!)
+      await finishDueSessionEnds()
+      expect(await open()).toEqual([])
+    })
+
+    test("a change that outlived its lock leaves what a later reset has to end", async () => {
+      Object.assign(lockTimes, {ttlMs: 300, writeMs: 200})
+      const {userId, access} = await signedIn()
+      let slow = true
+      const inner = globalThis.fetch
+      spies.push(spyOn(globalThis, "fetch").mockImplementation((async (input: RequestInfo | URL, init?: RequestInit) => {
+        const response = await inner(input as RequestInfo, init)
+        if (slow && String(input instanceof Request ? input.url : input).includes("grant_type=password")) {
+          slow = false
+          await wait(700)
+        }
+        return response
+      }) as never))
+      const late = changeTo(access, "change-password")
+      await wait(400)
+      const answers = endingFails()
+      expect((await reset(await resetCode(), "reset-password")).status).toBe(500)
+      const due = await dueOf(userId)
+      const updates = spyOn(UserModel, "updateOne")
+      spies.push(updates)
+      expect((await late).status).toBe(503)
+      // Not even for a moment: there was nothing to put back.
+      expect(updates.mock.calls.filter(args => JSON.stringify(args).includes("sessionEndDue"))).toEqual([])
+      expect(await dueOf(userId)).toEqual(due!)
+      answers()
+      expect((await finishDueSessionEnds()).ended).toEqual([userId])
+      expect(await open()).toEqual([])
+      expect(await signsIn("reset-password")).toBe(true)
+    })
+
+    test("a change that went well leaves nothing due, and the sweep stays out of one under way", async () => {
+      const {userId, access, sessionId} = await signedIn()
+      let swept: unknown
+      onWrite("change-password", async go => {
+        swept = await finishDueSessionEnds()
+        expect(await open()).toEqual([sessionId])
+        return go()
+      })
+      expect((await changeTo(access, "change-password")).status).toBeLessThan(300)
+      expect(swept).toEqual({ended: [], left: [userId]})
+      expect(await dueOf(userId)).toBeUndefined()
+      expect(await open()).toEqual([sessionId])
+    })
+  })
   test("an email change that outlived its lock leaves a later one standing", async () => {
     const {access, userId} = await signedIn()
     // It stalls right before its address is sent, or after it was set.

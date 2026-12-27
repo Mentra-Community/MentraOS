@@ -17,11 +17,12 @@ import {SigninIdentityModel} from "../../models/signin-identity.model"
 import {UserModel} from "../../models/user.model"
 import * as otc from "./one-time-code.service"
 import {AccountError} from "./account-error"
-import {lockTimes, withAccountLock} from "./account-lock"
+import {lockTimes, tryAgain, withAccountLock, type AccountLock} from "./account-lock"
 import {requireStandingSignIn} from "./subject-session"
 import {forgetAccountEmail, markAccountEmailChanged} from "./account-email.service"
 import {removeDeletedUserFromWorkspaces} from "../workspaces/account-deletion.service"
 import {MENTRA_TENANT_ID} from "../signin/config"
+import {ulid} from "ulid"
 import {createLogger} from "@mentra/cloud-shared"
 
 const logger = createLogger("core").child({service: "account.service"})
@@ -102,11 +103,8 @@ export async function resetPassword(email: string, code: string, newPassword: st
     await otc.consumeCode({code, purpose: "password_reset", expectSubject: subject})
     await cancelEmailChanges(user.mentraUserId)
     // Reset kills ALL existing sessions, then logs the user in fresh. Revoke
-    // before minting so the new session is the only survivor. Without a clear
-    // answer the password may still have changed, so they end then too.
-    const endSessions = () => revokeAllSessionsForUser({mentraUserId: user.mentraUserId})
-    await lock.write(signal => gotrue.setPassword(userId, newPassword, signal), endSessions)
-    await endSessions()
+    // before minting so the new session is the only survivor.
+    await setPasswordAndEndSessions(lock, {mentraUserId: user.mentraUserId, tenantUserId: userId, newPassword})
   })
   if (opts.signIn === false) return null
   const startedAt = new Date()
@@ -127,10 +125,79 @@ export async function changePassword(
     // Re-verify the current password before allowing a change.
     await gotrue.verifyPassword(email, currentPassword)
     await cancelEmailChanges(mentraUserId)
-    const endOtherSessions = () => revokeAllSessionsForUser({mentraUserId, exceptSessionId: currentSessionId})
-    await lock.write(signal => gotrue.setPassword(tenantUserId, newPassword, signal), endOtherSessions)
-    await endOtherSessions()
+    await setPasswordAndEndSessions(lock, {mentraUserId, tenantUserId, newPassword, exceptSessionId: currentSessionId})
   })
+}
+
+/**
+ * Set the password and end the person's sessions, all but `exceptSessionId`.
+ * What has to end is on the person's record before the password is set, so a
+ * failure or a stop in between leaves it to `finishDueSessionEnds`. Without a
+ * clear answer the password may still have changed, so they end then too.
+ */
+async function setPasswordAndEndSessions(
+  lock: AccountLock,
+  args: {mentraUserId: string; tenantUserId: string; newPassword: string; exceptSessionId?: string},
+): Promise<void> {
+  const {mentraUserId, exceptSessionId} = args
+  const earlier = (await UserModel.findOne({mentraUserId}).lean())?.sessionEndDue
+  // An earlier change that still has to end this session as well: then it isn't kept.
+  const keeps = exceptSessionId && (!earlier || earlier.exceptSessionId === exceptSessionId)
+  const due = {id: ulid(), ...(keeps ? {exceptSessionId} : {})}
+  // Only while the lock is held: what a later change has put there stays.
+  const recorded = await UserModel.findOneAndUpdate(lock.whileHeld, {$set: {sessionEndDue: due}}).lean()
+  if (!recorded) throw tryAgain("the change took too long and was not made, try again")
+  let asked = false
+  const endSessions = () => endDueSessions(mentraUserId, due)
+  try {
+    await lock.write(signal => {
+      asked = true
+      return gotrue.setPassword(args.tenantUserId, args.newPassword, signal)
+    }, endSessions)
+  } catch (err) {
+    // The password was not set: nothing new has to end, only what was due before.
+    if (!asked || (err instanceof AccountError && err.httpStatus < 500)) {
+      await UserModel.updateOne(
+        {mentraUserId, "sessionEndDue.id": due.id},
+        earlier ? {$set: {sessionEndDue: earlier}} : {$unset: {sessionEndDue: 1}},
+      )
+    }
+    throw err
+  }
+  await endSessions()
+}
+
+async function endDueSessions(mentraUserId: string, due: {id?: string | null; exceptSessionId?: string | null}): Promise<void> {
+  await revokeAllSessionsForUser({mentraUserId, exceptSessionId: due.exceptSessionId ?? undefined})
+  await UserModel.updateOne({mentraUserId, "sessionEndDue.id": due.id}, {$unset: {sessionEndDue: 1}})
+}
+
+/**
+ * End the sessions a new password left behind, for at most `limit` accounts.
+ * It takes the account's lock, so it never steps into a change under way; an
+ * account that is busy, or fails, is left to the next sweep.
+ */
+export async function finishDueSessionEnds(limit = 25): Promise<{ended: string[]; left: string[]}> {
+  const accounts = await UserModel.find({"sessionEndDue.id": {$exists: true}})
+    .sort({"sessionEndDue.id": 1})
+    .limit(limit)
+    .select({mentraUserId: 1})
+    .lean()
+  const ended: string[] = []
+  const left: string[] = []
+  for (const {mentraUserId} of accounts) {
+    try {
+      await withAccountLock({mentraUserId, waitMs: 0}, async () => {
+        const due = (await UserModel.findOne({mentraUserId}).lean())?.sessionEndDue
+        if (due) await endDueSessions(mentraUserId, due)
+      })
+      ended.push(mentraUserId)
+    } catch (err) {
+      left.push(mentraUserId)
+      logger.warn({errorName: (err as Error)?.name, mentraUserId}, "sessions not ended yet; the next sweep retries")
+    }
+  }
+  return {ended, left}
 }
 
 /** A new password or a revocation ends every email change under way, wherever it has got to (`confirmEmailChange`). */
@@ -336,17 +403,19 @@ export async function finishPendingAccountDeletions(limit = 25): Promise<{comple
 }
 
 /**
- * Sweep for unfinished deletions once now and then every `intervalMs`, so a
- * deletion that a crash or an account-directory outage interrupted completes on
- * its own. Returns a stop function that waits for a sweep in progress.
+ * Sweep for unfinished deletions, and for sessions a new password still has to
+ * end, once now and then every `intervalMs`, so what a crash or an outage
+ * interrupted completes on its own. Returns a stop function that waits for a sweep in progress.
  */
 export function startAccountDeletionCompletion(intervalMs = 60_000): () => Promise<void> {
   let stopped = false
   let active: Promise<unknown> | undefined
   const tick = () => {
     if (stopped || active) return
-    active = finishPendingAccountDeletions()
-      .catch(err => logger.warn({err}, "account deletion sweep failed; it runs again shortly"))
+    active = Promise.all([
+      finishPendingAccountDeletions().catch(err => logger.warn({err}, "account deletion sweep failed; it runs again shortly")),
+      finishDueSessionEnds().catch(err => logger.warn({err}, "session end sweep failed; it runs again shortly")),
+    ])
       .finally(() => {
         active = undefined
       })
