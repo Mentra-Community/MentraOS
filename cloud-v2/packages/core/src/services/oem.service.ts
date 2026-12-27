@@ -27,6 +27,7 @@ import {OemModel, type Oem} from "../models/oem.model"
 import {SeenJtiModel} from "../models/seen-jti.model"
 import {TrustedIssuerModel, type TrustedIssuer} from "../models/trusted-issuer.model"
 import {InvalidGrant, InvalidRequest, OauthServerError, UnauthorizedClient} from "../types/oauth.types"
+import {trustedIssuersClosed} from "./enterprise/trusted-issuers-closed"
 
 const logger = createLogger("core").child({service: "oem.service"})
 
@@ -402,6 +403,8 @@ async function verifySignatureWithOemKey(jwt: string, oem: Oem): Promise<jose.JW
 }
 
 async function verifyTrustedIssuerJwt(jwt: string, tenantId: string, env: string): Promise<VerifiedTenantJwt> {
+  if (trustedIssuersClosed()) throw new UnauthorizedClient("trusted issuers are not available on this deployment")
+
   // Resolve the enterprise org from the minted `tenantId` claim (its customer-facing
   // id, EnterpriseOrg.tenantId), then the trusted issuer for that org + `env`. The
   // org must be active and the issuer enabled. iss is not consulted here — it is

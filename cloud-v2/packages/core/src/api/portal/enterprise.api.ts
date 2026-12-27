@@ -22,7 +22,8 @@
  *  - `/billing/*`: the billing portal module, forwarded to the Mentra Miniapp Store (`portal-modules.api.ts`).
  *    Its public reads (`/billing/public/*`, a product's name) are mounted ahead of the person gate, for anyone;
  *  - `/org`, `/trusted-issuers`: enterprise orgs and their trusted issuers, owned
- *    by Core users (`mentraUserId`) and kept separate from workspaces.
+ *    by Core users (`mentraUserId`) and kept separate from workspaces. Trusted issuers are managed on a
+ *    Private Cloud; hosted Core only lists them (`trusted-issuers-closed.ts`).
  */
 
 import { Hono } from "hono";

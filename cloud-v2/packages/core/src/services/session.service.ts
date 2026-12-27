@@ -50,6 +50,7 @@ import {requireNoRevocationSince, requireSettledPassword, requireStandingSignIn,
 import {currentCaller} from "./request-context"
 import {findOrCreateUser, getUser, isDeletedAccount, isDeletedAccountId} from "./user.service"
 import {isConfiguredOidcTenant, recordSeenJti, verifyTenantJwt} from "./oem.service"
+import {trustedIssuersClosed} from "./enterprise/trusted-issuers-closed"
 import {microsoftAppConfigured} from "./microsoft/app"
 import {DeletedAccount, DirectoryNotConnected, signInFromDirectory} from "./microsoft/connection.service"
 import {isDirectoryConnected, tenantDirectoryConnected} from "./microsoft/directory-access"
@@ -398,7 +399,7 @@ async function refuseBlockedAccount(user: {
  *     `mentra` tenant, whose account module registers a real oems row (issue
  *     019) so Mentra is validated exactly like any other OEM,
  *   - an enterprise trusted-issuer org: allowed while its `enterprise_orgs` row
- *     has status "active".
+ *     has status "active", on a deployment that has trusted issuers.
  * Enterprise tenants have NO `oems` row (their tenantId comes from EnterpriseOrg,
  * see verifyTrustedIssuerJwt in oem.service), so checking only OemModel would
  * reject every enterprise session on its first refresh once the access token
@@ -427,6 +428,9 @@ async function assertTenantStillAuthorized(tenantId: string): Promise<void> {
 
   const enterpriseOrg = await EnterpriseOrgModel.findOne({tenantId}).lean()
   if (enterpriseOrg) {
+    if (trustedIssuersClosed()) {
+      throw new UnauthorizedClient("trusted issuers are not available on this deployment")
+    }
     if (enterpriseOrg.status !== "active") {
       throw new UnauthorizedClient(`enterprise org ${tenantId} disabled`)
     }
