@@ -52,6 +52,31 @@ permissions:
   actions: write
 
 env:
+  BUN_VERSION: "1.5.0"
+  # bun-linux-x64-baseline.zip in that release's SHASUMS256.txt.
+  BUN_SHA256: 95e57eecbe15d4570b0353bad0e9eee33656c8a4e533aee867781adbe2da701d
+  # Kept here, not in a script or an action: some jobs check out the pull
+  # request's own code before they install Bun.
+  SETUP_BUN: |
+    # From Bun's GitHub release, checked against the checksum above. If
+    # that fails, the same version from npm. Never from bun.sh.
+    dir="$RUNNER_TEMP/bun-$BUN_VERSION"
+    mkdir -p "$dir/bin"
+    if curl -fsSL --retry 3 --retry-all-errors --connect-timeout 15 --max-time 120 -o "$dir/bun.zip" \
+        "https://github.com/oven-sh/bun/releases/download/bun-v$BUN_VERSION/bun-linux-x64-baseline.zip" &&
+      echo "$BUN_SHA256  $dir/bun.zip" | sha256sum --check --strict &&
+      unzip -qoj "$dir/bun.zip" bun-linux-x64-baseline/bun -d "$dir/bin"; then
+      echo "Bun $BUN_VERSION from GitHub"
+    else
+      echo "::warning::Bun's GitHub release failed; installing bun@$BUN_VERSION from npm"
+      # In its own folder: a checkout's .npmrc must not choose the registry.
+      mkdir -p "$dir/npm"
+      (cd "$dir/npm" && npm install --prefix . --registry https://registry.npmjs.org/ --no-save --no-audit --no-fund "bun@$BUN_VERSION")
+      ln -sf "$dir/npm/node_modules/bun/bin/bun.exe" "$dir/bin/bun"
+    fi
+    ln -sf bun "$dir/bin/bunx"
+    test "$("$dir/bin/bun" --version)" = "$BUN_VERSION"
+    echo "$dir/bin" >> "$GITHUB_PATH"
   FORCE_ROTATION: ${{ github.event.inputs.force_rotation || 'false' }}
   # With a PAT the fixer's pushes trigger CI for real, so the CI gate stops
   # conceding awaiting-approval workflow runs as green (see ci-gates.ts).
@@ -205,7 +230,8 @@ jobs:
           ref: ${{ needs.resolve-context.outputs.tool_ref }}
           fetch-depth: 0
 
-      - uses: oven-sh/setup-bun@v1
+      - name: Setup Bun
+        run: bash -eo pipefail -c "$SETUP_BUN"
 
       - name: Install pr-agent deps
         working-directory: scripts/pr-agent
@@ -265,7 +291,8 @@ jobs:
           git fetch origin "$TOOL_REF"
           git checkout FETCH_HEAD -- scripts/pr-agent .github/pr-agent .github/pr-agent.yml
 
-      - uses: oven-sh/setup-bun@v1
+      - name: Setup Bun
+        run: bash -eo pipefail -c "$SETUP_BUN"
 
       - working-directory: scripts/pr-agent
         run: bun install --frozen-lockfile || bun install
@@ -314,7 +341,8 @@ jobs:
           git fetch origin "$TOOL_REF"
           git checkout FETCH_HEAD -- scripts/pr-agent .github/pr-agent .github/pr-agent.yml
 
-      - uses: oven-sh/setup-bun@v1
+      - name: Setup Bun
+        run: bash -eo pipefail -c "$SETUP_BUN"
 
       - working-directory: scripts/pr-agent
         run: bun install --frozen-lockfile || bun install
@@ -363,7 +391,8 @@ jobs:
           git fetch origin "$TOOL_REF"
           git checkout FETCH_HEAD -- scripts/pr-agent .github/pr-agent .github/pr-agent.yml
 
-      - uses: oven-sh/setup-bun@v1
+      - name: Setup Bun
+        run: bash -eo pipefail -c "$SETUP_BUN"
 
       - working-directory: scripts/pr-agent
         run: bun install --frozen-lockfile || bun install
@@ -405,7 +434,8 @@ jobs:
         with:
           ref: ${{ needs.resolve-context.outputs.tool_ref }}
 
-      - uses: oven-sh/setup-bun@v1
+      - name: Setup Bun
+        run: bash -eo pipefail -c "$SETUP_BUN"
 
       - working-directory: scripts/pr-agent
         run: bun install --frozen-lockfile || bun install
@@ -456,7 +486,8 @@ jobs:
         with:
           ref: ${{ needs.resolve-context.outputs.tool_ref }}
 
-      - uses: oven-sh/setup-bun@v1
+      - name: Setup Bun
+        run: bash -eo pipefail -c "$SETUP_BUN"
 
       - working-directory: scripts/pr-agent
         run: bun install --frozen-lockfile || bun install
@@ -519,7 +550,8 @@ jobs:
       - name: Hide tool checkout from git
         run: echo ".pr-agent-tool/" >> .git/info/exclude
 
-      - uses: oven-sh/setup-bun@v1
+      - name: Setup Bun
+        run: bash -eo pipefail -c "$SETUP_BUN"
 
       - working-directory: .pr-agent-tool/scripts/pr-agent
         run: bun install --frozen-lockfile || bun install
@@ -555,7 +587,8 @@ jobs:
         with:
           ref: ${{ needs.resolve-context.outputs.tool_ref }}
 
-      - uses: oven-sh/setup-bun@v1
+      - name: Setup Bun
+        run: bash -eo pipefail -c "$SETUP_BUN"
 
       - working-directory: scripts/pr-agent
         run: bun install --frozen-lockfile || bun install
@@ -594,7 +627,8 @@ jobs:
         with:
           ref: ${{ needs.resolve-context.outputs.tool_ref }}
 
-      - uses: oven-sh/setup-bun@v1
+      - name: Setup Bun
+        run: bash -eo pipefail -c "$SETUP_BUN"
 
       - working-directory: scripts/pr-agent
         run: bun install --frozen-lockfile || bun install
@@ -628,7 +662,8 @@ jobs:
         with:
           ref: ${{ needs.resolve-context.outputs.tool_ref }}
 
-      - uses: oven-sh/setup-bun@v1
+      - name: Setup Bun
+        run: bash -eo pipefail -c "$SETUP_BUN"
 
       - working-directory: scripts/pr-agent
         run: bun install --frozen-lockfile || bun install
@@ -673,7 +708,8 @@ jobs:
         with:
           ref: ${{ needs.resolve-context.outputs.tool_ref }}
 
-      - uses: oven-sh/setup-bun@v1
+      - name: Setup Bun
+        run: bash -eo pipefail -c "$SETUP_BUN"
 
       - working-directory: scripts/pr-agent
         run: bun install --frozen-lockfile || bun install

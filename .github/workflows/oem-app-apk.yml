@@ -77,9 +77,30 @@ jobs:
           node-version: "22"
 
       - name: Setup Bun
-        uses: oven-sh/setup-bun@v1
-        with:
-          bun-version: latest
+        env:
+          BUN_VERSION: "1.4.0"
+          # bun-linux-x64-baseline.zip in that release's SHASUMS256.txt.
+          BUN_SHA256: 184fb4595f0d401a217cf7c78c1bc430ba83314dab7a8b94805babbf7fa7097f
+        run: |
+          # From Bun's GitHub release, checked against the checksum above. If
+          # that fails, the same version from npm. Never from bun.sh.
+          dir="$RUNNER_TEMP/bun-$BUN_VERSION"
+          mkdir -p "$dir/bin"
+          if curl -fsSL --retry 3 --retry-all-errors --connect-timeout 15 --max-time 120 -o "$dir/bun.zip" \
+              "https://github.com/oven-sh/bun/releases/download/bun-v$BUN_VERSION/bun-linux-x64-baseline.zip" &&
+            echo "$BUN_SHA256  $dir/bun.zip" | sha256sum --check --strict &&
+            unzip -qoj "$dir/bun.zip" bun-linux-x64-baseline/bun -d "$dir/bin"; then
+            echo "Bun $BUN_VERSION from GitHub"
+          else
+            echo "::warning::Bun's GitHub release failed; installing bun@$BUN_VERSION from npm"
+            # In its own folder: a checkout's .npmrc must not choose the registry.
+            mkdir -p "$dir/npm"
+            (cd "$dir/npm" && npm install --prefix . --registry https://registry.npmjs.org/ --no-save --no-audit --no-fund "bun@$BUN_VERSION")
+            ln -sf "$dir/npm/node_modules/bun/bin/bun.exe" "$dir/bin/bun"
+          fi
+          ln -sf bun "$dir/bin/bunx"
+          test "$("$dir/bin/bun" --version)" = "$BUN_VERSION"
+          echo "$dir/bin" >> "$GITHUB_PATH"
 
       - name: Cache Gradle dependencies
         uses: actions/cache@v4
