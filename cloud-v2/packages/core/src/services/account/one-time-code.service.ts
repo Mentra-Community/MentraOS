@@ -92,11 +92,23 @@ export const OAUTH_START_SUBJECT = "__oauth_start__";
  * record is only consumed once the whole callback succeeds, so a transient
  * failure mid-callback leaves it intact rather than stranded-and-burned.
  */
-export async function peekOAuthStart(state: string): Promise<{ payload: unknown } | null> {
+export async function peekOAuthStart(state: string): Promise<{ payload: unknown; createdAt: Date } | null> {
   const doc = await AccountCodeModel.findOne({
     codeHash: hash(state),
     purpose: "oauth_handoff",
     subject: OAUTH_START_SUBJECT,
+    consumedAt: null,
+    expiresAt: { $gt: new Date() },
+  }).lean();
+  return doc ? { payload: doc.payload, createdAt: doc.createdAt } : null;
+}
+
+/** Read a password reset code WITHOUT burning it: whose account it is for. Null when there is no such code. */
+export async function peekResetCode(code: string, email: string): Promise<{ payload: unknown } | null> {
+  const doc = await AccountCodeModel.findOne({
+    codeHash: hash(code),
+    purpose: "password_reset",
+    subject: email,
     consumedAt: null,
     expiresAt: { $gt: new Date() },
   }).lean();
@@ -113,7 +125,7 @@ export async function consumeCode(args: {
   code: string;
   purpose: AccountCodePurpose;
   expectSubject?: string;
-}): Promise<{ subject: string; payload: unknown }> {
+}): Promise<{ subject: string; payload: unknown; createdAt: Date }> {
   const filter: Record<string, unknown> = {
     codeHash: hash(args.code),
     purpose: args.purpose,
@@ -127,5 +139,5 @@ export async function consumeCode(args: {
     { $set: { consumedAt: new Date() } },
   ).lean();
   if (!doc) throw new AccountError("code_invalid", "code is invalid, expired, or already used", 400);
-  return { subject: doc.subject, payload: doc.payload };
+  return { subject: doc.subject, payload: doc.payload, createdAt: doc.createdAt };
 }

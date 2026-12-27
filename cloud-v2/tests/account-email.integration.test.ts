@@ -202,7 +202,7 @@ describe("an account's email", () => {
       otc.issueEmailCode({purpose: "email_change", subject: a.sub, ttlSec: 60, payload: {newEmail}})
     const [first, second] = [await codeFor("first@example.test"), await codeFor("second@example.test")]
 
-    // The directory applies "first" and then "second", but Core finishes the second confirmation before the first.
+    // The second is applied once the first is through, however long the directory takes over it.
     const applied: string[] = []
     const release = new Map<string, () => void>()
     const setEmail = spyOn(gotrue, "setEmail").mockImplementation(async (userId, email) => {
@@ -214,12 +214,13 @@ describe("an account's email", () => {
       const confirmingFirst = confirmEmailChange(a.mentraUserId, a.sub, first)
       while (applied.length < 1) await Bun.sleep(1)
       const confirmingSecond = confirmEmailChange(a.mentraUserId, a.sub, second)
-      while (applied.length < 2) await Bun.sleep(1)
-
-      release.get("second@example.test")!()
-      await confirmingSecond
+      await Bun.sleep(300)
+      expect(applied).toEqual(["first@example.test"])
       release.get("first@example.test")!()
       await confirmingFirst
+      while (applied.length < 2) await Bun.sleep(1)
+      release.get("second@example.test")!()
+      await confirmingSecond
     } finally {
       setEmail.mockRestore()
     }

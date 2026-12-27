@@ -304,6 +304,9 @@ export async function createFakeIdp(opts: FakeIdpOptions): Promise<FakeIdp> {
       if (request.method === "POST" && ownsIssuer && url.pathname.endsWith(kind === "supabase" ? "/oauth/token" : "/token")) {
         return tokenEndpoint(request)
       }
+      if (request.method === "GET" && url.pathname.endsWith("/auth/v1/user")) {
+        return currentUser(request)
+      }
       if (request.method === "POST" && url.pathname.endsWith("/rest/v1/rpc/end_user_sessions")) {
         return endUserSessions(request)
       }
@@ -479,6 +482,27 @@ export async function createFakeIdp(opts: FakeIdpOptions): Promise<FakeIdp> {
     const accessToken = await idp.mint({...claims, aud: "api://core", iat, azp: client.id}, {alg: "RS256"})
     idp.issuedSecrets.push(accessToken, idToken)
     return record(200, {access_token: accessToken, id_token: idToken, token_type: "Bearer", expires_in: ttl})
+  }
+
+  /** GoTrue's `GET /user`: the bearer's account, as long as the session its token names exists. */
+  async function currentUser(request: Request): Promise<Response> {
+    const bearer = request.headers.get("authorization")?.replace(/^Bearer /, "") ?? ""
+    const refused = (error_code: string) => json({code: 403, error_code, msg: error_code}, 403)
+    if (!request.headers.get("apikey")) return json({message: "No API key found in request"}, 401)
+    if (!hs256) return refused("bad_jwt")
+    let payload: jose.JWTPayload
+    try {
+      ;({payload} = await jose.jwtVerify(bearer, hs256, {algorithms: ["HS256"]}))
+    } catch {
+      return refused("bad_jwt")
+    }
+    if (!users.has(payload.sub ?? "")) return refused("user_not_found")
+    // GoTrue looks for a session only when the token names one.
+    if (typeof payload.session_id === "string") {
+      const session = idp.sessions.get(payload.session_id)
+      if (!session || session.endedAt !== null) return refused("session_not_found")
+    }
+    return json({id: payload.sub})
   }
 
   /** Core's `end_user_sessions` database function (`packages/core/supabase/end_user_sessions.sql`). */

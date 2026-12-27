@@ -21,6 +21,8 @@ import {withTransaction} from "../../connections/mongo.connection"
 import {countActiveOwnersOf, touchWorkspace} from "../workspaces/workspace.service"
 import * as otc from "./one-time-code.service"
 import {AccountError} from "./account-error"
+import {lockTimes, putEmailBack, withAccountLock} from "./account-lock"
+import {requireStandingSignIn} from "./subject-session"
 import {forgetAccountEmail, markAccountEmailChanged} from "./account-email.service"
 import {removeDeletedUserFromWorkspaces} from "../workspaces/account-deletion.service"
 import {MENTRA_TENANT_ID} from "../signin/config"
@@ -43,9 +45,9 @@ const DELETED_COMPANY_KEY_PREFIX = "deleted_"
 
 /** Turn a verified GoTrue identity into a Cloud V2 session (the shared tail of
  * login and oauth). */
-async function sessionForIdentity(identity: gotrue.GotrueIdentity): Promise<TokenResponse> {
+async function sessionForIdentity(identity: gotrue.GotrueIdentity, signInStartedAt: Date): Promise<TokenResponse> {
   const subjectToken = await mintAccountSubjectToken({tenantUserId: identity.id})
-  return createSession({subjectToken})
+  return createSession({subjectToken, signInStartedAt})
 }
 
 export async function signup(email: string, password: string): Promise<void> {
@@ -58,8 +60,9 @@ export async function resendVerification(email: string): Promise<void> {
 }
 
 export async function login(email: string, password: string): Promise<TokenResponse> {
+  const startedAt = new Date()
   const identity = await gotrue.verifyPassword(email, password)
-  return sessionForIdentity(identity)
+  return sessionForIdentity(identity, startedAt)
 }
 
 /** Identity for GET /me. `mentraUserId` comes from the access token; email /
@@ -102,21 +105,24 @@ export async function requestPasswordReset(email: string): Promise<void> {
 export async function resetPassword(email: string, code: string, newPassword: string, opts: {signIn: false}): Promise<null>
 export async function resetPassword(email: string, code: string, newPassword: string, opts?: {signIn?: true}): Promise<TokenResponse>
 export async function resetPassword(email: string, code: string, newPassword: string, opts: {signIn?: boolean} = {}): Promise<TokenResponse | null> {
-  const {payload} = await otc.consumeCode({
-    code,
-    purpose: "password_reset",
-    expectSubject: email.toLowerCase(),
-  })
-  const userId = (payload as {userId?: string})?.userId
-  if (!userId) throw new AccountError("code_invalid", "code is invalid", 400)
-  await gotrue.setPassword(userId, newPassword)
-  // Reset kills ALL existing sessions, then logs the user in fresh. Revoke
-  // before minting so the new session is the only survivor.
+  const subject = email.toLowerCase()
+  const userId = ((await otc.peekResetCode(code, subject))?.payload as {userId?: string} | undefined)?.userId
+  if (!userId) throw codeInvalid()
   const user = await findOrCreateUser({tenantId: "mentra", tenantUserId: userId})
-  await revokeAllSessionsForUser({mentraUserId: user.mentraUserId})
+  await withAccountLock({mentraUserId: user.mentraUserId, tenantUserId: userId, waitMs: lockTimes.resetWaitMs, first: true}, async lock => {
+    // The code proves the mailbox it was sent to: it counts while that is the account's address.
+    if ((await accountEmail(userId)).toLowerCase() !== subject) throw codeInvalid()
+    await otc.consumeCode({code, purpose: "password_reset", expectSubject: subject})
+    await cancelEmailChanges(user.mentraUserId)
+    await lock.write(signal => gotrue.setPassword(userId, newPassword, signal))
+    // Reset kills ALL existing sessions, then logs the user in fresh. Revoke
+    // before minting so the new session is the only survivor.
+    await revokeAllSessionsForUser({mentraUserId: user.mentraUserId})
+  })
   if (opts.signIn === false) return null
+  const startedAt = new Date()
   const identity = await gotrue.verifyPassword(email, newPassword)
-  return sessionForIdentity(identity)
+  return sessionForIdentity(identity, startedAt)
 }
 
 export async function changePassword(
@@ -127,10 +133,33 @@ export async function changePassword(
   email: string,
   currentSessionId?: string,
 ): Promise<void> {
-  // Re-verify the current password before allowing a change.
-  await gotrue.verifyPassword(email, currentPassword)
-  await gotrue.setPassword(tenantUserId, newPassword)
-  await revokeAllSessionsForUser({mentraUserId, exceptSessionId: currentSessionId})
+  await withAccountLock({mentraUserId, tenantUserId, waitMs: lockTimes.changeWaitMs}, async lock => {
+    if (currentSessionId) await requireOpenPhoneSession(mentraUserId, currentSessionId)
+    // Re-verify the current password before allowing a change.
+    await gotrue.verifyPassword(email, currentPassword)
+    await cancelEmailChanges(mentraUserId)
+    await lock.write(signal => gotrue.setPassword(tenantUserId, newPassword, signal))
+    await revokeAllSessionsForUser({mentraUserId, exceptSessionId: currentSessionId})
+  })
+}
+
+/** A new password or a revocation ends every email change under way, wherever it has got to (`confirmEmailChange`). */
+async function cancelEmailChanges(mentraUserId: string): Promise<void> {
+  await UserModel.updateOne({mentraUserId}, {$set: {emailChangesCancelledAt: new Date()}})
+}
+
+/** The account's address as Supabase has it now. */
+async function accountEmail(tenantUserId: string): Promise<string> {
+  const email = (await gotrue.getUserById(tenantUserId))?.email
+  if (!email) throw new AccountError("server_error", "account directory unavailable, try again", 503)
+  return email
+}
+
+const codeInvalid = () => new AccountError("code_invalid", "code is invalid, expired, or already used", 400)
+
+/** The phone session itself, not only its access token, must be open, whatever the session check is set to. */
+export function requireOpenPhoneSession(mentraUserId: string, sessionId: string): Promise<void> {
+  return requireStandingSignIn({kind: "phone", sessionId}, {mentraUserId, tenantId: MENTRA_TENANT_ID})
 }
 
 /**
@@ -146,6 +175,7 @@ export async function requestEmailChange(
   password: string,
   newEmail: string,
 ): Promise<void> {
+  const requestedAt = Date.now()
   await gotrue.verifyPassword(currentEmail, password)
   // If the address already belongs to an account, silently no-op: the caller
   // returns the uniform "verification_sent" either way (anti-enumeration).
@@ -155,7 +185,7 @@ export async function requestEmailChange(
     purpose: "email_change",
     subject: tenantUserId,
     ttlSec: EMAIL_CHANGE_CODE_TTL_SEC,
-    payload: {newEmail},
+    payload: {newEmail, requestedAt},
   })
   await sendEmail({
     to: newEmail,
@@ -170,16 +200,40 @@ export async function requestEmailChange(
  * check, so its next lookup reads the address the directory ended with and Fleet
  * shows it within minutes; should that write fail, the copy's daily check picks
  * the change up, and the change itself stands.
+ *
+ * A change requested before the person's last revocation or new password is
+ * refused like an unknown code. One of those can also begin while the address is
+ * being applied: the old address is then put back (`emailPutBack`).
  */
-export async function confirmEmailChange(mentraUserId: string, tenantUserId: string, code: string): Promise<void> {
-  const {payload} = await otc.consumeCode({
-    code,
-    purpose: "email_change",
-    expectSubject: tenantUserId,
+export async function confirmEmailChange(mentraUserId: string, tenantUserId: string, code: string, sessionId?: string): Promise<void> {
+  await withAccountLock({mentraUserId, tenantUserId, waitMs: lockTimes.changeWaitMs}, async lock => {
+    if (sessionId) await requireOpenPhoneSession(mentraUserId, sessionId)
+    const oldEmail = await accountEmail(tenantUserId)
+    const {payload, createdAt} = await otc.consumeCode({code, purpose: "email_change", expectSubject: tenantUserId})
+    const {newEmail, requestedAt = createdAt.getTime()} = (payload ?? {}) as {newEmail?: string; requestedAt?: number}
+    if (!newEmail) throw codeInvalid()
+    const user = await UserModel.findOneAndUpdate({mentraUserId}, {$set: {emailPutBack: oldEmail}}, {new: true}).lean()
+    const {webSignInsRevokedAt = null, emailChangesCancelledAt = null} = user ?? {}
+    if (!user || requestedAt <= Math.max(webSignInsRevokedAt?.getTime() ?? 0, emailChangesCancelledAt?.getTime() ?? 0)) {
+      await UserModel.updateOne({mentraUserId}, {$unset: {emailPutBack: 1}})
+      throw codeInvalid()
+    }
+    try {
+      await lock.write(signal => gotrue.setEmail(tenantUserId, newEmail, signal))
+    } catch (err) {
+      // Refused: the old address still stands, so there is nothing to put back.
+      if (err instanceof AccountError && err.httpStatus < 500) await UserModel.updateOne({mentraUserId}, {$unset: {emailPutBack: 1}})
+      throw err
+    }
+    const {matchedCount} = await UserModel.updateOne(
+      {mentraUserId, webSignInsRevokedAt, emailChangesCancelledAt},
+      {$unset: {emailPutBack: 1}},
+    )
+    if (matchedCount === 0) {
+      await putEmailBack(lock, {mentraUserId, tenantUserId, email: oldEmail})
+      throw codeInvalid()
+    }
   })
-  const newEmail = (payload as {newEmail?: string})?.newEmail
-  if (!newEmail) throw new AccountError("code_invalid", "code is invalid", 400)
-  await gotrue.setEmail(tenantUserId, newEmail)
   try {
     await markAccountEmailChanged(mentraUserId)
   } catch (err) {

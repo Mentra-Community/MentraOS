@@ -331,20 +331,28 @@ export async function findUsersByEmailFilters(filters: string[]): Promise<Gotrue
   return [...identities.values()];
 }
 
-export async function setPassword(userId: string, password: string): Promise<void> {
+/** Supabase did not confirm an update: a 4xx means it was refused, anything else (408 too) leaves open whether it was made. */
+function updateFailure(status: number, what: "password" | "email"): AccountError {
+  if (status === 429) return new AccountError("rate_limited", "too many attempts, try again later", 429);
+  if (status >= 400 && status < 500 && status !== 408) return new AccountError("invalid_request", `the new ${what} was not accepted`, 400);
+  return new AccountError("server_error", `${what} update failed`, 502);
+}
+
+export async function setPassword(userId: string, password: string, signal?: AbortSignal): Promise<void> {
   const { status, body } = await gotrue(`/admin/users/${userId}`, {
     method: "PUT",
     admin: true,
     body: { password },
+    signal,
   });
   if (status === 200) return;
   if (typeof body?.msg === "string" && /password/i.test(body.msg)) {
     throw new AccountError("weak_password", body.msg, 400);
   }
-  throw new AccountError("server_error", "password update failed", 502);
+  throw updateFailure(status, "password");
 }
 
-export async function setEmail(userId: string, email: string): Promise<void> {
+export async function setEmail(userId: string, email: string, signal?: AbortSignal): Promise<void> {
   // Only called AFTER core's own one-time code proved the user controls the
   // new inbox (confirmEmailChange), so apply it confirmed. Leaving it
   // unconfirmed would make the next password login hit verification_required
@@ -354,8 +362,9 @@ export async function setEmail(userId: string, email: string): Promise<void> {
     method: "PUT",
     admin: true,
     body: { email, email_confirm: true },
+    signal,
   });
-  if (status !== 200) throw new AccountError("server_error", "email update failed", 502);
+  if (status !== 200) throw updateFailure(status, "email");
 }
 
 export async function deleteUser(userId: string): Promise<void> {
@@ -393,6 +402,33 @@ export async function exchangeOAuthCode(code: string, codeVerifier: string): Pro
   });
   if (status === 200 && body?.user) return identityFrom(body.user);
   throw new AccountError("invalid_grant", "oauth code exchange failed", 400);
+}
+
+/**
+ * Whether the Supabase session a verified access token belongs to still
+ * exists: `GET /user` with that token answers `session_not_found` once it was
+ * signed out, and `user_not_found` once the account is gone. Any other answer,
+ * an error or a timeout is `unknown`.
+ */
+export async function findSupabaseSession(accessToken: string, timeoutMs = 3_000): Promise<"open" | "ended" | "unknown"> {
+  try {
+    const res = await fetch(`${baseUrl()}/auth/v1/user`, {
+      headers: { apikey: anonKey(), authorization: `Bearer ${accessToken}` },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (res.status === 200) {
+      await res.body?.cancel();
+      return "open";
+    }
+    if (res.status !== 403 && res.status !== 404) {
+      await res.body?.cancel();
+      return "unknown";
+    }
+    const body = (await res.json()) as { error_code?: unknown };
+    return body.error_code === "session_not_found" || body.error_code === "user_not_found" ? "ended" : "unknown";
+  } catch {
+    return "unknown";
+  }
 }
 
 /**

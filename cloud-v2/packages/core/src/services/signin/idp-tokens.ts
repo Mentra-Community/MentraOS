@@ -38,7 +38,8 @@ function stringClaim(value: unknown): string | null {
   return typeof value === "string" && value.length > 0 ? value : null
 }
 
-function earliestAmrTimestamp(amr: unknown): number | null {
+/** A Supabase session's start: the earliest `amr[].timestamp`, which a refresh keeps. */
+export function earliestAmrTimestamp(amr: unknown): number | null {
   if (!Array.isArray(amr)) return null
   const timestamps = amr
     .map(entry => (entry && typeof entry === "object" ? (entry as {timestamp?: unknown}).timestamp : undefined))

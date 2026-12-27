@@ -46,6 +46,7 @@ import {
 } from "../types/oauth.types"
 import {isBlockedAccount} from "./account/blocked-account"
 import {checkPhoneSession} from "./account/session-check"
+import {requireNoRevocationSince, requireStandingSignIn, type SubjectSession} from "./account/subject-session"
 import {currentCaller} from "./request-context"
 import {findOrCreateUser, getUser, isDeletedAccount, isDeletedAccountId} from "./user.service"
 import {isConfiguredOidcTenant, recordSeenJti, verifyTenantJwt} from "./oem.service"
@@ -63,7 +64,7 @@ import {
   type MicrosoftPerson,
 } from "./microsoft/tokens"
 import {findProviderByIssuer} from "./signin/config"
-import {IdentityProviderUnavailableError} from "./signin/idp-tokens"
+import {earliestAmrTimestamp, IdentityProviderUnavailableError} from "./signin/idp-tokens"
 import {SUPABASE_ASYMMETRIC_ALGORITHMS, supabaseIssuer, supabaseJwksUrl} from "./signin/config"
 import {KeySetUnavailableError, verifyWithKeySet} from "./signin/key-sets"
 import {revokePortalSessionsForUser} from "./signin/browser-session.service"
@@ -123,6 +124,8 @@ const MINIAPP_TOKEN_DEFAULT_TTL_SEC = 60 * 60 // 1 hour
 // (startup migration) carries the account public key so verifyTenantJwt verifies
 // them. TTL is tiny: the token exists only to cross into createSession.
 const ACCOUNT_SUBJECT_TOKEN_TTL_SEC = 60
+/** The claim naming the phone session an account subject token was minted for. */
+const PHONE_SESSION_CLAIM = "phone_session_id"
 
 // === Public API ===
 
@@ -141,10 +144,15 @@ const ACCOUNT_SUBJECT_TOKEN_TTL_SEC = 60
  *   1–5. Delegated to `resolveSubjectIdentity`.
  *   6.   findOrCreateUser by (tenantId, tenantUserId); a deleted account is
  *        refused (`isDeletedAccount`). Core's account login and OAuth go
- *        through here too. So is a blocked one (`refuseBlockedAccount`).
+ *        through here too. So is a blocked one (`refuseBlockedAccount`), and a
+ *        token whose sign-in has ended (`requireStandingSignIn`).
  *   7–8. Mint access + refresh, persist refresh-token hash, return.
  */
-export async function createSession(args: {subjectToken: string}): Promise<TokenResponse> {
+export async function createSession(args: {
+  subjectToken: string
+  /** Core's own sign-in: when it began, before the credentials were checked. */
+  signInStartedAt?: Date
+}): Promise<TokenResponse> {
   const identity = await resolveSubjectIdentity(args.subjectToken)
 
   // A company session never outlives the Microsoft token it came from, nor the hour after Microsoft issued it
@@ -160,6 +168,7 @@ export async function createSession(args: {subjectToken: string}): Promise<Token
   }
 
   let user: {mentraUserId: string}
+  let revokedAt: number | null | undefined
   if (identity.microsoft) {
     // A company sign-in: only a connected directory's people, placed in its workspace.
     try {
@@ -176,7 +185,10 @@ export async function createSession(args: {subjectToken: string}): Promise<Token
     })
     if (isDeletedAccount(found)) throw new InvalidGrant("account is deleted")
     await refuseBlockedAccount(found)
+    if (identity.signIn) await requireStandingSignIn(identity.signIn, found)
+    if (args.signInStartedAt) requireNoRevocationSince(args.signInStartedAt, found)
     user = found
+    revokedAt = found.webSignInsRevokedAt?.getTime() ?? null
   }
 
   // Burn the subject token's jti BEFORE minting anything. The unique-index
@@ -210,6 +222,25 @@ export async function createSession(args: {subjectToken: string}): Promise<Token
     // A company session is never refreshed (`refreshSession`); its record ends with it.
     ...(identity.microsoft ? {expiresAt: new Date(expiresAt * 1000)} : {}),
   })
+
+  // A revocation stamps the person first and deletes sessions second: one that ran since the checks above may have
+  // looked for this session before it was written. The phone that keeps its own session through one is asked again.
+  if (identity.signIn || args.signInStartedAt) {
+    const now = await UserModel.findOne({mentraUserId: user.mentraUserId}).lean()
+    if ((now?.webSignInsRevokedAt?.getTime() ?? null) !== revokedAt) {
+      try {
+        if (!now) throw new InvalidGrant("subject_token session has ended")
+        if (args.signInStartedAt) requireNoRevocationSince(args.signInStartedAt, now)
+        if (identity.signIn) {
+          if (identity.signIn.kind !== "phone") throw new InvalidGrant("subject_token session has ended")
+          await requireStandingSignIn(identity.signIn, now)
+        }
+      } catch (err) {
+        await RefreshTokenModel.deleteOne({sessionId})
+        throw err
+      }
+    }
+  }
 
   logger.info({sessionId, mentraUserId: user.mentraUserId, tenantId: identity.tenantId}, "session created")
 
@@ -704,6 +735,8 @@ async function resolveSubjectIdentity(subjectToken: string): Promise<{
   federatedIdentity?: FederatedIdentity
   /** A person signing in with Mentra's Microsoft app: `createSession` checks their directory is connected. */
   microsoft?: MicrosoftPerson
+  /** The sign-in a Mentra account's token came from: `createSession` checks it still stands. */
+  signIn?: SubjectSession
 }> {
   let alg: string
   let iss: string | undefined
@@ -720,11 +753,21 @@ async function resolveSubjectIdentity(subjectToken: string): Promise<{
     throw new InvalidGrant("tokens from Core's sign-in server cannot be exchanged for a phone session")
   }
   if (looksLikeSupabase(iss)) {
-    return {tenantId: MENTRA_OEM_ID, tenantUserId: await verifySupabaseSubject(subjectToken, alg)}
+    const {sub, amr, session_id: supabaseSession} = await verifySupabaseSubject(subjectToken, alg)
+    return {
+      tenantId: MENTRA_OEM_ID,
+      tenantUserId: sub,
+      signIn: {
+        kind: "supabase",
+        token: subjectToken,
+        startedAtSec: earliestAmrTimestamp(amr),
+        sessionId: typeof supabaseSession === "string" && supabaseSession ? supabaseSession : null,
+      },
+    }
   }
   if (alg.startsWith("HS")) {
-    const tenantUserId = await verifyHs256Subject(subjectToken, "MENTRA_CORE_JWT_SECRET")
-    return {tenantId: MENTRA_OEM_ID, tenantUserId}
+    const {sub, iat} = await verifyHs256Subject(subjectToken, "MENTRA_CORE_JWT_SECRET")
+    return {tenantId: MENTRA_OEM_ID, tenantUserId: sub, signIn: {kind: "legacy", issuedAtSec: iat ?? null}}
   }
 
   // Mentra's multitenant Microsoft app, on hosted Mentra. A Private Cloud's own Entra tenant, configured in
@@ -753,7 +796,9 @@ async function resolveSubjectIdentity(subjectToken: string): Promise<{
   }
 
   const verified = await verifyTenantJwt(subjectToken)
+  const phoneSession = verified.tenantId === MENTRA_OEM_ID ? verified.passthroughClaims[PHONE_SESSION_CLAIM] : undefined
   return {
+    ...(typeof phoneSession === "string" ? {signIn: {kind: "phone" as const, sessionId: phoneSession}} : {}),
     tenantId: verified.tenantId,
     tenantUserId: verified.tenantUserId,
     jti: verified.jti,
@@ -778,7 +823,7 @@ function looksLikeSupabase(iss: string | undefined): boolean {
 }
 
 /**
- * Verify a Supabase session token by its header `alg` and return its `sub`:
+ * Verify a Supabase session token by its header `alg` and return its claims:
  *   - HS256: the project's JWT secret (SUPABASE_JWT_SECRET), as Supabase signs today;
  *   - RS256 / ES256: the project's key set (CLOUD_CORE_SUPABASE_JWKS_URL, by
  *     default `${SUPABASE_URL}/auth/v1/.well-known/jwks.json`), with `aud`
@@ -789,7 +834,7 @@ function looksLikeSupabase(iss: string | undefined): boolean {
  * Tokens Supabase issued to a web client (they carry `client_id`) are refused:
  * a website's or the CLI's sign-in never becomes a phone session.
  */
-async function verifySupabaseSubject(token: string, alg: string): Promise<string> {
+async function verifySupabaseSubject(token: string, alg: string): Promise<jose.JWTPayload & {sub: string}> {
   let payload: jose.JWTPayload
   if (alg === "HS256") {
     const key = new TextEncoder().encode(requireEnv("SUPABASE_JWT_SECRET"))
@@ -818,16 +863,16 @@ async function verifySupabaseSubject(token: string, alg: string): Promise<string
   }
   const sub = typeof payload.sub === "string" ? payload.sub : ""
   if (!sub) throw new InvalidGrant("subject token missing 'sub' claim")
-  return sub
+  return {...payload, sub}
 }
 
 /**
  * Verify a symmetric (HS*) subject token with the named env secret and return
- * its `sub`. Signature + expiry are enforced; we deliberately do not pin
+ * its claims. Signature + expiry are enforced; we deliberately do not pin
  * `aud`/`iss` (Supabase sets aud "authenticated"), as the shared secret is the
  * trust anchor.
  */
-async function verifyHs256Subject(token: string, secretEnv: string): Promise<string> {
+async function verifyHs256Subject(token: string, secretEnv: string): Promise<jose.JWTPayload & {sub: string}> {
   const secret = requireEnv(secretEnv)
   const key = new TextEncoder().encode(secret)
   let payload: jose.JWTPayload
@@ -840,7 +885,7 @@ async function verifyHs256Subject(token: string, secretEnv: string): Promise<str
   }
   const sub = typeof payload.sub === "string" ? payload.sub : ""
   if (!sub) throw new InvalidGrant("subject token missing 'sub' claim")
-  return sub
+  return {...payload, sub}
 }
 
 // === Internals: Mentra signing keys ===
@@ -851,11 +896,15 @@ async function verifyHs256Subject(token: string, secretEnv: string): Promise<str
  * createSession, where verifyTenantJwt validates it against the `mentra` OEM
  * row's public key. This is how Mentra dogfoods its own OEM path instead of a
  * bespoke identity branch (issue 019).
+ *
+ * `phoneSessionId` is the phone session that asks for the token: the exchange
+ * then needs that session to be open still. A sign-in Core has just verified
+ * itself (password, OAuth) has none.
  */
-export async function mintAccountSubjectToken(args: {tenantUserId: string}): Promise<string> {
+export async function mintAccountSubjectToken(args: {tenantUserId: string; phoneSessionId?: string}): Promise<string> {
   const {privateKey} = await getAccountKeys()
   return (
-    new jose.SignJWT({})
+    new jose.SignJWT(args.phoneSessionId ? {[PHONE_SESSION_CLAIM]: args.phoneSessionId} : {})
       .setProtectedHeader({alg: MENTRA_ALG, kid: ACCOUNT_TOKEN_KID})
       // iss = the OEM tenantId ("mentra"); aud = "mentra", the value the OEM
       // verifier (verifySignatureWithOemKey) pins for all OEM subject tokens.

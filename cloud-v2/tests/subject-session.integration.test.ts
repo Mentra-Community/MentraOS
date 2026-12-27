@@ -1,0 +1,746 @@
+/**
+ * @fileoverview Which sign-ins a subject token can still open a phone session for (`subject-session.ts`): none that
+ * has ended, every one that stands, and what happens when Supabase or the database gives no answer.
+ *
+ * Safety: `localTestMongoUrl` (loopback only, random database, ignores `MONGO_URL`); dropped afterwards.
+ *
+ * Run: `CLOUD_V2_TEST_MONGO_URL=mongodb://127.0.0.1:27017 bun test tests/subject-session.integration.test.ts`
+ */
+
+import {afterAll, afterEach, beforeAll, beforeEach, describe, expect, setDefaultTimeout, spyOn, test} from "bun:test"
+import crypto from "node:crypto"
+import * as jose from "jose"
+
+import {createApp} from "../packages/core/src/api/app"
+import {connectMongo, disconnectMongo, mongoReadinessCheck} from "../packages/core/src/connections/mongo.connection"
+import {OemModel} from "../packages/core/src/models/oem.model"
+import {RefreshTokenModel} from "../packages/core/src/models/refresh-token.model"
+import {RevokedJtiModel} from "../packages/core/src/models/revoked-jti.model"
+import {SeenJtiModel} from "../packages/core/src/models/seen-jti.model"
+import {UserModel} from "../packages/core/src/models/user.model"
+import {changePassword, login, resetPassword} from "../packages/core/src/services/account/account.service"
+import {issueEmailCode} from "../packages/core/src/services/account/one-time-code.service"
+import {lockTimes, withAccountLock} from "../packages/core/src/services/account/account-lock"
+import {findUserByEmail, getUserById} from "../packages/core/src/services/account/gotrue.client"
+import {resetAccountRateLimits} from "../packages/core/src/api/account/rate-limit"
+import {ensureOidcCollections} from "../packages/core/src/services/oidc/mongo-adapter"
+import {stopOidcBridge} from "../packages/core/src/services/oidc/bridge"
+import {revokeAllSessionsForUser} from "../packages/core/src/services/session.service"
+import {resetIdpTokenCaches} from "../packages/core/src/services/signin/idp-tokens"
+import {installFakeIdp, type FakeIdp} from "./support/fake-idp"
+import {resetCoreKeyCaches} from "./support/key-caches"
+import {assertConnectedTo, localTestMongoUrl} from "./support/local-mongo"
+import {captureLogs} from "./support/log-capture"
+import {applyEnv, HOSTED_ENV, SUPABASE_ISSUER, SUPABASE_JWKS, SUPABASE_PROJECT, SUPABASE_SECRET} from "./support/signin-harness"
+
+setDefaultTimeout(30_000)
+
+const databaseUrl = localTestMongoUrl("subject-session")
+const SUB = "supa-phone"
+const EMAIL = "phone@example.com"
+const LEGACY_SECRET = "subject-session-legacy-secret-of-sufficient-length"
+const accountKeys = crypto.generateKeyPairSync("ed25519")
+const der = (key: crypto.KeyObject, type: "pkcs8" | "spki") => key.export({type, format: "der"} as never).toString("base64")
+const ENV = {
+  ...HOSTED_ENV,
+  REFRESH_TOKEN_PEPPER: "subject-session-pepper",
+  MENTRA_CORE_JWT_SECRET: LEGACY_SECRET,
+  MENTRA_ACCOUNT_JWT_PRIVATE_KEY: der(accountKeys.privateKey, "pkcs8"),
+  MENTRA_ACCOUNT_JWT_PUBLIC_KEY: der(accountKeys.publicKey, "spki"),
+  // The setting the servers run with today: the rule here must not depend on it.
+  CLOUD_CORE_SESSION_CHECK: "log",
+}
+let verified = false
+let app: ReturnType<typeof createApp>
+let idp: FakeIdp
+let logs: ReturnType<typeof captureLogs>
+let restoreEnv: () => void = () => {}
+const spies: {mockRestore(): void}[] = []
+const nowSec = () => Math.floor(Date.now() / 1000)
+
+beforeAll(async () => {
+  await connectMongo(databaseUrl)
+  assertConnectedTo(databaseUrl, UserModel.db.name)
+  verified = true
+  await Promise.all([ensureOidcCollections(), SeenJtiModel.syncIndexes()])
+  app = createApp({readinessChecks: [mongoReadinessCheck]})
+})
+
+afterAll(async () => {
+  await stopOidcBridge()
+  if (verified) {
+    assertConnectedTo(databaseUrl, UserModel.db.name)
+    await UserModel.db.dropDatabase()
+  }
+  await disconnectMongo()
+  resetCoreKeyCaches()
+})
+
+beforeEach(async () => {
+  restoreEnv = applyEnv(ENV)
+  resetCoreKeyCaches()
+  resetIdpTokenCaches()
+  resetAccountRateLimits()
+  assertConnectedTo(databaseUrl, UserModel.db.name)
+  await Promise.all([UserModel, RefreshTokenModel, RevokedJtiModel, SeenJtiModel, OemModel].map(model => (model as typeof UserModel).deleteMany({})))
+  // As the startup migration registers Mentra's own account backend.
+  await OemModel.create({tenantId: "mentra", displayName: "Mentra", publicKeyMode: "static", publicKey: `-----BEGIN PUBLIC KEY-----\n${ENV.MENTRA_ACCOUNT_JWT_PUBLIC_KEY}\n-----END PUBLIC KEY-----`})
+  idp = await installFakeIdp({issuer: SUPABASE_ISSUER, jwksUrl: SUPABASE_JWKS, hs256Secret: SUPABASE_SECRET, projectUrl: SUPABASE_PROJECT})
+  idp.registerUser({sub: SUB, email: EMAIL, emailConfirmed: true, password: "old-password"} as never)
+  logs = captureLogs()
+})
+
+const usualLockTimes = {...lockTimes}
+afterEach(() => {
+  Object.assign(lockTimes, usualLockTimes)
+  logs.restore()
+  for (const spy of spies.splice(0)) spy.mockRestore()
+  idp.restore()
+  restoreEnv()
+})
+
+/** A Supabase sign-in: its access token, as the phone holds it. `startedAt` in seconds. */
+async function supabaseSignIn(startedAt = nowSec()) {
+  const session = idp.startSession(SUB, null, startedAt)
+  const token = await idp.mint({
+    sub: SUB,
+    aud: "authenticated",
+    email: EMAIL,
+    session_id: session.sessionId,
+    amr: [{method: "password", timestamp: startedAt}],
+  })
+  return {token, session}
+}
+
+const exchange = (subjectToken: string) =>
+  app.request("https://core.test/api/client/auth/exchange", {
+    method: "POST",
+    headers: {"content-type": "application/x-www-form-urlencoded"},
+    body: new URLSearchParams({
+      grant_type: "urn:ietf:params:oauth:grant-type:token-exchange",
+      subject_token_type: "urn:ietf:params:oauth:token-type:jwt",
+      subject_token: subjectToken,
+    }).toString(),
+  })
+
+async function open(subjectToken: string): Promise<{access_token: string; refresh_token: string; userId: string; sessionId: string}> {
+  const response = await exchange(subjectToken)
+  expect(response.status).toBe(200)
+  const tokens = (await response.json()) as {access_token: string; refresh_token: string}
+  const claims = jose.decodeJwt(tokens.access_token)
+  return {...tokens, userId: claims.sub!, sessionId: claims.session_id as string}
+}
+
+/** Refused for good, as the phone understands it, and no session left behind. */
+async function expectRefused(response: Response, sessions = 0) {
+  expect(response.status).toBe(400)
+  expect(await response.json()).toMatchObject({error: "invalid_grant"})
+  expect(await RefreshTokenModel.countDocuments({})).toBe(sessions)
+}
+
+const subjectToken = (accessToken: string) =>
+  app.request("https://core.test/api/account/subject-token", {method: "POST", headers: {authorization: `Bearer ${accessToken}`}})
+const mintedSubjectToken = async (accessToken: string) => ((await (await subjectToken(accessToken)).json()) as {token: string}).token
+
+/** Make Supabase's `GET /user` answer this. */
+function userAnswers(answer: () => Promise<Response>) {
+  const inner = globalThis.fetch
+  const spy = spyOn(globalThis, "fetch").mockImplementation((async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = input instanceof Request ? input.url : String(input)
+    return url.endsWith("/auth/v1/user") ? answer() : inner(input as RequestInfo, init)
+  }) as never)
+  spies.push(spy)
+}
+
+/** A revocation at `at` that ended the Supabase sessions too. */
+const setRevokedAt = (userId: string, at: number) =>
+  UserModel.updateOne({mentraUserId: userId}, {$set: {webSignInsRevokedAt: new Date(at), idpSessionsEndedFor: new Date(at)}})
+
+describe("a Supabase token", () => {
+  test("opens sessions while its session stands, again and again", async () => {
+    const {token} = await supabaseSignIn()
+    await open(token)
+    await open(token)
+    expect(logs.named("subject token refused: its sign-in has ended")).toEqual([])
+  })
+
+  test("signing out everywhere: refused, and a new sign-in in the same second works", async () => {
+    const old = await supabaseSignIn(nowSec() - 600)
+    const {userId} = await open(old.token)
+    await revokeAllSessionsForUser({mentraUserId: userId})
+    await expectRefused(await exchange(old.token))
+    // Supabase rounds the start down to its second, so it can read as before the sign-out.
+    await open((await supabaseSignIn(nowSec())).token)
+  })
+
+  test("signing out everywhere while Supabase could not end its sessions: still refused", async () => {
+    const {token} = await supabaseSignIn(nowSec() - 600)
+    const {userId} = await open(token)
+    idp.failLogout = true
+    await revokeAllSessionsForUser({mentraUserId: userId})
+    await expectRefused(await exchange(token))
+  })
+
+  test("signed out at Supabase alone: refused", async () => {
+    const {token, session} = await supabaseSignIn()
+    session.endedAt = Date.now()
+    await expectRefused(await exchange(token))
+  })
+
+  test("a password reset: the old token is refused, the reset's own sign-in works", async () => {
+    const {token} = await supabaseSignIn(nowSec() - 600)
+    await open(token)
+    const code = await issueEmailCode({purpose: "password_reset", subject: EMAIL, ttlSec: 900, payload: {userId: SUB}})
+    const fresh = await resetPassword(EMAIL, code, "new-password")
+    await expectRefused(await exchange(token), 1)
+    expect((await subjectToken(fresh.access_token)).status).toBe(200)
+    await login(EMAIL, "new-password")
+  })
+
+  test("clocks up to half a minute apart: a sign-in that exists is accepted", async () => {
+    const {userId} = await open((await supabaseSignIn()).token)
+    for (const apart of [-25, 25]) {
+      await setRevokedAt(userId, (nowSec() - apart) * 1000)
+      await open((await supabaseSignIn()).token)
+    }
+  })
+
+  describe("Supabase gives no clear answer", () => {
+    const silent = () => userAnswers(async () => Response.json({message: "upstream"}, {status: 503}))
+
+    test("the phone is let in when it signed in after the sign-out, or never signed out", async () => {
+      silent()
+      const {token} = await supabaseSignIn()
+      const {userId} = await open(token)
+      await setRevokedAt(userId, Date.now() - 120_000)
+      await open(token)
+    })
+
+    test("refused when it signed in before the sign-out", async () => {
+      const {token} = await supabaseSignIn(nowSec() - 600)
+      const {userId} = await open(token)
+      await setRevokedAt(userId, Date.now())
+      silent()
+      await expectRefused(await exchange(token), 1)
+    })
+
+    test("a sign-in right after the sign-out is let in at once", async () => {
+      const {userId} = await open((await supabaseSignIn(nowSec() - 60)).token)
+      silent()
+      for (const secondsAgo of [0, 1, 5, 29]) {
+        const {token} = await supabaseSignIn(nowSec() - secondsAgo)
+        await setRevokedAt(userId, (nowSec() - secondsAgo) * 1000)
+        await open(token)
+      }
+    })
+
+    test("just before the sign-out: asked to try again, not signed out", async () => {
+      const {token} = await supabaseSignIn(nowSec() - 5)
+      const {userId} = await open(token)
+      await setRevokedAt(userId, Date.now())
+      silent()
+      expect((await exchange(token)).status).toBe(503)
+      spies.pop()!.mockRestore()
+      await open(token)
+    })
+
+    test("other refusals and errors are not taken for an ended session", async () => {
+      const {token} = await supabaseSignIn()
+      for (const answer of [
+        async () => Response.json({error_code: "bad_jwt"}, {status: 403}),
+        async () => Response.json({error_code: "over_request_rate_limit"}, {status: 429}),
+        async () => new Response("<html>", {status: 403}),
+        () => Promise.reject(new Error("offline")),
+      ]) {
+        userAnswers(answer as never)
+        await open(token)
+        spies.pop()!.mockRestore()
+      }
+    })
+  })
+
+  test("a sign-out while the exchange is running leaves no session behind", async () => {
+    const {token} = await supabaseSignIn()
+    const {userId} = await open(token)
+    await RefreshTokenModel.deleteMany({})
+    const create = RefreshTokenModel.create.bind(RefreshTokenModel)
+    // The sign-out runs after the checks and before this session is written: its delete cannot see it.
+    const spy = spyOn(RefreshTokenModel, "create").mockImplementation((async (doc: never) => {
+      await setRevokedAt(userId, Date.now())
+      return create(doc)
+    }) as never)
+    spies.push(spy)
+    await expectRefused(await exchange(token))
+  })
+})
+
+describe("Core's own subject token", () => {
+  test("a signed-in phone gets one and exchanges it, once", async () => {
+    const {access_token} = await open((await supabaseSignIn()).token)
+    const token = await mintedSubjectToken(access_token)
+    await open(token)
+    await expectRefused(await exchange(token), 2)
+  })
+
+  test("an access token whose session has ended opens nothing, whatever the session check is set to", async () => {
+    const {access_token, userId} = await open((await supabaseSignIn()).token)
+    await revokeAllSessionsForUser({mentraUserId: userId})
+    await expectRefused(await exchange(await mintedSubjectToken(access_token)))
+  })
+
+  test("one fetched just before the sign-out opens nothing after it", async () => {
+    const {access_token, userId} = await open((await supabaseSignIn()).token)
+    const token = await mintedSubjectToken(access_token)
+    await revokeAllSessionsForUser({mentraUserId: userId})
+    await expectRefused(await exchange(token))
+  })
+
+  test("the phone that keeps its session through a password change or a sign-out of the others still can", async () => {
+    const {access_token, userId, sessionId} = await open((await supabaseSignIn(nowSec() - 600)).token)
+    const before = await mintedSubjectToken(access_token)
+    await revokeAllSessionsForUser({mentraUserId: userId, exceptSessionId: sessionId})
+    await open(before)
+    await open(await mintedSubjectToken(access_token))
+  })
+
+  test("a password change on this phone while its exchange is running: accepted; a sign-out of it: refused", async () => {
+    const {access_token, userId, sessionId} = await open((await supabaseSignIn(nowSec() - 600)).token)
+    const create = RefreshTokenModel.create.bind(RefreshTokenModel)
+    let keep: string | undefined = sessionId
+    const spy = spyOn(RefreshTokenModel, "create").mockImplementation((async (doc: never) => {
+      await revokeAllSessionsForUser({mentraUserId: userId, exceptSessionId: keep})
+      return create(doc)
+    }) as never)
+    spies.push(spy)
+    await open(await mintedSubjectToken(access_token))
+    const token = await mintedSubjectToken(access_token)
+    keep = undefined
+    await expectRefused(await exchange(token))
+  })
+
+  test("another account's session does not count", async () => {
+    idp.registerUser({sub: "supa-other", email: "other@example.com", emailConfirmed: true})
+    const mine = await open((await supabaseSignIn()).token)
+    const token = await mintedSubjectToken(mine.access_token)
+    await RefreshTokenModel.updateOne({sessionId: mine.sessionId}, {$set: {mentraUserId: "mu_someone_else"}})
+    await expectRefused(await exchange(token), 1)
+  })
+})
+
+describe("a legacy mentra-core token", () => {
+  const legacy = (iat: number) =>
+    new jose.SignJWT({}).setProtectedHeader({alg: "HS256"}).setSubject(SUB).setIssuedAt(iat).setExpirationTime(iat + 3600).sign(new TextEncoder().encode(LEGACY_SECRET))
+
+  test("issued before the sign-out: refused; after it, in the same second too: accepted", async () => {
+    const old = await legacy(nowSec() - 60)
+    const {userId} = await open(old)
+    await revokeAllSessionsForUser({mentraUserId: userId})
+    await expectRefused(await exchange(old))
+    await open(await legacy(nowSec()))
+  })
+})
+
+/** Run `step` once, just before (or just after) the first request whose address contains `match`. */
+function during(match: string, step: () => Promise<unknown>, when: "before" | "after" = "before") {
+  const inner = globalThis.fetch
+  let done = false
+  const spy = spyOn(globalThis, "fetch").mockImplementation((async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = input instanceof Request ? input.url : String(input)
+    if (done || !url.includes(match)) return inner(input as RequestInfo, init)
+    done = true
+    if (when === "before") await step()
+    const response = await inner(input as RequestInfo, init)
+    if (when === "after") await step()
+    return response
+  }) as never)
+  spies.push(spy)
+  return () => done
+}
+
+describe("a sign-in from just before the sign-out", () => {
+  test("Supabase could not end its sessions: asked to try again, and in once a later sign-out has worked through", async () => {
+    const {token} = await supabaseSignIn(nowSec() - 10)
+    const {userId} = await open(token)
+    idp.failLogout = true
+    await revokeAllSessionsForUser({mentraUserId: userId})
+    expect((await exchange(token)).status).toBe(503)
+    expect(await RefreshTokenModel.countDocuments({})).toBe(0)
+    idp.failLogout = false
+    await revokeAllSessionsForUser({mentraUserId: userId})
+    await expectRefused(await exchange(token))
+    await open((await supabaseSignIn()).token)
+  })
+
+  test("exchanged while Supabase is still ending the sessions: no session is left", async () => {
+    const {token} = await supabaseSignIn(nowSec() - 10)
+    const {userId} = await open(token)
+    let status = 0
+    during("/rpc/end_user_sessions", async () => { status = (await exchange(token)).status })
+    await revokeAllSessionsForUser({mentraUserId: userId})
+    expect(status).toBe(503)
+    expect(await RefreshTokenModel.countDocuments({})).toBe(0)
+  })
+})
+
+describe("Core's own sign-in", () => {
+  test("credentials checked just before a sign-out open nothing after it; the next sign-in works", async () => {
+    const {userId} = await open((await supabaseSignIn(nowSec() - 600)).token)
+    during("grant_type=password", () => revokeAllSessionsForUser({mentraUserId: userId}), "after")
+    await expect(login(EMAIL, "old-password")).rejects.toMatchObject({httpStatus: 503})
+    expect(await RefreshTokenModel.countDocuments({})).toBe(0)
+    await login(EMAIL, "old-password")
+    expect(await RefreshTokenModel.countDocuments({})).toBe(1)
+  })
+
+  test("a sign-out while its session is being written leaves none behind", async () => {
+    const {userId} = await open((await supabaseSignIn(nowSec() - 600)).token)
+    await RefreshTokenModel.deleteMany({})
+    const create = RefreshTokenModel.create.bind(RefreshTokenModel)
+    spies.push(spyOn(RefreshTokenModel, "create").mockImplementation((async (doc: never) => {
+      await setRevokedAt(userId, Date.now())
+      return create(doc)
+    }) as never))
+    await expect(login(EMAIL, "old-password")).rejects.toMatchObject({httpStatus: 503})
+    expect(await RefreshTokenModel.countDocuments({})).toBe(0)
+  })
+})
+
+describe("an email change", () => {
+  const NEW = "other@example.com"
+  const post = (path: string, accessToken: string, body: unknown) =>
+    app.request(`https://core.test/api/account/email/${path}`, {
+      method: "POST",
+      headers: {authorization: `Bearer ${accessToken}`, "content-type": "application/json"},
+      body: JSON.stringify(body),
+    })
+  const confirm = (accessToken: string, code: string) => post("change/confirm", accessToken, {code})
+  const changeCode = (requestedAt?: number) =>
+    issueEmailCode({purpose: "email_change", subject: SUB, ttlSec: 900, payload: {newEmail: NEW, ...(requestedAt ? {requestedAt} : {})}})
+  const address = async () => (await getUserById(SUB))?.email
+  const signedIn = async () => { const t = await login(EMAIL, "old-password"); return {access: t.access_token, userId: jose.decodeJwt(t.access_token).sub!} }
+
+  test("confirmed by the signed-in phone: applied", async () => {
+    const {access} = await signedIn()
+    expect((await confirm(access, await changeCode(Date.now()))).status).toBe(204)
+    expect(await address()).toBe(NEW)
+  })
+
+  test("a password reset or a sign-out everywhere cancels it, for the old access token and for a new sign-in", async () => {
+    for (const requestedAt of [undefined, Date.now()]) {
+      const {access, userId} = await signedIn()
+      const [one, two] = [await changeCode(requestedAt), await changeCode(requestedAt)]
+      await revokeAllSessionsForUser({mentraUserId: userId})
+      expect((await confirm(access, one)).status).toBe(400)
+      expect((await confirm((await signedIn()).access, two)).status).toBe(400)
+    }
+    const {access} = await signedIn()
+    const code = await changeCode(Date.now())
+    await resetPassword(EMAIL, await issueEmailCode({purpose: "password_reset", subject: EMAIL, ttlSec: 900, payload: {userId: SUB}}), "new-password")
+    expect((await confirm(access, code)).status).toBe(400)
+    expect(await address()).toBe(EMAIL)
+  })
+
+  test("a password change on the phone that stays signed in cancels it too", async () => {
+    const {access, userId} = await signedIn()
+    const code = await changeCode(Date.now())
+    await changePassword(userId, SUB, "old-password", "new-password", EMAIL, jose.decodeJwt(access).session_id as string)
+    expect((await confirm(access, code)).status).toBe(400)
+    expect(await address()).toBe(EMAIL)
+  })
+
+  test("requested with the old password while the sign-out runs, code sent after it: refused", async () => {
+    const {userId} = await signedIn()
+    const requestedAt = Date.now()
+    await revokeAllSessionsForUser({mentraUserId: userId})
+    expect((await confirm((await signedIn()).access, await changeCode(requestedAt))).status).toBe(400)
+  })
+
+  test("requested or confirmed with an ended session: refused, and the code stays unused", async () => {
+    const {access} = await signedIn()
+    const code = await changeCode(Date.now())
+    await RefreshTokenModel.deleteMany({})
+    expect((await post("change", access, {newEmail: NEW, password: "old-password"})).status).toBe(400)
+    expect((await confirm(access, code)).status).toBe(400)
+    expect(await address()).toBe(EMAIL)
+    expect((await confirm((await signedIn()).access, code)).status).toBe(204)
+  })
+
+  test("a sign-out or a new password begins while the address is being applied: the old one is put back", async () => {
+    for (const field of ["webSignInsRevokedAt", "emailChangesCancelledAt"]) {
+      const {access, userId} = await signedIn()
+      const code = await changeCode(Date.now())
+      let ran = false
+      const inner = globalThis.fetch
+      spies.push(spyOn(globalThis, "fetch").mockImplementation((async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = input instanceof Request ? input.url : String(input)
+        const response = await inner(input as RequestInfo, init)
+        if (url.includes("/admin/users/") && init?.method === "PUT" && String(init.body).includes(NEW)) {
+          ran = true
+          await UserModel.updateOne({mentraUserId: userId}, {$set: {[field]: new Date()}})
+        }
+        return response
+      }) as never))
+      expect((await confirm(access, code)).status).toBe(400)
+      expect(ran).toBe(true)
+      expect(await address()).toBe(EMAIL)
+      for (const spy of spies.splice(0).reverse()) spy.mockRestore()
+    }
+  })
+})
+
+describe("one credential change at a time", () => {
+  const NEW = "other@example.com"
+  const signedIn = async (password = "old-password") => {
+    const {access_token: access} = await login(EMAIL, password)
+    const claims = jose.decodeJwt(access)
+    return {access, userId: claims.sub!, sessionId: claims.session_id as string}
+  }
+  const call = (path: string, access: string | null, body: unknown) =>
+    app.request(`https://core.test/api/account${path}`, {
+      method: "POST",
+      headers: {...(access ? {authorization: `Bearer ${access}`} : {}), "content-type": "application/json"},
+      body: JSON.stringify(body),
+    })
+  const changeCode = (newEmail: string) =>
+    issueEmailCode({purpose: "email_change", subject: SUB, ttlSec: 900, payload: {newEmail, requestedAt: Date.now()}})
+  const resetCode = (email = EMAIL) => issueEmailCode({purpose: "password_reset", subject: email, ttlSec: 900, payload: {userId: SUB}})
+  const reset = (code: string, newPassword: string, email = EMAIL) => call("/password/reset", null, {email, code, newPassword, signIn: false})
+  const changeTo = (access: string, newPassword: string) => call("/password/change", access, {currentPassword: "old-password", newPassword})
+  const address = async () => (await getUserById(SUB))?.email
+  const cancel = (userId: string) => UserModel.updateOne({mentraUserId: userId}, {$set: {emailChangesCancelledAt: new Date()}})
+  const signsIn = (password: string) => login(EMAIL, password).then(() => true, () => false)
+  const lockOf = async (userId: string) => (await UserModel.findOne({mentraUserId: userId}).lean())?.credentialLock
+  /** As another Core process holds it. */
+  const heldElsewhere = (userId: string, ms: number) =>
+    UserModel.updateOne({mentraUserId: userId}, {$set: {credentialLock: {id: "elsewhere", until: new Date(Date.now() + ms)}}})
+  const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
+
+  type Write = (go: () => Promise<Response>, signal?: AbortSignal | null) => Promise<Response>
+  /** Handle the directory writes whose body contains one of these texts. */
+  function onWrites(steps: Record<string, Write>) {
+    const inner = globalThis.fetch
+    spies.push(spyOn(globalThis, "fetch").mockImplementation((async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = input instanceof Request ? input.url : String(input)
+      const go = () => inner(input as RequestInfo, {...init, signal: undefined})
+      const text = url.includes("/admin/users/") && init?.method === "PUT" && Object.keys(steps).find(t => String(init.body).includes(t))
+      return text ? steps[text]!(go, init?.signal) : inner(input as RequestInfo, init)
+    }) as never))
+  }
+  const onWrite = (text: string, step: Write) => onWrites({[text]: step})
+  /** No answer until the caller gives up; Supabase applies it `lateMs` after that. */
+  const landsLate = (lateMs: number) => (go: () => Promise<Response>, signal?: AbortSignal | null) =>
+    new Promise<Response>((_resolve, reject) =>
+      signal!.addEventListener("abort", () => {
+        setTimeout(() => void go(), lateMs)
+        reject(signal!.reason)
+      }),
+    )
+
+  test("a reset during a password change waits for it, and its password is the one that stays", async () => {
+    const other = await signedIn()
+    const code = await resetCode()
+    let resetting: Promise<Response> | undefined
+    onWrite("change-password", async go => {
+      resetting = Promise.resolve(reset(code, "reset-password"))
+      await wait(300)
+      return go()
+    })
+    expect((await changeTo(other.access, "change-password")).status).toBe(204)
+    expect((await resetting!).status).toBe(200)
+    expect(await signsIn("change-password")).toBe(false)
+    expect(await signsIn("reset-password")).toBe(true)
+    expect(await RefreshTokenModel.countDocuments({sessionId: other.sessionId})).toBe(0)
+    expect(await lockOf(other.userId)).toBeUndefined()
+  })
+
+  test("a password or email change that got the lock after a reset is refused: its session has ended", async () => {
+    const {access, userId} = await signedIn()
+    const code = await changeCode(NEW)
+    await heldElsewhere(userId, 600)
+    const waiting = [Promise.resolve(changeTo(access, "change-password")), Promise.resolve(call("/email/change/confirm", access, {code}))]
+    await wait(200)
+    await RefreshTokenModel.deleteMany({})
+    for (const response of await Promise.all(waiting)) expect(response.status).toBe(400)
+    expect(await signsIn("old-password")).toBe(true)
+    expect(await address()).toBe(EMAIL)
+  })
+
+  test("a write that lands after Core gave up on it comes before the next change", async () => {
+    Object.assign(lockTimes, {ttlMs: 1500, writeMs: 200})
+    const {access} = await signedIn()
+    const code = await resetCode()
+    onWrite("late-password", landsLate(600))
+    expect((await changeTo(access, "late-password")).status).toBe(503)
+    expect((await reset(code, "reset-password")).status).toBe(200)
+    await wait(800)
+    expect(await signsIn("late-password")).toBe(false)
+    expect(await signsIn("reset-password")).toBe(true)
+  })
+
+  test("work that outlived its lock writes nothing", async () => {
+    Object.assign(lockTimes, {ttlMs: 200})
+    const {userId} = await signedIn()
+    let wrote = false
+    const work = withAccountLock({mentraUserId: userId, tenantUserId: SUB, waitMs: 0}, async lock => {
+      await wait(400)
+      await lock.write(async () => { wrote = true })
+    })
+    await expect(work).rejects.toMatchObject({httpStatus: 503})
+    expect(wrote).toBe(false)
+    // Nor when somebody else holds it by then, whose lock stays theirs.
+    const taken = withAccountLock({mentraUserId: userId, tenantUserId: SUB, waitMs: 0}, async lock => {
+      await heldElsewhere(userId, 60_000)
+      await lock.write(async () => { wrote = true })
+    })
+    await expect(taken).rejects.toMatchObject({httpStatus: 503})
+    expect(wrote).toBe(false)
+    expect((await lockOf(userId))?.id).toBe("elsewhere")
+  })
+
+  test("the lock is held elsewhere: try again, nothing changed, and the reset code still works afterwards", async () => {
+    Object.assign(lockTimes, {resetWaitMs: 400, changeWaitMs: 200})
+    const {access, userId} = await signedIn()
+    const [code, change] = [await resetCode(), await changeCode(NEW)]
+    await heldElsewhere(userId, 60_000)
+    for (const response of [
+      await reset(code, "reset-password"),
+      await changeTo(access, "change-password"),
+      await call("/email/change/confirm", access, {code: change}),
+    ]) {
+      expect(response.status).toBe(503)
+      expect(await response.json()).toMatchObject({error: "server_error"})
+    }
+    expect(await signsIn("old-password")).toBe(true)
+    // A holder that crashed: its lock runs out.
+    await heldElsewhere(userId, 200)
+    expect((await reset(code, "reset-password")).status).toBe(200)
+    expect(await signsIn("reset-password")).toBe(true)
+  })
+
+  test("a reset that Supabase did not confirm is no success, and a refused password frees the lock", async () => {
+    Object.assign(lockTimes, {ttlMs: 500})
+    const {userId} = await signedIn()
+    onWrites({
+      "lost-password": async () => { throw new Error("offline") },
+      weak: async () => Response.json({msg: "Password is too weak"}, {status: 422}),
+    })
+    expect((await reset(await resetCode(), "lost-password")).status).toBe(503)
+    expect(await lockOf(userId)).toBeTruthy()
+    expect((await reset(await resetCode(), "weak")).status).toBe(400)
+    expect(await lockOf(userId)).toBeUndefined()
+  })
+
+  test("a reset code counts only while the address it was sent to is the account's", async () => {
+    const {access, userId} = await signedIn()
+    const change = await changeCode(NEW)
+    let code = ""
+    onWrite(NEW, async go => {
+      const response = await go()
+      await cancel(userId)
+      if (await findUserByEmail(NEW)) code = await resetCode(NEW)
+      return response
+    })
+    expect((await call("/email/change/confirm", access, {code: change})).status).toBe(400)
+    expect(await address()).toBe(EMAIL)
+    expect(code).not.toBe("")
+    expect((await reset(code, "other-password", NEW)).status).toBe(400)
+    expect(await signsIn("other-password")).toBe(false)
+  })
+
+  test("the address could not be put back: the next change starts with it, and a code for the other address stays refused", async () => {
+    Object.assign(lockTimes, {ttlMs: 500})
+    const {access, userId} = await signedIn()
+    const change = await changeCode(NEW)
+    let broken = true
+    onWrites({
+      [NEW]: async go => { const response = await go(); await cancel(userId); return response },
+      [EMAIL]: async go => (broken ? new Response("{}", {status: 500}) : go()),
+    })
+    expect((await call("/email/change/confirm", access, {code: change})).status).toBe(502)
+    expect(await address()).toBe(NEW)
+    const [theirs, own] = [await resetCode(NEW), await resetCode()]
+    expect((await reset(theirs, "other-password", NEW)).status).toBe(502)
+    expect(await signsIn("other-password")).toBe(false)
+    broken = false
+    expect((await reset(theirs, "other-password", NEW)).status).toBe(400)
+    expect(await address()).toBe(EMAIL)
+    expect((await reset(own, "reset-password")).status).toBe(200)
+    expect(await signsIn("reset-password")).toBe(true)
+    expect((await UserModel.findOne({mentraUserId: userId}).lean())?.emailPutBack).toBeUndefined()
+  })
+
+  test("two email changes at once, both cancelled: the account keeps its own address", async () => {
+    const {access, userId} = await signedIn()
+    const [one, two] = [await changeCode(NEW), await changeCode("second@example.com")]
+    let second: Promise<Response> | undefined
+    onWrite(NEW, async go => {
+      const response = await go()
+      second = Promise.resolve(call("/email/change/confirm", access, {code: two}))
+      await wait(200)
+      await cancel(userId)
+      return response
+    })
+    expect((await call("/email/change/confirm", access, {code: one})).status).toBe(400)
+    expect((await second!).status).toBe(400)
+    expect(await address()).toBe(EMAIL)
+  })
+
+  test("a provider sign-in counts from its start: refused when a sign-out came in between", async () => {
+    for (const signOut of [false, true]) {
+      const {userId} = await signedIn()
+      const state = crypto.randomUUID()
+      expect((await app.request(`https://core.test/api/account/oauth/google/start?state=${state}&code_challenge=abc`)).status).toBe(302)
+      const inner = globalThis.fetch
+      spies.push(spyOn(globalThis, "fetch").mockImplementation((async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = input instanceof Request ? input.url : String(input)
+        return url.includes("grant_type=pkce")
+          ? Response.json({user: {id: SUB, email: EMAIL, email_confirmed_at: new Date().toISOString()}})
+          : inner(input as RequestInfo, init)
+      }) as never))
+      if (signOut) await revokeAllSessionsForUser({mentraUserId: userId})
+      const response = await app.request(`https://core.test/api/account/oauth/callback?state=${state}&code=code`)
+      expect(response.status).toBe(signOut ? 503 : 302)
+      expect(await RefreshTokenModel.countDocuments({})).toBe(signOut ? 0 : 2)
+      spies.pop()!.mockRestore()
+    }
+  })
+
+  test("an address Supabase refuses leaves nothing behind: no lock, no address to put back", async () => {
+    const {access, userId} = await signedIn()
+    for (const [answer, status] of [[422, 400], [429, 429]] as const) {
+      onWrite(NEW, async () => Response.json({error_code: "email_exists"}, {status: answer}))
+      expect((await call("/email/change/confirm", access, {code: await changeCode(NEW)})).status).toBe(status)
+      spies.pop()!.mockRestore()
+      const user = await UserModel.findOne({mentraUserId: userId}).lean()
+      expect([user?.credentialLock, user?.emailPutBack]).toEqual([undefined, undefined])
+    }
+    expect((await reset(await resetCode(), "reset-password")).status).toBe(200)
+  })
+
+  test("a request timeout at Supabase counts as no answer", async () => {
+    const {access, userId} = await signedIn()
+    onWrite("change-password", async () => new Response("{}", {status: 408}))
+    expect((await changeTo(access, "change-password")).status).toBe(502)
+    expect(await lockOf(userId)).toBeTruthy()
+  })
+
+  test("a waiting reset goes before every other change, and its mark runs out by itself", async () => {
+    const {access, userId} = await signedIn()
+    const code = await resetCode()
+    await heldElsewhere(userId, 500)
+    const resetting = Promise.resolve(reset(code, "reset-password"))
+    await wait(200)
+    const order: string[] = []
+    const changes = Array.from({length: 8}, () => Promise.resolve(changeTo(access, "change-password")).then(r => { order.push(`change ${r.status}`) }))
+    expect((await resetting.then(r => { order.push(`reset ${r.status}`); return r })).status).toBe(200)
+    await Promise.all(changes)
+    expect(order[0]).toBe("reset 200")
+    expect(new Set(order.slice(1))).toEqual(new Set(["change 400"]))
+    expect(await signsIn("reset-password")).toBe(true)
+    // Without a valid code nobody leaves a mark.
+    await UserModel.updateOne({mentraUserId: userId}, {$unset: {resetWaitingUntil: 1}})
+    await heldElsewhere(userId, 300)
+    expect((await reset("000000", "other-password")).status).toBe(400)
+    expect((await UserModel.findOne({mentraUserId: userId}).lean())?.resetWaitingUntil).toBeUndefined()
+  })
+})

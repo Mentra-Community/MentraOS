@@ -53,7 +53,17 @@ export async function checkPhoneSession(token: {
   tenantId: string
   jti: string
 }): Promise<SessionDecision> {
-  const answer = await answerWithin(async () => {
+  const answer = await phoneSessionAnswer(token)
+  return decide("phone", answer, {mentraUserId: token.mentraUserId, session: token.sessionId, tokenId: token.jti})
+}
+
+/** Whether a phone's session is open, whatever the settings say. Never rejects. */
+export function phoneSessionAnswer(token: {
+  sessionId: string
+  mentraUserId: string
+  tenantId: string
+}): Promise<SessionAnswer> {
+  return answerWithin(async () => {
     const session = await RefreshTokenModel.findOne(
       {sessionId: token.sessionId},
       {_id: 0, mentraUserId: 1, tenantId: 1, expiresAt: 1},
@@ -65,7 +75,6 @@ export async function checkPhoneSession(token: {
     if (!session || session.expiresAt.getTime() <= Date.now()) return "ended"
     return session.mentraUserId === token.mentraUserId && session.tenantId === token.tenantId ? "open" : "other_account"
   })
-  return decide("phone", answer, {mentraUserId: token.mentraUserId, session: token.sessionId, tokenId: token.jti})
 }
 
 /** The grant behind a website's or the CLI's token. Never rejects. */
