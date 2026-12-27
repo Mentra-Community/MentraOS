@@ -24,7 +24,8 @@ class AppIdentity(unittest.TestCase):
             cert = b'signing-certificate'
             profile = {'Name': artifacts.PROFILE_NAME, 'UUID': 'profile', 'ExpirationDate': 'future',
                        'DeveloperCertificates': [cert], 'ProvisionedDevices': ['registered-device']}
-            with patch.dict('os.environ', {'IOS_PR_PROFILE_BASE64': base64.b64encode(b'profile').decode()}), \
+            with patch.dict('os.environ', {'IOS_PR_PROFILE_BASE64': base64.b64encode(b'profile').decode(),
+                                           'MENTRA_CI_ADHOC_PROFILE': ''}), \
                  patch.object(artifacts, 'read_profile', return_value=profile), \
                  patch.object(artifacts, 'validate_profile', return_value='team'), \
                  patch.object(artifacts, 'run', return_value=hashlib.sha1(cert).hexdigest().upper().encode()), \
@@ -33,6 +34,22 @@ class AppIdentity(unittest.TestCase):
             options = plistlib.loads((root / 'signing/ExportOptions.plist').read_bytes())
             self.assertFalse(options['stripSwiftSymbols'])
             self.assertEqual(options['thinning'], '<none>')
+
+    def test_a_release_exports_with_the_profile_its_signing_step_installed(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / 'adhoc.mobileprovision').write_bytes(b'release-profile')
+            cert = b'signing-certificate'
+            profile = {'Name': 'Mentra CI Ad Hoc', 'UUID': 'profile', 'ExpirationDate': 'future',
+                       'DeveloperCertificates': [cert], 'ProvisionedDevices': ['registered-device']}
+            with patch.dict('os.environ', {'MENTRA_CI_ADHOC_PROFILE': str(root / 'adhoc.mobileprovision')}), \
+                 patch.object(artifacts, 'read_profile', return_value=profile), \
+                 patch.object(artifacts, 'validate_profile', return_value='team') as validate, \
+                 patch.object(artifacts, 'run', return_value=hashlib.sha1(cert).hexdigest().upper().encode()), \
+                 patch.object(artifacts, 'verify_private_signing'), patch.object(Path, 'home', return_value=root):
+                downloads.configure(root / 'signing', 'keychain')
+            validate.assert_called_once()
+            self.assertEqual((root / 'signing/PR.mobileprovision').read_bytes(), b'release-profile')
 
     def test_ota_runtime_override_cannot_hide_behind_correct_bundle_strings(self):
         with tempfile.TemporaryDirectory() as temporary:

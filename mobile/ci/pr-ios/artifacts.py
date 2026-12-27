@@ -233,14 +233,16 @@ def sign_archive(output, keychain, archive, settings_file):
 
 
 def configure(output, keychain):
+    # A release's profile is a file (install-ios-signing.sh), a PR build's a secret.
+    installed_profile = os.environ.get("MENTRA_CI_ADHOC_PROFILE")
     encoded = os.environ.get(APP["profile"])
-    if not encoded:
+    if not installed_profile and not encoded:
         raise ValueError(f"Missing {APP['profile']} secret; upload the registered-device ad hoc profile first")
     output.mkdir(parents=True, exist_ok=True)
     file = output / "PR.mobileprovision"
-    file.write_bytes(base64.b64decode(encoded, validate=True))
+    file.write_bytes(Path(installed_profile).read_bytes() if installed_profile else base64.b64decode(encoded, validate=True))
     profile = read_profile(file)
-    if profile.get("Name") != PROFILE_NAME:
+    if not installed_profile and profile.get("Name") != PROFILE_NAME:
         raise ValueError(f"Expected {PROFILE_NAME}")
     team = validate_profile(profile)
     identities = run("security", "find-identity", "-v", "-p", "codesigning", keychain).decode()

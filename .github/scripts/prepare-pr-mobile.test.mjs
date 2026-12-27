@@ -58,6 +58,28 @@ test("the reservations come from the ledger's public index, with retries, and an
   )
 })
 
+test("a network that stays down fails after five tries with its cause, and a refusal fails at once", async () => {
+  const failing = async (error) => {
+    const waits = []
+    await assert.rejects(
+      readAndroidReservations({
+        readIndex: async () => {
+          throw error
+        },
+        wait: async (ms) => waits.push(ms),
+      }),
+      (thrown) => Boolean((waits.message = thrown.message)),
+    )
+    return waits
+  }
+  const dropped = await failing(Object.assign(new TypeError("fetch failed"), {cause: {code: "ECONNRESET"}}))
+  assert.deepEqual([...dropped], [5000, 10000, 15000, 20000])
+  assert.match(dropped.message, /: fetch failed, ECONNRESET$/)
+  const refused = await failing(Object.assign(new Error("HTTP 403"), {status: 403}))
+  assert.deepEqual([...refused], [])
+  assert.match(refused.message, /: HTTP 403$/)
+})
+
 test("the family number is one above the family's latest release, from both ledger releases", async () => {
   const indexes = {
     "mentra-builds-v3.5.0": [{name: "mentra-build-number-305000076.json"}, {name: "mentra-build-number-305000078.json"}],
