@@ -25,6 +25,7 @@ import {DeviceTypes} from "../types"
 import {collectDiagnosticContext} from "../utils/diagnosticContext"
 import {logBuffer} from "../utils/devLogging"
 import {assertReportNotAborted} from "../utils/reportAbort"
+import {blankTokensInLogs, blankTokensInReportData} from "../utils/reportTokenBlanking"
 import {BgTimer} from "../utils/timers"
 
 export type {
@@ -208,8 +209,8 @@ function automaticSubmitBody(
     kind: "automatic",
     ...(input.automationCorrelation ? {automationCorrelation: input.automationCorrelation} : {}),
     ...(input.incidentKey ? {incidentKey: input.incidentKey} : {}),
-    trigger: input.trigger,
-    report: input.report,
+    trigger: blankTokensInReportData(input.trigger),
+    report: blankTokensInReportData(input.report),
     context,
   }
 }
@@ -264,7 +265,7 @@ async function submitReportInternal(
     if (shouldSkip) return {status: "skipped", reason: "throttled_within_window"}
   }
 
-  const context = await collectDiagnosticContext(input.context)
+  const context = blankTokensInReportData(await collectDiagnosticContext(input.context))
   assertReportNotAborted(signal)
   let reportId: string
   let reportStatus: ReportStatus
@@ -272,9 +273,14 @@ async function submitReportInternal(
   try {
     const payload: SubmitReportInput =
       input.kind === "feedback"
-        ? {kind: "feedback", feedback: input.feedback, context}
+        ? {kind: "feedback", feedback: blankTokensInReportData(input.feedback), context}
         : input.kind === "bug"
-          ? {kind: "bug", trigger: input.trigger, report: input.report, context}
+          ? {
+              kind: "bug",
+              trigger: blankTokensInReportData(input.trigger),
+              report: blankTokensInReportData(input.report),
+              context,
+            }
           : automaticSubmitBody(input, context)
     const res = signal
       ? await cloudClientService.core.reports.submit(payload, signal)
@@ -298,8 +304,10 @@ async function submitReportInternal(
     })()
     const phoneUpload = (async () => {
       try {
-        if (signal) await cloudClientService.core.reports.addLogs(reportId, "phone", logs, {signal})
-        else await cloudClientService.core.reports.addLogs(reportId, "phone", logs)
+        const phoneLogs = await blankTokensInLogs(logs)
+        assertReportNotAborted(signal)
+        if (signal) await cloudClientService.core.reports.addLogs(reportId, "phone", phoneLogs, {signal})
+        else await cloudClientService.core.reports.addLogs(reportId, "phone", phoneLogs)
       } catch {
         artifactsComplete = false
         await updateLogCollection(reportId, "phone", {state: "failed", reason: "phone_log_upload_failed"}, signal)
@@ -334,6 +342,7 @@ async function submitReportInternal(
       ]
     }
     try {
+      deliveryLogs = await blankTokensInLogs(deliveryLogs)
       assertReportNotAborted(signal)
       if (signal) await cloudClientService.core.reports.addLogs(reportId, "phone_delivery", deliveryLogs, {signal})
       else await cloudClientService.core.reports.addLogs(reportId, "phone_delivery", deliveryLogs)
