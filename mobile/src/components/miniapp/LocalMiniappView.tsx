@@ -12,7 +12,7 @@ import {useMiniappLinkOpenStore} from "@/stores/miniappLinkOpen"
 import MiniappSplash from "@/components/miniapp/MiniappSplash"
 import PageLoadBar, {type PageLoadBarEnd} from "@/components/miniapp/PageLoadBar"
 import {reportMiniappLoadProgress} from "@/stores/miniappLoadProgress"
-import {BgTimer, engine, SETTINGS, useSetting} from "@mentra/engine"
+import {BgTimer, engine, isDevelopmentApp, SETTINGS, useSetting} from "@mentra/engine"
 import {
   MiniappView,
   type MiniappChrome,
@@ -492,8 +492,9 @@ function LocalMiniappView({
             onExit={handleTerminate}
             onCanGoBackChange={setWebViewCanGoBack}
             onChromeChange={setChrome}
-            // The capsule's glasses icon while they reconnect: the page keeps clear of it as of the capsule.
-            capsuleStatusButtons={glassesReconnecting ? 1 : 0}
+            // The capsule's glasses icon while they reconnect, and the "Dev" pill beside a development build's capsule:
+            // the page keeps clear of them as of the capsule.
+            capsuleStatusButtons={capsuleStatusButtons(glassesReconnecting, isDevelopmentApp(packageName as string))}
             prepareScreen={prepareScreen}
             beforeContentScript={storageKeeperScript}
             holdSource={holdSource}
@@ -538,6 +539,16 @@ function LocalMiniappView({
       {showCapsule && <CapsuleMenu forceShow={true} />}
     </View>
   )
+}
+
+/**
+ * How many capsule buttons' width beside the capsule's own the page must keep clear: the glasses' icon while they
+ * reconnect (one), and a development build's "Dev" pill left of the capsule (two: the pill and its margin are about 48
+ * points, more than one button's 40).
+ */
+export const DEV_CHIP_CAPSULE_BUTTONS = 2
+export function capsuleStatusButtons(glassesReconnecting: boolean, devBuild: boolean): number {
+  return (glassesReconnecting ? 1 : 0) + (devBuild ? DEV_CHIP_CAPSULE_BUTTONS : 0)
 }
 
 export default LocalMiniappView

@@ -46,8 +46,31 @@ import {
   parseMiniappChrome,
   sameMiniappChrome,
   type MiniappChrome,
+  type MiniappChromeAction,
   type MiniappChromeEvent,
 } from "../utils/miniappChrome"
+
+/**
+ * Each miniapp's actions as it last declared any, for as long as the app runs: a new document of it, and its screen
+ * opened again, start with them (a page that declares none, such as its Settings, doesn't make the miniapp forget them).
+ */
+const rememberedActions = new Map<string, MiniappChromeAction[]>()
+
+/** How long a press held for a document that hasn't declared waits, once its page has loaded, before it goes anyway. */
+const HELD_PRESS_GRACE_MS = 600
+/** How long a held press is kept at most, for a page that never loads. */
+const HELD_PRESS_MAX_MS = 5000
+
+/** Tests only: forget every miniapp's remembered actions. */
+export function forgetMiniappActionsForTests(): void {
+  rememberedActions.clear()
+}
+
+/** The chrome a new document starts with: no Back or tabs, and the miniapp's remembered actions. */
+function startingChrome(packageName: string): MiniappChrome {
+  const actions = rememberedActions.get(packageName)
+  return actions ? {...NO_MINIAPP_CHROME, actions} : NO_MINIAPP_CHROME
+}
 import {
   buildMiniappGlobalsScript,
   buildMiniappLayoutUpdateScript,
@@ -133,8 +156,9 @@ export interface MiniappViewProps {
   onCanGoBackChange?: (canGoBack: boolean) => void
   /**
    * The Back, actions and tabs the page declares, for a host that draws them (the Mentra App's capsule): giving this
-   * tells the page so, and it then draws none of them itself. Each call replaces the last; a new document starts with
-   * none, as its shim announces (`MENTRA_UI_PAGE_STARTED`).
+   * tells the page so, and it then draws none of them itself. Each call replaces the last. A new document (as its
+   * shim announces, `MENTRA_UI_PAGE_STARTED`) starts with no Back and no tabs, and with the actions the miniapp last
+   * declared (`rememberedActions`), so the capsule's buttons don't go and come back as its pages load.
    */
   onChromeChange?: (chrome: MiniappChrome) => void
   /**
@@ -229,7 +253,14 @@ export const MiniappView = forwardRef<MiniappViewHandle, MiniappViewProps>(funct
   // What the page declared last. Its actions are the capsule's first buttons, which the page's header keeps clear of.
   const chromeRef = useRef<MiniappChrome>(NO_MINIAPP_CHROME)
   const [capsuleActions, setCapsuleActions] = useState(0)
-  const capsuleButtons = capsuleActions + (capsuleStatusButtons ?? 0)
+  // A host that draws the chrome always has its "…" button, which stands for one of the actions: a new document's
+  // globals count it before the page has declared anything.
+  const startingCapsuleButtons = drawsChrome ? 1 : 0
+  const capsuleButtons = Math.max(startingCapsuleButtons, capsuleActions) + (capsuleStatusButtons ?? 0)
+  // Whether the current document has declared its chrome yet; presses for it wait until it has (`pressChrome`).
+  const declaredRef = useRef(false)
+  const pendingPresses = useRef<MiniappChromeEvent[]>([])
+  const heldPressTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   // How many documents have started in the WebView (`MENTRA_UI_PAGE_STARTED`).
   const [documentStarts, setDocumentStarts] = useState(0)
   const setChrome = useCallback((chrome: MiniappChrome) => {
@@ -366,6 +397,27 @@ export const MiniappView = forwardRef<MiniappViewHandle, MiniappViewProps>(funct
     return () => sub.remove()
   }, [refreshUiBinding])
 
+  // A held press goes to the page once it has declared (`handleMessage`), or once it has loaded and had
+  // `HELD_PRESS_GRACE_MS` to: then it is listening, whatever it declared. Dropped after `HELD_PRESS_MAX_MS`.
+  const holdPress = useCallback((since: number) => {
+    clearTimeout(heldPressTimer.current)
+    heldPressTimer.current = setTimeout(() => {
+      if (!pendingPresses.current.length) return
+      const waited = Date.now() - since
+      if (waited > HELD_PRESS_MAX_MS) {
+        pendingPresses.current = []
+        return
+      }
+      if (!pageLoadedRef.current && !connectedRef.current) {
+        holdPress(since)
+        return
+      }
+      const waiting = pendingPresses.current
+      pendingPresses.current = []
+      for (const event of waiting) webViewRef.current?.injectJavaScript(miniappChromeEventScript(event))
+    }, HELD_PRESS_GRACE_MS)
+  }, [])
+
   useImperativeHandle(
     ref,
     () => ({
@@ -381,10 +433,29 @@ export const MiniappView = forwardRef<MiniappViewHandle, MiniappViewProps>(funct
         }
         return false
       },
-      pressChrome: (event) => webViewRef.current?.injectJavaScript(miniappChromeEventScript(event)),
+      pressChrome: (event) => {
+        // A document that hasn't declared yet may not be listening for presses: this one waits until it has, or until
+        // the page has loaded and had a moment to (`HELD_PRESS_GRACE_MS`). A page whose SDK doesn't post the same
+        // declaration twice never declares again in its document, so waiting for a declaration alone could hold the
+        // press for good, and "…" would do nothing.
+        if (!declaredRef.current) {
+          pendingPresses.current = [event]
+          holdPress(Date.now())
+          return
+        }
+        webViewRef.current?.injectJavaScript(miniappChromeEventScript(event))
+      },
     }),
     [],
   )
+
+  // A miniapp's screen opens with the actions it last declared, before its page has said anything.
+  useEffect(() => {
+    declaredRef.current = false
+    pendingPresses.current = []
+    setChrome(startingChrome(packageName))
+  }, [packageName, setChrome])
+  useEffect(() => () => clearTimeout(heldPressTimer.current), [])
 
   useEffect(() => {
     // Fresh attempt budget per (re)launch — a re-foreground / new package
@@ -496,7 +567,8 @@ export const MiniappView = forwardRef<MiniappViewHandle, MiniappViewProps>(funct
           // A new document has declared nothing yet and has not loaded. Its shim says so, not the WebView's load
           // start: Android reports one for every navigation inside a page, after the page has declared again.
           pageLoadedRef.current = false
-          setChrome(NO_MINIAPP_CHROME)
+          declaredRef.current = false
+          setChrome(startingChrome(packageName))
           setDocumentStarts((starts) => starts + 1)
           return
         }
@@ -506,7 +578,14 @@ export const MiniappView = forwardRef<MiniappViewHandle, MiniappViewProps>(funct
         }
         const chrome = parseMiniappChrome(message)
         if (chrome) {
-          if (callbacks.current.onChromeChange) setChrome(chrome)
+          if (!callbacks.current.onChromeChange) return
+          if (chrome.actions.length) rememberedActions.set(packageName, chrome.actions)
+          setChrome(chrome)
+          declaredRef.current = true
+          clearTimeout(heldPressTimer.current)
+          const waiting = pendingPresses.current
+          pendingPresses.current = []
+          for (const event of waiting) webViewRef.current?.injectJavaScript(miniappChromeEventScript(event))
           return
         }
         if (forwardDevtools(packageName, screenRef.current?.devBuild === true, webViewRef.current, message)) return
@@ -667,10 +746,13 @@ export const MiniappView = forwardRef<MiniappViewHandle, MiniappViewProps>(funct
   useEffect(() => {
     const geometry = [top, bottom, left, right, windowWidth, windowHeight]
     const layout = [...geometry, capsuleButtons, sideColumn].join(",")
-    // A document that has just started knows what its injected globals said: this geometry and a capsule of its own two
-    // buttons. Its page can have declared actions already, in the same update that announced the document.
+    // A document that has just started knows what its injected globals said: this geometry and a capsule of its own
+    // buttons ("…" with a host that draws the chrome). Its page can have declared actions already, in the same update
+    // that announced the document.
     const previous =
-      layoutDocumentRef.current === documentStarts ? layoutRef.current : [...geometry, 0, sideColumn].join(",")
+      layoutDocumentRef.current === documentStarts
+        ? layoutRef.current
+        : [...geometry, startingCapsuleButtons, sideColumn].join(",")
     layoutDocumentRef.current = documentStarts
     layoutRef.current = layout
     if (previous === null || previous === layout) return
@@ -682,7 +764,18 @@ export const MiniappView = forwardRef<MiniappViewHandle, MiniappViewProps>(funct
         sideColumn,
       }),
     )
-  }, [top, bottom, left, right, windowWidth, windowHeight, capsuleButtons, sideColumn, documentStarts])
+  }, [
+    top,
+    bottom,
+    left,
+    right,
+    windowWidth,
+    windowHeight,
+    capsuleButtons,
+    startingCapsuleButtons,
+    sideColumn,
+    documentStarts,
+  ])
 
   // The keyboard. On iPhone the web view keeps its size under it, and WebKit doesn't reliably tell the page how much
   // it covers (its visual viewport stays as it was), so a page can't keep its input above it alone: the host says how
@@ -755,6 +848,7 @@ export const MiniappView = forwardRef<MiniappViewHandle, MiniappViewProps>(funct
           webviewFillsStatusBar: true,
           colorScheme,
           sideColumn,
+          capsuleButtons: startingCapsuleButtons,
         }),
         buildMentraUiShim({packageName}),
         Platform.OS === "android" ? miniappHistoryBridge : "",
@@ -771,6 +865,7 @@ export const MiniappView = forwardRef<MiniappViewHandle, MiniappViewProps>(funct
       right,
       colorScheme,
       sideColumn,
+      startingCapsuleButtons,
       windowWidth,
     ],
   )

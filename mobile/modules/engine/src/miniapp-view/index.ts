@@ -4,6 +4,7 @@
  */
 export {
   MiniappView,
+  forgetMiniappActionsForTests,
   type MiniappScreen,
   type MiniappViewHandle,
   type MiniappViewProps,

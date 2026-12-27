@@ -1,7 +1,7 @@
 import {act, render} from "@testing-library/react-native"
 import {Linking, Platform} from "react-native"
 
-import LocalMiniappView from "../LocalMiniappView"
+import LocalMiniappView, {capsuleStatusButtons, DEV_CHIP_CAPSULE_BUTTONS} from "../LocalMiniappView"
 import {useNavigationStore} from "@/stores/navigation"
 import {useRegisterCapsule} from "@/stores/capsule"
 import {miniappLauncher} from "../../../../modules/engine/src/services/MiniappLauncher"
@@ -9,6 +9,7 @@ import devServerBridge from "../../../../modules/engine/src/services/DevServerBr
 import appRegistry from "../../../../modules/engine/src/services/AppRegistry"
 import {miniappFileUrl} from "../../../../modules/engine/src/services/miniappScreenOrigin"
 import {useStressTestStore} from "@/stores/stressTest"
+import {forgetMiniappActionsForTests} from "../../../../modules/engine/src/miniapp-view/MiniappView"
 
 jest.mock("expo-router", () => ({router: {push: jest.fn(), replace: jest.fn(), back: jest.fn()}}))
 jest.mock("react-native-webview", () => ({WebView: "WebView"}))
@@ -110,6 +111,7 @@ jest.mock("@mentra/engine", () => ({
     clearTimeout: (id: ReturnType<typeof setTimeout>) => clearTimeout(id),
   },
   SETTINGS: {dev_mode: {key: "dev_mode"}},
+  isDevelopmentApp: (packageName: string) => packageName.endsWith("@dev"),
   useSetting: () => [mockDevMode],
   engine: {
     miniapps: {
@@ -593,6 +595,7 @@ describe("the controls a page declares", () => {
   const drawn = () => jest.mocked(useRegisterCapsule).mock.lastCall![0].chrome
 
   beforeEach(() => {
+    forgetMiniappActionsForTests()
     jest.mocked(miniappLauncher.ensureRunning).mockResolvedValue(INSTALLED)
   })
 
@@ -613,20 +616,93 @@ describe("the controls a page declares", () => {
     expect(drawn()).toEqual({back: false, actions: [{id: "settings", icon: "settings", label: "Settings"}], tabs: null})
   })
 
-  it("end with the document: the next one's shim announces it before the page declares anything", async () => {
+  it("end with the document, but for its actions: the next one starts with those the miniapp last declared", async () => {
     const view = render(<LocalMiniappView {...props} />)
     await finishLaunch()
     post(view, {type: "page_started"})
-    post(view, HOME)
+    post(view, {...HOME, back: true})
     expect(drawn()!.actions).toHaveLength(1)
 
     post(view, {type: "page_started"})
-    expect(drawn()).toEqual({back: false, actions: [], tabs: null})
+    expect(drawn()).toEqual({back: false, actions: HOME.actions, tabs: null})
     post(view, SETTINGS)
     expect(drawn()).toEqual({back: true, actions: [], tabs: null})
+    // A page that declares none (its Settings) doesn't make the miniapp forget them.
+    post(view, {type: "page_started"})
+    expect(drawn()!.actions).toEqual(HOME.actions)
   })
 
-  it("tell a reloaded page the capsule holds its action, even when it declared it in the update that announced it", async () => {
+  it("open again with the actions the miniapp last declared, before its page says anything", async () => {
+    const first = render(<LocalMiniappView {...props} />)
+    await finishLaunch()
+    post(first, {type: "page_started"})
+    post(first, HOME)
+    first.unmount()
+
+    jest.mocked(useRegisterCapsule).mockClear()
+    const again = render(<LocalMiniappView {...props} />)
+    await finishLaunch()
+    expect(drawn()!.actions).toEqual(HOME.actions)
+    again.unmount()
+  })
+
+  it("give a held press to a page that has loaded, even when it never declares again (its SDK posts no repeat)", async () => {
+    const injectJavaScript = jest.fn()
+    const view = render(<LocalMiniappView {...props} />, {
+      createNodeMock: (element) => (element.type === "WebView" ? {injectJavaScript} : null),
+    })
+    await finishLaunch()
+    const presses = () => injectJavaScript.mock.calls.filter(([script]) => String(script).includes("mentraos:chrome"))
+    const pressAction = jest.mocked(useRegisterCapsule).mock.lastCall![0].onChromePress!
+    post(view, {type: "page_started"})
+    act(() => pressAction({type: "action", id: "settings"}))
+    act(() => jest.advanceTimersByTime(1000))
+    // Still loading: held.
+    expect(presses()).toHaveLength(0)
+    post(view, {type: "page_loaded"})
+    act(() => jest.advanceTimersByTime(1000))
+    expect(presses()).toHaveLength(1)
+    expect(String(presses()[0]![0])).toContain('"id":"settings"')
+  })
+
+  it("drop a held press for a page that never loads", async () => {
+    const injectJavaScript = jest.fn()
+    const view = render(<LocalMiniappView {...props} />, {
+      createNodeMock: (element) => (element.type === "WebView" ? {injectJavaScript} : null),
+    })
+    await finishLaunch()
+    const presses = () => injectJavaScript.mock.calls.filter(([script]) => String(script).includes("mentraos:chrome"))
+    const pressAction = jest.mocked(useRegisterCapsule).mock.lastCall![0].onChromePress!
+    post(view, {type: "page_started"})
+    act(() => pressAction({type: "action", id: "settings"}))
+    act(() => jest.advanceTimersByTime(6000))
+    post(view, {type: "page_loaded"})
+    act(() => jest.advanceTimersByTime(1000))
+    expect(presses()).toHaveLength(0)
+  })
+
+  it("hold a press until the new document has declared, then give it to that document", async () => {
+    const injectJavaScript = jest.fn()
+    const view = render(<LocalMiniappView {...props} />, {
+      createNodeMock: (element) => (element.type === "WebView" ? {injectJavaScript} : null),
+    })
+    await finishLaunch()
+    const presses = () => injectJavaScript.mock.calls.filter(([script]) => String(script).includes("mentraos:chrome"))
+    const pressAction = jest.mocked(useRegisterCapsule).mock.lastCall![0].onChromePress!
+    post(view, {type: "page_started"})
+    act(() => pressAction({type: "action", id: "settings"}))
+    expect(presses()).toHaveLength(0)
+    post(view, HOME)
+    expect(presses()).toHaveLength(1)
+    expect(String(presses()[0]![0])).toContain('"id":"settings"')
+    // Once it has declared, a press goes straight to it.
+    act(() => pressAction({type: "action", id: "settings"}))
+    expect(presses()).toHaveLength(2)
+  })
+
+  it("tell a reloaded page the capsule holds its actions, even when it declared them in the update that announced it", async () => {
+    // Settings is the host's "…", which a new document's globals already count; Search is a button beside it.
+    const TWO = {...HOME, actions: [{id: "search", icon: "search", label: "Search"}, ...HOME.actions]}
     const injectJavaScript = jest.fn()
     const view = render(<LocalMiniappView {...props} />, {
       createNodeMock: (element) => (element.type === "WebView" ? {injectJavaScript} : null),
@@ -636,16 +712,19 @@ describe("the controls a page declares", () => {
       injectJavaScript.mock.calls.filter(([script]) => String(script).includes("mentraos:layout")).length
     post(view, {type: "page_started"})
     expect(layoutUpdates()).toBe(0)
+    // One action is the "…" the globals counted: nothing to tell.
     post(view, HOME)
+    expect(layoutUpdates()).toBe(0)
+    post(view, TWO)
     expect(layoutUpdates()).toBe(1)
 
-    // The reload's document starts with globals that say the capsule has no action.
+    // The reload's document starts with globals that count only "…".
     const webView = miniappWebView(view)!
     act(() => {
       webView.props.onMessage({nativeEvent: {data: JSON.stringify({type: "page_started"})}})
-      webView.props.onMessage({nativeEvent: {data: JSON.stringify(HOME)}})
+      webView.props.onMessage({nativeEvent: {data: JSON.stringify(TWO)}})
     })
-    expect(drawn()!.actions).toHaveLength(1)
+    expect(drawn()!.actions).toHaveLength(2)
     expect(layoutUpdates()).toBe(2)
   })
 })
@@ -917,5 +996,27 @@ describe("a launch the age gate refuses", () => {
       await Promise.resolve()
     })
     expect(engine.miniapps.clearForeground).not.toHaveBeenCalled()
+  })
+})
+
+describe("the room the page keeps clear beside the capsule", () => {
+  it("counts the glasses' icon and a development build's Dev pill", () => {
+    expect(capsuleStatusButtons(false, false)).toBe(0)
+    expect(capsuleStatusButtons(true, false)).toBe(1)
+    expect(capsuleStatusButtons(false, true)).toBe(DEV_CHIP_CAPSULE_BUTTONS)
+    expect(capsuleStatusButtons(true, true)).toBe(1 + DEV_CHIP_CAPSULE_BUTTONS)
+  })
+
+  it("tells a development build's page a capsule wide enough for the more button, minimize, close and the Dev pill", async () => {
+    jest.mocked(miniappLauncher.ensureRunning).mockResolvedValue(INSTALLED)
+    const injectJavaScript = jest.fn()
+    const view = render(<LocalMiniappView {...props} packageName="com.mentra.test@dev" />, {
+      createNodeMock: (element) => (element.type === "WebView" ? {injectJavaScript} : null),
+    })
+    await finishLaunch()
+    act(() => miniappWebView(view)!.props.onMessage({nativeEvent: {data: JSON.stringify({type: "page_started"})}}))
+    const layouts = injectJavaScript.mock.calls.map(([script]) => String(script)).filter((s) => s.includes("mentraos:layout"))
+    // 40 points a button: the more button, minimize and close, and two for the pill.
+    expect(layouts.at(-1)).toContain('"width":200')
   })
 })

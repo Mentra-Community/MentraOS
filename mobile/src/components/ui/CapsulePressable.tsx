@@ -14,12 +14,18 @@ export function CapsulePressable({
   label,
   testID,
   onPress,
+  onPressIn,
+  onPressOut,
   style,
   children,
 }: {
   label: string
   testID: string
+  /** Fires on release, as a button does; the pressed fill shows from touch-down. */
   onPress?: () => void
+  /** Touch-down and release, for a button's own press feedback beside its fill. */
+  onPressIn?: () => void
+  onPressOut?: () => void
   style: ViewStyle
   children: ReactNode
 }) {
@@ -36,6 +42,8 @@ export function CapsulePressable({
       }}
       hitSlop={10}
       onPress={onPress}
+      onPressIn={onPressIn}
+      onPressOut={onPressOut}
       style={({pressed}) => [
         pressed && {backgroundColor: theme.colors.input},
         {alignItems: "center", justifyContent: "center"},

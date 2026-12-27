@@ -8,7 +8,7 @@ import type {MiniappChrome} from "@mentra/engine/miniapp-view"
 import {useCapsuleStore} from "@/stores/capsule"
 import {columnBack, columnCapsule, useSideColumnStore} from "@/stores/sideColumn"
 
-import CapsuleMenu, {CapsuleOnly} from "./CapsuleMenu"
+import CapsuleMenu, {CapsuleOnly, forgetMoreTargetsForTests} from "./CapsuleMenu"
 
 let mockInsets = {top: 59, bottom: 34, left: 0, right: 0}
 jest.mock("@/contexts/SaferAreaContext", () => ({useSaferAreaInsets: () => mockInsets}))
@@ -77,10 +77,10 @@ const press = jest.fn()
 const minimize = jest.fn()
 const close = jest.fn()
 
-function register(chrome?: MiniappChrome) {
+function register(chrome?: MiniappChrome, packageName = "com.mentra.notes") {
   act(() =>
     useCapsuleStore.getState().setActive({
-      packageName: "com.mentra.notes",
+      packageName,
       viewShotRef: {current: null},
       handleLeftPress: minimize,
       handleRightPress: close,
@@ -94,33 +94,52 @@ beforeEach(() => {
   jest.clearAllMocks()
   mockInsets = {top: 59, bottom: 34, left: 0, right: 0}
   mockReconnecting = false
+  forgetMoreTargetsForTests()
   act(() => useCapsuleStore.getState().setActive(null))
 })
 
+const SETTINGS: MiniappChrome = {
+  back: false,
+  actions: [{id: "settings", icon: "settings", label: "Settings"}],
+  tabs: null,
+}
+const ON_SETTINGS_PAGE: MiniappChrome = {back: true, actions: [], tabs: null}
+
+/** The capsule's buttons, left to right, by what a screen reader says. */
+function buttons(view: ReturnType<typeof render>): string[] {
+  const labels = view.UNSAFE_root.findAll(
+    (node) => typeof node.props.accessibilityLabel === "string" && node.props.accessibilityRole === "button",
+  ).map((node) => node.props.accessibilityLabel as string)
+  return [...new Set(labels)]
+}
+
 describe("on a phone", () => {
-  test("without an action the capsule is minimize and close, 80 wide", () => {
+  test("without an action the capsule is still …, minimize and close", () => {
     register()
-    const {getByTestId, queryByTestId} = render(<CapsuleMenu forceShow />)
-    expect(queryByTestId("miniapp.action")).toBeNull()
+    const view = render(<CapsuleMenu forceShow />)
+    const {getByTestId} = view
+    expect(buttons(view)).toEqual(["home:more", "navigation:minimizeMiniapp", "navigation:closeMiniapp"])
     fireEvent.press(getByTestId("miniapp.minimize"))
     fireEvent.press(getByTestId("miniapp.close"))
     expect(minimize).toHaveBeenCalledWith(true)
     expect(close).toHaveBeenCalledWith(true)
   })
 
-  test("the miniapp's action is the capsule's first button, and a press goes to its page", () => {
-    register({back: true, actions: [{id: "settings", icon: "settings", label: "Settings"}], tabs: null})
+  test("the miniapp's Settings is …, the capsule's first button, and a press goes to its page", () => {
+    register({...SETTINGS, back: true})
     const {getByTestId, queryByTestId} = render(<CapsuleMenu forceShow />)
-    const action = getByTestId("miniapp.action")
-    expect(action.props.accessibilityLabel).toBe("Settings")
-    expect(getByTestId("glyph.Settings")).toBeTruthy()
-    fireEvent.press(action)
+    const more = getByTestId("miniapp.action")
+    expect(more.props.accessibilityLabel).toBe("Settings")
+    // Three dots, not the gear.
+    expect(queryByTestId("glyph.Settings")).toBeNull()
+    expect(getByTestId("miniapp.more.dots").children).toHaveLength(3)
+    fireEvent.press(more)
     expect(press).toHaveBeenCalledWith({type: "action", id: "settings"})
     // Back stays the page's own chevron, and tabs its own bar.
     expect(queryByTestId("miniapp.back")).toBeNull()
   })
 
-  test("several actions: the first nearest minimize, each press naming its own", () => {
+  test("several actions: Settings is …, and the others come before it, each press naming its own", () => {
     register({
       back: false,
       actions: [
@@ -129,22 +148,64 @@ describe("on a phone", () => {
       ],
       tabs: null,
     })
-    const {getByTestId, getAllByLabelText, UNSAFE_root} = render(<CapsuleMenu forceShow />)
-    const labels = UNSAFE_root.findAll(
-      (node) => typeof node.props.accessibilityLabel === "string" && !!node.props.onPress,
-    ).map((node) => node.props.accessibilityLabel)
-    // Left to right: the second action, the first, minimize, close.
-    expect([...new Set(labels)]).toEqual([
-      "Settings",
-      "Search",
-      "navigation:minimizeMiniapp",
-      "navigation:closeMiniapp",
-    ])
-    expect(getAllByLabelText("Search").length).toBeGreaterThan(0)
-    fireEvent.press(getByTestId("miniapp.action.settings"))
+    const view = render(<CapsuleMenu forceShow />)
+    expect(buttons(view)).toEqual(["Search", "Settings", "navigation:minimizeMiniapp", "navigation:closeMiniapp"])
+    fireEvent.press(view.getByTestId("miniapp.action"))
     expect(press).toHaveBeenLastCalledWith({type: "action", id: "settings"})
-    fireEvent.press(getByTestId("miniapp.action"))
+    fireEvent.press(view.getByTestId("miniapp.action.search"))
     expect(press).toHaveBeenLastCalledWith({type: "action", id: "search"})
+  })
+
+  test("… stays on the miniapp's Settings page, where the page declares nothing, and does nothing there", () => {
+    register(SETTINGS)
+    const view = render(<CapsuleMenu forceShow />)
+    const before = buttons(view)
+    register(ON_SETTINGS_PAGE)
+    expect(view.getByTestId("miniapp.action")).toBeTruthy()
+    expect(buttons(view)).toHaveLength(before.length)
+    fireEvent.press(view.getByTestId("miniapp.action"))
+    expect(press).not.toHaveBeenCalled()
+    // Back on its home page, … opens Settings again.
+    register(SETTINGS)
+    fireEvent.press(view.getByTestId("miniapp.action"))
+    expect(press).toHaveBeenCalledWith({type: "action", id: "settings"})
+  })
+
+  test("… pressed before the page has declared anything opens Settings once it does", () => {
+    register(undefined, "com.mentra.captions")
+    const view = render(<CapsuleMenu forceShow />)
+    fireEvent.press(view.getByTestId("miniapp.action"))
+    expect(press).not.toHaveBeenCalled()
+    register(SETTINGS, "com.mentra.captions")
+    expect(press).toHaveBeenCalledTimes(1)
+    expect(press).toHaveBeenCalledWith({type: "action", id: "settings"})
+  })
+
+  test("… keeps standing for Settings when a sub-page declares only another action", () => {
+    register({
+      back: false,
+      actions: [
+        {id: "search", icon: "search", label: "Search"},
+        {id: "settings", icon: "settings", label: "Settings"},
+      ],
+      tabs: null,
+    })
+    const view = render(<CapsuleMenu forceShow />)
+    register({back: true, actions: [{id: "search", icon: "search", label: "Search"}], tabs: null})
+    fireEvent.press(view.getByTestId("miniapp.action"))
+    expect(press).not.toHaveBeenCalled()
+    expect(view.getByTestId("miniapp.action.search")).toBeTruthy()
+  })
+
+  test("touch-down fills … and shrinks its dots before the release presses it", () => {
+    register(SETTINGS)
+    const view = render(<CapsuleMenu forceShow />)
+    const more = view.getByTestId("miniapp.action")
+    fireEvent(more, "pressIn")
+    expect(press).not.toHaveBeenCalled()
+    fireEvent(more, "pressOut")
+    fireEvent.press(more)
+    expect(press).toHaveBeenCalledTimes(1)
   })
 
   test("while the glasses reconnect, a gray arc goes round it and their crossed-out icon is in it", () => {
@@ -161,8 +222,15 @@ describe("on a phone", () => {
     expect(view.queryByTestId("miniapp.capsule.reconnecting")).toBeNull()
   })
 
-  test("an account's action shows its initials", () => {
-    register({back: false, actions: [{id: "0", icon: "account", label: "Account", avatar: "SG"}], tabs: null})
+  test("an account's action beside Settings shows its initials", () => {
+    register({
+      back: false,
+      actions: [
+        {id: "0", icon: "account", label: "Account", avatar: "SG"},
+        {id: "1", icon: "settings", label: "Settings"},
+      ],
+      tabs: null,
+    })
     const {getByText, queryByTestId} = render(<CapsuleMenu forceShow />)
     expect(getByText("SG")).toBeTruthy()
     expect(queryByTestId("glyph.UserRound")).toBeNull()

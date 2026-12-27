@@ -3,7 +3,7 @@ import {useAppTheme} from "@/contexts/ThemeContext"
 import {useCapsuleStore, type CapsuleRegistration} from "@/stores/capsule"
 import {translate} from "@/i18n"
 
-import {PixelRatio, Platform, Pressable, View, Image as RNImage} from "react-native"
+import {PixelRatio, Platform, Pressable, View, Image as RNImage, type ViewStyle} from "react-native"
 import {
   useCallback,
   useEffect,
@@ -69,7 +69,13 @@ import {enqueueScreenshotPersistence} from "@/effects/screenshotPersistenceQueue
 interface CapsuleButtonProps {
   onRightPress?: () => void
   onLeftPress?: () => void
-  /** The miniapp's own actions, before minimize: the first nearest it. */
+  /**
+   * The "…" button, always the capsule's first before minimize: what a screen reader says for it, and its press (none
+   * for a picture of the capsule, or a link's before the miniapp's own).
+   */
+  moreLabel?: string
+  onMorePress?: () => void
+  /** The miniapp's other actions, before "…": the first nearest it. */
   actions?: readonly MiniappChromeAction[]
   onActionPress?: (id: string) => void
   /** The glasses are away and the phone is reconnecting: a gray arc goes round the capsule and their icon is in it. */
@@ -152,6 +158,76 @@ const RING_GAP = 2.5
 const RING_WIDTH = 3
 const RING_ARC = 0.28
 const RING_TURN_MS = 1100
+
+/** The "…" button's dots: three of this size, this far apart (6 px from one's centre to the next). */
+const MORE_DOT = 3
+const MORE_DOT_GAP = 3
+/** On touch-down the dots shrink to this in `MORE_PRESS_MS`, with the button's pressed fill; on release they come back. */
+const MORE_PRESSED_SCALE = 0.84
+const MORE_PRESS_MS = 70
+const MORE_RELEASE_MS = 200
+/** How long a press of "…" before the page has declared anything waits for it to (`CapsuleMenu`). */
+const MORE_WAIT_MS = 5000
+
+/**
+ * "…": the capsule's button for the miniapp's own menu (its Settings). It is drawn from the capsule's first frame and
+ * never comes or goes, whatever the page declares. Touch-down fills it and shrinks its dots; the press is the release.
+ */
+function MoreButton({label, onPress, style}: {label: string; onPress?: () => void; style: ViewStyle}) {
+  const {theme} = useAppTheme()
+  const scale = useSharedValue(1)
+  const dotsStyle = useAnimatedStyle(() => ({transform: [{scale: scale.value}]}))
+  const dot = {
+    width: MORE_DOT,
+    height: MORE_DOT,
+    borderRadius: MORE_DOT / 2,
+    backgroundColor: theme.colors.foreground,
+  }
+  return (
+    <CapsulePressable
+      label={label}
+      testID="miniapp.action"
+      onPress={onPress}
+      onPressIn={() => {
+        scale.value = withTiming(MORE_PRESSED_SCALE, {duration: MORE_PRESS_MS, easing: Easing.out(Easing.quad)})
+      }}
+      onPressOut={() => {
+        scale.value = withTiming(1, {duration: MORE_RELEASE_MS, easing: Easing.bezier(0.32, 0.72, 0, 1)})
+      }}
+      style={style}>
+      <Animated.View
+        testID="miniapp.more.dots"
+        className="flex-row items-center"
+        style={[{gap: MORE_DOT_GAP}, dotsStyle]}>
+        <View style={dot} />
+        <View style={dot} />
+        <View style={dot} />
+      </Animated.View>
+    </CapsulePressable>
+  )
+}
+
+/**
+ * Which of a page's actions "…" stands for: the one it stood for before in this miniapp, else its Settings; for a
+ * miniapp that has given none before, its "more", else its first. None on a page without it (the miniapp's Settings
+ * page, which declares nothing): "…" stays and does nothing there.
+ */
+export function moreActionOf(
+  actions: readonly MiniappChromeAction[],
+  before: string | undefined,
+): MiniappChromeAction | undefined {
+  const settings = actions.find((action) => action.icon === "settings")
+  if (before !== undefined) return actions.find((action) => action.id === before) ?? settings
+  return settings ?? actions.find((action) => action.icon === "more") ?? actions[0]
+}
+
+/** Each miniapp's action that "…" last stood for, by package, for as long as the app runs. */
+const moreTargets = new Map<string, string>()
+
+/** Tests only: forget what "…" stood for in each miniapp. */
+export function forgetMoreTargetsForTests(): void {
+  moreTargets.clear()
+}
 
 /** One of the capsule's extra buttons, by a key that stays as it comes and goes. */
 type CapsuleItem = {key: string; kind: "action"; action: MiniappChromeAction} | {key: string; kind: "glasses"}
@@ -269,13 +345,15 @@ function ReconnectingRing({width}: {width: number}) {
 }
 
 /**
- * The capsule: minimize and close, and before them the miniapp's actions, the first nearest minimize, then the
- * glasses' icon while they reconnect. Each of those slides in as it comes, the capsule growing to its left and keeping
+ * The capsule: "…", minimize and close, which never move or change; before them the miniapp's other actions, the
+ * first nearest "…", then the glasses' icon while they reconnect. Each of those slides in as it comes, the capsule growing to its left and keeping
  * its right edge, and back out as it goes. While the glasses reconnect, a gray arc goes round it as round Home's ring.
  */
 function CapsuleButton({
   onRightPress,
   onLeftPress,
+  moreLabel,
+  onMorePress,
   actions = [],
   onActionPress,
   glassesReconnecting = false,
@@ -289,7 +367,7 @@ function CapsuleButton({
     [actions, glassesReconnecting],
   )
   const {shown, gone} = usePresence(items)
-  const [width, setWidth] = useState(CAPSULE_BUTTON_WIDTH * 2)
+  const [width, setWidth] = useState(CAPSULE_BUTTON_WIDTH * 3)
 
   // On Android, GlassView is just a plain View with no blur, so the capsule
   // needs an explicit background to stay readable over arbitrary app content.
@@ -309,7 +387,6 @@ function CapsuleButton({
     borderBottomRightRadius: round,
   }
   const divider = <View className="h-4 w-px bg-primary-foreground" />
-  const firstAction = actions[0]?.id
   // Left to right: the furthest from minimize first.
   const drawn = [...shown].reverse()
 
@@ -325,7 +402,7 @@ function CapsuleButton({
             {item.kind === "action" ? (
               <CapsulePressable
                 label={item.action.label}
-                testID={item.action.id === firstAction ? "miniapp.action" : `miniapp.action.${item.action.id}`}
+                testID={`miniapp.action.${item.action.id}`}
                 onPress={present ? () => onActionPress?.(item.action.id) : undefined}
                 style={index === 0 ? first : middle}>
                 <ActionGlyph action={item.action} size={15} />
@@ -343,12 +420,18 @@ function CapsuleButton({
             {divider}
           </CapsuleSlot>
         ))}
+        <MoreButton
+          label={moreLabel ?? translate("home:more")}
+          onPress={onMorePress}
+          style={drawn.length ? middle : first}
+        />
+        {divider}
         <CapsulePressable
           label={translate("navigation:minimizeMiniapp")}
           testID="miniapp.minimize"
           onPress={onLeftPress}
-          style={drawn.length ? middle : first}>
-          <Icon name="minimize" size={13} color={theme.colors.foreground} className={drawn.length ? "" : "mr-0.5"} />
+          style={middle}>
+          <Icon name="minimize" size={13} color={theme.colors.foreground} />
         </CapsulePressable>
         {divider}
         <CapsulePressable
@@ -460,7 +543,8 @@ function useLatest<T>(value: T): {current: T} {
  * owned by useRegisterCapsule, not here, because useFocusEffect must run inside
  * a screen.
  *
- * It also draws what the miniapp's page declared (`chrome`): its action as the capsule's first button. In a side
+ * It always draws "…" before minimize, from the first frame: it stands for the miniapp's Settings action (`moreActionOf`),
+ * and stays while a page (such as Settings itself) declares none. The page's other actions come before it. In a side
  * column it draws only the tabs, as a rail at the column's foot, and gives the system's bar the rest: minimize and
  * close, Back, the action and the dev marker (`useColumnCapsule`).
  */
@@ -468,6 +552,7 @@ const NO_ACTIONS: readonly MiniappChromeAction[] = []
 
 export default function CapsuleMenu({forceShow}: {forceShow: boolean}) {
   const active = useCapsuleStore((s) => s.active)
+  const latest = useLatest<CapsuleRegistration | null>(active)
   const pathname = usePathname()
   const {column, top, right} = useCapsulePlacement(active?.offsetTop, active?.offsetRight)
 
@@ -481,11 +566,26 @@ export default function CapsuleMenu({forceShow}: {forceShow: boolean}) {
 
   const chrome = active?.chrome
   const actions = chrome?.actions ?? NO_ACTIONS
+  const packageName = active?.packageName
+  // "…" stands for one of the page's actions, and the capsule draws the rest before it.
+  const more = packageName ? moreActionOf(actions, moreTargets.get(packageName)) : undefined
+  const otherActions = useMemo(() => (more ? actions.filter((action) => action !== more) : actions), [actions, more])
+  useEffect(() => {
+    if (packageName && more) moreTargets.set(packageName, more.id)
+  }, [packageName, more])
+  // A press of "…" before the miniapp has ever declared what it stands for waits for that, a little while.
+  const waitingMore = useRef<{packageName: string; at: number} | null>(null)
+  const moreId = more?.id
+  useEffect(() => {
+    const waiting = waitingMore.current
+    if (!waiting || !moreId || waiting.packageName !== packageName) return
+    waitingMore.current = null
+    if (Date.now() - waiting.at <= MORE_WAIT_MS) latest.current?.onChromePress?.({type: "action", id: moreId})
+  }, [moreId, packageName])
   const glassesReconnecting = useGlassesReconnecting()
   const hasBack = !!chrome?.back
   const devApp = active && isDevelopmentApp(active.packageName) ? active.packageName : null
   const serverAway = useDevServerAway(devApp)
-  const latest = useLatest<CapsuleRegistration | null>(active)
   const columnControls = useMemo<ColumnCapsule | null>(() => {
     if (!shown || !column) return null
     const press = (event: MiniappChromeEvent) => latest.current?.onChromePress?.(event)
@@ -525,7 +625,12 @@ export default function CapsuleMenu({forceShow}: {forceShow: boolean}) {
     <View className="z-12 absolute items-center flex-row justify-end" style={{top, right}} pointerEvents="box-none">
       {devApp && <DevChip appId={devApp} />}
       <CapsuleButton
-        actions={actions}
+        moreLabel={more?.label}
+        onMorePress={() => {
+          if (more) press?.({type: "action", id: more.id})
+          else if (packageName && !moreTargets.has(packageName)) waitingMore.current = {packageName, at: Date.now()}
+        }}
+        actions={otherActions}
         onActionPress={(id) => press?.({type: "action", id})}
         glassesReconnecting={glassesReconnecting}
         onRightPress={() => active?.handleRightPress(true)}

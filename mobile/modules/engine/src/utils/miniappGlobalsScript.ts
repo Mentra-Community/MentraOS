@@ -255,6 +255,8 @@ export interface BuildMiniappGlobalsOptions {
   colorScheme?: MiniappColorScheme
   /** The side whose status column holds the host's controls instead of a capsule over the page; none when absent. */
   sideColumn?: MiniappSideColumn
+  /** How many buttons the capsule starts with before minimize and close (the host's "…"); none when absent. */
+  capsuleButtons?: number
 }
 
 /**
