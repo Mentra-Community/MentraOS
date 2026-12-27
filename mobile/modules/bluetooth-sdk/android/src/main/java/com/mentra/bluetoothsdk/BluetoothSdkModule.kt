@@ -1174,6 +1174,7 @@ class BluetoothSdkModule : Module() {
             sampleRate: Int,
             volume: Double,
             jitterMs: Int?,
+            headers: Map<String, String>?,
             ->
             withContext(Dispatchers.IO) {
                 try {
@@ -1185,6 +1186,7 @@ class BluetoothSdkModule : Module() {
                                             sampleRate,
                                             volume.toFloat(),
                                             jitterMs,
+                                            headers.orEmpty(),
                                     )
                     )
                 } catch (error: com.mentra.bluetoothsdk.utils.audio.PcmUrlPlaybackException) {

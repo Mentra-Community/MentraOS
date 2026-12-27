@@ -7,6 +7,8 @@ import Foundation
 /// with an error.
 final class PcmUrlPlayback: @unchecked Sendable {
     fileprivate let url: URL
+    /// The caller's request headers, such as a sign-in: never log them.
+    fileprivate let headers: [String: String]
     fileprivate let sink: PcmStreamSink
     fileprivate let queue: DispatchQueue
     /// The most one write hands the sink, in whole samples. The sink refuses a write that would
@@ -31,8 +33,9 @@ final class PcmUrlPlayback: @unchecked Sendable {
     /// Times the transfer was paused for backpressure. For diagnostics and tests.
     private(set) var suspensions = 0
 
-    fileprivate init(url: URL, sink: PcmStreamSink, queue: DispatchQueue, maxWriteBytes: Int) {
+    fileprivate init(url: URL, headers: [String: String], sink: PcmStreamSink, queue: DispatchQueue, maxWriteBytes: Int) {
         self.url = url
+        self.headers = headers
         self.sink = sink
         self.queue = queue
         self.maxWriteBytes = max(2, maxWriteBytes - maxWriteBytes % 2)
@@ -187,9 +190,10 @@ final class PcmUrlLoader: NSObject, URLSessionDataDelegate {
         return configuration
     }
 
-    /// Start fetching `url` into `sink`. Never blocks the caller.
-    func start(url: URL, sink: PcmStreamSink) -> PcmUrlPlayback {
-        let playback = PcmUrlPlayback(url: url, sink: sink, queue: queue, maxWriteBytes: highWaterBytes)
+    /// Start fetching `url` into `sink`. Never blocks the caller. A repeated request sends
+    /// `headers` again.
+    func start(url: URL, headers: [String: String] = [:], sink: PcmStreamSink) -> PcmUrlPlayback {
+        let playback = PcmUrlPlayback(url: url, headers: headers, sink: sink, queue: queue, maxWriteBytes: highWaterBytes)
         queue.async {
             guard playback.result == nil else { return } // Cancelled before it started.
             playback.onSettled = { [weak self, weak playback] in
@@ -239,6 +243,7 @@ final class PcmUrlLoader: NSObject, URLSessionDataDelegate {
     private func send(_ playback: PcmUrlPlayback) {
         var request = URLRequest(url: playback.url)
         request.httpMethod = "GET"
+        playback.headers.forEach { request.setValue($1, forHTTPHeaderField: $0) }
         let task = session().dataTask(with: request)
         playback.attempts += 1
         task.taskDescription = String(playback.attempts)

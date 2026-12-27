@@ -642,7 +642,8 @@ enum PcmStreamManager {
         url rawUrl: String,
         sampleRate: Int,
         volume: Float,
-        jitterMs: Int?
+        jitterMs: Int?,
+        headers: [String: String] = [:]
     ) async throws -> Int64 {
         guard let url = URL(string: rawUrl), let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" else {
             throw PcmStreamError.invalidArgument("PCM stream URL must be http(s)")
@@ -654,7 +655,7 @@ enum PcmStreamManager {
             volume: volume,
             jitterMs: jitterMs
         )
-        let playback = PcmUrlLoader.shared.start(url: url, sink: player)
+        let playback = PcmUrlLoader.shared.start(url: url, headers: headers, sink: player)
         if !register(playback, streamId: streamId, player: player) {
             playback.cancel()
         }

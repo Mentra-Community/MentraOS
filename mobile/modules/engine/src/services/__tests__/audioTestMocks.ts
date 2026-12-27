@@ -20,7 +20,14 @@ export const pcmStreamWrite = mock(async () => ({bufferedMs: 120}))
 export const pcmStreamClose = mock(async () => ({durationMs: 1_500}))
 export const pcmStreamAbort = mock(async () => {})
 export const pcmStreamPlayUrl = mock(
-  async (_id: string, _url: string, _rate: number, _volume: number, _jitterMs?: number) => ({durationMs: 2_000}),
+  async (
+    _id: string,
+    _url: string,
+    _rate: number,
+    _volume: number,
+    _jitterMs?: number,
+    _headers?: Record<string, string>,
+  ) => ({durationMs: 2_000}),
 )
 export const setGlassesMediaVolume = mock(async () => ({level: 10, statusCode: 0}))
 export const setOwnAppAudioPlaying = mock(async () => {})

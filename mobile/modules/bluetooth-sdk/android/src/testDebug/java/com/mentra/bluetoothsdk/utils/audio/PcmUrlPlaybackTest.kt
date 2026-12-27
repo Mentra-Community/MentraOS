@@ -45,6 +45,14 @@ class PcmUrlPlaybackTest {
         assertEquals("audio/mpeg", PcmUrlPlayback.mediaType(" Audio/MPEG ; q=1"))
     }
 
+    @Test
+    fun requestCarriesTheGivenHeadersAndNoneByDefault() {
+        val signedIn = PcmUrlPlayback.request("https://runtime.test/tts?text=Hi", mapOf("Authorization" to "Bearer t"))
+        assertEquals("GET", signedIn.method)
+        assertEquals("Bearer t", signedIn.header("Authorization"))
+        assertEquals(0, PcmUrlPlayback.request("https://runtime.test/tts", emptyMap()).headers.size)
+    }
+
     /** Returns at most a scripted number of bytes per read, like a network body. */
     private class TricklingStream(private val data: ByteArray, private val sizes: IntArray) : InputStream() {
         private var pos = 0

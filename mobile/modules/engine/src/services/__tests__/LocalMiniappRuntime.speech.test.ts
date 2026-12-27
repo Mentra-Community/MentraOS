@@ -65,6 +65,7 @@ function createHost(
     }),
     cancelPlayback: mock((_id: string) => {}),
   }
+  const renewSignIn = mock(async () => {})
   const ttsSpeak = mock(options.cloudSpeak ?? (async () => ({audioUrl: "https://runtime.test/api/tts/speak?x"})))
   const Host = new Function(
     "prepareTtsSentences",
@@ -81,7 +82,7 @@ function createHost(
   )(
     prepareTtsSentences,
     readSpeechProcessing,
-    {isConnected: () => true, tts: {speak: ttsSpeak}},
+    {isConnected: () => true, tts: {speak: ttsSpeak, renewSignIn}},
     ttsModelManager,
     audioPlaybackService,
     () => true,
@@ -95,12 +96,42 @@ function createHost(
   host.queuedSpeech = new Map()
   host.setSpeakerState = mock(() => {})
   host.sendResult = mock(() => {})
-  return {host, plays, streams, ttsModelManager, ttsSpeak, audioPlaybackService}
+  return {host, plays, streams, ttsModelManager, ttsSpeak, renewSignIn, audioPlaybackService}
 }
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
 
 describe("cloud speech streams into the PCM player", () => {
+  test("the request carries the user's sign-in", async () => {
+    const headers = {Authorization: "Bearer t"}
+    const {host, streams} = createHost({
+      cloudSpeak: async () => ({audioUrl: "https://runtime.test/api/tts/speak?x", headers}),
+    })
+    await host.handleSpeak("app", {text: "Hello."}, "speech")
+    expect(streams[0].request.headers).toEqual(headers)
+  })
+
+  test("a refused sign-in is renewed for the next line, other refusals leave it alone", async () => {
+    const cloudSpeak = async () => ({audioUrl: "https://runtime.test/api/tts/speak?x", headers: {Authorization: "Bearer t"}})
+    for (const [error, renewals] of [["HTTP 401", 1], ["HTTP 429", 0]] as const) {
+      const {host, streams, renewSignIn} = createHost({cloudSpeak})
+      await host.handleSpeak("app", {text: "Hello."}, "speech")
+      streams[0].complete("speech", false, `http_error: PCM stream request failed with ${error}`, 10, "error")
+      await settle()
+      expect(renewSignIn).toHaveBeenCalledTimes(renewals)
+    }
+  })
+
+  for (const error of ["HTTP 401", "HTTP 413", "HTTP 429"]) {
+    test(`${error} from the runtime falls back to the offline voice and settles speak()`, async () => {
+      const {host, streams, ttsModelManager} = createHost()
+      await host.handleSpeak("app", {text: "Hello."}, "speech")
+      streams[0].complete("speech", false, `http_error: PCM stream request failed with ${error}`, 10, "error")
+      await settle()
+      expect(ttsModelManager.synthesizeToFile).toHaveBeenCalled()
+    })
+  }
+
   for (const appId of ["com.example.speech", "com.mentra.ai"]) {
     test(`every miniapp streams raw PCM with the shared startup buffer (${appId})`, async () => {
       const {host, streams, plays, ttsSpeak} = createHost()

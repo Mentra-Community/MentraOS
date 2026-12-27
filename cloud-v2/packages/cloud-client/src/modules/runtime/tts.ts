@@ -8,6 +8,7 @@
  * streaming player checks the status and content type of the response itself.
  */
 import type { HttpClient } from "../../http";
+import { systemTimers, type CloudClientTimers } from "../../timers";
 
 const TTS_PATH = "/api/tts/speak";
 
@@ -17,6 +18,9 @@ const TTS_PATH = "/api/tts/speak";
  * for hosts that stream it into a PCM player as it downloads.
  */
 export type RuntimeTtsFormat = "mp3" | "pcm_24000";
+
+/** The longest a line waits for a sign-in; then it is requested without one, and the runtime decides. */
+const TOKEN_WAIT_MS = 3_000;
 
 /** Content type of a `pcm_24000` source. */
 const PCM_CONTENT_TYPE = "audio/pcm;encoding=s16le;rate=24000;channels=1";
@@ -41,18 +45,27 @@ export interface RuntimeTtsSpeechSource {
   audioUrl: string;
   contentType: string;
   source: "cloud";
+  /** Send these with the request for `audioUrl`: the user's sign-in. Never log them. */
+  headers?: Record<string, string>;
 }
 
 export interface TtsDeps {
   http: HttpClient;
+  /** The runtime token the player sends with the audio request. */
+  getToken?: (opts?: { forceRefresh?: boolean }) => Promise<string>;
+  timers?: CloudClientTimers;
 }
 
 export class Tts {
   private readonly http: HttpClient;
+  private readonly getToken?: (opts?: { forceRefresh?: boolean }) => Promise<string>;
+  private readonly timers: CloudClientTimers;
   private ready?: { endpoint: string; contentType: string; expiresAt: number };
 
   constructor(deps: TtsDeps) {
     this.http = deps.http;
+    this.getToken = deps.getToken;
+    this.timers = deps.timers ?? systemTimers;
   }
 
   /**
@@ -74,7 +87,12 @@ export class Tts {
     // error or a compressed body, so a readiness check would only add a round
     // trip before every line.
     if (format === "pcm_24000") {
-      return { audioUrl: this.http.url(path), contentType: PCM_CONTENT_TYPE, source: "cloud" };
+      return {
+        audioUrl: this.http.url(path),
+        contentType: PCM_CONTENT_TYPE,
+        source: "cloud",
+        ...(await this.signIn()),
+      };
     }
 
     const endpoint = this.http.url(TTS_PATH);
@@ -95,7 +113,30 @@ export class Tts {
       audioUrl: this.http.url(path),
       contentType,
       source: "cloud",
+      ...(await this.signIn()),
     };
+  }
+
+  /** After the runtime refused the sign-in: fetch a new token, so that the next line is sent with it. */
+  async renewSignIn(): Promise<void> {
+    await this.getToken?.({ forceRefresh: true }).catch(() => undefined);
+  }
+
+  /** The user's sign-in as request headers, or nothing when no token comes in time. */
+  private async signIn(): Promise<{ headers?: Record<string, string> }> {
+    if (!this.getToken) return {};
+    let timer: unknown;
+    const tooLate = new Promise<undefined>((resolve) => {
+      timer = this.timers.setTimeout(() => resolve(undefined), TOKEN_WAIT_MS);
+    });
+    try {
+      const token = await Promise.race([this.getToken(), tooLate]);
+      return token ? { headers: { Authorization: `Bearer ${token}` } } : {};
+    } catch {
+      return {};
+    } finally {
+      this.timers.clearTimeout(timer);
+    }
   }
 
   private buildTtsPath(text: string, options: RuntimeTtsSpeakOptions): string {

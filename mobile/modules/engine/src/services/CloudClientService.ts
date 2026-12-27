@@ -1120,6 +1120,9 @@ export const cloudClientService = {
       if (!client) throw new Error("cloud client not connected")
       return client.runtime.tts.speak(text, options)
     },
+    async renewSignIn(): Promise<void> {
+      await client?.runtime.tts.renewSignIn()
+    },
   },
 
   maps: {

@@ -79,6 +79,14 @@ private final class StubPcmURLProtocol: URLProtocol {
     private static let lock = NSLock()
     private static var scripts: [String: Script] = [:]
     private static var counts: [String: Int] = [:]
+    private static var signIns: [String: String] = [:]
+
+    /// The Authorization header of the last request to `path`.
+    static func signIn(_ path: String) -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return signIns[path]
+    }
 
     /// How many requests reached `path`.
     static func requests(_ path: String) -> Int {
@@ -107,6 +115,7 @@ private final class StubPcmURLProtocol: URLProtocol {
         Self.lock.lock()
         let script = Self.scripts[path] ?? Script(status: 404)
         Self.counts[path, default: 0] += 1
+        Self.signIns[path] = request.value(forHTTPHeaderField: "Authorization")
         let first = Self.counts[path] == 1
         Self.lock.unlock()
         if first, script.stallOnce { return }
@@ -235,6 +244,13 @@ final class PcmUrlPlaybackTests: XCTestCase {
         XCTAssertTrue(sink.sizes.allSatisfy { $0.isMultiple(of: 2) })
         XCTAssertEqual(sink.closeCount, 1)
         XCTAssertEqual(duration, 100) // 2400 samples at 24 kHz
+    }
+
+    func testRepeatedRequestCarriesTheHeadersAgain() async throws {
+        let url = StubPcmURLProtocol.serve("/signed-in", .init(chunks: [Data([1, 2])], unreachableOnce: URLError(.networkConnectionLost)))
+        _ = try await makeLoader().start(url: url, headers: ["Authorization": "Bearer t"], sink: RecordingSink()).wait()
+        XCTAssertEqual(StubPcmURLProtocol.requests("/signed-in"), 2)
+        XCTAssertEqual(StubPcmURLProtocol.signIn("/signed-in"), "Bearer t")
     }
 
     func testTrailingHalfSampleIsDropped() async throws {

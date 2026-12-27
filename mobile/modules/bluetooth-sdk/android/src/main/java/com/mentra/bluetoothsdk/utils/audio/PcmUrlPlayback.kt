@@ -54,6 +54,7 @@ internal class Pcm16ByteCarry {
  */
 internal class PcmUrlPlayback(
         private val url: String,
+        private val headers: Map<String, String> = emptyMap(),
         private val onPlayer: (PcmStreamPlayer) -> Unit,
 ) {
     companion object {
@@ -83,6 +84,10 @@ internal class PcmUrlPlayback(
                     .readTimeout(20, TimeUnit.SECONDS)
                     .build()
         }
+
+        /** Header values are the caller's, such as a sign-in: never log them. */
+        internal fun request(url: String, headers: Map<String, String>): Request =
+                Request.Builder().url(url).apply { headers.forEach { (name, value) -> header(name, value) } }.get().build()
 
         /** Copy [input] to [write] in whole samples. Returns the bytes written. */
         internal fun pump(input: InputStream, write: (ByteArray) -> Unit): Long {
@@ -130,8 +135,7 @@ internal class PcmUrlPlayback(
      */
     fun run(makePlayer: () -> PcmStreamPlayer): Long {
         if (cancelled) throw aborted()
-        val request = Request.Builder().url(url).get().build()
-        val pending = client.newCall(request)
+        val pending = client.newCall(request(url, headers))
         call = pending
         if (cancelled) throw aborted()
         val response =

@@ -3386,6 +3386,7 @@ class LocalMiniappRuntime {
       const playCloudTts = async (fallbackToOffline: boolean): Promise<boolean> => {
         if (run.cancelled) return true
         let audioUrl: string
+        let headers: Record<string, string> | undefined
         try {
           // PCM sends no readiness check: the native player refuses an HTTP
           // error or a non-PCM body at once, and the offline fallback follows.
@@ -3396,6 +3397,7 @@ class LocalMiniappRuntime {
             ...(voiceSettings ? {voice_settings: voiceSettings} : {}),
           })
           audioUrl = source.audioUrl
+          headers = source.headers
         } catch (cloudErr) {
           if (run.cancelled) return true
           const error = cloudErr instanceof Error ? cloudErr.message : String(cloudErr)
@@ -3416,6 +3418,7 @@ class LocalMiniappRuntime {
             requestId: audioRequestId,
             appId: packageName,
             url: audioUrl,
+            ...(headers ? {headers} : {}),
             sampleRate: CLOUD_SPEECH_SAMPLE_RATE,
             volume,
             jitterMs: CLOUD_SPEECH_JITTER_MS,
@@ -3424,6 +3427,8 @@ class LocalMiniappRuntime {
           },
           (_respId, success, error, duration, completionReason) => {
             if (run.playbackRequestId === audioRequestId) run.playbackRequestId = undefined
+            // The sign-in was refused although it looked valid here: the next line gets a new one.
+            if (!success && headers && error && /\b401\b/.test(error)) void cloudClientService.tts.renewSignIn()
             // A refused request (HTTP error) played nothing, so offline speech
             // can still say it. A connection lost mid-sentence already played
             // part of it; report that instead of starting over in another voice.

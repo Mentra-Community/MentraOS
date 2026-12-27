@@ -963,13 +963,14 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
         // Native HTTP GET of raw s16le mono PCM, played as it downloads. Async, so the download
         // and playback never hold Expo's shared module queue.
         AsyncFunction("pcmStreamPlayUrl") {
-            (streamId: String, url: String, sampleRate: Int, volume: Double, jitterMs: Int?) async throws -> [String: Int64] in
+            (streamId: String, url: String, sampleRate: Int, volume: Double, jitterMs: Int?, headers: [String: String]?) async throws -> [String: Int64] in
             try ["durationMs": await PcmStreamManager.playUrl(
                 streamId: streamId,
                 url: url,
                 sampleRate: sampleRate,
                 volume: Float(volume),
-                jitterMs: jitterMs
+                jitterMs: jitterMs,
+                headers: headers ?? [:]
             )]
         }
 

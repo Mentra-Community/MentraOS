@@ -108,6 +108,8 @@ export interface AudioPcmUrlRequest {
   appId: string
   /** Raw signed 16-bit little-endian mono PCM. */
   url: string
+  /** Request headers, such as the user's sign-in. Never logged. */
+  headers?: Record<string, string>
   sampleRate: number
   volume?: number
   jitterMs?: number
@@ -985,7 +987,7 @@ class AudioPlaybackService {
    * played).
    */
   public async playPcmUrl(request: AudioPcmUrlRequest, onComplete: AudioPlaybackCompletion): Promise<void> {
-    const {requestId, appId, url, sampleRate, volume = 1.0, jitterMs, stopOtherAudio = true} = request
+    const {requestId, appId, url, headers, sampleRate, volume = 1.0, jitterMs, stopOtherAudio = true} = request
     console.log(
       `AUDIO: PCM URL ${requestId} from ${appId}: rate=${sampleRate}` +
         (jitterMs === undefined ? "" : ` jitterMs=${jitterMs}`),
@@ -1022,6 +1024,7 @@ class AudioPlaybackService {
         sampleRate,
         Math.max(0, Math.min(1, volume)),
         jitterMs,
+        headers,
       )
       playedToEnd = true
       this.endStream(stream, true, null, result?.durationMs ?? Date.now() - stream.startTime)

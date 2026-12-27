@@ -401,7 +401,7 @@ declare class BluetoothSdkNativeModule extends NativeModule<BluetoothSdkModuleEv
    * body; audio never crosses into JavaScript. Resolves with the played duration after the whole
    * body has played. Rejects on a non-2xx response or a network error (whatever already played
    * stays played), and with "aborted" after `pcmStreamAbort(streamId)`. Must not block the shared
-   * module queue while it runs.
+   * module queue while it runs. `headers` go out with the request and are never logged.
    */
   pcmStreamPlayUrl(
     streamId: string,
@@ -409,6 +409,7 @@ declare class BluetoothSdkNativeModule extends NativeModule<BluetoothSdkModuleEv
     sampleRate: number,
     volume: number,
     jitterMs?: number,
+    headers?: Record<string, string>,
   ): Promise<{durationMs: number}>
 
   /** Mentra Live only: K900 `cs_getvol` / `sr_getvol`. */

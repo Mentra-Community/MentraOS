@@ -576,10 +576,17 @@ object PcmStreamManager {
      * compressed audio, "network_error" when the connection fails (audio already
      * received still plays out first).
      */
-    fun playUrl(streamId: String, url: String, sampleRate: Int, volume: Float, jitterMs: Int?): Long {
+    fun playUrl(
+            streamId: String,
+            url: String,
+            sampleRate: Int,
+            volume: Float,
+            jitterMs: Int?,
+            headers: Map<String, String> = emptyMap(),
+    ): Long {
         validate(streamId, sampleRate, 1)
         val playback =
-                PcmUrlPlayback(url) { player ->
+                PcmUrlPlayback(url, headers) { player ->
                     // Register so pcmStreamAbort(streamId) and teardown reach the player.
                     players.put(streamId, player)?.abort()
                 }

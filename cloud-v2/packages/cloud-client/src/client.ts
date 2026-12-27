@@ -238,7 +238,7 @@ export class CloudClient {
       logger,
     })
     const camera = new Camera({http: runtimeHttp, timers})
-    const tts = new Tts({http: runtimeHttp})
+    const tts = new Tts({http: runtimeHttp, getToken: (opts) => auth.getRuntimeToken(opts), timers})
     const maps = new Maps({http: runtimeHttp})
     const audio = new UdpAudio({
       udp: config.transports.udp,

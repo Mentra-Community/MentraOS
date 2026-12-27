@@ -906,13 +906,16 @@ describe("AudioPlaybackService cloud speech from a PCM URL", () => {
         requestId: "tts-1",
         appId: "app",
         url: "https://runtime.test/tts",
+        headers: {Authorization: "Bearer t"},
         sampleRate: 24000,
         volume: 0.5,
         jitterMs: 250,
       },
       onComplete,
     )
-    expect(pcmStreamPlayUrl).toHaveBeenCalledWith("tts-1", "https://runtime.test/tts", 24000, 0.5, 250)
+    expect(pcmStreamPlayUrl).toHaveBeenCalledWith("tts-1", "https://runtime.test/tts", 24000, 0.5, 250, {
+      Authorization: "Bearer t",
+    })
     expect(setOwnAppAudioPlaying).toHaveBeenCalledWith(true)
     expect(onComplete).toHaveBeenCalledWith("tts-1", true, null, 2_000, "completed")
     expect(audioPlaybackService.isPlaying()).toBe(false)
