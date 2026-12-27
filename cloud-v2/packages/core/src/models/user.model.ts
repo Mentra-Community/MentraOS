@@ -62,6 +62,10 @@ const UserSchema = new Schema(
     /** Held while the account's password or email is being changed (`account-lock.ts`). */
     credentialLock: {type: new Schema({id: String, until: Date, passwordUnclear: Boolean}, {_id: false}), default: undefined},
 
+    /** A new password whose sessions still have to end. Set right before the password, removed once they have ended;
+     * Core's sweep finishes one left behind (account.service `finishDueSessionEnds`). */
+    sessionEndDue: {type: new Schema({id: String, exceptSessionId: String}, {_id: false}), default: undefined},
+
     /** A password reset is waiting for the lock and goes first. Runs out by itself. */
     resetWaitingUntil: {type: Date, default: undefined},
 
@@ -93,6 +97,8 @@ const UserSchema = new Schema(
 UserSchema.index({tenantId: 1, tenantUserId: 1}, {unique: true})
 // The deletions Core still has to finish: a tombstone without a completion.
 UserSchema.index({supportTelemetryDeletedAt: 1, accountDeletionCompletedAt: 1})
+// The sessions Core still has to end after a new password.
+UserSchema.index({"sessionEndDue.id": 1}, {sparse: true})
 
 export type User = InferSchemaType<typeof UserSchema>
 export const UserModel = registerModel("User", UserSchema)
