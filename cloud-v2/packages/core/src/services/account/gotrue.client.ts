@@ -346,10 +346,11 @@ export async function setPassword(userId: string, password: string, signal?: Abo
     signal,
   });
   if (status === 200) return;
-  if (typeof body?.msg === "string" && /password/i.test(body.msg)) {
+  const failure = updateFailure(status, "password");
+  if (failure.httpStatus === 400 && typeof body?.msg === "string" && /password/i.test(body.msg)) {
     throw new AccountError("weak_password", body.msg, 400);
   }
-  throw updateFailure(status, "password");
+  throw failure;
 }
 
 export async function setEmail(userId: string, email: string, signal?: AbortSignal): Promise<void> {

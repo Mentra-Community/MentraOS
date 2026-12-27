@@ -10,14 +10,12 @@
  *   lock right before, and refuses when the lock has run out meanwhile.
  * - A write without a clear answer may still land. Core waits `writeMs` for it
  *   and then leaves the lock to run out, which takes longer than Supabase works
- *   on a request (10 s), so the next change comes after it.
+ *   on a request (10 s), so the next change comes after it. Nothing else is
+ *   written under the same lock, not even the same write again. Whatever landed
+ *   by then stands, as if it had been answered.
  *   A password write brings `ifUnclear`, which ends the sessions then as well.
  *   Until the lock has run out the old password may still work, so nobody signs
  *   in to the account meanwhile (`passwordUnclear`, `requireSettledPassword`).
- * - `held` limits a write to the person's record to while nobody else has taken
- *   the lock. Every write of `emailPutBack` carries it: whoever takes the lock
- *   next reads that field in the same step, so it is either theirs to act on or
- *   not written.
  * - A waiting reset goes first: while its mark (`resetWaitingUntil`) is fresh, no
  *   other change gets the lock. Only a valid reset code gets that far.
  * - Whoever cannot get the lock is asked to try again (503); nothing was changed.
@@ -28,8 +26,6 @@ import {ulid} from "ulid"
 
 import {UserModel} from "../../models/user.model"
 import {AccountError} from "./account-error"
-import {markAccountEmailChanged} from "./account-email.service"
-import * as gotrue from "./gotrue.client"
 
 const logger = createLogger("core").child({service: "account-lock"})
 
@@ -44,14 +40,13 @@ const POLL_MS = 150
 const RESET_MARK_MS = 1_500
 
 export interface AccountLock {
-  readonly held: {"credentialLock.id": string}
   write<T>(step: (signal: AbortSignal) => Promise<T>, ifUnclear?: () => Promise<unknown>): Promise<T>
 }
 
 export const tryAgain = (description: string) => new AccountError("server_error", description, 503)
 const until = () => ({$add: ["$$NOW", lockTimes.ttlMs]})
 
-async function acquire(mentraUserId: string, id: string, waitMs: number, first: boolean) {
+async function acquire(mentraUserId: string, id: string, waitMs: number, first: boolean): Promise<void> {
   const free = {$not: [{$gt: ["$credentialLock.until", "$$NOW"]}]}
   const noResetWaits = {$not: [{$gt: ["$resetWaitingUntil", "$$NOW"]}]}
   const deadline = Date.now() + waitMs
@@ -61,7 +56,7 @@ async function acquire(mentraUserId: string, id: string, waitMs: number, first: 
       [{$set: {credentialLock: {id, until: until()}}}],
       {new: true},
     ).lean()
-    if (user) return user
+    if (user) return
     if (Date.now() >= deadline) throw tryAgain("another change to this account is in progress, try again in a moment")
     if (first) await UserModel.updateOne({mentraUserId}, [{$set: {resetWaitingUntil: {$add: ["$$NOW", RESET_MARK_MS]}}}])
     await new Promise(resolve => setTimeout(resolve, POLL_MS))
@@ -69,18 +64,20 @@ async function acquire(mentraUserId: string, id: string, waitMs: number, first: 
 }
 
 export async function withAccountLock<T>(
-  args: {mentraUserId: string; tenantUserId: string; waitMs: number; first?: boolean},
+  args: {mentraUserId: string; waitMs: number; first?: boolean},
   work: (lock: AccountLock) => Promise<T>,
 ): Promise<T> {
-  const {mentraUserId, tenantUserId} = args
+  const {mentraUserId} = args
   const id = ulid()
-  let unclear = false
+  const held = {"credentialLock.id": id}
+  /** A write got no clear answer: the lock is left to run out. */
+  let unanswered = false
   const lock: AccountLock = {
-    held: {"credentialLock.id": id},
     async write(step, ifUnclear) {
+      if (unanswered) throw tryAgain("an earlier change to this account is still settling, try again in a moment")
       const askedAt = performance.now()
       const renewed = await UserModel.updateOne(
-        {mentraUserId, ...lock.held, $expr: {$gt: ["$credentialLock.until", "$$NOW"]}},
+        {mentraUserId, ...held, $expr: {$gt: ["$credentialLock.until", "$$NOW"]}},
         [{$set: {"credentialLock.until": until()}}],
       )
       if (renewed.matchedCount === 0 || performance.now() - askedAt > lockTimes.startMs) {
@@ -90,10 +87,10 @@ export async function withAccountLock<T>(
         return await step(AbortSignal.timeout(lockTimes.writeMs))
       } catch (err) {
         if (err instanceof AccountError && err.httpStatus < 500) throw err
-        unclear = true
+        unanswered = true
         if (ifUnclear) {
           // The mark first: a sign-in that began before it is ended or refused by the revocation.
-          const mark = () => UserModel.updateOne({mentraUserId, ...lock.held}, {$set: {"credentialLock.passwordUnclear": true}})
+          const mark = () => UserModel.updateOne({mentraUserId, ...held}, {$set: {"credentialLock.passwordUnclear": true}})
           for (const [step, failure] of [
             [mark, "sign-ins not held back after an unanswered password change"],
             [ifUnclear, "sessions not ended after an unanswered password change"],
@@ -111,37 +108,14 @@ export async function withAccountLock<T>(
       }
     },
   }
-  const user = await acquire(mentraUserId, id, args.waitMs, args.first ?? false)
+  await acquire(mentraUserId, id, args.waitMs, args.first ?? false)
   try {
-    if (user.emailPutBack) await putEmailBack(lock, {mentraUserId, tenantUserId, email: user.emailPutBack})
     return await work(lock)
   } finally {
-    if (!unclear) {
-      await UserModel.updateOne({mentraUserId, ...lock.held}, {$unset: {credentialLock: 1}}).catch(err =>
+    if (!unanswered) {
+      await UserModel.updateOne({mentraUserId, ...held}, {$unset: {credentialLock: 1}}).catch(err =>
         logger.warn({errorName: (err as Error)?.name, mentraUserId}, "account lock not released; it runs out by itself"),
       )
     }
   }
-}
-
-/**
- * Undo an email change that did not go through. `emailPutBack` stays on the
- * record until this has worked, and the next change of the account starts with it.
- */
-export async function putEmailBack(
-  lock: AccountLock,
-  {mentraUserId, tenantUserId, email}: {mentraUserId: string; tenantUserId: string; email: string},
-): Promise<void> {
-  for (let attempt = 1; ; attempt++) {
-    try {
-      await lock.write(signal => gotrue.setEmail(tenantUserId, email, signal))
-      break
-    } catch (err) {
-      logger.error({errorName: (err as Error)?.name, mentraUserId, attempt}, "could not put back the address of a cancelled email change")
-      if (attempt === 3) throw err
-      await new Promise(resolve => setTimeout(resolve, 200 * attempt))
-    }
-  }
-  await UserModel.updateOne({mentraUserId, ...lock.held}, {$unset: {emailPutBack: 1}})
-  await markAccountEmailChanged(mentraUserId).catch(() => {})
 }

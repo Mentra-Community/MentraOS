@@ -20,6 +20,7 @@ import {SeenJtiModel} from "../packages/core/src/models/seen-jti.model"
 import {UserModel} from "../packages/core/src/models/user.model"
 import {changePassword, login, resetPassword} from "../packages/core/src/services/account/account.service"
 import {issueEmailCode} from "../packages/core/src/services/account/one-time-code.service"
+import {AccountEmailModel} from "../packages/core/src/models/account-email.model"
 import {lockTimes, withAccountLock} from "../packages/core/src/services/account/account-lock"
 import {findUserByEmail, getUserById} from "../packages/core/src/services/account/gotrue.client"
 import {resetAccountRateLimits} from "../packages/core/src/api/account/rate-limit"
@@ -465,26 +466,23 @@ describe("an email change", () => {
     expect((await confirm((await signedIn()).access, code)).status).toBe(204)
   })
 
-  test("a sign-out or a new password begins while the address is being applied: the old one is put back", async () => {
-    for (const field of ["webSignInsRevokedAt", "emailChangesCancelledAt"]) {
-      const {access, userId} = await signedIn()
-      const code = await changeCode(Date.now())
-      let ran = false
-      const inner = globalThis.fetch
-      spies.push(spyOn(globalThis, "fetch").mockImplementation((async (input: RequestInfo | URL, init?: RequestInit) => {
-        const url = input instanceof Request ? input.url : String(input)
-        const response = await inner(input as RequestInfo, init)
-        if (url.includes("/admin/users/") && init?.method === "PUT" && String(init.body).includes(NEW)) {
-          ran = true
-          await UserModel.updateOne({mentraUserId: userId}, {$set: {[field]: new Date()}})
-        }
-        return response
-      }) as never))
-      expect((await confirm(access, code)).status).toBe(400)
-      expect(ran).toBe(true)
-      expect(await address()).toBe(EMAIL)
-      for (const spy of spies.splice(0).reverse()) spy.mockRestore()
-    }
+  test("signing out everywhere while a confirmed change is being applied: that change stands, any other one asked for before is refused", async () => {
+    const {access, userId} = await signedIn()
+    const [code, other] = [await changeCode(Date.now()), await changeCode(Date.now())]
+    const inner = globalThis.fetch
+    let ran = false
+    spies.push(spyOn(globalThis, "fetch").mockImplementation((async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = input instanceof Request ? input.url : String(input)
+      if (url.includes("/admin/users/") && init?.method === "PUT" && String(init.body).includes(NEW)) {
+        ran = true
+        await UserModel.updateOne({mentraUserId: userId}, {$set: {webSignInsRevokedAt: new Date()}})
+      }
+      return inner(input as RequestInfo, init)
+    }) as never))
+    expect((await confirm(access, code)).status).toBe(204)
+    expect(ran).toBe(true)
+    expect(await address()).toBe(NEW)
+    expect((await confirm(access, other)).status).toBe(400)
   })
 })
 
@@ -581,14 +579,14 @@ describe("one credential change at a time", () => {
     Object.assign(lockTimes, {ttlMs: 200})
     const {userId} = await signedIn()
     let wrote = false
-    const work = withAccountLock({mentraUserId: userId, tenantUserId: SUB, waitMs: 0}, async lock => {
+    const work = withAccountLock({mentraUserId: userId, waitMs: 0}, async lock => {
       await wait(400)
       await lock.write(async () => { wrote = true })
     })
     await expect(work).rejects.toMatchObject({httpStatus: 503})
     expect(wrote).toBe(false)
     // Nor when somebody else holds it by then, whose lock stays theirs.
-    const taken = withAccountLock({mentraUserId: userId, tenantUserId: SUB, waitMs: 0}, async lock => {
+    const taken = withAccountLock({mentraUserId: userId, waitMs: 0}, async lock => {
       await heldElsewhere(userId, 60_000)
       await lock.write(async () => { wrote = true })
     })
@@ -704,8 +702,7 @@ describe("one credential change at a time", () => {
 
   test("an email change that outlived its lock leaves a later one standing", async () => {
     const {access, userId} = await signedIn()
-    const putBack = async () => (await UserModel.findOne({mentraUserId: userId}).lean())?.emailPutBack
-    // It stalls before it notes the old address, or after its own address was set.
+    // It stalls right before its address is sent, or after it was set.
     for (const stall of ["before", "after"] as const) {
       const [own, later] = [`${stall}-own@example.com`, `${stall}-later@example.com`]
       const [one, two] = [await changeCode(own), await changeCode(later)]
@@ -716,65 +713,145 @@ describe("one credential change at a time", () => {
       }
       if (stall === "after") onWrite(own, async go => { const response = await go(); await overtaken(); return response })
       else {
-        const inner = UserModel.findOneAndUpdate.bind(UserModel) as (...args: unknown[]) => unknown
-        const spy = spyOn(UserModel, "findOneAndUpdate").mockImplementation(((...args: unknown[]) => {
-          if (!JSON.stringify(args[1]).includes("emailPutBack")) return inner(...args)
+        const inner = UserModel.updateOne.bind(UserModel) as (...args: unknown[]) => unknown
+        const spy = spyOn(UserModel, "updateOne").mockImplementation(((...args: unknown[]) => {
+          if (!JSON.stringify(args[1]).includes("credentialLock.until")) return inner(...args)
           spy.mockRestore()
-          return {lean: () => overtaken().then(() => (inner(...args) as {lean(): Promise<unknown>}).lean())}
+          return overtaken().then(() => inner(...args))
         }) as never)
         spies.push(spy)
       }
-      expect((await call("/email/change/confirm", access, {code: one})).status).toBe(503)
+      expect((await call("/email/change/confirm", access, {code: one})).status).toBe(stall === "before" ? 503 : 204)
       expect(second).toBe(204)
       expect(await address()).toBe(later)
-      expect(await putBack()).toBeUndefined()
       for (const spy of spies.splice(0).reverse()) spy.mockRestore()
     }
-    // The next change has nothing to undo.
     expect((await changeTo(access, "change-password")).status).toBe(204)
     expect(await address()).toBe("after-later@example.com")
   })
 
   test("a reset code counts only while the address it was sent to is the account's", async () => {
-    const {access, userId} = await signedIn()
-    const change = await changeCode(NEW)
-    let code = ""
-    onWrite(NEW, async go => {
-      const response = await go()
-      await cancel(userId)
-      if (await findUserByEmail(NEW)) code = await resetCode(NEW)
-      return response
-    })
-    expect((await call("/email/change/confirm", access, {code: change})).status).toBe(400)
-    expect(await address()).toBe(EMAIL)
-    expect(code).not.toBe("")
-    expect((await reset(code, "other-password", NEW)).status).toBe(400)
-    expect(await signsIn("other-password")).toBe(false)
+    const {access} = await signedIn()
+    const code = await resetCode()
+    expect((await call("/email/change/confirm", access, {code: await changeCode(NEW)})).status).toBe(204)
+    expect((await reset(code, "other-password")).status).toBe(400)
+    expect((await reset(await resetCode(NEW), "reset-password", NEW)).status).toBe(200)
+    expect((await login(NEW, "reset-password")).access_token).toBeTruthy()
   })
 
-  test("the address could not be put back: the next change starts with it, and a code for the other address stays refused", async () => {
-    Object.assign(lockTimes, {ttlMs: 500})
-    const {access, userId} = await signedIn()
-    const change = await changeCode(NEW)
-    let broken = true
-    onWrites({
-      [NEW]: async go => { const response = await go(); await cancel(userId); return response },
-      [EMAIL]: async go => (broken ? new Response("{}", {status: 500}) : go()),
+  describe("a new address that landed without an answer stays the account's", () => {
+    const setButUnanswered: Write = async (go, signal) => {
+      await go()
+      return new Promise<Response>((_resolve, reject) => signal!.addEventListener("abort", () => reject(signal!.reason)))
+    }
+    const landed = async () => {
+      Object.assign(lockTimes, {ttlMs: 600, writeMs: 200, changeWaitMs: 200, resetWaitMs: 1500})
+      const {access, userId} = await signedIn()
+      const taken = async () => Response.json({code: 422, error_code: "email_exists", msg: "already registered"}, {status: 422})
+      let oldAddress = 0
+      onWrites({[NEW]: setButUnanswered, [EMAIL]: async () => { oldAddress++; return taken() }})
+      expect((await call("/email/change/confirm", access, {code: await changeCode(NEW)})).status).toBe(503)
+      await wait(800)
+      expect(await address()).toBe(NEW)
+      // Core's own copy is marked, so its next lookup asks the directory.
+      expect((await AccountEmailModel.findOne({mentraUserId: userId}).lean())?.recheck).toBe(true)
+      return {access, writesOfOldAddress: () => oldAddress}
+    }
+
+    test("after a reset at the new address, also when the old one belongs to somebody else by then", async () => {
+      const {writesOfOldAddress} = await landed()
+      expect((await reset(await resetCode(NEW), "reset-password", NEW)).status).toBe(200)
+      expect((await login(NEW, "reset-password")).access_token).toBeTruthy()
+      expect(await address()).toBe(NEW)
+      expect(writesOfOldAddress()).toBe(0)
     })
-    expect((await call("/email/change/confirm", access, {code: change})).status).toBe(502)
-    expect(await address()).toBe(NEW)
-    const [theirs, own] = [await resetCode(NEW), await resetCode()]
-    expect((await reset(theirs, "other-password", NEW)).status).toBe(502)
-    expect(await signsIn("other-password")).toBe(false)
-    broken = false
-    expect((await reset(theirs, "other-password", NEW)).status).toBe(400)
-    expect(await address()).toBe(EMAIL)
-    expect((await reset(own, "reset-password")).status).toBe(200)
-    expect(await signsIn("reset-password")).toBe(true)
-    expect((await UserModel.findOne({mentraUserId: userId}).lean())?.emailPutBack).toBeUndefined()
+
+    test("after another email change and a password change", async () => {
+      const {access, writesOfOldAddress} = await landed()
+      expect((await call("/email/change/confirm", access, {code: await changeCode("third@example.com")})).status).toBe(204)
+      expect((await changeTo(access, "change-password")).status).toBe(204)
+      expect((await login("third@example.com", "change-password")).access_token).toBeTruthy()
+      expect(writesOfOldAddress()).toBe(0)
+    })
+
+    test("a note left by an earlier version changes nothing", async () => {
+      const {access, writesOfOldAddress} = await landed()
+      await UserModel.collection.updateMany({}, {$set: {emailPutBack: EMAIL}})
+      expect((await changeTo(access, "change-password")).status).toBe(204)
+      expect(await address()).toBe(NEW)
+      expect(writesOfOldAddress()).toBe(0)
+    })
   })
 
-  test("two email changes at once, both cancelled: the account keeps its own address", async () => {
+  describe("a write to Supabase without a timely answer never undoes a later change", () => {
+    const LATER = "later@example.com"
+    const confirm = async (access: string, code: string) => (await call("/email/change/confirm", access, {code})).status
+    /** Never applied, never answered. */
+    const lost: Write = (_go, signal) =>
+      new Promise<Response>((_resolve, reject) => signal!.addEventListener("abort", () => reject(signal!.reason)))
+    /** Applied at once and again after the caller gave up. */
+    const twice: Write = async (go, signal) => { await go(); return landsLate(600)(go, signal) }
+    const cases: [string, Write][] = [["late", landsLate(600)], ["twice", twice], ["never", lost]]
+    beforeEach(() => { Object.assign(lockTimes, {ttlMs: 1500, writeMs: 200, resetWaitMs: 3000, changeWaitMs: 200}) })
+
+    for (const [name, write] of cases) {
+      test(`a new password that lands ${name}`, async () => {
+        const {access} = await signedIn()
+        const code = await resetCode()
+        onWrite("first-password", write)
+        expect((await changeTo(access, "first-password")).status).toBe(503)
+        expect((await reset(code, "second-password")).status).toBe(200)
+        await wait(800)
+        expect(await signsIn("second-password")).toBe(true)
+      })
+
+      test(`a new address that lands ${name}`, async () => {
+        const {access} = await signedIn()
+        const [one, two] = [await changeCode(NEW), await changeCode(LATER)]
+        onWrite(NEW, write)
+        expect(await confirm(access, one)).toBe(503)
+        // One in between is asked to wait, and its code still counts.
+        expect(await confirm(access, two)).toBe(503)
+        await wait(1500)
+        expect(await confirm(access, two)).toBe(204)
+        await wait(800)
+        expect(await address()).toBe(LATER)
+      })
+
+    }
+
+    test("under one lock, nothing is written after it, not even the same again", async () => {
+      const {userId} = await signedIn()
+      let made = 0
+      await withAccountLock({mentraUserId: userId, waitMs: 0}, async lock => {
+        await lock.write(async () => { made++; throw new Error("offline") }).catch(() => {})
+        for (let i = 0; i < 2; i++) await expect(lock.write(async () => { made++ })).rejects.toMatchObject({httpStatus: 503})
+      })
+      expect(made).toBe(1)
+      expect(await lockOf(userId)).toBeTruthy()
+    })
+
+    test("a password check that outlasts the lock changes nothing", async () => {
+      Object.assign(lockTimes, {ttlMs: 300})
+      const {access, userId} = await signedIn()
+      const inner = globalThis.fetch
+      let stalled = false
+      spies.push(spyOn(globalThis, "fetch").mockImplementation((async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (!stalled && String(input instanceof Request ? input.url : input).includes("grant_type=password")) {
+          stalled = true
+          await wait(600)
+        }
+        return inner(input as RequestInfo, init)
+      }) as never))
+      expect((await changeTo(access, "change-password")).status).toBe(503)
+      expect(stalled).toBe(true)
+      expect(await signsIn("change-password")).toBe(false)
+      expect(await signsIn("old-password")).toBe(true)
+      expect((await UserModel.findOne({mentraUserId: userId}).lean())?.webSignInsRevokedAt ?? null).toBeNull()
+    })
+  })
+
+  test("two email changes at once, cancelled while the first is being applied: the first stands, the second is refused", async () => {
     const {access, userId} = await signedIn()
     const [one, two] = [await changeCode(NEW), await changeCode("second@example.com")]
     let second: Promise<Response> | undefined
@@ -785,9 +862,9 @@ describe("one credential change at a time", () => {
       await cancel(userId)
       return response
     })
-    expect((await call("/email/change/confirm", access, {code: one})).status).toBe(400)
+    expect((await call("/email/change/confirm", access, {code: one})).status).toBe(204)
     expect((await second!).status).toBe(400)
-    expect(await address()).toBe(EMAIL)
+    expect(await address()).toBe(NEW)
   })
 
   test("a provider sign-in counts from its start: refused when a sign-out came in between", async () => {
@@ -810,14 +887,13 @@ describe("one credential change at a time", () => {
     }
   })
 
-  test("an address Supabase refuses leaves nothing behind: no lock, no address to put back", async () => {
+  test("an address Supabase refuses leaves no lock behind", async () => {
     const {access, userId} = await signedIn()
     for (const [answer, status] of [[422, 400], [429, 429]] as const) {
       onWrite(NEW, async () => Response.json({error_code: "email_exists"}, {status: answer}))
       expect((await call("/email/change/confirm", access, {code: await changeCode(NEW)})).status).toBe(status)
       spies.pop()!.mockRestore()
-      const user = await UserModel.findOne({mentraUserId: userId}).lean()
-      expect([user?.credentialLock, user?.emailPutBack]).toEqual([undefined, undefined])
+      expect(await lockOf(userId)).toBeUndefined()
     }
     expect((await reset(await resetCode(), "reset-password")).status).toBe(200)
   })
@@ -825,6 +901,20 @@ describe("one credential change at a time", () => {
   test("a request timeout at Supabase counts as no answer", async () => {
     const {access, userId} = await signedIn()
     onWrite("change-password", async () => new Response("{}", {status: 408}))
+    expect((await changeTo(access, "change-password")).status).toBe(502)
+    expect(await lockOf(userId)).toBeTruthy()
+  })
+
+  test("nor is an answer that breaks off a refusal, whatever its status", async () => {
+    const {access, userId} = await signedIn()
+    onWrite("change-password", async () => new Response(new ReadableStream({pull: c => c.error(new Error("connection lost"))}), {status: 422}))
+    expect((await changeTo(access, "change-password")).status).toBe(503)
+    expect(await lockOf(userId)).toBeTruthy()
+  })
+
+  test("nor is a server error that mentions the password a refusal of it", async () => {
+    const {access, userId} = await signedIn()
+    onWrite("change-password", async () => Response.json({msg: "Password service unavailable"}, {status: 500}))
     expect((await changeTo(access, "change-password")).status).toBe(502)
     expect(await lockOf(userId)).toBeTruthy()
   })

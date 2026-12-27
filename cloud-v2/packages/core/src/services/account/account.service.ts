@@ -21,7 +21,7 @@ import {withTransaction} from "../../connections/mongo.connection"
 import {countActiveOwnersOf, touchWorkspace} from "../workspaces/workspace.service"
 import * as otc from "./one-time-code.service"
 import {AccountError} from "./account-error"
-import {lockTimes, putEmailBack, tryAgain, withAccountLock} from "./account-lock"
+import {lockTimes, withAccountLock} from "./account-lock"
 import {requireStandingSignIn} from "./subject-session"
 import {forgetAccountEmail, markAccountEmailChanged} from "./account-email.service"
 import {removeDeletedUserFromWorkspaces} from "../workspaces/account-deletion.service"
@@ -109,7 +109,7 @@ export async function resetPassword(email: string, code: string, newPassword: st
   const userId = ((await otc.peekResetCode(code, subject))?.payload as {userId?: string} | undefined)?.userId
   if (!userId) throw codeInvalid()
   const user = await findOrCreateUser({tenantId: "mentra", tenantUserId: userId})
-  await withAccountLock({mentraUserId: user.mentraUserId, tenantUserId: userId, waitMs: lockTimes.resetWaitMs, first: true}, async lock => {
+  await withAccountLock({mentraUserId: user.mentraUserId, waitMs: lockTimes.resetWaitMs, first: true}, async lock => {
     // The code proves the mailbox it was sent to: it counts while that is the account's address.
     if ((await accountEmail(userId)).toLowerCase() !== subject) throw codeInvalid()
     await otc.consumeCode({code, purpose: "password_reset", expectSubject: subject})
@@ -135,7 +135,7 @@ export async function changePassword(
   email: string,
   currentSessionId?: string,
 ): Promise<void> {
-  await withAccountLock({mentraUserId, tenantUserId, waitMs: lockTimes.changeWaitMs}, async lock => {
+  await withAccountLock({mentraUserId, waitMs: lockTimes.changeWaitMs}, async lock => {
     if (currentSessionId) await requireOpenPhoneSession(mentraUserId, currentSessionId)
     // Re-verify the current password before allowing a change.
     await gotrue.verifyPassword(email, currentPassword)
@@ -205,39 +205,30 @@ export async function requestEmailChange(
  * the change up, and the change itself stands.
  *
  * A change requested before the person's last revocation or new password is
- * refused like an unknown code. One of those can also begin while the address is
- * being applied: the old address is then put back (`emailPutBack`).
+ * refused like an unknown code. One that begins while the address is being
+ * applied comes after the change, which then stands. So does a change that got
+ * no clear answer, if it landed.
  */
 export async function confirmEmailChange(mentraUserId: string, tenantUserId: string, code: string, sessionId?: string): Promise<void> {
-  await withAccountLock({mentraUserId, tenantUserId, waitMs: lockTimes.changeWaitMs}, async lock => {
+  await withAccountLock({mentraUserId, waitMs: lockTimes.changeWaitMs}, async lock => {
     if (sessionId) await requireOpenPhoneSession(mentraUserId, sessionId)
-    const oldEmail = await accountEmail(tenantUserId)
     const {payload, createdAt} = await otc.consumeCode({code, purpose: "email_change", expectSubject: tenantUserId})
     const {newEmail, requestedAt = createdAt.getTime()} = (payload ?? {}) as {newEmail?: string; requestedAt?: number}
     if (!newEmail) throw codeInvalid()
-    const user = await UserModel.findOneAndUpdate({mentraUserId, ...lock.held}, {$set: {emailPutBack: oldEmail}}, {new: true}).lean()
-    if (!user) throw tryAgain("the change took too long and was not made, try again")
-    const {webSignInsRevokedAt = null, emailChangesCancelledAt = null} = user
-    if (requestedAt <= Math.max(webSignInsRevokedAt?.getTime() ?? 0, emailChangesCancelledAt?.getTime() ?? 0)) {
-      await UserModel.updateOne({mentraUserId, ...lock.held}, {$unset: {emailPutBack: 1}})
-      throw codeInvalid()
-    }
+    const user = await UserModel.findOne({mentraUserId}).lean()
+    if (requestedAt <= Math.max(user?.webSignInsRevokedAt?.getTime() ?? 0, user?.emailChangesCancelledAt?.getTime() ?? 0)) throw codeInvalid()
     try {
       await lock.write(signal => gotrue.setEmail(tenantUserId, newEmail, signal))
     } catch (err) {
-      // Refused: the old address still stands, so there is nothing to put back.
-      if (err instanceof AccountError && err.httpStatus < 500) await UserModel.updateOne({mentraUserId, ...lock.held}, {$unset: {emailPutBack: 1}})
+      // Without a clear answer the address may have changed all the same.
+      if (!(err instanceof AccountError && err.httpStatus < 500)) await checkEmailAgain(mentraUserId)
       throw err
     }
-    const {matchedCount} = await UserModel.updateOne(
-      {mentraUserId, ...lock.held, webSignInsRevokedAt, emailChangesCancelledAt},
-      {$unset: {emailPutBack: 1}},
-    )
-    if (matchedCount === 0) {
-      await putEmailBack(lock, {mentraUserId, tenantUserId, email: oldEmail})
-      throw codeInvalid()
-    }
   })
+  await checkEmailAgain(mentraUserId)
+}
+
+async function checkEmailAgain(mentraUserId: string): Promise<void> {
   try {
     await markAccountEmailChanged(mentraUserId)
   } catch (err) {

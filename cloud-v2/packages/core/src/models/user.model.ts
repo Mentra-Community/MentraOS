@@ -65,9 +65,6 @@ const UserSchema = new Schema(
     /** A password reset is waiting for the lock and goes first. Runs out by itself. */
     resetWaitingUntil: {type: Date, default: undefined},
 
-    /** The address to put back unless the email change being applied goes through. */
-    emailPutBack: {type: String, default: undefined},
-
     /**
      * When the person last asked for their workspace (`POST /workspaces/ensure`,
      * `automatic-workspace.service`). The write is what serializes those asks:
