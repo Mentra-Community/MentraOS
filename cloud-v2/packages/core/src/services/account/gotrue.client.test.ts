@@ -4,6 +4,7 @@ import {
   authorizeUrl,
   deleteUser,
   resendVerification,
+  signOutAllSessions,
   signUp,
   supabaseApiKeyFormat,
   verifyPassword,
@@ -214,5 +215,35 @@ describe("OAuth authorize URL", () => {
     const url = new URL(authorizeUrl("apple", "https://core.example.test/api/account/oauth/callback?state=s2", "challenge-2"))
     expect(url.searchParams.get("provider")).toBe("apple")
     expect(url.searchParams.has("prompt")).toBe(false)
+  })
+})
+
+describe("signOutAllSessions", () => {
+  test("calls the database function with the secret key alone", async () => {
+    process.env.SUPABASE_SERVICE_ROLE_KEY = "sb_secret_signout"
+    let body: unknown
+    respondWith(200, 2)
+    const inner = globalThis.fetch
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      body = JSON.parse(String(init?.body))
+      return inner(input, init)
+    }) as typeof fetch
+    await signOutAllSessions("u1")
+    expect(urls.map(String)).toEqual(["https://auth.example.test/rest/v1/rpc/end_user_sessions"])
+    expect(body).toEqual({target_user: "u1"})
+    expect(seen[0]!.get("apikey")).toBe("sb_secret_signout")
+    expect(seen[0]!.get("authorization")).toBeNull()
+  })
+
+  test("a refusal or an unreachable Supabase is an error", async () => {
+    process.env.SUPABASE_SERVICE_ROLE_KEY = "sb_secret_signout"
+    for (const status of [400, 401, 404, 500]) {
+      respondWith(status, {})
+      await expect(signOutAllSessions("u1")).rejects.toMatchObject({description: `Supabase sign-out failed with HTTP ${status}`})
+    }
+    globalThis.fetch = (async () => {
+      throw new TypeError("offline")
+    }) as unknown as typeof fetch
+    await expect(signOutAllSessions("u1")).rejects.toMatchObject({code: "server_error"})
   })
 })

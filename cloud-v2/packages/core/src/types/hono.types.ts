@@ -52,6 +52,9 @@ export interface AppVariables {
   /** The raw body the service signature covered, read once by `serviceAuth`. */
   serviceBody?: string
 
+  /** A non-human report reader's label for audit fields. Set by `reportAgentAuth`. */
+  reportReader?: string
+
   /** The admin portal's caller, as its label for audit fields. */
   developer?: {
     developerId: string

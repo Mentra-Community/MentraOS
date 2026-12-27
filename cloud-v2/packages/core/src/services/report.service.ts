@@ -19,7 +19,7 @@ import { REPORT_TESTING_SOURCE, type ReportCategory } from "./report-category";
 import type {ReportSlackDelivery} from './report-slack-delivery.service';
 import { UserModel } from "../models/user.model";
 import { findUsersByEmailFilters, getUserById } from "./account/gotrue.client";
-import { getAdminEmailAllowlist, isAdminEmail } from "./admin-email-policy";
+import { getAdminEmailAllowlist, isInternalReporterEmail } from "./admin-email-policy";
 import { createStorageService, type StorageService } from "./storage/storage.service";
 import type { ByteRange } from "./storage/byte-range";
 import {REPORT_LOG_SOURCES, initialReportLogCollection, isReportLogSource, visibleReportLogCollection, type ReportLogCollection, type ReportLogSource} from './report-log-collection';
@@ -795,7 +795,7 @@ async function internalReporterIds(): Promise<string[]> {
   const filters = [...allowlist.emails.map(email => email.split("@")[0]!), ...allowlist.domains.map(domain => `@${domain}`)];
   if (filters.length === 0) return [];
   const identities = await findUsersByEmailFilters(filters);
-  const adminIds = identities.filter(identity => isAdminEmail(identity.email, allowlist)).map(identity => identity.id);
+  const adminIds = identities.filter(identity => isInternalReporterEmail(identity.email, allowlist)).map(identity => identity.id);
   if (adminIds.length === 0) return [];
   // OEM subject IDs are a different identity namespace, even if the strings collide.
   const users = await UserModel.find({ tenantId: "mentra", tenantUserId: { $in: adminIds } }, { mentraUserId: 1 }).lean();

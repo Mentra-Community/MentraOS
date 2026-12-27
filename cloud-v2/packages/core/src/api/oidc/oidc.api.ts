@@ -39,7 +39,7 @@ import {BRIDGE_SECRET_HEADER, oidcBridge} from "../../services/oidc/bridge"
 import {MCP_REGISTRATION_PATH, OIDC_DISCOVERY_PATH, OIDC_ROUTES, oidcIssuer} from "../../services/oidc/config"
 import {McpRegistrationError, registerMcpClient} from "../../services/oidc/mcp-clients.service"
 import {undoTokenExchange, type SpentCredential} from "../../services/oidc/mongo-adapter"
-import {verifyCoreAccessToken} from "../../services/oidc/core-access-token"
+import {acceptCoreAccessToken} from "../../services/signin/principal.service"
 import {hashWebsiteClientSecret, isWebsiteClientId} from "../../services/oidc/website-clients.service"
 import {websiteTokenResponse} from "../../services/oidc/website-tokens"
 import {bearerToken} from "../../services/signin/principal.service"
@@ -251,7 +251,7 @@ async function userinfo(c: Context<AppEnv>): Promise<Response> {
     const form = await c.req.parseBody()
     token = typeof form.access_token === "string" ? form.access_token : null
   }
-  const identity = token ? await verifyCoreAccessToken(token) : null
+  const identity = token ? await acceptCoreAccessToken(token) : null
   if (!identity || !identity.scopes.has("openid")) {
     c.header("www-authenticate", 'Bearer error="invalid_token"')
     return c.json({error: "invalid_token"}, 401)

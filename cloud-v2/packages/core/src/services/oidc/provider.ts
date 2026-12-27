@@ -11,9 +11,10 @@
  *   registration is off: AI clients of the Mentra MCP register through Core
  *   (`mcp-clients.service.ts`), and discovery names that endpoint.
  * - AI clients get access tokens for the Mentra MCP alone (`aud` `mcpResource()`,
- *   with the grant's ID as `mentra_grant`), never for Core's API, and every
- *   other client the reverse. Their consent screen runs at every authorization,
- *   so a person can add or remove miniapps each time they connect.
+ *   never for Core's API), and every other client the reverse. An AI client's
+ *   consent screen runs at every authorization, so a person can add or remove
+ *   miniapps each time they connect.
+ * - Every access token names the grant it was issued under (`mentra_grant`).
  * - Refresh tokens go to clients registered for them (the Developer Console
  *   and the CLI). They rotate; reusing a spent one fails and ends its grant.
  *   They do not end with the sign-in site's session.
@@ -22,7 +23,8 @@
  *   the person's `email`, `email_verified` and `name`. Both are signed with
  *   Core's key under `kid` `mentra-oidc-1`.
  * - `sub` is the person's `mentraUserId`. `findAccount` refuses a deleted
- *   account, a sign-in from before the person's `webSignInsRevokedAt`, and a
+ *   account, one blocked in Supabase (when tokens are issued or refreshed), a
+ *   sign-in from before the person's `webSignInsRevokedAt`, and a
  *   person whose sign-in source is no longer configured.
  * - Revocation and RP-initiated logout (end-session) are on. Userinfo is
  *   served by Core itself (`api/oidc/oidc.api.ts`), because the library's
@@ -41,6 +43,7 @@ import {createLogger} from "@mentra/cloud-shared"
 import type {KoaContextWithOIDC} from "oidc-provider"
 import Provider, {errors, interactionPolicy} from "oidc-provider"
 
+import {isBlockedAccount} from "../account/blocked-account"
 import {loadAccount} from "./account"
 import {findClient} from "./clients"
 import {isMcpClientId} from "./mcp-clients.service"
@@ -281,13 +284,18 @@ export async function providerConfiguration(settings: ProviderSettings) {
     expiresWithSession: async () => false,
     extraTokenClaims: async (_ctx: unknown, token: {clientId?: string; grantId?: string}) => {
       if (!token.clientId) return undefined
-      // The Mentra MCP reads the grant at every call: what the person allowed, and whether they still do.
-      if (isMcpClientId(token.clientId) && token.grantId) return {client_id: token.clientId, mentra_grant: token.grantId}
-      return {client_id: token.clientId}
+      // The Mentra MCP reads the grant at every call: what the person allowed, and whether they still do. Core's API
+      // reads it to know whether the sign-in still stands.
+      return {client_id: token.clientId, ...(token.grantId ? {mentra_grant: token.grantId} : {})}
     },
     findAccount: async (ctx: KoaContextWithOIDC, sub: string, token?: unknown) => {
       const identity = await loadAccount(sub, authTimeOf(ctx, token))
       if (!identity) return undefined
+      // Asked only at the token endpoint, for a code and for every refresh: not at each use of a token.
+      if (ctx?.oidc?.route === "token") {
+        const {tenantId, subject} = identity
+        if (await isBlockedAccount({mentraUserId: sub, tenantId, supabaseUserId: subject})) return undefined
+      }
       return {
         accountId: sub,
         claims: async () => ({

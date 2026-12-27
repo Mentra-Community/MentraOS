@@ -85,10 +85,11 @@ To switch to asymmetric keys later:
 4. Rotate to the new key. If the Mentra App's token exchange or the sign-in
    page's hand-off errors, rotate back.
 
-Never revoke the legacy JWT secret while Core still uses the legacy API keys, or
-while Core's account-wide sign-out depends on it: that call
-(`POST /auth/v1/logout?scope=global`) uses a short-lived token Core signs with
-`SUPABASE_JWT_SECRET`.
+Never revoke the legacy JWT secret while Core still uses the legacy API keys.
+Core's account-wide sign-out does not depend on it: it calls the
+`end_user_sessions` database function with the secret key. Run
+`packages/core/supabase/end_user_sessions.sql` in the project before deploying a
+Core that calls it.
 
 ## Checking a deployment
 

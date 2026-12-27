@@ -22,7 +22,7 @@ import crypto from "node:crypto";
 import { readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
 
 const STORAGE_DIR = join(tmpdir(), `mentra-admin-reports-test-${process.pid}`);
 const savedAdminEmails = process.env.CLOUD_CORE_ADMIN_EMAILS;
@@ -77,6 +77,7 @@ import {
   mongoReadinessCheck,
 } from "../packages/core/src/connections/mongo.connection";
 import { createApp } from "../packages/core/src/api/app";
+import { AdminActionAuditLogModel } from "../packages/core/src/models/admin-action-audit-log.model";
 import { ReportModel } from "../packages/core/src/models/report.model";
 import { ReportAssetModel } from "../packages/core/src/models/report-asset.model";
 import { UserModel } from "../packages/core/src/models/user.model";
@@ -397,6 +398,42 @@ describe("admin reports read surface", () => {
 
     const missing = await adminGet(`${ADMIN_REPORTS_PATH}/rep_nope`);
     expect(missing.status).toBe(404);
+  });
+
+  test("a read that cannot be recorded returns a plain 500 and leaves the report stored", async () => {
+    const agentToken = crypto.randomBytes(32).toString("hex");
+    const savedAgentToken = process.env.CLOUD_REPORT_AGENT_API_TOKEN;
+    process.env.CLOUD_REPORT_AGENT_API_TOKEN = agentToken;
+    const reportId = "rep_unrecorded_read";
+    await ReportModel.create({ reportId, kind: "bug", status: "ready", mentraUserId: "mu_reader_test",
+      report: { actualBehavior: "Captions stop" }, context: { source: "test" } });
+    const readers = [
+      { url: `${ADMIN_REPORTS_PATH}/${reportId}`, token: adminBearer },
+      { url: `http://localhost/api/agent/reports/${reportId}`, token: agentToken },
+    ];
+    const read = ({ url, token }: (typeof readers)[number]) =>
+      coreApp.fetch(new Request(url, { headers: { authorization: `Bearer ${token}` } }));
+    const before = await ReportModel.findOne({ reportId }).lean();
+    const audit = spyOn(AdminActionAuditLogModel, "create").mockRejectedValue(new Error("no database"));
+    try {
+      for (const reader of readers) {
+        const response = await read(reader);
+        expect(response.status).toBe(500);
+        expect(await response.json()).toEqual({ error: "server_error", error_description: "internal server error" });
+      }
+      expect(audit).toHaveBeenCalledTimes(readers.length);
+      expect(await ReportModel.findOne({ reportId }).lean()).toEqual(before);
+
+      audit.mockRestore();
+      for (const reader of readers) expect((await read(reader)).status).toBe(200);
+      const entries = await AdminActionAuditLogModel.find({ targetId: reportId }).sort({ createdAt: 1, _id: 1 }).lean();
+      expect(entries.map(entry => entry.action)).toEqual(["report.read", "report.read"]);
+      expect(entries[1]?.adminId).toBe("report_agent");
+    } finally {
+      audit.mockRestore();
+      if (savedAgentToken === undefined) delete process.env.CLOUD_REPORT_AGENT_API_TOKEN;
+      else process.env.CLOUD_REPORT_AGENT_API_TOKEN = savedAgentToken;
+    }
   });
 
   test("projects large artifact inventories to counts without changing detail or stored reports", async () => {

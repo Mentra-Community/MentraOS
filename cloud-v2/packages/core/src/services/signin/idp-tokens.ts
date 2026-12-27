@@ -135,7 +135,7 @@ export async function verifySupabaseHandoffToken(token: string, opts: {now?: Dat
       if (err instanceof AccountError) throw new IdentityProviderUnavailableError("account directory unavailable")
       throw err
     }
-    if (!account) return null
+    if (!account || account.blocked) return null
     email = account.email ?? null
     emailConfirmed = account.emailConfirmed
     name = account.name ?? null

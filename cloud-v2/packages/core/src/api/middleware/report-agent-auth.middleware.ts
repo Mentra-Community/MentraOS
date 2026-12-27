@@ -25,6 +25,7 @@ export const reportAgentAuth = createMiddleware<AppEnv>(async (c, next) => {
     );
   }
 
+  c.set("reportReader", "report_agent");
   return next();
 });
 

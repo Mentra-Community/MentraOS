@@ -18,6 +18,9 @@
  *   still configured, and the token was issued no earlier than their
  *   `webSignInsRevokedAt`.
  *
+ * Whether the grant it was issued under still stands is the caller's to ask
+ * (`acceptCoreAccessToken` in `signin/principal.service.ts`).
+ *
  * Phone access tokens, runtime tokens, miniapp tokens, account subject tokens
  * and the provider's ID tokens all fail the header or claim pins, even where
  * they share Core's signing key.
@@ -46,6 +49,9 @@ export interface CoreAccessIdentity {
   packageName: string | null
   scopes: Set<string>
   issuedAt: Date
+  /** The grant the token was issued under (`mentra_grant`), and the token's ID; null when it names none. */
+  grantId: string | null
+  jti: string | null
 }
 
 function stringClaim(value: unknown): string | null {
@@ -112,5 +118,7 @@ export async function verifyCoreAccessToken(
     packageName: client.website?.packageName ?? null,
     scopes: new Set(typeof payload.scope === "string" ? payload.scope.split(" ").filter(Boolean) : []),
     issuedAt: new Date(payload.iat * 1000),
+    grantId: stringClaim(payload.mentra_grant),
+    jti: stringClaim(payload.jti),
   }
 }

@@ -4,6 +4,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {Hono} from 'hono';
 import {createLogger} from '@mentra/cloud-shared';
+import {AdminActionAuditLogModel} from '../../models/admin-action-audit-log.model';
 import {ReportAssetModel} from '../../models/report-asset.model';
 import {LocalStorageProvider} from '../../services/storage/providers/local-storage.provider';
 import {StorageService} from '../../services/storage/storage.service';
@@ -24,9 +25,14 @@ let find: ReturnType<typeof spyOn>;
 let stat: ReturnType<typeof spyOn>;
 let stream: ReturnType<typeof spyOn>;
 let buffer: ReturnType<typeof spyOn>;
+let audit: ReturnType<typeof spyOn>;
 
 const app = new Hono<AppEnv>();
-app.use('*', async (c, next) => {c.set('logger', createLogger('report-artifact-test')); await next();});
+app.use('*', async (c, next) => {
+  c.set('logger', createLogger('report-artifact-test'));
+  c.set('developer', {developerId: 'developer', email: 'reader@example.com'});
+  await next();
+});
 app.route('/', reports);
 const path = '/report/artifacts/screenshot';
 
@@ -43,12 +49,13 @@ beforeAll(async () => {
 });
 beforeEach(() => {
   asset = {...asset, storageKey: 'png', sizeBytes: size, contentType: 'image/png', fileName: 'captured.png'};
+  audit = spyOn(AdminActionAuditLogModel, 'create').mockResolvedValue([] as never);
   find = spyOn(ReportAssetModel, 'findOne').mockImplementation(() => ({lean: async () => asset}) as never);
   stat = spyOn(StorageService.prototype, 'statObject').mockImplementation(key => provider.statObject(key));
   stream = spyOn(StorageService.prototype, 'streamObject').mockImplementation((key, range) => provider.streamObject(key, range));
   buffer = spyOn(StorageService.prototype, 'getObject').mockImplementation(async () => {throw new Error('full-buffer retrieval is forbidden');});
 });
-afterEach(() => {find.mockRestore(); stat.mockRestore(); stream.mockRestore(); buffer.mockRestore();});
+afterEach(() => {audit.mockRestore(); find.mockRestore(); stat.mockRestore(); stream.mockRestore(); buffer.mockRestore();});
 afterAll(async () => {await rm(directory, {recursive: true, force: true});});
 
 describe('report artifact streaming', () => {
@@ -90,6 +97,19 @@ describe('report artifact streaming', () => {
     expect(stream).toHaveBeenCalledWith('png', undefined);
     expect(buffer).not.toHaveBeenCalled();
     await response.body!.cancel();
+  });
+
+  test('every download is recorded with its reader before anything is served; HEAD is not', async () => {
+    await app.request(path, {method: 'HEAD'});
+    expect(audit).not.toHaveBeenCalled();
+    for (const headers of [undefined, {range: 'bytes=5-9'}]) await (await app.request(path, {headers})).body!.cancel();
+    expect(audit).toHaveBeenCalledTimes(2);
+    expect(audit).toHaveBeenLastCalledWith({adminId: 'reader@example.com', action: 'report.read_artifact',
+      targetType: 'report', targetId: 'report', reason: null, metadata: {artifactId: 'screenshot'}});
+    stream.mockClear();
+    audit.mockRejectedValueOnce(new Error('no database'));
+    expect((await app.request(path)).status).toBe(500);
+    expect(stream).not.toHaveBeenCalled();
   });
 
   test('unsatisfiable and multipart ranges read no body', async () => {

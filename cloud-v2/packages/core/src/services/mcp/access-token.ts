@@ -18,6 +18,7 @@ import {loadAccount} from "../oidc/account"
 import {findClient} from "../oidc/clients"
 import {mcpResource, oidcIssuer} from "../oidc/config"
 import {OIDC_TOKEN_ALG, OIDC_TOKEN_KID, oidcVerificationKey} from "../oidc/keys"
+import {noteSession} from "../request-context"
 import {findGrant} from "../oidc/mongo-adapter"
 import type {McpCaller} from "./catalog"
 import {grantedAccessOf} from "./grants"
@@ -66,6 +67,7 @@ export async function mcpCaller(token: string, now = new Date()): Promise<McpCal
   if (!identity) return null
   const grant = await findGrant(grantId, subject)
   if (!grant || grant.clientId !== clientId) return null
+  noteSession(grantId)
   return {
     mentraUserId: subject,
     tenantId: identity.tenantId,

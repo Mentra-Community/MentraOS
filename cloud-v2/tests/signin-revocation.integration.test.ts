@@ -11,8 +11,8 @@
  *    from a later sign-in is accepted;
  *  - the sign-in page's hand-off refuses a Supabase session that started
  *    before the revocation, even refreshed after it;
- *  - Core ends every Supabase session of the person with one
- *    `POST /auth/v1/logout?scope=global` whose bearer it signed.
+ *  - Core ends every Supabase session of the person with one call of the
+ *    `end_user_sessions` database function.
  *
  * GoTrue is the fake identity provider (fetch interception); Core's sign-in
  * server runs in-process, its issuer's origin routed to Core's app.
@@ -26,7 +26,6 @@
 import crypto from "node:crypto"
 
 import {afterAll, afterEach, beforeAll, beforeEach, describe, expect, setDefaultTimeout, test} from "bun:test"
-import * as jose from "jose"
 import * as client from "openid-client"
 
 import {createApp} from "../packages/core/src/api/app"
@@ -263,14 +262,10 @@ async function expectOneGlobalLogout() {
   const calls = idp.logoutCalls.filter(call => call.scope === "global")
   expect(calls).toHaveLength(1)
   const call = calls[0]!
-  expect(call.status).toBe(204)
+  expect(call.status).toBe(200)
   expect(call.apikey).toBe("sb_secret_signin_test")
   expect(call.sub).toBe(SUB)
-  expect(call.sessionId).toBeNull()
-  expect(call.claims?.session_id).toBeUndefined()
-  expect((call.claims?.exp as number) - (call.claims?.iat as number)).toBe(60)
-  expect(call.claims?.aud).toBe("authenticated")
-  expect(call.claims?.role).toBe("authenticated")
+  expect([...idp.sessions.values()].some(session => session.sub === SUB && session.endedAt === null)).toBe(false)
 }
 
 describe("revokeAllSessionsForUser", () => {
@@ -280,26 +275,6 @@ describe("revokeAllSessionsForUser", () => {
     await expectOneGlobalLogout()
     await expectRevokedEverywhere(before)
     expect((await UserModel.findOne({mentraUserId: before.user.mentraUserId}).lean())?.webSignInsRevokedAt).toBeInstanceOf(Date)
-  })
-
-  test("the global logout token verifies with SUPABASE_JWT_SECRET", async () => {
-    const before = await signedInEverywhere()
-    let captured = ""
-    const inner = globalThis.fetch
-    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-      const request = input instanceof Request ? input : new Request(input, init)
-      if (request.url.includes("/logout?scope=global")) captured = request.headers.get("authorization")?.slice(7) ?? ""
-      return inner(input as RequestInfo, init)
-    }) as typeof fetch
-    try {
-      await revokeAllSessionsForUser({mentraUserId: before.user.mentraUserId})
-    } finally {
-      globalThis.fetch = inner
-    }
-    const {payload} = await jose.jwtVerify(captured, new TextEncoder().encode(SUPABASE_SECRET), {algorithms: ["HS256"]})
-    expect(payload.sub).toBe(SUB)
-    expect(payload.exp! - payload.iat!).toBe(60)
-    expect(payload.session_id).toBeUndefined()
   })
 })
 
@@ -403,12 +378,12 @@ describe("confirmAccountDeletion", () => {
     expect(await accountInDirectory()).toBe(false)
   })
 
-  test("a failing Supabase logout still completes account deletion", async () => {
+  test.each([404, 500])("a Supabase sign-out answered with %d still completes account deletion", async status => {
     const before = await signedInEverywhere()
-    idp.failLogout = true
+    idp.failLogout = status
     const code = await otc.issueEmailCode({purpose: "account_deletion", subject: SUB, ttlSec: 900})
     await confirmAccountDeletion(before.user.mentraUserId, SUB, code)
-    expect(idp.logoutCalls.filter(call => call.scope === "global").map(call => call.status)).toEqual([500])
+    expect(idp.logoutCalls.filter(call => call.scope === "global").map(call => call.status)).toEqual([status])
     expect((await adminMe(undefined, before.cookieValue)).status).toBe(401)
     expect((await UserModel.findOne({mentraUserId: before.user.mentraUserId}).lean())?.supportTelemetryDeletedAt).toBeInstanceOf(Date)
   })

@@ -40,6 +40,7 @@ import {assertConnectedTo, localTestMongoUrl} from "./support/local-mongo"
 
 const STORAGE_DIR = join(tmpdir(), `mentra-legacy-registry-test-${process.pid}`)
 const ENV_KEYS = [
+  "CLOUD_CORE_SESSION_CHECK",
   "MENTRA_JWT_PRIVATE_KEY",
   "MENTRA_JWT_PUBLIC_KEY",
   "CLOUD_CORE_ISSUER",
@@ -159,6 +160,8 @@ beforeAll(async () => {
   process.env.MENTRA_JWT_PUBLIC_KEY = body(publicKey.export({type: "spki", format: "pem"}).toString())
   delete process.env.CLOUD_CORE_ISSUER
   process.env.CLOUD_CORE_ENVIRONMENT = "prod"
+  // This suite's phone tokens are made by hand, without a session behind them.
+  process.env.CLOUD_CORE_SESSION_CHECK = "log"
   delete process.env.CLOUD_STORAGE_PROVIDER
   delete process.env.CLOUD_CORE_STORAGE_PROVIDER
   delete process.env.CLOUD_STORAGE_LOCAL_DIR
