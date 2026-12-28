@@ -12,7 +12,8 @@ export interface FormatResult {
 export class CaptionsFormatter {
   private finalTranscriptHistory: TranscriptHistoryEntry[] = []
   private partialSpeakerId: string | undefined
-  private partialHadSpeakerChange = false
+  /** Speaker of the newest final in history; a label is due when the next sentence's speaker differs. */
+  private lastFinalSpeakerId: string | undefined
   constructor(private maxFinalTranscripts = 30) {}
   /**
    * Process a transcription and format it for display.
@@ -20,39 +21,36 @@ export class CaptionsFormatter {
    * @param text - The transcription text
    * @param isFinal - Whether this is a final transcription
    * @param speakerId - Optional speaker ID from diarization
-   * @param speakerChanged - Whether the speaker changed from previous transcription
+   * @param _speakerChanged - Whether the speaker changed from the previous transcription. Not used for
+   *   labelling: an interim can change speaker and change back, so labels compare with the last final.
    * @returns Formatted lines for display
    */
   processTranscription(
     text: string | null,
     isFinal: boolean,
     speakerId?: string,
-    speakerChanged?: boolean,
+    _speakerChanged?: boolean,
   ): FormatResult {
     const cleanText = text?.trim() ?? ""
 
     if (!isFinal) {
-      return this.processInterim(cleanText, speakerId, speakerChanged)
+      return this.processInterim(cleanText, speakerId)
     } else {
-      return this.processFinal(cleanText, speakerId, speakerChanged)
+      return this.processFinal(cleanText, speakerId)
     }
   }
 
   /**
    * Process an interim (non-final) transcription.
    */
-  private processInterim(text: string, speakerId?: string, speakerChanged?: boolean): FormatResult {
+  private processInterim(text: string, speakerId?: string): FormatResult {
     // Track speaker info for this partial
-    if (speakerChanged && speakerId) {
+    if (speakerId) {
       this.partialSpeakerId = speakerId
-      this.partialHadSpeakerChange = true
-    } else if (speakerId && speakerId !== this.partialSpeakerId) {
-      this.partialSpeakerId = speakerId
-      this.partialHadSpeakerChange = true
     }
 
     // Build display text from history + partial
-    const displayText = this.buildDisplayText(text, this.partialSpeakerId, this.partialHadSpeakerChange)
+    const displayText = this.buildDisplayText(text, this.partialSpeakerId, this.isSpeakerChange(this.partialSpeakerId))
 
     return {displayText}
   }
@@ -60,24 +58,32 @@ export class CaptionsFormatter {
   /**
    * Process a final transcription.
    */
-  private processFinal(text: string, speakerId?: string, speakerChanged?: boolean): FormatResult {
+  private processFinal(text: string, speakerId?: string): FormatResult {
     // Use tracked partial speaker info if available
     const finalSpeakerId = speakerId || this.partialSpeakerId
-    const finalSpeakerChanged = speakerChanged || this.partialHadSpeakerChange
 
     // Clear partial speaker tracking
     this.partialSpeakerId = undefined
-    this.partialHadSpeakerChange = false
 
-    // Add to transcript history
+    // Add to transcript history. An empty final only redraws it and keeps the last speaker.
     if (text) {
-      this.addToHistory(text, finalSpeakerId, finalSpeakerChanged)
+      this.addToHistory(text, finalSpeakerId, this.isSpeakerChange(finalSpeakerId))
+      if (finalSpeakerId) {
+        this.lastFinalSpeakerId = finalSpeakerId
+      }
     }
 
     // Build display text from history only (no partial)
     const displayText = this.buildDisplayText("", undefined, false)
 
     return {displayText}
+  }
+
+  /**
+   * Whether text by this speaker needs a new labelled line after the last final.
+   */
+  private isSpeakerChange(speakerId?: string): boolean {
+    return speakerId !== undefined && speakerId !== this.lastFinalSpeakerId
   }
 
   /**
@@ -163,7 +169,7 @@ export class CaptionsFormatter {
   clear(): void {
     this.finalTranscriptHistory = []
     this.partialSpeakerId = undefined
-    this.partialHadSpeakerChange = false
+    this.lastFinalSpeakerId = undefined
   }
 
   /**
