@@ -81,7 +81,14 @@ translation together:
 ```typescript
 session.translation.to("es", (data) => {
   if (data.originalText) {
-    session.display.showDoubleTextWall(data.originalText, data.text);
+    // Split the canvas in two; its size differs per device.
+    const d = session.capabilities?.display;
+    const w = d?.width ?? 576;
+    const half = Math.floor((d?.height ?? 288) / 2);
+    session.display.render([
+      {type: "text", id: "source", box: {x: 0, y: 0, w, h: half}, text: data.originalText},
+      {type: "text", id: "msg", box: {x: 0, y: half, w, h: half}, text: data.text},
+    ]);
   } else {
     session.display.render([{type: "text", id: "msg", box: {x: 0, y: 0, w: 576, h: 288}, text: data.text}]);
   }
