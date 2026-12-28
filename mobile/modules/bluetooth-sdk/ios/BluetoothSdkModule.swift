@@ -665,11 +665,15 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
             )
             let ttlMs = intValue(params["ttlMs"]) ?? 300_000
             let sdk = await MainActor.run { self.bluetoothSdk() }
-            return try await sdk.setCameraFovOverride(
-                leaseId: leaseId,
-                fov: CameraFov(fov: value, roiPosition: roiPosition),
-                ttlMs: ttlMs
-            ).values
+            do {
+                return try await sdk.setCameraFovOverride(
+                    leaseId: leaseId,
+                    fov: CameraFov(fov: value, roiPosition: roiPosition),
+                    ttlMs: ttlMs
+                ).values
+            } catch let error as BluetoothSdkError {
+                throw codedBridgeError(error)
+            }
         }
 
         AsyncFunction("releaseCameraFovOverride") { (leaseId: String) in
