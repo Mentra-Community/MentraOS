@@ -28,7 +28,7 @@ describe("CaptionsFormatter speaker labels", () => {
   test("a speaker who returns gets a new labelled line", () => {
     const formatter = new CaptionsFormatter()
     formatter.processTranscription("Hello.", true, "1", true)
-    formatter.processTranscription("Hi.", true, "2", true)
+    formatter.processTranscription("Hi.", true, "2", false)
     formatter.processTranscription("Bye", false, "1", true)
 
     expect(formatter.processTranscription("Bye.", true, "1", false).displayText).toBe(
