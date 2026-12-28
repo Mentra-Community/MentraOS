@@ -33,6 +33,9 @@ export interface GotrueIdentity {
   blocked?: true;
 }
 
+/** What the Supabase project answers when it does not accept an address for a new account. */
+const PERMANENT_EMAIL_MESSAGE = "Please use a permanent email address.";
+
 export type SupabaseApiKeyFormat = "legacy_jwt" | "publishable" | "secret";
 
 export function supabaseApiKeyFormat(key: string): SupabaseApiKeyFormat {
@@ -186,6 +189,11 @@ export async function signUp(email: string, password: string): Promise<void> {
   }
   if (status === 429) {
     throw new AccountError("rate_limited", "too many attempts, try again later", 429);
+  }
+  // The project's sign-up check refused the address. It answers without an
+  // error code of its own; Mentra Apps already know this one.
+  if (body?.msg === PERMANENT_EMAIL_MESSAGE) {
+    throw new AccountError("email_address_invalid", PERMANENT_EMAIL_MESSAGE, 400);
   }
   if (typeof body?.msg === "string" && /password/i.test(body.msg)) {
     throw new AccountError("weak_password", body.msg, 400);

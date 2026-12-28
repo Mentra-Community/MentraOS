@@ -11,6 +11,7 @@ export type AccountErrorCode =
   | "verification_required"
   | "weak_password"
   | "email_taken"
+  | "email_address_invalid"
   | "code_invalid"
   | "rate_limited"
   | "unauthorized_client"

@@ -23,6 +23,15 @@ describe("account actions", () => {
     }));
     expect(await signUpWithEmail(auth, { ...input, interactionId: null })).toEqual({ kind: "check-email" });
 
+    auth.signUp.mockImplementationOnce(async () => ({
+      data: { session: null },
+      error: new AuthApiError("Please use a permanent email address.", 422, "unknown"),
+    }));
+    expect(await signUpWithEmail(auth, { ...input, interactionId: null })).toEqual({
+      kind: "error",
+      message: "Please use a permanent email address.",
+    });
+
     auth.signUp.mockImplementationOnce(async () => ({ data: { session: SIGNED_IN }, error: null }));
     expect(await signUpWithEmail(auth, { ...input, interactionId: null })).toEqual({ kind: "signed-in" });
   });

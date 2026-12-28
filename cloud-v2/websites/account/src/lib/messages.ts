@@ -18,6 +18,7 @@ export const MESSAGES = {
   appleFailed: "Could not open Apple sign-in. Try again.",
   checkEmail: "Check your email to confirm your Mentra account.",
   signUpFailed: "Could not create your account. Try again.",
+  permanentEmail: "Please use a permanent email address.",
   weakPassword: "Choose a stronger password.",
   resetSent: "If an account exists for that email, we sent it a reset code.",
   resetFailed: "Could not reset your password. Try again.",
