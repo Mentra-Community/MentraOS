@@ -1,7 +1,7 @@
 import {expect, test} from 'bun:test';
 
 import {msg} from './checks';
-import {RunMedia} from './media';
+import {RunMedia, type ConfirmMode} from './media';
 import {photoWithRetry} from './photoRetry';
 
 const signal = new AbortController().signal;
@@ -9,7 +9,7 @@ const pass = {pass: true, detail: msg('ok')};
 function rig() {
   const saved = new Map<string, string>();
   const store = {getString: (key: string) => saved.get(key), set: (k: string, v: string) => saved.set(k, v), remove: (k: string) => saved.delete(k)};
-  const state = {photos: 0, videos: 0, busy: false, confirm: false, syncs: 0, reads: 0, retain: false, fail: false};
+  const state = {photos: 0, videos: 0, busy: false, confirm: false, modes: [] as (ConfirmMode | undefined)[], syncs: 0, reads: 0, retain: false, fail: false, syncError: ''};
   const run = (unit = 'AA:BB') => new RunMedia(unit, store, {
     query: async () => {
       state.reads++;
@@ -19,10 +19,14 @@ function rig() {
     sync: async () => {
       state.syncs++;
       if (!state.retain) state.photos = state.videos = 0;
+      if (state.syncError) return {pass: false, detail: msg('Sync error: {reason}', {reason: state.syncError})};
       return {...pass, pass: !state.fail, photos: 1, videos: ['this-run.mp4']};
     },
     wait: async () => {},
-    confirm: async () => state.confirm,
+    confirm: async (_counts, mode) => {
+      state.modes.push(mode);
+      return state.confirm;
+    },
   });
   return {state, saved, run};
 }
@@ -144,4 +148,50 @@ test('a clean run reads once at admission, once before the only sync and once to
   expect((await a.cleanup(signal)).pass).toBe(true);
   expect(state.syncs).toBe(1);
   expect(state.reads).toBe(3);
+});
+
+test('clearExisting lets an operator clear pre-existing media from another phone after confirmation and admits the unit', async () => {
+  const {state, saved, run} = rig();
+  state.photos = 2;
+  const a = run('CC:DD');
+  expect((await a.prepare(signal)).pass).toBe(false);
+  expect(a.needsClear).toBe(true);
+  expect(state.syncs).toBe(0);
+
+  // Declining keeps files untouched and leaves Clear gallery available.
+  state.confirm = false;
+  expect((await a.clearExisting(signal)).pass).toBe(false);
+  expect(state.modes).toEqual(['existing']);
+  expect(state.syncs).toBe(0);
+  expect(a.needsClear).toBe(true);
+
+  // Confirming syncs and empties the gallery, then admits the unit for QC.
+  state.confirm = true;
+  expect((await a.clearExisting(signal)).pass).toBe(true);
+  expect(state.modes).toEqual(['existing', 'existing']);
+  expect(state.syncs).toBe(1);
+  expect(a.needsClear).toBe(false);
+  expect(saved.size).toBe(0);
+  a.expect('photos');
+  expect(saved.get('media.CC:DD')).toBe('{"photos":1,"videos":0}');
+});
+
+test('clearExisting surfaces sync errors and stays retryable until the gallery is empty', async () => {
+  const {state, run} = rig();
+  state.photos = 1;
+  const a = run('EE:FF');
+  expect((await a.prepare(signal)).pass).toBe(false);
+
+  state.confirm = true;
+  state.retain = true;
+  state.syncError = 'Wi-Fi disconnected';
+  const failed = await a.clearExisting(signal);
+  expect(failed.pass).toBe(false);
+  expect(failed.detail.text).toBe('Sync error: {reason}');
+  expect(a.needsClear).toBe(true);
+
+  state.retain = false;
+  state.syncError = '';
+  expect((await a.clearExisting(signal)).pass).toBe(true);
+  expect(a.needsClear).toBe(false);
 });

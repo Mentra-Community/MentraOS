@@ -3,9 +3,10 @@ import {errorDetail, msg, type CheckResult} from './checks';
 type Counts = {photos: number; videos: number};
 type Status = Counts & {total: number; cameraBusy: boolean; hasContent: boolean};
 type Store = {getString(key: string): string | undefined; set(key: string, value: string): void; remove(key: string): void};
+export type ConfirmMode = 'interrupted' | 'existing';
 type MediaApi = {
   query(): Promise<Status>;
-  confirm(counts: Counts): Promise<boolean>;
+  confirm(counts: Counts, mode?: ConfirmMode): Promise<boolean>;
   sync(signal: AbortSignal): Promise<CheckResult & {photos?: number; videos?: string[]}>;
   wait(ms: number): Promise<void>;
 };
@@ -29,6 +30,7 @@ export class RunMedia {
   private expected = {...EMPTY};
   private admitted = false;
   private inFlight = new Set<Promise<unknown>>();
+  needsClear = false;
   videos: string[] = [];
 
   constructor(unit: string, private store: Store, private api: MediaApi) {
@@ -61,12 +63,43 @@ export class RunMedia {
     const before = await this.inventory(signal);
     if (before.total) {
       const saved = this.store.getString(this.key);
-      if (!saved || !fits(before, JSON.parse(saved)) || !(await this.api.confirm(before))) return unknown();
+      if (!saved || !fits(before, JSON.parse(saved)) || !(await this.api.confirm(before, 'interrupted'))) {
+        this.needsClear = true;
+        return unknown();
+      }
+      const now = await this.inventory(signal);
+      if (now.photos !== before.photos || now.videos !== before.videos) {
+        this.needsClear = true;
+        return unknown();
+      }
+      await this.api.sync(signal);
+      if ((await this.inventory(signal)).total) {
+        this.needsClear = true;
+        return pending();
+      }
+    }
+    this.needsClear = false;
+    this.store.remove(this.key);
+    this.admitted = true;
+    return clean();
+  }
+
+  /**
+   * Clear pre-existing media after prepare() refused it, only on explicit operator confirmation.
+   * Syncs the active gallery, confirms it is empty, and admits the unit for QC.
+   */
+  async clearExisting(signal: AbortSignal): Promise<CheckResult> {
+    const before = await this.inventory(signal);
+    if (before.total) {
+      if (!(await this.api.confirm(before, 'existing'))) return unknown();
       const now = await this.inventory(signal);
       if (now.photos !== before.photos || now.videos !== before.videos) return unknown();
-      await this.api.sync(signal);
-      if ((await this.inventory(signal)).total) return pending();
+      const synced = await this.api.sync(signal);
+      if ((await this.inventory(signal)).total) {
+        return !synced.pass && synced.detail.text.startsWith('Sync ') ? synced : pending();
+      }
     }
+    this.needsClear = false;
     this.store.remove(this.key);
     this.admitted = true;
     return clean();

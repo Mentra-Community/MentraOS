@@ -6,6 +6,8 @@ export const ZH: Record<string, string> = {
   'Gallery before QC': '质检前相册',
   'Active gallery empty': '当前相册为空',
   'Existing media. Back it up and clear the gallery before QC.': '相册中已有文件。请先备份并清空相册，再进行质检。',
+  'Clear gallery': '清空相册',
+  'Clearing gallery…': '正在清空相册…',
   'Cleanup pending. Keep this unit aside and retry QC on this phone.': '清理尚未完成。请将此眼镜放在一旁，用本手机重新质检。',
   'Cleanup pending. Retry QC on this phone. {reason}': '清理尚未完成。请用本手机重新质检。{reason}',
   'Interrupted QC': '质检中断',

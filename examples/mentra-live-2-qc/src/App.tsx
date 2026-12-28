@@ -24,7 +24,7 @@ import {lastVerdict, recordVerdict, runVerdict, skipsOf, unitKey, type LastStatu
 import {QcUpdate, type UpdateLine} from './qc/QcUpdate';
 import {startEngine} from './qc/engineRuntime';
 import {checkBattery, checkIdentity, checkLed, checkMic, checkSpeakers, checkWifiScan, videoSound, videoSoundVerdict} from './qc/hardwareChecks';
-import {RunMedia} from './qc/media';
+import {RunMedia, type ConfirmMode} from './qc/media';
 import {photoWithRetry} from './qc/photoRetry';
 import {takeTestPhoto} from './qc/camera';
 import {recordTestVideo} from './qc/video';
@@ -133,12 +133,18 @@ const mediaApi = {
   query: () => BluetoothSdk.queryGalleryStatus(),
   wait: (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)),
   sync: syncGallery,
-  confirm: ({photos, videos}: {photos: number; videos: number}) => new Promise<boolean>(resolve => {
-    Alert.alert(t('Interrupted QC'), t('Only proceed if all {photos} photo(s) and {videos} video(s) are QC files. Sync removes them from the active gallery.', {photos, videos}), [
-      {text: t('Keep files'), onPress: () => resolve(false)},
-      {text: t('Only QC files. Sync now'), onPress: () => resolve(true)},
-    ]);
-  }),
+  confirm: ({photos, videos}: {photos: number; videos: number}, mode: ConfirmMode = 'interrupted') =>
+    new Promise<boolean>(resolve => {
+      Alert.alert(
+        t(mode === 'existing' ? 'Clear gallery' : 'Interrupted QC'),
+        t('Only proceed if all {photos} photo(s) and {videos} video(s) are QC files. Sync removes them from the active gallery.', {photos, videos}),
+        [
+          {text: t('Keep files'), onPress: () => resolve(false)},
+          {text: t('Only QC files. Sync now'), onPress: () => resolve(true)},
+        ],
+        {cancelable: true, onDismiss: () => resolve(false)},
+      );
+    }),
 };
 
 type AutoCheck = {run: (signal: AbortSignal, media: RunMedia, results: Results) => Promise<CheckResult>; timeoutMs?: number};
@@ -234,6 +240,9 @@ function QcUnit({onNextUnit}: {onNextUnit: () => void}) {
   const [unit, setUnit] = useState<string>();
   // The worker pressed Abort (src/qc/abort.ts).
   const [aborted, setAborted] = useState(false);
+  const [clearingGallery, setClearingGallery] = useState(false);
+  const clearAbort = useRef<AbortController | null>(null);
+  useEffect(() => () => clearAbort.current?.abort(), []);
   // Your turn showed a check failed or not detected: from then on the header names the unit's software.
   const [operatorFailed, setOperatorFailed] = useState(false);
   useLanguage();
@@ -317,6 +326,35 @@ function QcUnit({onNextUnit}: {onNextUnit: () => void}) {
     setRunSections(savedSections());
     setPhase('running');
   }, []);
+
+  const clearGallery = useCallback(async () => {
+    if (!media.current || !glasses || clearingGallery) return;
+    setClearingGallery(true);
+    const controller = new AbortController();
+    clearAbort.current = controller;
+    const timer = setTimeout(() => controller.abort(), 480_000);
+    try {
+      const result = await media.current.track(media.current.clearExisting(controller.signal));
+      if (controller.signal.aborted) return;
+      if (result.pass) {
+        // The unit is still paired: resume the checklist from after Gallery before QC.
+        recordVerdict(settings, unitKey(glasses), 'Aborted');
+        setStarted(new Set<StepKey>(['pair', 'bes', 'system', 'beforeMedia']));
+        setResults(r => ({pair: r.pair, bes: r.bes, system: r.system, beforeMedia: result}));
+        setPhase('running');
+      } else {
+        setResults(r => ({...r, beforeMedia: result}));
+      }
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        setResults(r => ({...r, beforeMedia: {pass: false, detail: errorDetail(error)}}));
+      }
+    } finally {
+      clearTimeout(timer);
+      if (clearAbort.current === controller) clearAbort.current = null;
+      setClearingGallery(false);
+    }
+  }, [clearingGallery, glasses]);
 
   const verdict = runVerdict(STEPS.map(s => results[s.key]));
   // The unit's verdict stays on this phone, so the Start page marks units already QC'd.
@@ -462,10 +500,27 @@ function QcUnit({onNextUnit}: {onNextUnit: () => void}) {
                 {isRunning && key === 'pair' && glasses ? (
                   <QcPair controller={controller} glasses={glasses} model={model} onFail={result => finish('pair', result)} />
                 ) : null}
+                {done && key === 'beforeMedia' && !result?.pass && media.current?.needsClear && results.pair?.pass && !results.unpair ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityState={{disabled: clearingGallery}}
+                    style={[styles.clearGalleryButton, clearingGallery && styles.buttonDisabled]}
+                    disabled={clearingGallery}
+                    onPress={() => void clearGallery()}>
+                    {clearingGallery ? (
+                      <View style={styles.clearGalleryBusy}>
+                        <ActivityIndicator color={colors.greenInk} />
+                        <Text style={styles.clearGalleryText}>{t('Clearing gallery…')}</Text>
+                      </View>
+                    ) : (
+                      <Text style={styles.clearGalleryText}>{t('Clear gallery')}</Text>
+                    )}
+                  </Pressable>
+                ) : null}
               </View>
             );
           })}
-          {done ? <Button label={t('Next unit')} onPress={onNextUnit} /> : null}
+          {done ? <Button label={t('Next unit')} disabled={clearingGallery} onPress={onNextUnit} /> : null}
         </ScrollView>
         )}
         {running.includes('bes') || running.includes('system') ? (
@@ -975,6 +1030,9 @@ const styles = StyleSheet.create({
   rowDetail: {flex: 1, fontSize: 15, color: colors.muted, textAlign: 'right'},
   progress: {color: colors.muted, fontSize: 14, marginTop: 6},
   rowDetailFail: {color: colors.red, textAlign: 'left'},
+  clearGalleryButton: {backgroundColor: colors.greenSoft, borderRadius: 10, paddingVertical: 12, alignItems: 'center', marginTop: 4},
+  clearGalleryBusy: {flexDirection: 'row', alignItems: 'center', gap: 8},
+  clearGalleryText: {color: colors.greenInk, fontSize: 16, fontWeight: '700'},
   button: {backgroundColor: colors.greenPrimary, borderRadius: 14, paddingVertical: 16, alignItems: 'center', marginTop: 8},
   buttonText: {color: '#fff', fontSize: 18, fontWeight: '700'},
   buttonDisabled: {opacity: 0.35},
