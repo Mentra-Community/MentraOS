@@ -292,3 +292,24 @@ describe("CaptionsController offline model status", () => {
     expect(controller.offlineModelStatus).toBeNull()
   })
 })
+
+describe("CaptionsController speaker labels", () => {
+  test("a speaker's second sentence stays on the labelled line", () => {
+    const render = mock(() => Promise.resolve({status: "displayed" as const}))
+    const controller = new CaptionsController({display: {render}} as never) as unknown as {
+      ui: {send: ReturnType<typeof mock>}
+      resetInactivityTimer: () => void
+      processAndDisplay: (text: string, isFinal: boolean, speakerId?: string) => void
+      currentDisplayText: string
+    }
+    controller.ui = {send: mock(() => {})}
+    controller.resetInactivityTimer = () => {}
+
+    controller.processAndDisplay("Hello", false, "1")
+    controller.processAndDisplay("Hello.", true, "1")
+    controller.processAndDisplay("How are", false, "1")
+    expect(controller.currentDisplayText).toBe("[1]: Hello. How are")
+    controller.processAndDisplay("How are you?", true, "1")
+    expect(controller.currentDisplayText).toBe("[1]: Hello. How are you?")
+  })
+})
