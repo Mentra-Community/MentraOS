@@ -98,6 +98,8 @@ export async function signUpWithEmail(
     if (code === "user_already_exists" || code === "email_exists") return { kind: "check-email" };
     if (code === "weak_password") return { kind: "error", message: MESSAGES.weakPassword };
     if (isRateLimited(error)) return { kind: "error", message: MESSAGES.rateLimited };
+    // The project's sign-up check names no error code of its own.
+    if (error.message === MESSAGES.permanentEmail) return { kind: "error", message: MESSAGES.permanentEmail };
     return { kind: "error", message: MESSAGES.signUpFailed };
   } catch {
     return { kind: "error", message: MESSAGES.signUpFailed };

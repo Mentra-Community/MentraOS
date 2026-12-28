@@ -191,6 +191,15 @@ describe("signup outcomes", () => {
     await expect(signUp("invalid", "new-password")).rejects.toMatchObject({code: "server_error"})
   })
 
+  test("an address the project does not accept gets its own code", async () => {
+    respondWith(422, {code: 422, error_code: "unknown", msg: "Please use a permanent email address."})
+    await expect(signUp("new@example.test", "new-password")).rejects.toMatchObject({
+      code: "email_address_invalid",
+      description: "Please use a permanent email address.",
+      httpStatus: 400,
+    })
+  })
+
   test("preserves weak-password errors", async () => {
     respondWith(422, {error_code: "weak_password", msg: "Password is too weak"})
     await expect(signUp("new@example.test", "weak")).rejects.toMatchObject({code: "weak_password"})
