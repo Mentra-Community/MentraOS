@@ -177,6 +177,10 @@ export class StreamRelay implements Relay {
   cancel(): void {
     if (this.cancelled) return
     this.cancelled = true
+    // Audio forwarding ends here. A missing stop acknowledgement can hold the video
+    // link for a cleanup retry, but must never keep the glasses microphone running.
+    this.releaseMic?.()
+    this.releaseMic = null
     if (this.preparing && this.attemptId && !this.prepareStop) {
       this.prepareStop = this.deps.native.stop(this.attemptId)
       void this.prepareStop.catch(() => undefined) // closeReceiver awaits it and reports a failure.
@@ -201,15 +205,9 @@ export class StreamRelay implements Relay {
     this.cancel()
     this.listener?.remove()
     this.listener = null
-    this.stopping ??= this.stream
-      .stop()
-      .then(() => {
-        this.releaseMic?.()
-        this.releaseMic = null
-      })
-      .finally(() => {
-        this.stopping = null
-      })
+    this.stopping ??= this.stream.stop().finally(() => {
+      this.stopping = null
+    })
     return this.stopping
   }
 

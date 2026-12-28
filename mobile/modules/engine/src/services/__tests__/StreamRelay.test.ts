@@ -517,6 +517,25 @@ describe("StreamRelay", () => {
     expect(h.native.prepare).toHaveBeenCalledTimes(1)
   })
 
+  test("a start timeout releases the mic immediately even when the glasses cannot acknowledge stop", async () => {
+    const mic = microphone()
+    const stop = deferred<void>()
+    const stopGlasses = mock(async () => {})
+    stopGlasses.mockImplementationOnce(() => stop.promise)
+    const h = harness({microphone: mic, stopGlasses})
+    h.startGlasses.mockRejectedValueOnce(new Error("start timeout"))
+    await expect(h.relay.start()).rejects.toThrow("start timeout")
+    const cleanup = h.relay.stop()
+    expect(mic.release).toHaveBeenCalledTimes(1)
+    stop.reject(new Error("stop timeout"))
+    await expect(cleanup).rejects.toThrow("stop timeout")
+    expect(h.calls).not.toContain("close")
+    await h.relay.stop()
+    expect(stopGlasses).toHaveBeenCalledTimes(2)
+    expect(mic.release).toHaveBeenCalledTimes(1)
+    expect(h.calls).toContain("close")
+  })
+
   test("cleanup failure retains ownership and repeated stop retries the same attempt", async () => {
     const h = harness()
     await h.relay.start()
