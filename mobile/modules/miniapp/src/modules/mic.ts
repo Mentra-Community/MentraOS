@@ -107,7 +107,9 @@ export class MicModule {
   constructor(private readonly session: MiniappSession) {}
 
   /**
-   * Subscribe to on-device voice activity detection. One event when the user
+   * Subscribe to phone-side speech detection independently of the glasses'
+   * VAD gate. No call to setVoiceActivityDetectionEnabled is needed.
+   * One event when the user
    * starts speaking (`status: true`) and one when they stop (`status: false`,
    * with `silentForMs` saying how long the audio has already been quiet). A
    * gap in microphone audio counts as silence. Requires MICROPHONE permission.
@@ -161,6 +163,8 @@ export class MicModule {
    * audio frames continue; the independent loudness gate can still silence quiet
    * input. The request is released when this miniapp disconnects.
    *
+   * Resolution confirms the request. Raw PCM can still keep the hardware
+   * gate off. Use onVoiceActivity for speech transitions.
    * Requires `MICROPHONE` in the miniapp manifest.
    */
   setVoiceActivityDetectionEnabled(enabled: boolean): Promise<void> {
