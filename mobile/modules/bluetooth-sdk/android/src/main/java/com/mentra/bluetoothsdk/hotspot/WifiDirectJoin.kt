@@ -267,9 +267,10 @@ internal class WifiDirectJoin(context: Context) {
 
     @Suppress("DEPRECATION")
     private fun currentWifiFrequency(): Int =
-        runCatching { context.getSystemService(WifiManager::class.java)?.connectionInfo?.frequency ?: 0 }
-            .getOrDefault(0)
-            .coerceAtLeast(0)
+        usableGroupFrequency(
+            runCatching { context.getSystemService(WifiManager::class.java)?.connectionInfo?.frequency ?: 0 }
+                .getOrDefault(0),
+        )
 
     /** The interface address on the group's subnet, beside the group owner's [gateway]. */
     private fun p2pAddress(gateway: String): Pair<NetworkInterface, java.net.InterfaceAddress>? {
@@ -486,6 +487,19 @@ internal class WifiDirectJoin(context: Context) {
             if (awaitGone()) return
             if (groupLeft()) throw ScopedNetworkError.RequestFailed("wifi_direct_other_group_not_removed")
         }
+
+        /**
+         * Returns [frequencyMhz] only when it is a non-DFS 2.4 GHz (`2412..2484`) or non-DFS 5 GHz
+         * UNII-1 (`5180..5240`) / UNII-3 (`5745..5825`) channel that a P2P group owner can beacon on
+         * without DFS master capability; returns `0` for DFS 5 GHz channels (ch 52–144, e.g.
+         * 5260–5720 MHz), 6 GHz channels (≥5925 MHz), or invalid/non-positive values so the glasses
+         * let Android pick a valid channel.
+         */
+        fun usableGroupFrequency(frequencyMhz: Int): Int =
+            when (frequencyMhz) {
+                in 2412..2484, in 5180..5240, in 5745..5825 -> frequencyMhz
+                else -> 0
+            }
 
         /**
          * Whether any of the [tethered] interfaces is a Wi-Fi hotspot: those that are not USB,
