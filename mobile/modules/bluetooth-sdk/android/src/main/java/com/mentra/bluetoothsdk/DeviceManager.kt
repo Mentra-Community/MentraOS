@@ -1579,7 +1579,11 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
                     (DeviceStore.store.get("bluetooth", "dashboard_depth") as? Number)
                         ?.toInt()
                         ?: dashboardDepth // canonical default (2), not 1
-                val d = if (device.type == DeviceTypes.NIMO) rawDepth.coerceIn(0, 10) else rawDepth.coerceIn(1, 4)
+                val d = when (device.type) {
+                    DeviceTypes.NIMO -> rawDepth.coerceIn(0, 10)
+                    DeviceTypes.G1 -> rawDepth.coerceIn(1, 9)
+                    else -> rawDepth.coerceIn(1, 4)
+                }
                 device.setDashboardPosition(h, d)
             },
             2000

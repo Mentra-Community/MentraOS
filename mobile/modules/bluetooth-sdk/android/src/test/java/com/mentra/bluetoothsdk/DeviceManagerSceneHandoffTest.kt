@@ -25,9 +25,11 @@ class DeviceManagerSceneHandoffTest {
     @Before fun setup() { Bridge.initialize(ApplicationProvider.getApplicationContext()) }
 
     @Test @LooperMode(LooperMode.Mode.PAUSED)
-    fun delayedReconnectReplayPreservesNimoDepthEndpoints() {
-        for (depth in listOf(0, 10)) {
+    fun delayedReconnectReplayPreservesDeviceDepthEndpoints() {
+        val endpoints = listOf(DeviceTypes.NIMO to 0, DeviceTypes.NIMO to 10, DeviceTypes.G1 to 1, DeviceTypes.G1 to 9)
+        for ((type, depth) in endpoints) {
             withReadyRecordingDevice { manager, device, _ ->
+                device.type = type
                 DeviceStore.set("bluetooth", "dashboard_height", 7)
                 DeviceStore.set("bluetooth", "dashboard_depth", depth)
                 manager.handleDeviceReady()
