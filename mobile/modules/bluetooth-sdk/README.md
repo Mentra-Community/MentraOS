@@ -568,8 +568,8 @@ console.log(ledAck.state)
 ## Dashboard Content
 
 `setDashboardContent(content)` keeps the standard `$TIME12$ $DATE$ $GBATT$`
-status header and places non-empty content below it after a blank line. Pass the
-exact empty string to reset the dashboard to the status
+status header and places non-empty content on the next line. Start content with
+a newline to leave a blank row. Pass `""` to reset the dashboard to the status
 header only. The template is held in memory for the SDK process/session, and its
 status placeholders are refreshed each time the dashboard renders. Calling this
 method does not open the dashboard; it updates an active contextual dashboard
