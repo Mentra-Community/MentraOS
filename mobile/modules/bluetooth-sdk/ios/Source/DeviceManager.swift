@@ -1136,7 +1136,12 @@ struct ViewState {
             let h = intValue(DeviceStore.shared.get("bluetooth", "dashboard_height")) ?? 4
             // Fall back to the canonical default (2), matching DeviceStore, not 1.
             let rawDepth = intValue(DeviceStore.shared.get("bluetooth", "dashboard_depth")) ?? 2
-            let d = sgc.type == DeviceTypes.NIMO ? min(max(rawDepth, 0), 10) : min(max(rawDepth, 1), 4)
+            let d: Int
+            switch sgc.type {
+            case DeviceTypes.NIMO: d = min(max(rawDepth, 0), 10)
+            case DeviceTypes.G1: d = min(max(rawDepth, 1), 9)
+            default: d = min(max(rawDepth, 1), 4)
+            }
             sgc.setDashboardPosition(h, d)
         }
 

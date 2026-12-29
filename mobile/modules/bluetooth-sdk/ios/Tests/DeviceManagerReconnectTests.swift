@@ -5,14 +5,14 @@ import XCTest
 final class DeviceManagerReconnectTests: XCTestCase {
     private let requests = ["should_send_lc3", "should_send_pcm", "should_send_transcript", "local_stt_fallback_active"]
 
-    func testDelayedReconnectReplayPreservesNimoDepthEndpoints() {
-        for depth in [0, 10] {
+    func testDelayedReconnectReplayPreservesDeviceDepthEndpoints() {
+        for (type, depth) in [(DeviceTypes.NIMO, 0), (DeviceTypes.NIMO, 10), (DeviceTypes.G1, 1), (DeviceTypes.G1, 9)] {
             withRecordingDevice { manager, store in
                 let device = manager.sgc as! ReconnectRecordingDevice
-                device.type = DeviceTypes.NIMO
+                device.type = type
                 store.set("bluetooth", "dashboard_height", 7)
                 store.set("bluetooth", "dashboard_depth", depth)
-                let replayed = expectation(description: "Delayed NIMO depth \(depth)")
+                let replayed = expectation(description: "Delayed \(type) depth \(depth)")
                 replayed.assertForOverFulfill = false
                 device.onPosition = { replayed.fulfill() }
                 manager.handleDeviceReady()
