@@ -6,8 +6,8 @@ import type {SceneBox, SceneTextLayout, SceneTextLine, SceneTextStyle} from "./t
 
 /** Resolve source positions while wrapping, before truncation or inserted ellipses.
  * Matching is sequential within each paragraph: repeated words cannot jump to
- * another occurrence. The wrapper can collapse whitespace, insert CJK spaces,
- * and append a hyphen at a soft break; those don't invent source characters.
+ * another occurrence. The wrapper can collapse whitespace and append a hyphen
+ * at a soft break; those don't invent source characters.
  */
 export function sourceLines(
   text: string,

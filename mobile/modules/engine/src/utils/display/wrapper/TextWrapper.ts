@@ -293,9 +293,9 @@ export class TextWrapper {
     let currentLine = "";
     let currentWidth = 0;
 
-    for (const word of words) {
+    for (const { text: word, spaceBefore } of words) {
       const wordWidth = this.measurer.measureText(word);
-      const needsSpace = currentLine.length > 0;
+      const needsSpace = spaceBefore && currentLine.length > 0;
       const totalWidth = currentWidth + (needsSpace ? spaceWidth : 0) + wordWidth;
 
       if (totalWidth <= maxWidthPx) {
@@ -356,9 +356,9 @@ export class TextWrapper {
     let currentLine = "";
     let currentWidth = 0;
 
-    for (const word of words) {
+    for (const { text: word, spaceBefore } of words) {
       const wordWidth = this.measurer.measureText(word);
-      const needsSpace = currentLine.length > 0;
+      const needsSpace = spaceBefore && currentLine.length > 0;
       const totalWidth = currentWidth + (needsSpace ? spaceWidth : 0) + wordWidth;
 
       if (totalWidth <= maxWidthPx) {
@@ -395,32 +395,33 @@ export class TextWrapper {
   /**
    * Split text into words, handling CJK characters specially.
    * CJK characters are treated as individual "words" since they can break anywhere.
+   * `spaceBefore` says whether the text has whitespace before the word: CJK is
+   * written without spaces, so joining words must not add any.
    */
-  private splitIntoWords(text: string): string[] {
-    const words: string[] = [];
+  private splitIntoWords(text: string): Array<{ text: string; spaceBefore: boolean }> {
+    const words: Array<{ text: string; spaceBefore: boolean }> = [];
     let currentWord = "";
+    let spaceBefore = false;
+    const push = (word: string) => {
+      if (!word) return;
+      words.push({ text: word, spaceBefore });
+      currentWord = "";
+      spaceBefore = false;
+    };
 
     for (const char of text) {
       if (char === " " || char === "\t") {
-        if (currentWord) {
-          words.push(currentWord);
-          currentWord = "";
-        }
+        push(currentWord);
+        spaceBefore = true;
       } else if (isCJKCharacter(char)) {
         // CJK characters are individual words
-        if (currentWord) {
-          words.push(currentWord);
-          currentWord = "";
-        }
-        words.push(char);
+        push(currentWord);
+        push(char);
       } else {
         currentWord += char;
       }
     }
-
-    if (currentWord) {
-      words.push(currentWord);
-    }
+    push(currentWord);
 
     return words;
   }
