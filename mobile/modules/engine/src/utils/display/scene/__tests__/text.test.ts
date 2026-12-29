@@ -126,6 +126,23 @@ describe("render text selection", () => {
       expect(end).toBe(text.trimEnd().length)
     }
   })
+  test("word modes wrap Chinese and Japanese without adding spaces", () => {
+    const wrap = (text: string, w: number, breakMode: "word" | "strict-word") =>
+      processText(text, {...box, w}, {breakMode}, G2_PROFILE).text.split("\n")
+    for (const breakMode of ["word", "strict-word"] as const) {
+      for (const text of [
+        "我们今天早上开会讨论了新的翻译应用",
+        "来週までにデザインを共有します",
+        "我用iPhone测试了实时字幕",
+      ]) {
+        const lines = wrap(text, 100, breakMode)
+        expect(lines.length).toBeGreaterThan(1)
+        expect(lines.join("")).toBe(text)
+      }
+      // Spaces that are in the text stay, one per gap.
+      expect(wrap("你好 世界  hello 朋友们", 100, breakMode)).toEqual(["你好 世界", "hello 朋友们"])
+    }
+  })
   test("inserted hyphens do not steal a literal hyphen from the next line", () => {
     const text = "abcde-fghijklmnop"
     const lines = sourceLines(text, 48, {breakMode: "word"}, NIMO_PROFILE)
