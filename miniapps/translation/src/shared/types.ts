@@ -16,7 +16,11 @@
 export type GlassesDisplayMode = "translation" | "both"
 
 /** Translation settings — persisted in storage, mirrored to the UI. */
+/** `targetLanguage` that follows the person's language in the Mentra App: the default. */
+export const MY_LANGUAGE = "mine"
+
 export interface TranslationSettings {
+  /** `MY_LANGUAGE` (the default), or a language picked here to override it. */
   targetLanguage: string
   displayLines: number
   displayWidth: number
@@ -25,6 +29,8 @@ export interface TranslationSettings {
   showOriginalText: boolean
   /** Glasses: render translation only, or original + translation combined. */
   glassesDisplayMode: GlassesDisplayMode
+  /** The person's language in the Mentra App (`session.language`); null on Mentra Apps before 3.5. */
+  myLanguage: string | null
 }
 
 /** A single translation entry shown in the UI's translation list. */

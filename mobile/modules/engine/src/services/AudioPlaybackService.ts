@@ -1,6 +1,12 @@
-import {createAudioPlayer, AudioPlayer, AudioStatus, setAudioModeAsync} from "expo-audio"
+import {
+  createAudioPlayer,
+  type AudioPlayer,
+  type AudioStatus,
+  setAudioModeAsync,
+  setIsAudioActiveAsync,
+} from "expo-audio"
 import BluetoothSdk from "@mentra/bluetooth-sdk/internal"
-import {AppState, Platform} from "react-native"
+import {Platform} from "react-native"
 import {BgTimer} from "../utils/timers"
 import {setAudioCloudUplinkSuppressed} from "./AudioCloudUplink"
 import {SILENT_AUDIO_SOURCE} from "./audioPlaybackAssets"
@@ -8,6 +14,9 @@ import {SILENT_AUDIO_SOURCE} from "./audioPlaybackAssets"
 const RESTORE_GLASSES_VOLUME_AFTER_PLAYBACK = false
 
 interface AudioPlayRequest {
+  startPositionMs?: number
+  /** How long it may take until it is heard, loading and seeking included, before it fails. No limit when left out. */
+  startupTimeoutMs?: number
   requestId: string
   audioUrl: string
   appId?: string
@@ -33,6 +42,9 @@ type AudioPlaybackCompletion = (
 ) => void
 
 interface PlaybackState {
+  startPositionMs: number
+  startupTimer: number | null
+  hasStarted: boolean
   requestId: string
   audioUrl: string
   uplinkSuppressionId: string
@@ -44,6 +56,7 @@ interface PlaybackState {
 }
 
 interface PendingPlaybackState {
+  startPositionMs: number
   cancelled: boolean
   audioUrl: string
   appId?: string
@@ -59,20 +72,63 @@ export interface AudioStreamOpenRequest {
   /** Channel count. v1 is mono. */
   channels: number
   volume?: number
+  /**
+   * Interrupt other audio when this stream starts: at open, or at the first
+   * write for a prewarmed stream. Default true.
+   */
   stopOtherAudio?: boolean
   /**
-   * Called when the stream ends for any reason (drained after close, aborted,
-   * interrupted by other audio, or native error).
+   * Open the native stream now but treat it as silent until its first write:
+   * it doesn't interrupt other audio, doesn't count as playing, and other
+   * audio leaves it alone.
    */
-  onEnded: (streamId: string, success: boolean, error: string | null, durationMs: number | null) => void
+  prewarm?: boolean
+  /**
+   * Audio queued before playback starts, and the playout cushion after that.
+   * Both platforms honor it; native defaults to 500 ms.
+   */
+  jitterMs?: number
+  /**
+   * Called when the stream ends for any reason (drained after close, aborted,
+   * interrupted by other audio, or native error). `started` is false when it
+   * ended before any audio was written.
+   */
+  onEnded: (
+    streamId: string,
+    success: boolean,
+    error: string | null,
+    durationMs: number | null,
+    started: boolean,
+  ) => void
+}
+
+/** Cloud speech streamed from a URL straight into the native PCM player. */
+export interface AudioPcmUrlRequest {
+  requestId: string
+  appId: string
+  /** Raw signed 16-bit little-endian mono PCM. */
+  url: string
+  /** Request headers, such as the user's sign-in. Never logged. */
+  headers?: Record<string, string>
+  sampleRate: number
+  volume?: number
+  jitterMs?: number
+  stopOtherAudio?: boolean
+  /** Same opt-in, uplink-wide mute as {@link AudioPlayRequest.suppressCloudUplink}. */
+  suppressCloudUplink?: boolean
 }
 
 /** One live PCM stream session, backed by native streaming audio. */
 interface StreamState {
+  /** False until the first write (prewarmed streams only). Unstarted streams are inert. */
+  started: boolean
   streamId: string
   appId: string
   startTime: number
   ended: boolean // Guard against double onEnded
+  stopOtherAudio: boolean
+  /** Cloud-uplink suppression source held while this stream is audible, if any. */
+  uplinkSuppressionId?: string
   onEnded: AudioStreamOpenRequest["onEnded"]
 }
 
@@ -93,34 +149,34 @@ class AudioPlaybackService {
   // enforces one per app; stopOtherAudio interrupts across apps.
   private streams = new Map<string, StreamState>()
   private audioModeConfigured: boolean = false
+  private preparing?: Promise<void>
   // Debounce timer for notifying native that audio stopped
   // Prevents mic toggle flicker when playing back-to-back audio
   // Uses BgTimer to work reliably when app is backgrounded on Android
   private audioStopDebounceTimer: number | null = null
-  // Mentra Live's A2DP route may go idle between prompts. Keep a short warm
-  // window after actual audio so we only pre-roll the first sound after idle.
-  private audioRouteWarmUntil = 0
-  private audioRouteWarmupPromise: Promise<void> | null = null
   // Playback that opted into suppression stays suppressed briefly while its
   // A2DP tail drains. Track those completed sources so a later unsuppressed
   // sound can resume listening immediately instead of inheriting that gate.
   private tailUplinkSuppressions = new Set<string>()
   // Original glasses media volume captured before we bump it for A2DP playback.
   private glassesVolumeRestoreLevel: number | null = null
+  /**
+   * Streams on their way to being audible: being opened (before their
+   * registration in `streams`), or a prewarmed one on its first write.
+   */
+  private startingStreams = 0
+  // iOS only: a sound ended while other audio of ours was still playing, so
+  // releasing the audio session waits until that audio ends too.
+  private sessionReleaseOwed = false
+  private sessionReleaseTimer: number | null = null
+  // The release in flight, which new audio waits for before starting.
+  private sessionRelease: Promise<void> | null = null
   private static readonly AUDIO_STOP_DEBOUNCE_MS = 1500
+  /** How long the app's audio must stay idle before the iOS audio session is released. */
+  private static readonly SESSION_RELEASE_DELAY_MS = 250
   private static readonly A2DP_TAIL_DRAIN_MS = 700
-  private static readonly AUDIO_ROUTE_WARM_WINDOW_MS = 1500
-  private static readonly AUDIO_ROUTE_PREWARM_MS = 200
-  private static readonly AUDIO_ROUTE_PREWARM_SAMPLE_RATE = 16_000
   /** Break accidental same-app replay storms without affecting deliberate later replays. */
   private static readonly DUPLICATE_PLAY_WINDOW_MS = 750
-  private static readonly AUDIO_ROUTE_PREWARM_PCM_BASE64 =
-    "AAAA".repeat(
-      Math.floor(
-        (AudioPlaybackService.AUDIO_ROUTE_PREWARM_MS * AudioPlaybackService.AUDIO_ROUTE_PREWARM_SAMPLE_RATE * 2) /
-          (1000 * 3),
-      ),
-    ) + "AA=="
   /** If glasses report step volume at or below this, bump to FLOOR before A2DP playback. */
   private static readonly GLASSES_VOLUME_LOW_THRESHOLD = 2
   private static readonly GLASSES_VOLUME_FLOOR = 9
@@ -128,29 +184,34 @@ class AudioPlaybackService {
   private constructor() {}
 
   /**
-   * Configure audio mode for playback, re-asserting it on EVERY play.
+   * Configure audio for playback, before EVERY play.
    *
-   * This must run before each play — not just once — because other parts of the
-   * app put the shared iOS AVAudioSession into a record-oriented category and
-   * never restore it. In particular the phone mic (PhoneMic.swift) switches the
-   * session to `.playAndRecord` (sometimes `.voiceChat`/earpiece routing) while
-   * capturing and only deactivates it on stop, leaving the category sticky. A
-   * miniapp like the Recorder records and then immediately plays back through
-   * this service; if we kept the old "configure once" guard, playback would land
-   * in the leftover `.playAndRecord` session and be inaudible on the phone
-   * speaker (the symptom: the progress bar runs but no sound comes out). Calling
-   * setAudioModeAsync with no `allowsRecording` maps to category `.playback`,
-   * reclaiming the speaker route. `audioModeConfigured` is kept only to gate the
-   * one-time log.
+   * On iOS the shared AVAudioSession's category has one owner, the Bluetooth
+   * SDK's AudioSessionOwner, which sets it here: `.playback`, or the phone mic's
+   * `.playAndRecord` (which plays from the speaker) while a mic records (the
+   * phone mic, or a Teams call's). Once the last mic stops, the owner puts
+   * `.playback` back itself, so a miniapp that
+   * records and then plays (the Recorder) is audible on the speaker. Android has
+   * no session category; the SDK call does nothing there.
+   *
+   * expo-audio needs its own mode too (background playback, ducking), and it
+   * keeps it, so setAudioModeAsync runs once. It also always sets the category,
+   * which while a mic records would take the mic's input away (no PCM reaches
+   * the wake word, local STT or the call), so it waits for a play when no mic
+   * records. Until then a sound playing as the app goes to the background
+   * pauses (expo-audio's default) and resumes when the app comes back.
    */
   private async ensureAudioModeConfigured(): Promise<void> {
+    const release = this.holdSession()
+    if (release) await release
     try {
-      await setAudioModeAsync({
-        shouldPlayInBackground: true,
-        playsInSilentMode: true,
-        interruptionMode: "duckOthers",
-      })
-      if (!this.audioModeConfigured) {
+      const micRecording = await BluetoothSdk.configureAudioSessionForPlayback()
+      if (!this.audioModeConfigured && !micRecording) {
+        await setAudioModeAsync({
+          shouldPlayInBackground: true,
+          playsInSilentMode: true,
+          interruptionMode: "duckOthers",
+        })
         this.audioModeConfigured = true
         console.log("AUDIO: Audio mode configured for playback")
       }
@@ -168,12 +229,39 @@ class AudioPlaybackService {
   }
 
   /**
-   * Ensure we have a reusable player instance
+   * Configure the audio session and create the shared player ahead of the
+   * next sound (e.g. on a wake-word detection), without playing anything or
+   * acquiring the microphone.
+   */
+  public prepareForPlayback(): Promise<void> {
+    if (!this.preparing)
+      this.preparing = this.ensureAudioModeConfigured()
+        .then(() => {
+          this.ensurePlayer()
+        })
+        .finally(() => {
+          this.preparing = undefined
+        })
+    return this.preparing
+  }
+
+  /**
+   * Ensure we have a reusable player instance. The default 500 ms status
+   * interval only paces position updates: expo-audio reports play/pause and
+   * completion from player events on both platforms.
    */
   private ensurePlayer(): AudioPlayer {
     if (!this.player) {
       console.log("AUDIO: Creating reusable AudioPlayer instance")
-      this.player = createAudioPlayer(null)
+      // keepAudioSessionActive: by default expo-audio deactivates the shared
+      // iOS audio session 100 ms after this player pauses or finishes if none
+      // of ITS players is playing. It doesn't know about native PCM speech,
+      // which plays through its own AVAudioEngine on the same session, so a
+      // click finishing (or its source being cleared after the A2DP tail)
+      // stopped speech that had just started: it never played and never
+      // finished (rep_01M7C5TKBBSEKN5MAE5KYQM5DD, rep_01M7DRAJVXQXSKQZT873YPV5A5).
+      // This service releases the session itself; see releaseSessionWhenIdle.
+      this.player = createAudioPlayer(null, {keepAudioSessionActive: true})
 
       // Add status listener once - it will handle all playback completions
       this.player.addListener("playbackStatusUpdate", (status: AudioStatus) => {
@@ -181,64 +269,6 @@ class AudioPlaybackService {
       })
     }
     return this.player
-  }
-
-  private markAudioRouteWarm(): void {
-    this.audioRouteWarmUntil = Date.now() + AudioPlaybackService.AUDIO_ROUTE_WARM_WINDOW_MS
-  }
-
-  private isAudioRouteWarm(): boolean {
-    return this.currentPlayback !== null || this.streams.size > 0 || Date.now() < this.audioRouteWarmUntil
-  }
-
-  /**
-   * Wake a cold Android A2DP route with silent PCM before a user-facing sound.
-   *
-   * Do not call pcmStreamClose here: some Bluetooth routes do not advance an
-   * idle AudioTrack playback head, so close waits for its drain timeout. After
-   * exactly 200ms of silence we abort the stream instead, which releases the
-   * pre-roll immediately and lets the real URL playback begin.
-   */
-  private async prewarmAudioRouteIfCold(): Promise<void> {
-    if (Platform.OS !== "android" || this.isAudioRouteWarm()) return
-    // This silent PCM pre-roll is only an anti-clipping optimization. Some
-    // Android devices defer opening its AudioTrack until the host Activity
-    // resumes even though the real URL player supports background playback.
-    // Never let that optional pre-roll block a glasses-initiated prompt.
-    if (AppState.currentState !== "active") {
-      console.log(`AUDIO: Skipping cold-route prewarm while app is ${AppState.currentState}`)
-      return
-    }
-    if (this.audioRouteWarmupPromise) return this.audioRouteWarmupPromise
-
-    const streamId = `audio-route-prewarm-${Date.now()}-${Math.random().toString(36).slice(2)}`
-    const warmup = (async () => {
-      let opened = false
-      const startedAt = Date.now()
-      try {
-        console.log(`AUDIO: Cold route; prewarming with ${AudioPlaybackService.AUDIO_ROUTE_PREWARM_MS}ms silence`)
-        await BluetoothSdk.pcmStreamOpen(streamId, AudioPlaybackService.AUDIO_ROUTE_PREWARM_SAMPLE_RATE, 1, 1)
-        opened = true
-        await BluetoothSdk.pcmStreamWrite(streamId, AudioPlaybackService.AUDIO_ROUTE_PREWARM_PCM_BASE64)
-        await new Promise<void>((resolve) => {
-          BgTimer.setTimeout(resolve, AudioPlaybackService.AUDIO_ROUTE_PREWARM_MS)
-        })
-        await BluetoothSdk.pcmStreamAbort(streamId)
-        opened = false
-        this.markAudioRouteWarm()
-        console.log(`AUDIO: Cold-route prewarm completed in ${Date.now() - startedAt}ms`)
-      } catch (error) {
-        console.warn("AUDIO: Cold-route prewarm failed; continuing with requested audio:", error)
-      } finally {
-        if (opened) await BluetoothSdk.pcmStreamAbort(streamId).catch(() => {})
-      }
-    })()
-    this.audioRouteWarmupPromise = warmup
-    try {
-      await warmup
-    } finally {
-      if (this.audioRouteWarmupPromise === warmup) this.audioRouteWarmupPromise = null
-    }
   }
 
   private async getGlassesMediaVolumeWithTiming() {
@@ -341,7 +371,14 @@ class AudioPlaybackService {
     }
   }
 
+  private clearStartupTimer(playback: PlaybackState): void {
+    if (playback.startupTimer === null) return
+    BgTimer.clearTimeout(playback.startupTimer)
+    playback.startupTimer = null
+  }
+
   private unloadPlaybackSource(playback: PlaybackState, reason: string): void {
+    this.clearStartupTimer(playback)
     if (this.loadedPlayback !== playback) return
     const player = this.player
     if (!player) {
@@ -367,6 +404,74 @@ class AudioPlaybackService {
     } finally {
       if (this.loadedPlayback === playback) this.loadedPlayback = null
     }
+    this.releaseSessionWhenIdle()
+  }
+
+  /**
+   * iOS: deactivate the audio session once a sound of ours has ended and nothing
+   * else of ours is playing, starting or loaded, so audio of other apps that ours
+   * ducked comes back up. This is what expo-audio did on its own after each
+   * sound, except that it never cuts off speech or a stream that is still
+   * playing: then the release waits for that audio to end.
+   */
+  private releaseSessionWhenIdle(): void {
+    if (Platform.OS !== "ios") return
+    if (!this.audioIdle()) {
+      this.sessionReleaseOwed = true
+      return
+    }
+    this.sessionReleaseOwed = false
+    this.cancelSessionRelease()
+    this.sessionReleaseTimer = BgTimer.setTimeout(() => {
+      this.sessionReleaseTimer = null
+      if (!this.audioIdle()) {
+        this.sessionReleaseOwed = true
+        return
+      }
+      const release = setIsAudioActiveAsync(false)
+        .catch((error) => {
+          console.warn("AUDIO: Failed to release the audio session:", error instanceof Error ? error.message : error)
+        })
+        .finally(() => {
+          if (this.sessionRelease === release) this.sessionRelease = null
+        })
+      this.sessionRelease = release
+    }, AudioPlaybackService.SESSION_RELEASE_DELAY_MS)
+  }
+
+  private cancelSessionRelease(): void {
+    if (this.sessionReleaseTimer === null) return
+    BgTimer.clearTimeout(this.sessionReleaseTimer)
+    this.sessionReleaseTimer = null
+  }
+
+  /**
+   * New audio must not start under a release of the session, which would stop
+   * it: put off a release that is due, which this audio's end then owes, and
+   * wait for one already under way.
+   */
+  private holdSession(): Promise<void> | null {
+    if (this.sessionReleaseTimer !== null) {
+      this.cancelSessionRelease()
+      this.sessionReleaseOwed = true
+    }
+    // Nothing to wait for: start without an extra tick, as before.
+    return this.sessionRelease
+  }
+
+  /**
+   * Nothing of ours is audible, about to be, or loaded in the URL player. A
+   * prewarmed stream that hasn't played is silent: it holds no session, and its
+   * first write waits for any release (holdSession) before it plays.
+   */
+  private audioIdle(): boolean {
+    return (
+      this.currentPlayback === null &&
+      this.loadedPlayback === null &&
+      this.pendingPlaybacks.size === 0 &&
+      this.startingStreams === 0 &&
+      ![...this.streams.values()].some((stream) => stream.started && !stream.ended)
+    )
   }
 
   private clearFinishedPlayerAfterTail(playback: PlaybackState): void {
@@ -391,24 +496,42 @@ class AudioPlaybackService {
     this.tailUplinkSuppressions.clear()
   }
 
+  private failPlayback(playback: PlaybackState, message: string): void {
+    if (this.currentPlayback !== playback || playback.completed) return
+    console.error(`AUDIO: Playback failed for ${playback.requestId}: ${message}`)
+    playback.completed = true
+    this.currentPlayback = null
+    if (playback.suppressCloudUplink) {
+      setAudioCloudUplinkSuppressed(playback.uplinkSuppressionId, false)
+    }
+    this.unloadPlaybackSource(playback, "playback failure")
+    this.notifyAudioStopDebounced()
+    void this.restoreGlassesMediaVolume()
+    // Unload and finish bookkeeping before the caller can start offline TTS.
+    playback.onComplete(playback.requestId, false, message, null, "error")
+  }
+
   /**
    * Play audio from a URL.
    * Returns a promise that resolves with playback result when audio finishes or errors.
    */
   public async play(request: AudioPlayRequest, onComplete: AudioPlaybackCompletion): Promise<void> {
     const {requestId, audioUrl, appId, volume = 1.0, stopOtherAudio = true, suppressCloudUplink = false} = request
+    const startPositionMs = Number.isFinite(request.startPositionMs) ? Math.max(0, request.startPositionMs!) : 0
     const now = Date.now()
     const activeDuplicate =
       this.currentPlayback &&
       !this.currentPlayback.completed &&
       this.currentPlayback.appId === appId &&
       this.currentPlayback.audioUrl === audioUrl &&
+      this.currentPlayback.startPositionMs === startPositionMs &&
       now - this.currentPlayback.startTime < AudioPlaybackService.DUPLICATE_PLAY_WINDOW_MS
     const pendingDuplicate = [...this.pendingPlaybacks.values()].some(
       (candidate) =>
         !candidate.cancelled &&
         candidate.appId === appId &&
         candidate.audioUrl === audioUrl &&
+        candidate.startPositionMs === startPositionMs &&
         now - candidate.createdAt < AudioPlaybackService.DUPLICATE_PLAY_WINDOW_MS,
     )
     if (activeDuplicate || pendingDuplicate) {
@@ -417,19 +540,20 @@ class AudioPlaybackService {
       return
     }
 
-    const pending: PendingPlaybackState = {cancelled: false, audioUrl, appId, createdAt: now}
+    const pending: PendingPlaybackState = {cancelled: false, audioUrl, appId, createdAt: now, startPositionMs}
     this.pendingPlaybacks.set(requestId, pending)
 
-    console.log(`AUDIO: Play request ${requestId}${appId ? ` from ${appId}` : ""}: ${audioUrl}`)
+    const loggedUrl = audioUrl.startsWith("data:")
+      ? `${audioUrl.split(",")[0]},[bundled audio]`
+      : /^https?:/i.test(audioUrl)
+        ? audioUrl.split("?")[0]
+        : audioUrl
+    console.log(`AUDIO: Play request ${requestId}${appId ? ` from ${appId}` : ""}: ${loggedUrl}`)
 
+    let loading: PlaybackState | null = null
     try {
       // Ensure audio mode is configured for background playback
       await this.ensureAudioModeConfigured()
-      if (pending.cancelled) {
-        onComplete(requestId, true, null, 0, "interrupted")
-        return
-      }
-      await this.prewarmAudioRouteIfCold()
       if (pending.cancelled) {
         onComplete(requestId, true, null, 0, "interrupted")
         return
@@ -464,6 +588,9 @@ class AudioPlaybackService {
 
       // Store the new playback state
       const playback: PlaybackState = {
+        startPositionMs,
+        startupTimer: null,
+        hasStarted: false,
         requestId,
         audioUrl,
         uplinkSuppressionId: `url:${requestId}`,
@@ -473,17 +600,30 @@ class AudioPlaybackService {
         suppressCloudUplink,
         onComplete,
       }
+      loading = playback
       this.currentPlayback = playback
       this.pendingPlaybacks.delete(requestId)
-      this.markAudioRouteWarm()
       if (playback.suppressCloudUplink) {
         setAudioCloudUplinkSuppressed(playback.uplinkSuppressionId, true)
       }
 
+      const startupTimeoutMs = request.startupTimeoutMs
+      if (startupTimeoutMs !== undefined && Number.isFinite(startupTimeoutMs) && startupTimeoutMs > 0) {
+        playback.startupTimer = BgTimer.setTimeout(() => {
+          playback.startupTimer = null
+          if (playback.hasStarted) return
+          this.failPlayback(playback, `Playback did not start within ${startupTimeoutMs}ms`)
+        }, startupTimeoutMs)
+      }
+
       // Replace the source and play
       // Using replace() reuses the existing ExoPlayer/AudioTrack instead of creating new ones
+      if (startPositionMs > 0) player.pause()
       player.replace({uri: audioUrl})
       this.loadedPlayback = playback
+      if (startPositionMs > 0) await player.seekTo(startPositionMs / 1000)
+      // A newer play/stop may have replaced this request while seeking.
+      if (this.currentPlayback !== playback || playback.completed) return
       player.play()
 
       // Mentra Live volume reads can block up to 5s when the glasses don't
@@ -503,8 +643,10 @@ class AudioPlaybackService {
         console.warn("AUDIO: Failed to notify native of audio start:", e)
       })
 
-      console.log(`AUDIO: Started playback for ${requestId}`)
+      console.log(`AUDIO: Requested native playback for ${requestId}`)
     } catch (error) {
+      // Its end was already reported: it took too long to start, or was stopped, while seeking.
+      if (loading?.completed) return
       if (suppressCloudUplink) {
         setAudioCloudUplinkSuppressed(`url:${requestId}`, false)
       }
@@ -538,6 +680,9 @@ class AudioPlaybackService {
     const pending = this.pendingPlaybacks.get(requestId)
     if (pending) pending.cancelled = true
 
+    // Cloud speech plays as a PCM stream keyed by its request id.
+    if (this.streams.has(requestId)) void this.abortStream(requestId)
+
     if (this.currentPlayback?.requestId === requestId && !this.currentPlayback.completed) {
       this.interruptCurrentPlayback()
     }
@@ -555,7 +700,6 @@ class AudioPlaybackService {
     if (playback.suppressCloudUplink) {
       setAudioCloudUplinkSuppressed(playback.uplinkSuppressionId, false)
     }
-    this.markAudioRouteWarm()
 
     // Pausing alone leaves the URI available to OS/Bluetooth media Play.
     // Unload it unless a newer request has already replaced this source.
@@ -584,11 +728,17 @@ class AudioPlaybackService {
       return
     }
 
+    if (status.playing && !status.isBuffering && status.currentTime * 1000 > playback.startPositionMs) {
+      playback.hasStarted = true
+      this.clearStartupTimer(playback)
+    }
+
     // Check if playback finished
     if (status.didJustFinish) {
       const durationMs = (status.duration || 0) * 1000 // expo-audio uses seconds
       console.log(`AUDIO: Playback finished for ${playback.requestId}, duration: ${durationMs}ms`)
       playback.completed = true
+      this.clearStartupTimer(playback)
 
       // ExoPlayer can report finished before an A2DP sink has audibly drained
       // the last buffered audio. Pausing immediately can clip the tail on
@@ -597,7 +747,6 @@ class AudioPlaybackService {
 
       this.currentPlayback = null
       playback.onComplete(playback.requestId, true, null, durationMs, "completed")
-      this.markAudioRouteWarm()
 
       // Notify native that our app stopped playing audio (debounced)
       this.notifyAudioStopDebounced()
@@ -605,25 +754,15 @@ class AudioPlaybackService {
       return
     }
 
-    // Detect silent playback failures: expo-audio doesn't surface errors to JS,
-    // so when ExoPlayer fails to load/play a URL (network error, HTTP 500, etc.),
-    // the player state goes to "idle" with nothing loaded and no buffering.
-    // We wait 1500ms after play() to avoid false positives during initial load.
-    if (status.playbackState === "idle" && !status.isBuffering && !status.isLoaded) {
-      const elapsedMs = Date.now() - playback.startTime
-      if (elapsedMs > 1500) {
-        console.error(`AUDIO: Playback failed for ${playback.requestId} (player went idle after ${elapsedMs}ms)`)
-        playback.completed = true
-        this.currentPlayback = null
-        if (playback.suppressCloudUplink) {
-          setAudioCloudUplinkSuppressed(playback.uplinkSuppressionId, false)
-        }
-        this.unloadPlaybackSource(playback, "playback failure")
-        playback.onComplete(playback.requestId, false, "Playback failed (player went idle)", null, "error")
-        this.markAudioRouteWarm()
-        this.notifyAudioStopDebounced()
-        void this.restoreGlassesMediaVolume()
-      }
+    // iOS "failed" is terminal even during startup. Android's unloaded idle
+    // status can also occur during source replacement, so retain its grace period.
+    const wentIdle = status.playbackState === "idle" && !status.isBuffering && !status.isLoaded
+    const elapsedMs = Date.now() - playback.startTime
+    if (status.playbackState === "failed" || (wentIdle && elapsedMs > 1500)) {
+      this.failPlayback(
+        playback,
+        wentIdle ? "Playback failed (player went idle)" : "Playback failed (native player failed)",
+      )
     }
   }
 
@@ -659,35 +798,70 @@ class AudioPlaybackService {
    * following the media route such as A2DP to connected glasses.
    */
   public async openStream(request: AudioStreamOpenRequest): Promise<void> {
-    const {streamId, appId, sampleRate, channels, volume = 1.0, stopOtherAudio = true} = request
-    console.log(`AUDIO: Stream open ${streamId} from ${appId}: rate=${sampleRate} ch=${channels}`)
+    const {streamId, appId, sampleRate, channels, volume = 1.0, stopOtherAudio = true, jitterMs} = request
+    const prewarm = request.prewarm === true
+    console.log(
+      `AUDIO: Stream open ${streamId} from ${appId}: rate=${sampleRate} ch=${channels}` +
+        (jitterMs === undefined ? "" : ` jitterMs=${jitterMs}`) +
+        (prewarm ? " prewarm" : ""),
+    )
 
-    await this.ensureAudioModeConfigured()
-    await this.prewarmAudioRouteIfCold()
+    // Counted as audio of ours from here, so no release of the iOS session
+    // starts while it is being opened.
+    this.startingStreams++
+    try {
+      await this.ensureAudioModeConfigured()
 
-    if (stopOtherAudio) {
-      if (this.currentPlayback && !this.currentPlayback.completed) {
-        console.log("AUDIO: Interrupting current playback for new stream")
-        this.interruptCurrentPlayback(true)
-      }
-      await this.abortAllStreams(streamId)
+      // A prewarmed stream is silent until its first write, so it interrupts
+      // other audio then, not now.
+      if (stopOtherAudio && !prewarm) await this.stopOtherAudio(streamId)
+
+      await BluetoothSdk.pcmStreamOpen(streamId, sampleRate, channels, Math.max(0, Math.min(1, volume)), jitterMs)
+    } catch (error) {
+      this.startingStreams--
+      // A release put off for this open is due again: nothing of this stream plays.
+      if (this.sessionReleaseOwed) this.releaseSessionWhenIdle()
+      throw error
     }
-
-    await BluetoothSdk.pcmStreamOpen(streamId, sampleRate, channels, Math.max(0, Math.min(1, volume)))
-    this.releaseTailUplinkSuppressions()
+    this.startingStreams--
 
     const stream: StreamState = {
       streamId,
       appId,
       startTime: Date.now(),
       ended: false,
+      started: false,
+      stopOtherAudio,
       onEnded: request.onEnded,
     }
     this.streams.set(streamId, stream)
-    this.markAudioRouteWarm()
 
+    if (!prewarm) this.startStreamAudio(stream)
+    // A prewarmed stream stays silent and may never play: a release this open put
+    // off is due again now. An audible one keeps owing it until it ends.
+    else if (this.sessionReleaseOwed) this.releaseSessionWhenIdle()
+  }
+
+  /** Interrupt URL playback and every stream that is audible, sparing `exceptStreamId`. */
+  private async stopOtherAudio(exceptStreamId: string): Promise<void> {
+    if (this.currentPlayback && !this.currentPlayback.completed) {
+      console.log("AUDIO: Interrupting current playback for new stream")
+      this.interruptCurrentPlayback(true)
+    }
+    await this.abortAllStreams(exceptStreamId)
+  }
+
+  private startStreamAudio(stream: StreamState, suppressCloudUplink = false): void {
+    if (stream.started) return
+    stream.started = true
+    if (suppressCloudUplink) {
+      stream.uplinkSuppressionId = `stream:${stream.streamId}`
+      setAudioCloudUplinkSuppressed(stream.uplinkSuppressionId, true)
+    } else {
+      this.releaseTailUplinkSuppressions()
+    }
     // Cancel any pending "stopped" notification and mark our app as playing
-    // audio. PCM streams intentionally do not suppress cloud STT.
+    // audio. Streams suppress cloud STT only when the caller opts in.
     if (this.audioStopDebounceTimer !== null) {
       BgTimer.clearTimeout(this.audioStopDebounceTimer)
       this.audioStopDebounceTimer = null
@@ -710,12 +884,34 @@ class AudioPlaybackService {
     if (!stream || stream.ended) {
       throw new Error(`stream ${streamId} is not open`)
     }
+    const firstWrite = !stream.started
+    if (firstWrite) this.startingStreams++
     try {
-      return await BluetoothSdk.pcmStreamWrite(streamId, base64)
+      if (firstWrite) {
+        // A prewarmed stream becomes audible now: never under a release of the
+        // iOS session, and after interrupting other audio.
+        const release = this.holdSession()
+        if (release) await release
+        if (stream.stopOtherAudio) await this.stopOtherAudio(streamId)
+        if (stream.ended) throw new Error(`stream ${streamId} is not open`)
+      }
+      const result = await BluetoothSdk.pcmStreamWrite(streamId, base64)
+      if (firstWrite) this.startStreamAudio(stream)
+      return result
     } catch (error) {
+      if (firstWrite && stream.ended) throw error
       const message = error instanceof Error ? error.message : String(error)
+      if (firstWrite && /not open/i.test(message)) {
+        // Native closed this prewarmed stream when the audio route changed
+        // before it played. That's an ordinary end, not a playback error: the
+        // caller sees "not open" and opens a fresh stream on the current route.
+        this.endStream(stream, true, null, 0)
+        throw new Error(`stream ${streamId} is not open`)
+      }
       this.endStream(stream, false, message, Date.now() - stream.startTime)
       throw error
+    } finally {
+      if (firstWrite) this.startingStreams--
     }
   }
 
@@ -747,10 +943,14 @@ class AudioPlaybackService {
     }
   }
 
-  /** Abort every active stream (optionally sparing one about to replace them). */
-  private async abortAllStreams(exceptStreamId?: string): Promise<void> {
+  /**
+   * Abort every audible stream (optionally sparing one about to replace them).
+   * Prewarmed streams that haven't received audio are not playing anything, so
+   * they are left alone unless `includeUnstarted` is set.
+   */
+  private async abortAllStreams(exceptStreamId?: string, includeUnstarted = false): Promise<void> {
     const streamIds = [...this.streams.values()]
-      .filter((stream) => stream.streamId !== exceptStreamId)
+      .filter((stream) => stream.streamId !== exceptStreamId && (includeUnstarted || stream.started))
       .map((stream) => stream.streamId)
     await Promise.all(streamIds.map((streamId) => this.abortStream(streamId)))
   }
@@ -760,13 +960,85 @@ class AudioPlaybackService {
     if (stream.ended) return
     stream.ended = true
     this.streams.delete(stream.streamId)
-    this.markAudioRouteWarm()
+    const suppressionId = stream.uplinkSuppressionId
+    if (suppressionId) {
+      // Keep the uplink muted while the A2DP tail drains, like URL playback.
+      this.tailUplinkSuppressions.add(suppressionId)
+      BgTimer.setTimeout(() => {
+        if (this.tailUplinkSuppressions.delete(suppressionId)) setAudioCloudUplinkSuppressed(suppressionId, false)
+      }, AudioPlaybackService.A2DP_TAIL_DRAIN_MS)
+    }
+    // A sound that ended while this stream played left the session release to it.
+    if (this.sessionReleaseOwed) this.releaseSessionWhenIdle()
     // Only signal "audio stopped" when nothing else is making noise.
-    if (this.streams.size === 0 && (!this.currentPlayback || this.currentPlayback.completed)) {
+    if (stream.started && !this.isPlaying()) {
       this.notifyAudioStopDebounced()
       void this.restoreGlassesMediaVolume()
     }
-    stream.onEnded(stream.streamId, success, error, durationMs)
+    stream.onEnded(stream.streamId, success, error, durationMs, stream.started)
+  }
+
+  /**
+   * Stream cloud speech from `url` (raw 16-bit little-endian mono PCM) into the
+   * native PCM player as it downloads. The audio never crosses into
+   * JavaScript. `onComplete` fires once: `completed` after the whole body
+   * played, `interrupted` after cancelPlayback / stopForApp / other audio, or
+   * `error` on an HTTP or network failure (anything already played stays
+   * played).
+   */
+  public async playPcmUrl(request: AudioPcmUrlRequest, onComplete: AudioPlaybackCompletion): Promise<void> {
+    const {requestId, appId, url, headers, sampleRate, volume = 1.0, jitterMs, stopOtherAudio = true} = request
+    console.log(
+      `AUDIO: PCM URL ${requestId} from ${appId}: rate=${sampleRate}` +
+        (jitterMs === undefined ? "" : ` jitterMs=${jitterMs}`),
+    )
+    let settled = false
+    // Stays false unless native reports the whole body played; an abort ends the stream first.
+    let playedToEnd = false
+    const finish: AudioPlaybackCompletion = (id, success, error, duration, reason) => {
+      if (settled) return
+      settled = true
+      onComplete(id, success, error, duration, reason)
+    }
+    const stream: StreamState = {
+      streamId: requestId,
+      appId,
+      startTime: Date.now(),
+      ended: false,
+      started: false,
+      stopOtherAudio,
+      onEnded: (id, success, error, durationMs) =>
+        finish(id, success, error, durationMs, success ? (playedToEnd ? "completed" : "interrupted") : "error"),
+    }
+    this.streams.set(requestId, stream)
+    // Speech counts as playing from the request on, so stop/interrupt reach it.
+    this.startStreamAudio(stream, request.suppressCloudUplink === true)
+    try {
+      await this.ensureAudioModeConfigured()
+      if (stream.ended) return
+      if (stopOtherAudio) await this.stopOtherAudio(requestId)
+      if (stream.ended) return
+      const result = await BluetoothSdk.pcmStreamPlayUrl(
+        requestId,
+        url,
+        sampleRate,
+        Math.max(0, Math.min(1, volume)),
+        jitterMs,
+        headers,
+      )
+      playedToEnd = true
+      this.endStream(stream, true, null, result?.durationMs ?? Date.now() - stream.startTime)
+    } catch (error) {
+      // An abort already ended the stream as interrupted; ignore its rejection.
+      if (stream.ended) return
+      // Keep the native code (unreachable, http_error, unsupported_format, network_error,
+      // "not open") so the caller can tell a refused request from a dropped one.
+      const code = (error as {code?: unknown} | null)?.code
+      const text = error instanceof Error ? error.message : String(error)
+      const message = typeof code === "string" && code && !text.includes(code) ? `${code}: ${text}` : text
+      console.warn(`AUDIO: PCM URL ${requestId} failed: ${message}`)
+      this.endStream(stream, false, message, Date.now() - stream.startTime)
+    }
   }
 
   /** Stream twin of ensureGlassesMediaVolumeForA2dp, guarded by stream.ended. */
@@ -792,30 +1064,45 @@ class AudioPlaybackService {
   /**
    * Stop playback for a specific app.
    * If appId is not provided, stops all playback.
+   *
+   * Prewarmed streams that haven't received audio are kept (speaker.stop() has
+   * nothing of theirs to stop) unless `includeUnstarted` is set, which teardown
+   * paths use so no native stream outlives its miniapp.
    */
-  public async stopForApp(appId?: string): Promise<void> {
-    // Abort this app's live PCM streams too (miniapp stop/disconnect path).
-    const streamIds = [...this.streams.values()]
-      .filter((stream) => !appId || stream.appId === appId)
-      .map((stream) => stream.streamId)
-    await Promise.all(streamIds.map((streamId) => this.abortStream(streamId)))
-
-    if (!this.currentPlayback || this.currentPlayback.completed) return
-
-    if (!appId || this.currentPlayback.appId === appId) {
+  public async stopForApp(appId?: string, options: {includeUnstarted?: boolean} = {}): Promise<void> {
+    // Settle URL playback before awaiting the native stream aborts below. A
+    // request still configuring audio has not reached the player yet, so the
+    // stop must cancel it here; and a play() issued while those aborts run is
+    // newer than this stop, so it must not be interrupted when they return.
+    this.cancelPendingPlaybacks(appId)
+    if (this.currentPlayback && !this.currentPlayback.completed && (!appId || this.currentPlayback.appId === appId)) {
       console.log(`AUDIO: Stopping playback for app ${appId || "(all)"}`)
       this.interruptCurrentPlayback()
     }
+
+    // Abort this app's live PCM streams too (miniapp stop/disconnect path).
+    const streamIds = [...this.streams.values()]
+      .filter((stream) => (!appId || stream.appId === appId) && (options.includeUnstarted || stream.started))
+      .map((stream) => stream.streamId)
+    await Promise.all(streamIds.map((streamId) => this.abortStream(streamId)))
   }
 
   /**
    * Stop all audio playback
    */
   public async stopAll(): Promise<void> {
-    await this.abortAllStreams()
+    this.cancelPendingPlaybacks()
     if (this.currentPlayback && !this.currentPlayback.completed) {
       console.log("AUDIO: Stopping all playback")
       this.interruptCurrentPlayback()
+    }
+    await this.abortAllStreams(undefined, true)
+  }
+
+  /** Keep requests that have not reached the native player from starting later. */
+  private cancelPendingPlaybacks(appId?: string): void {
+    for (const pending of this.pendingPlaybacks.values()) {
+      if (!appId || pending.appId === appId) pending.cancelled = true
     }
   }
 
@@ -823,7 +1110,10 @@ class AudioPlaybackService {
    * Check if audio is currently playing
    */
   public isPlaying(): boolean {
-    return (this.currentPlayback !== null && !this.currentPlayback.completed) || this.streams.size > 0
+    return (
+      (this.currentPlayback !== null && !this.currentPlayback.completed) ||
+      [...this.streams.values()].some((stream) => stream.started && !stream.ended)
+    )
   }
 
   /**
@@ -834,7 +1124,9 @@ class AudioPlaybackService {
     if (this.currentPlayback && !this.currentPlayback.completed && this.currentPlayback.appId) {
       appIds.add(this.currentPlayback.appId)
     }
-    for (const stream of this.streams.values()) appIds.add(stream.appId)
+    for (const stream of this.streams.values()) {
+      if (stream.started && !stream.ended) appIds.add(stream.appId)
+    }
     return [...appIds]
   }
 
@@ -842,14 +1134,15 @@ class AudioPlaybackService {
    * Get number of active playbacks
    */
   public getActiveCount(): number {
-    return (this.currentPlayback && !this.currentPlayback.completed ? 1 : 0) + this.streams.size
+    const audibleStreams = [...this.streams.values()].filter((stream) => stream.started).length
+    return (this.currentPlayback && !this.currentPlayback.completed ? 1 : 0) + audibleStreams
   }
 
   /**
    * Release the player entirely (call when app is shutting down)
    */
   public release(): void {
-    void this.abortAllStreams()
+    void this.abortAllStreams(undefined, true)
     if (this.currentPlayback && !this.currentPlayback.completed) {
       this.interruptCurrentPlayback()
     } else {

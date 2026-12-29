@@ -1,12 +1,15 @@
-import {getModelCapabilities} from "@mentra/engine"
 import {useState, useEffect} from "react"
-import {View, ViewStyle, TextStyle, ScrollView} from "react-native"
+import {Pressable, View, ViewStyle, TextStyle, ScrollView} from "react-native"
 
-import {Header, Screen, Text} from "@/components/ignite"
+import {Screen, Text} from "@/components/ignite"
+import {useColumnBack} from "@/components/ignite/columnBack"
+import {FLOATING_TOUCH_INSET, FloatingRoundButton} from "@/components/glasses/Gallery/FloatingControls"
 import {GalleryCameraRollSetting} from "@/components/glasses/Gallery/GalleryCameraRollSetting"
-import InfoCardSection from "@/components/ui/InfoCard"
-import {RouteButton} from "@/components/ui/RouteButton"
+import {GALLERY} from "@/components/glasses/Gallery/galleryMetrics"
+import {SETTINGS_LIST, SettingsGroup, SettingsStat} from "@/components/settings/SettingsList"
+import {useSaferAreaInsets} from "@/contexts/SaferAreaContext"
 import {useAppTheme} from "@/contexts/ThemeContext"
+import {useEngineSnapshot} from "@/hooks/useEngineSnapshot"
 import {useNavigationStore} from "@/stores/navigation"
 import {translate} from "@/i18n"
 import {engine, SETTINGS, useSetting} from "@mentra/engine"
@@ -15,14 +18,22 @@ import {ThemedStyle} from "@/theme"
 import showAlert from "@/utils/AlertUtils"
 
 export default function GallerySettingsScreen() {
-  const {goBack, push} = useNavigationStore.getState()
+  const {goBack} = useNavigationStore.getState()
   const {theme, themed} = useAppTheme()
+  const insets = useSaferAreaInsets()
   const [defaultWearable] = useSetting(SETTINGS.default_wearable.key)
+  // On a screen with a side column, Back is the system's bar's there, as every screen's is; here it floats.
+  const backInColumn = useColumnBack(goBack)
 
   const [localPhotoCount, setLocalPhotoCount] = useState(0)
   const [localVideoCount, setLocalVideoCount] = useState(0)
-  const [glassesPhotoCount, setGlassesPhotoCount] = useState(0)
-  const [glassesVideoCount, setGlassesVideoCount] = useState(0)
+  const glassesConnected =
+    useEngineSnapshot(engine.glasses.status, (onChange) => engine.glasses.onStatus(onChange)).state === "connected"
+  const {glassesGallery} = useEngineSnapshot(engine.gallery.status, (onChange) => engine.gallery.onStatus(onChange))
+
+  useEffect(() => {
+    if (glassesConnected) void engine.gallery.refreshStatus()
+  }, [glassesConnected])
   const [totalStorageSize, setTotalStorageSize] = useState(0)
   const [isLoadingStats, setIsLoadingStats] = useState(true)
 
@@ -54,13 +65,6 @@ export default function GallerySettingsScreen() {
       setLocalPhotoCount(photos)
       setLocalVideoCount(videos)
       setTotalStorageSize(size)
-
-      // Try to get glasses status from global event if available
-      // Note: This won't be real-time, just shows last known status
-      // We don't have direct access to gallery status here, so we'll show 0
-      // The real implementation would need to query this via BLE
-      setGlassesPhotoCount(0)
-      setGlassesVideoCount(0)
     } catch (error) {
       console.error("[GallerySettings] Error loading stats:", error)
     } finally {
@@ -119,88 +123,127 @@ export default function GallerySettingsScreen() {
     return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
   }
 
-  let features = getModelCapabilities(defaultWearable)
+  const glassesName = defaultWearable || translate("glasses:title")
+  const onGlasses = (count: number) => (glassesConnected && glassesGallery.known ? count.toString() : "—")
+  const nothingToDelete = isLoadingStats || localPhotoCount + localVideoCount === 0
 
   return (
-    <Screen preset="fixed">
-      <Header title={translate("glasses:gallerySettings")} leftIcon="chevron-left" onLeftPress={() => goBack()} />
+    // The page starts below the status bar and below the row of the floating Back button and the host's capsule,
+    // so its text never runs under the clock or under a control. It reaches the bottom of the screen, and its
+    // content keeps clear of the system's navigation bar itself. The page has nothing to type in, and on Android the keyboard-avoiding view
+    // could otherwise end it above that bar.
+    <Screen preset="fixed" safeAreaEdges={["top"]} className="px-0" KeyboardAvoidingViewProps={{enabled: false}}>
       <ScrollView
         showsVerticalScrollIndicator={false}
-        style={{marginHorizontal: -theme.spacing.s4, paddingHorizontal: theme.spacing.s4}}>
-        {/* Camera Settings button for glasses with configurable button */}
-        {features?.hasButton && (
-          <View style={[themed($section), {marginTop: theme.spacing.s4}]}>
-            <RouteButton
-              label={translate("settings:cameraSettings")}
-              onPress={() => push("/miniapps/settings/camera")}
-            />
-          </View>
-        )}
+        style={{marginTop: GALLERY.capsule.top + GALLERY.capsule.height + theme.spacing.s2}}
+        contentContainerStyle={[
+          themed($content),
+          {
+            paddingTop: theme.spacing.s2,
+            // The last row can be scrolled clear of the system's navigation bar or home indicator.
+            paddingBottom: insets.bottom + theme.spacing.s6,
+          },
+        ]}>
+        <Text weight="bold" text={translate("glasses:gallery")} style={themed($eyebrow)} />
+        {/* The page's name for a screen reader and the routines is Gallery Settings, as its button in Gallery is. */}
+        <Text
+          weight="bold"
+          text={translate("glasses:gallerySettingsTitle")}
+          accessibilityLabel={translate("glasses:gallerySettings")}
+          style={themed($title)}
+        />
 
-        <View style={themed($sectionCompact)}>
-          <Text style={themed($sectionTitle)}>{translate("glasses:automaticSync")}</Text>
-          <GalleryCameraRollSetting />
-        </View>
+        <View style={$groups}>
+          <SettingsGroup title={translate("glasses:gallerySettingsSync")}>
+            <GalleryCameraRollSetting />
+          </SettingsGroup>
 
-        <Text style={themed($sectionTitle)}>{translate("glasses:storageInfo")}</Text>
-
-        <View style={themed($section)}>
-          <InfoCardSection
-            items={[
-              {
-                label: translate("glasses:photosOnPhone"),
-                value: localPhotoCount.toString(),
-              },
-              {
-                label: translate("glasses:videosOnPhone"),
-                value: localVideoCount.toString(),
-              },
-              {
-                label: translate("glasses:photosOnGlasses", {
-                  glassesName: defaultWearable || translate("glasses:title"),
-                }),
-                value: glassesPhotoCount > 0 ? glassesPhotoCount.toString() : "—",
-              },
-              {
-                label: translate("glasses:videosOnGlasses", {
-                  glassesName: defaultWearable || translate("glasses:title"),
-                }),
-                value: glassesVideoCount > 0 ? glassesVideoCount.toString() : "—",
-              },
-              {
-                label: translate("glasses:storageUsed"),
-                value: formatBytes(totalStorageSize),
-              },
-            ]}
-          />
-        </View>
-
-        <View style={themed($section)}>
-          <RouteButton
-            label={translate("glasses:deleteAllPhotos")}
-            onPress={handleDeleteAll}
-            preset="destructive"
-            disabled={isLoadingStats || localPhotoCount + localVideoCount === 0}
-          />
+          <SettingsGroup title={translate("glasses:gallerySettingsStorage")}>
+            <View style={$stats}>
+              <SettingsStat label={translate("glasses:photosOnPhone")} value={localPhotoCount.toString()} />
+              <SettingsStat label={translate("glasses:videosOnPhone")} value={localVideoCount.toString()} />
+              <SettingsStat
+                label={translate("glasses:photosOnGlasses", {glassesName})}
+                value={onGlasses(glassesGallery.photos)}
+              />
+              <SettingsStat
+                label={translate("glasses:videosOnGlasses", {glassesName})}
+                value={onGlasses(glassesGallery.videos)}
+              />
+              <SettingsStat label={translate("glasses:storageUsed")} value={formatBytes(totalStorageSize)} />
+            </View>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={translate("glasses:deleteAllPhotos")}
+              accessibilityState={{disabled: nothingToDelete}}
+              disabled={nothingToDelete}
+              onPress={handleDeleteAll}
+              style={({pressed}) => [$deleteButton, (pressed || nothingToDelete) && $dimmed]}>
+              <Text weight="semibold" text={translate("glasses:deleteAllPhotos")} style={themed($deleteText)} />
+            </Pressable>
+          </SettingsGroup>
         </View>
       </ScrollView>
+
+      {/* Floating at the top left, on the line of the host's capsule. */}
+      {!backInColumn && (
+        <View
+          style={[
+            $back,
+            {top: GALLERY.capsule.top - FLOATING_TOUCH_INSET, left: GALLERY.capsule.side - FLOATING_TOUCH_INSET},
+          ]}>
+          <FloatingRoundButton
+            icon="chevron-left"
+            onPress={() => goBack()}
+            accessibilityLabel={translate("common:back")}
+            testID="navigation.back"
+          />
+        </View>
+      )}
     </Screen>
   )
 }
 
-const $section: ThemedStyle<ViewStyle> = ({spacing}) => ({
-  marginBottom: spacing.s6,
+const $content: ThemedStyle<ViewStyle> = ({spacing}) => ({
+  paddingHorizontal: spacing.s6,
 })
 
-const $sectionCompact: ThemedStyle<ViewStyle> = ({spacing}) => ({
-  marginBottom: spacing.s3,
+const $eyebrow: ThemedStyle<TextStyle> = ({colors}) => ({
+  ...SETTINGS_LIST.heading,
+  color: colors.primary,
+  textTransform: "uppercase",
 })
 
-const $sectionTitle: ThemedStyle<TextStyle> = ({colors, spacing}) => ({
-  fontSize: 14,
+const $title: ThemedStyle<TextStyle> = ({colors}) => ({
   color: colors.text,
-  lineHeight: 20,
-  letterSpacing: 0,
-  marginBottom: spacing.s2,
-  marginTop: spacing.s3,
+  fontSize: GALLERY.title.fontSize,
+  lineHeight: GALLERY.title.lineHeight,
+  marginTop: 2,
+})
+
+const $groups: ViewStyle = {
+  marginTop: 20,
+  gap: SETTINGS_LIST.groupGap,
+}
+
+// The facts sit closer together than the settings above them.
+const $stats: ViewStyle = {
+  gap: 12,
+}
+
+const $back: ViewStyle = {
+  position: "absolute",
+}
+
+const $deleteButton: ViewStyle = {
+  alignSelf: "flex-start",
+  height: 36,
+  justifyContent: "center",
+}
+
+const $dimmed: ViewStyle = {opacity: 0.4}
+
+const $deleteText: ThemedStyle<TextStyle> = ({colors}) => ({
+  ...SETTINGS_LIST.label,
+  color: colors.destructive,
 })

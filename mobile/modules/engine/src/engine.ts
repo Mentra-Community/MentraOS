@@ -8,14 +8,17 @@
  * remain in a private MentraOS host package; they shrink as screens move onto
  * `engine.*`.
  */
+import {installNativeLogConsole} from "@mentra/glasses-media"
 import {
   configure,
   getConfigValues,
+  isFeatureEnabled,
   start as bootstrapStart,
   stop as bootstrapStop,
+  updateMiniappPolicy,
   updateUiSeams,
 } from "./runtime/bootstrap"
-import {cloudClientService} from "./services/CloudClientService"
+import {cloudClientService, fleetDesiredStateClient} from "./services/CloudClientService"
 import {hydrateDeviceStore, demoteOrphanedDefaultWearable} from "./services/DeviceStoreHydration"
 import {startGlassesSettingsSync, stopGlassesSettingsSync} from "./services/GlassesSettingsSync"
 import {
@@ -26,13 +29,20 @@ import {
 import {startOtaService, stopOtaService} from "./services/OtaService"
 import {startAudioCloudUplink, stopAudioCloudUplink} from "./services/AudioCloudUplink"
 import {startSupportProfileSync, stopSupportProfileSync} from "./services/SupportProfileSync"
+import {startFleetReporter, stopFleetReporter} from "./services/fleet/FleetReporter"
+import {startAssignmentReconciler, stopAssignmentReconciler} from "./services/fleet/assignmentReconcilerHost"
+import {setFleetInventorySource} from "./services/fleet/fleetCollector"
+import {registryInventorySource} from "./services/fleet/registryInventorySource"
 import {startDeviceEventRouter, stopDeviceEventRouter} from "./services/DeviceEventRouter"
+import localSttFallbackCoordinator from "./services/LocalSttFallbackCoordinator"
+import {wakeWordService} from "./services/WakeWordService"
 import {startPhoneNotificationsSync, stopPhoneNotificationsSync} from "./services/PhoneNotificationsSync"
-import {startCaptionsTesterReportService, stopCaptionsTesterReportService} from "./services/CaptionsTesterReportService"
 import {
   startMentraJSCrashloopReportService,
   stopMentraJSCrashloopReportService,
 } from "./services/MentraJSCrashloopReportService"
+import {startBesCrashReportService, stopBesCrashReportService} from "./services/BesCrashReportService"
+import {startWifiDirectJoinReportService, stopWifiDirectJoinReportService} from "./services/WifiDirectJoinReportService"
 import {ensureMiniappEngine, stopMiniappEngine} from "./services/MiniappEngine"
 import localMiniappRuntime from "./services/LocalMiniappRuntime"
 import displayProcessor from "./services/DisplayProcessor"
@@ -58,12 +68,18 @@ export const engine = {
   configure,
   /** Merge host-UI seams on a running runtime (scan overlay, wifi setup, …). */
   updateUiSeams,
+  /** Replace a workspace's miniapp catalog on a running runtime; running miniapps get their configuration again. */
+  updateMiniappPolicy(policy: Parameters<typeof updateMiniappPolicy>[0]) {
+    updateMiniappPolicy(policy)
+    localMiniappRuntime.pushAllConfiguration()
+  },
   /** Start the runtime: mark started + construct/connect the cloud client + begin
    * syncing device settings to the glasses. */
   async start() {
     // Reports attach recent phone logs, so engine owns console interception for
     // OEM hosts too. Idempotent; the Mentra host may start it earlier.
     logBuffer.startConsoleInterception()
+    installNativeLogConsole()
     await bootstrapStart()
     // Construct + connect the cloud client so the documented configure()+start()
     // lifecycle yields a live engine.session for OEMs. Idempotent for repeated
@@ -117,18 +133,26 @@ export const engine = {
         )
       }
       startSupportProfileSync()
+      // Fleet: after the token sync above, so the account is usually known and the collector starts synchronously,
+      // here inside start(), before the host restores miniapps (MantleManager awaits engine.start() before
+      // autostartLocalMiniapps()). When the account is not known yet, those launches wait for the collector.
+      setFleetInventorySource(registryInventorySource)
+      startFleetReporter()
+      startAssignmentReconciler(fleetDesiredStateClient)
     }
     // Push device-setting changes to the glasses for ANY host, so
     // engine.glasses.settings.set() reaches the device (not just the Mentra app).
     startGlassesSettingsSync()
     // Same for phone-notification config -> the native listener (Android).
     startPhoneNotificationsSync()
-    // Android internal/e2e: laptop captions tester can broadcast a failure intent;
-    // engine owns turning that into a Cloud V2 report.
-    if (cloudClientService.hasCore()) startCaptionsTesterReportService()
     // MentraJS crashloop-disabled is runtime state; engine owns filing the
     // automatic report while hosts only render alert/telemetry side effects.
     if (cloudClientService.hasCore()) startMentraJSCrashloopReportService()
+    // Glasses-detected BES crashes and unexpected resets become one Cloud
+    // report per incident; the glasses upload their bundle after the ack.
+    if (cloudClientService.hasCore()) startBesCrashReportService()
+    // A failed Wi-Fi Direct join becomes one Cloud report, whichever feature held the link.
+    if (cloudClientService.hasCore()) startWifiDirectJoinReportService()
     // Bring up the local-miniapp engine so a bare OEM can run MentraJS miniapps:
     // the LocalMiniappRuntime (registry + WebView bridge), the MentraJS router
     // (crust-bound spawn/dispatch pump + launcher wiring), the DisplayProcessor
@@ -140,6 +164,12 @@ export const engine = {
     ensureMiniappEngine()
     displayProcessor.attachToRuntime()
     gallerySyncService.initialize()
+    // Voice models load now, before the host restores any miniapp, and stay
+    // loaded: no session waits for "Hey Mentra" or on-device speech to load.
+    if (isFeatureEnabled("onDeviceSpeech")) {
+      wakeWordService.preload()
+      void localSttFallbackCoordinator.preload()
+    }
   },
   /** Stop the runtime: tear down the settings sync + cloud client + mark stopped.
    * Each step is guarded so one failing teardown can't skip the rest and leak
@@ -158,9 +188,13 @@ export const engine = {
     await safely("ota service", stopOtaService)
     await safely("audio cloud uplink", stopAudioCloudUplink)
     await safely("support profile sync", stopSupportProfileSync)
+    await safely("assignment reconciler", stopAssignmentReconciler)
+    await safely("fleet reporter", stopFleetReporter)
+    await safely("fleet inventory source", () => setFleetInventorySource(null))
     await safely("phone notifications sync", stopPhoneNotificationsSync)
-    await safely("captions tester report service", stopCaptionsTesterReportService)
     await safely("mentrajs crashloop report service", stopMentraJSCrashloopReportService)
+    await safely("bes crash report service", stopBesCrashReportService)
+    await safely("wifi direct join report service", stopWifiDirectJoinReportService)
     await safely("miniapp engine", stopMiniappEngine)
     await safely("local miniapp runtime", () => localMiniappRuntime.cleanup())
     await safely("display processor", () => displayProcessor.detachFromRuntime())

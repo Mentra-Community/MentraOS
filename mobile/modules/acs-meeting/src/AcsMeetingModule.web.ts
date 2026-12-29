@@ -8,10 +8,23 @@ export default {
   async join(_options: AcsMeetingJoinOptions): Promise<AcsMeetingState> {
     unavailable()
   },
+  async prepareAgent(_options: {
+    token: string
+    displayName?: string
+    identityMode?: "guest" | "teams-user"
+  }): Promise<AcsMeetingState> {
+    unavailable()
+  },
   async leave(): Promise<void> {
     unavailable()
   },
+  async leaveAndAwait(_options: {timeoutMs: number}): Promise<{completed: boolean}> {
+    unavailable()
+  },
   async setMuted(_muted: boolean): Promise<AcsMeetingState> {
+    unavailable()
+  },
+  async setVideoEnabled(_enabled: boolean): Promise<AcsMeetingState> {
     unavailable()
   },
   async setAudioSource(_source: "glasses" | "phone"): Promise<AcsMeetingState> {
@@ -21,6 +34,9 @@ export default {
     unavailable()
   },
   async restartVideoSource(): Promise<void> {
+    unavailable()
+  },
+  async rebindSoftApIngest(): Promise<string> {
     unavailable()
   },
   async getState(): Promise<AcsMeetingState> {

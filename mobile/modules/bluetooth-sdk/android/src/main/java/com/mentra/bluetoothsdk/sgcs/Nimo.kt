@@ -18,7 +18,6 @@ import android.media.MediaFormat
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
-import android.util.Base64
 import com.mentra.bluetoothsdk.Bridge
 import com.mentra.bluetoothsdk.DeviceManager
 import com.mentra.bluetoothsdk.DeviceStore
@@ -31,7 +30,10 @@ import java.nio.ByteOrder
 import java.util.Calendar
 import java.util.TimeZone
 import java.util.UUID
-import java.util.zip.Deflater
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 
 // ---------- Nimo BLE Constants ----------
 
@@ -42,6 +44,9 @@ internal object NimoBLE {
     val CHAR_TX: UUID = UUID.fromString("00002021-0000-1000-8000-00805F9B34FB")
     val CHAR_RX: UUID = UUID.fromString("00002022-0000-1000-8000-00805F9B34FB")
     val CHAR_MIC: UUID = UUID.fromString("00002025-0000-1000-8000-00805F9B34FB")
+    // Firmware update channel on the same service (see NimoOtaProtocol).
+    val CHAR_OTA_TX: UUID = UUID.fromString("00002001-0000-1000-8000-00805F9B34FB")
+    val CHAR_OTA_RX: UUID = UUID.fromString("00002002-0000-1000-8000-00805F9B34FB")
     val CLIENT_CHARACTERISTIC_CONFIG: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
 
     const val NAME_PREFIX = "nimo"
@@ -68,6 +73,7 @@ internal object NimoProtocol {
     const val CMD_INSTRUCTION_REPORT = 0x06
     const val CMD_CONTROL_INSTRUCTION = 0x07
     const val CMD_CONTROL_FACTORY = 0x08
+    const val FACTORY_RECOVER = 0x03
     const val CMD_CONTROL_NOTIFICATION = 0x09
 
     // get parameter keys
@@ -88,6 +94,9 @@ internal object NimoProtocol {
     const val SET_DISPLAY_OFF = 0x0F
     const val SET_PHONE_TYPE = 0x14
     const val SET_HEIGHT_LEVEL = 0x17
+    // Dynamic-v1 firmware: 1-based UI locale; 1 selects English.
+    const val SET_SYSTEM_LANGUAGE = 0x24
+    const val LANGUAGE_ENGLISH = 0x01
 
     // control instruction keys
     const val CTRL_ENTER_APP = 0x01
@@ -636,6 +645,8 @@ private class NimoAudioClient(
     private var decoder: NimoOpusDecoder? = null
     @Volatile private var started = false
     private val pendingCount = java.util.concurrent.atomic.AtomicInteger(0)
+    private val retiringWorkers = AtomicInteger(0)
+    fun lifecyclePending(): Int = pendingCount.get() + retiringWorkers.get() + (if (started) 1 else 0)
     private var droppedCount = 0
     private var lastRightPacketMs = 0L
     private var preferRight = true
@@ -671,7 +682,7 @@ private class NimoAudioClient(
         sendCommand(byteArrayOf(0x52, 0x01, 0x00, 0x00))
     }
 
-    fun stop() {
+    @Synchronized fun stop() {
         if (!started) return
         // Halt processing and drop in-flight frames BEFORE releasing the decoder —
         // the glasses keep sending a few frames after the stop command, and decoding
@@ -687,9 +698,9 @@ private class NimoAudioClient(
         thread = null
         decoder = null
         if (h != null) {
+            retiringWorkers.incrementAndGet()
             h.post {
-                d?.release()
-                t?.quitSafely()
+                try { d?.release(); t?.quitSafely() } finally { retiringWorkers.decrementAndGet() }
             }
         } else {
             d?.release()
@@ -712,7 +723,7 @@ private class NimoAudioClient(
         }
         pendingCount.incrementAndGet()
         h.post {
-            pendingCount.decrementAndGet()
+            pendingCount.updateAndGet { if (it > 0) it - 1 else 0 }
             process(bytes)
         }
     }
@@ -763,8 +774,8 @@ private class NimoAudioClient(
             }
             return
         }
-        // Any parsed opus packet counts as glasses-audio activity for the watchdog.
-        onActivity()
+        // The owning session may stop while a decoder callback is already running.
+        synchronized(this) { if (!started) return; onActivity() }
 
         val now = System.currentTimeMillis()
         when (packet.type) {
@@ -802,7 +813,7 @@ private class NimoAudioClient(
             }
             statsFrames++
             statsPcmBytes += pcm16.size
-            onPcm(pcm16)
+            synchronized(this) { if (!started) return; onPcm(pcm16) }
         }
     }
 
@@ -842,12 +853,15 @@ private class NimoReconnectionManager(
     private var runnable: Runnable? = null
     private var attempts = 0
 
+    fun pending(): Boolean = runnable != null
+
     fun start(onAttempt: () -> Boolean) {
         stop()
         attempts = 0
         val r =
                 object : Runnable {
                     override fun run() {
+                        if (runnable !== this) return
                         if (maxAttempts > 0 && attempts >= maxAttempts) {
                             Bridge.log("NIMO: Max reconnection attempts ($maxAttempts) reached")
                             stop()
@@ -860,7 +874,7 @@ private class NimoReconnectionManager(
                             stop()
                             return
                         }
-                        handler.postDelayed(this, intervalMs)
+                        if (runnable === this) handler.postDelayed(this, intervalMs)
                     }
                 }
         runnable = r
@@ -877,11 +891,27 @@ private class NimoReconnectionManager(
 // ---------- Nimo Class ----------
 
 class Nimo : SGCManager() {
+    override val sceneHandoffRequiresClear = false
+    // A legacy text confirmation replaces the active canvas; brightness itself does not.
+    override val showBrightnessConfirmation = false
+    // The host replays its scene on connection; a later welcome clear would erase it.
+    override val showConnectionConfirmation = false
 
     companion object {
         private const val PREFS_NAME = "NimoPrefs"
         private const val KEY_LAST_ADDRESS = "nimo_lastDeviceAddress"
         private const val KEY_LAST_NAME = "nimo_lastDeviceName"
+
+        internal fun removeBluetoothBond(address: String?) {
+            if (address.isNullOrBlank()) return
+            try {
+                val device = BluetoothAdapter.getDefaultAdapter()?.getRemoteDevice(address) ?: return
+                val removed = device.javaClass.getMethod("removeBond").invoke(device) as? Boolean
+                Bridge.log("NIMO: Bluetooth unbond requested=$removed")
+            } catch (error: Exception) {
+                Bridge.log("NIMO: Bluetooth unbond failed: ${error.message}")
+            }
+        }
 
         private const val TWS_TIMEOUT_MS = 10_000L
         private const val ACK_TIMEOUT_MS = 5_000L
@@ -898,10 +928,18 @@ class Nimo : SGCManager() {
         private const val MAX_BOND_ATTEMPTS = 3
         private const val BOND_RETRY_DELAY_MS = 2_000L
         private const val BATTERY_POLL_MS = 30_000L
-        private const val TEXT_QUEUE_TICK_MS = 100L
-        private const val WRITE_WATCHDOG_MS = 1_000L
         private const val SET_TIME_MAX_ATTEMPTS = 3
         private const val SET_TIME_RETRY_DELAY_MS = 500L
+        // Version replies normally arrive within a few hundred ms of the handshake.
+        private const val VERSION_WAIT_MS = 3_000L
+        // Let the wearer read the update notice before the display goes away.
+        private const val UPDATE_NOTICE_MS = 2_000L
+        private const val OTA_PREPARE_TIMEOUT_MS = 15_000L
+        // The glasses reboot after the update; force a reconnect if they never drop the link.
+        private const val POST_UPDATE_RECONNECT_MS = 120_000L
+        // Per app process, so a failing update cannot loop forever.
+        private const val MAX_UPDATE_ATTEMPTS = 3
+        private var updateAttempts = 0
     }
 
     init {
@@ -909,12 +947,28 @@ class Nimo : SGCManager() {
         hasMic = true
     }
 
-    // The text surface every sendTextWall renders into. The ASR note view (appId 0x04,
-    // note text resId 0x00) is a plain text page that renders pushed text directly;
-    // Prompter (0x06) was tried first but did not display pushed text on hardware.
-    private val textAppId = NimoProtocol.APP_ID_ASR_NOTE
-    private val textLayoutId = 0
-    private val textResId = 0
+    private fun closeGatt() {
+        val original = gatt ?: return
+        try { original.disconnect() } catch (error: Exception) { Bridge.log("NIMO: disconnect failed: ${error.javaClass.simpleName}") }
+        try { original.close() } catch (error: Exception) { Bridge.log("NIMO: close failed: ${error.javaClass.simpleName}") }
+    }
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val mainScheduler = handlerScheduler(mainHandler)
+    private val canvasEncoderThread = HandlerThread("NimoCanvasEncoder").apply { start() }
+    private val canvasEncoder = NimoCanvasEncoder(mainScheduler,
+        handlerScheduler(Handler(canvasEncoderThread.looper)),
+        { canvasEncoderThread.quitSafely() },
+        { Bridge.log("NIMO: canvas validation/encoding failed; retaining last valid scene: ${it.message}") })
+    private val canvas = NimoCanvasCoordinator(mainScheduler,
+        { (negotiatedMtu - 3).coerceIn(20, 512) }, ::enqueueFrames, ::abortTransport,
+        { Bridge.log("NIMO: canvas rejected status=$it; not a render ACK") })
+
+    private fun handlerScheduler(handler: Handler) = NimoScheduler { delay, task ->
+        val runnable = Runnable(task)
+        handler.postDelayed(runnable, delay)
+        ({ handler.removeCallbacks(runnable) })
+    }
 
     // BLE
     private val context: Context
@@ -924,9 +978,10 @@ class Nimo : SGCManager() {
     private var txChar: BluetoothGattCharacteristic? = null
     private var rxChar: BluetoothGattCharacteristic? = null
     private var micChar: BluetoothGattCharacteristic? = null
+    private var otaTxChar: BluetoothGattCharacteristic? = null
+    private var otaRxChar: BluetoothGattCharacteristic? = null
     private var isDisconnecting = false
     private var negotiatedMtu = 23
-
     // Device search
     private var DEVICE_SEARCH_ID = "NOT_SET"
 
@@ -954,7 +1009,6 @@ class Nimo : SGCManager() {
 
     private val reconnectionManager = NimoReconnectionManager()
     private val receiveAssembler = NimoReceiveAssembler()
-    private val mainHandler = Handler(Looper.getMainLooper())
 
     // Handshake
     private enum class HandshakeState {
@@ -965,6 +1019,7 @@ class Nimo : SGCManager() {
     }
     private var handshakeState = HandshakeState.IDLE
     private var twsConnected = false
+    private var peerCompanionReady: Boolean? = null
     private var twsTimeoutRunnable: Runnable? = null
     private var pairingTimeoutRunnable: Runnable? = null
 
@@ -972,20 +1027,20 @@ class Nimo : SGCManager() {
     private class PendingAck(val onResult: (Boolean) -> Unit, val timeout: Runnable)
     private val pendingAcks = mutableMapOf<Int, PendingAck>()
 
-    // Serialized write queue: Android allows one in-flight GATT op; WRITE_TYPE_DEFAULT also
-    // gives us long-writes when a 509-byte frame exceeds the negotiated MTU.
-    private class QueuedWrite(val char: BluetoothGattCharacteristic, val bytes: ByteArray)
-    private val writeQueue = ArrayDeque<QueuedWrite>()
-    private var writeInFlight = false
-    private var writeWatchdog: Runnable? = null
+    // One queue owns characteristic writes and CCCD callbacks, including non-canvas commands.
+    private val writes = NimoGattQueue<BluetoothGattCharacteristic>(mainScheduler,
+        { characteristic, bytes ->
+            characteristic.writeType =
+                if (characteristic === otaTxChar &&
+                    characteristic.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE != 0)
+                    BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+                else BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+            characteristic.value = bytes
+            gatt?.writeCharacteristic(characteristic) ?: false
+        }, ::abortTransport, NimoBLE.INTER_FRAME_DELAY_MS)
 
-    // Heartbeat / text queue
+    // Heartbeat
     private var batteryPollRunnable: Runnable? = null
-    private var textQueueRunnable: Runnable? = null
-    private var pendingText: String? = null
-    private var textAppEntered = false
-    private var navAppEntered = false
-    private var currentGlassesAppId = -1
 
     // Battery
     private var lastBatteryLevel = -1
@@ -994,6 +1049,16 @@ class Nimo : SGCManager() {
     // Version info
     private var firmwareVersionPacked: String = ""
     private var firmwareVersionDetail: String = ""
+    private var versionPackedReceived = false
+    private var versionDetailReceived = false
+
+    // Firmware gate: the canvas only runs on the supported firmware; anything else is updated first.
+    private enum class FirmwareState { UNKNOWN, CURRENT, UPDATING }
+    private var firmwareState = FirmwareState.UNKNOWN
+    private var firmwareUpdater: NimoFirmwareUpdater? = null
+    private var cancelFirmwareTimer: (() -> Unit)? = null
+    private var otaMtuPending: (() -> Unit)? = null
+    private val updating get() = firmwareState == FirmwareState.UPDATING
 
     // Mic audio (vendor GlassesAudioClient structure)
     private val audioClient =
@@ -1039,7 +1104,7 @@ class Nimo : SGCManager() {
         Bridge.log("NIMO: target is bonded — connecting directly (no discovery)")
         lastDeviceName = target.name
         lastDeviceAddress = target.address
-        mainHandler.post { connectGattLe(target) }
+        mainHandler.post { connectCompanionGatt(target) }
         return true
     }
 
@@ -1056,6 +1121,12 @@ class Nimo : SGCManager() {
     }
 
     override fun disconnect() {
+        if (Looper.myLooper() != mainHandler.looper) {
+            // The manager can discard or replace this communicator immediately on return.
+            // Finish local teardown on its owning looper before releasing that caller.
+            runBlocking { withContext(Dispatchers.Main) { disconnect() } }
+            return
+        }
         Bridge.log("NIMO: disconnect()")
         isDisconnecting = true
         cancelPairingTimeout()
@@ -1066,12 +1137,13 @@ class Nimo : SGCManager() {
         reconnectionManager.stop()
         failAllPendingAcks()
 
-        gatt?.disconnect()
-        gatt?.close()
+        closeGatt()
         gatt = null
         txChar = null
         rxChar = null
         micChar = null
+        otaTxChar = null
+        otaRxChar = null
         resetSessionState()
 
         DeviceStore.apply("glasses", "connected", false)
@@ -1079,7 +1151,36 @@ class Nimo : SGCManager() {
         DeviceStore.apply("glasses", "connectionState", ConnTypes.DISCONNECTED)
     }
 
+    /** Explicit Unpair only. Ordinary forget/cleanup must never reset the glasses. */
+    internal fun resetForUnpair(onResult: (Boolean) -> Unit) {
+        check(Looper.myLooper() == mainHandler.looper)
+        if (gatt == null || txChar == null || handshakeState != HandshakeState.READY) {
+            Bridge.log("NIMO: unpair while offline; remote reset unavailable")
+            onResult(false)
+            return
+        }
+        isDisconnecting = true
+        stopTimers()
+        reconnectionManager.stop()
+        canvasEncoder.invalidate()
+        canvas.disconnected()
+        Bridge.log("NIMO: sending factory reset for explicit Unpair")
+        sendAwaitingAck(NimoProtocol.CMD_CONTROL_FACTORY, NimoProtocol.FACTORY_RECOVER, byteArrayOf()) {
+            Bridge.log("NIMO: factory reset acknowledged=$it")
+            onResult(it)
+        }
+    }
+
+    internal fun removeBluetoothBond() {
+        val address = gatt?.device?.address ?: lastDeviceAddress ?: return
+        removeBluetoothBond(address)
+    }
+
     override fun forget() {
+        if (Looper.myLooper() != mainHandler.looper) {
+            runBlocking { withContext(Dispatchers.Main) { forget() } }
+            return
+        }
         Bridge.log("NIMO: forget()")
         disconnect()
         lastDeviceAddress = null
@@ -1088,6 +1189,11 @@ class Nimo : SGCManager() {
     }
 
     override fun cleanup() {
+        if (Looper.myLooper() != mainHandler.looper) {
+            runBlocking { withContext(Dispatchers.Main) { cleanup() } }
+            return
+        }
+        canvasEncoder.close()
         disconnect()
         audioClient.stop()
     }
@@ -1109,6 +1215,10 @@ class Nimo : SGCManager() {
         Bridge.log("NIMO: setMicEnabled($enabled)")
         if (micChar == null) {
             Bridge.log("NIMO: mic characteristic not available")
+            return
+        }
+        if (enabled && updating) {
+            Bridge.log("NIMO: mic stays off during the firmware update")
             return
         }
         DeviceStore.apply("glasses", "micEnabled", enabled)
@@ -1150,20 +1260,15 @@ class Nimo : SGCManager() {
     }
 
     override fun clearDisplay() {
-        // Keep the text app/page alive — a blank update avoids re-entering the app next time.
-        sendTextWall(" ")
+        submitCanvas("legacy") { emptyList() }
     }
 
     override fun sendText(text: String) {
-        // Coalesced: only the most recent pending text survives until the next 100ms drain.
-        Bridge.log("NIMO: sendText(text=$text)")
-        pendingText = text
+        sendTextWall(text)
     }
 
     override fun sendTextWall(text: String) {
-        // Coalesced: only the most recent pending text survives until the next 100ms drain.
-        Bridge.log("NIMO: sendTextWall(text=$text)")
-        pendingText = text
+        submitCanvas("legacy") { canvasText(text, 0, 0, 500, 220, 0, 0) }
     }
 
     override fun sendDoubleTextWall(top: String, bottom: String) {
@@ -1179,12 +1284,9 @@ class Nimo : SGCManager() {
             borderWidth: Int,
             borderRadius: Int
     ) {
-        // Navigation pushes turn text via positioned_text. Nimo widgets have fixed geometry, so
-        // position/border are ignored — funnel the text through the same coalesced path as
-        // sendTextWall so it renders on the ASR note page. Without this override the base no-op
-        // silently dropped all navigation text.
-        // Bridge.log("NIMO: sendPositionedText(text=$text)")
-        // pendingText = text
+        submitCanvas("legacy") {
+            canvasText(text, x, y, width, height, borderWidth, borderRadius)
+        }
     }
 
     override fun displayBitmap(
@@ -1194,57 +1296,18 @@ class Nimo : SGCManager() {
             width: Int?,
             height: Int?
     ): Boolean {
-        // Nimo widgets have fixed geometry; x/y are not honored. Renders into the navigation
-        // large-map widget (appId 0x01, resId 0x05, 452x170 2bpp) — the full-width nav map,
-        // which shows far more than the small 160x160 mini-map (resId 0x00). bitmapToGrayscale
-        // aspect-fits onto black, so a non-matching source aspect letterboxes rather than
-        // distorts. The nav app must be foregrounded before pushing content (mirrors the text
-        // path). TODO: hardware-verify the large-map widget renders and the nav app-mode.
-        val targetWidth = NimoProtocol.NAV_LARGE_MAP_WIDTH
-        val targetHeight = NimoProtocol.NAV_LARGE_MAP_HEIGHT
-        Bridge.log("NIMO: displayBitmap → nav large map (navAppEntered=$navAppEntered)")
         return try {
-            val imageBytes = Base64.decode(base64ImageData, Base64.DEFAULT)
-            val bitmap =
-                    BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size) ?: return false
-            val grayscale = bitmapToGrayscale(bitmap, targetWidth, targetHeight)
-            val packed = packL8To2bpp(grayscale)
-            val (payload, compression) = compressAdaptive(packed)
-            if (!navAppEntered) {
-                sendFrame(
-                        NimoFrameCodec.encodeFrame(
-                                NimoProtocol.CMD_CONTROL_INSTRUCTION,
-                                NimoProtocol.CTRL_ENTER_APP,
-                                byteArrayOf(
-                                        NimoProtocol.APP_ID_NAV.toByte(),
-                                        NimoProtocol.APP_MODE_STANDALONE.toByte()
-                                )
-                        )
-                )
-                // Optimistic; corrected by app-state reports if the glasses refuse/exit.
-                navAppEntered = true
+            val left = x ?: 0; val top = y ?: 0
+            val w = width ?: (NimoCanvasCodec.WIDTH - left)
+            val h = height ?: (NimoCanvasCodec.HEIGHT - top)
+            NimoCanvasCodec.region(left, top, w, h)
+            // The Boolean acknowledges bounded local validation, never visible rendering.
+            // Decode once now; the background encoder owns/recycles this same source.
+            val source = decodeCanvasSource(base64ImageData)
+            encodeCanvas("legacy", release = { source.recycle() }) {
+                NimoCanvasCodec.replace(listOf(NimoCanvasCodec.bitmap(left, top, w, h,
+                    bitmapToGrayscale(source, w, h))))
             }
-            val content =
-                    NimoFrameCodec.imageHeader(
-                            width = targetWidth,
-                            height = targetHeight,
-                            formatBpp = NimoProtocol.FORMAT_2BPP,
-                            compression = compression,
-                            originalSize = packed.size,
-                            compressedSize =
-                                    if (compression == NimoProtocol.COMPRESSION_NONE) 0
-                                    else payload.size
-                    ) + payload
-            val frames =
-                    NimoFrameCodec.updateContentFrames(
-                            appId = NimoProtocol.APP_ID_NAV,
-                            layoutId = 0,
-                            resId = NimoProtocol.NAV_RES_LARGE_MAP,
-                            resType = NimoProtocol.WIDGET_PICTURE,
-                            content = content
-                    )
-            enqueueFrames(frames)
-            true
         } catch (e: Exception) {
             Bridge.log("NIMO: displayBitmap failed: ${e.message}")
             false
@@ -1252,19 +1315,60 @@ class Nimo : SGCManager() {
     }
 
     override fun showDashboard() {
-        Bridge.log("NIMO: showDashboard()")
-        textAppEntered = false
-        navAppEntered = false
-        sendFrame(
-                NimoFrameCodec.encodeFrame(
-                        NimoProtocol.CMD_CONTROL_INSTRUCTION,
-                        NimoProtocol.CTRL_ENTER_APP,
-                        byteArrayOf(
-                                NimoProtocol.APP_ID_DASHBOARD.toByte(),
-                                NimoProtocol.APP_MODE_STANDALONE.toByte()
-                        )
-                )
-        )
+        exit()
+    }
+
+    override fun applySceneFrame(frame: SceneFrame) {
+        // Serialize the complete ordered scene, not the host differ's annotations.
+        encodeCanvas("${frame.appId}:${frame.epoch}", frame.replay) {
+            NimoCanvasCodec.scene(frame.elements.map { element ->
+                NimoCanvasCodec.Element(element.type, element.x, element.y, element.w, element.h,
+                    element.text, element.data, element.border, element.radius)
+            }, ::decodeCanvasImage)
+        }
+    }
+
+    override fun clearSceneElements(elementIds: List<String>) {
+        // Dynamic Layout replaces a complete scene; there is no persistent per-ID state.
+        clearDisplay()
+    }
+
+    private fun canvasText(text: String, x: Int, y: Int, width: Int, height: Int,
+                           border: Int, radius: Int): List<NimoCanvasCodec.Object> {
+        require(border in 0..32 && radius in 0..255)
+        val objects = mutableListOf<NimoCanvasCodec.Object>()
+        if (border > 0) objects.add(NimoCanvasCodec.rectangle(x, y, width, height, border, radius))
+        // Legacy callers may send an unwrapped paragraph. Scene IR uses textRows directly.
+        if (text.isNotEmpty() && !text.contains('\n')) {
+            objects.add(NimoCanvasCodec.label(text, x, y, width, height))
+        } else objects.addAll(NimoCanvasCodec.textRows(text, x, y, width, height))
+        return objects
+    }
+
+    /** Keep only the latest pending encode; completion cannot overwrite a newer scene or Exit. */
+    private fun submitCanvas(scope: String, force: Boolean = false,
+                             objects: () -> List<NimoCanvasCodec.Object>) {
+        encodeCanvas(scope, force) { NimoCanvasCodec.replace(objects()) }
+    }
+
+    private fun encodeCanvas(scope: String, force: Boolean = false, release: () -> Unit = {},
+                             encode: () -> ByteArray): Boolean =
+        canvasEncoder.submit(encode, release) { bytes -> canvas.offer(bytes, scope, force) }
+
+    private fun decodeCanvasSource(data: String): Bitmap {
+        val bytes = NimoCanvasCodec.imageBytes(data)
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        require(bounds.outWidth in 1..4096 && bounds.outHeight in 1..4096 &&
+            bounds.outWidth.toLong() * bounds.outHeight <= 4_000_000) { "Image decoded size exceeds limit" }
+        return requireNotNull(BitmapFactory.decodeByteArray(bytes, 0, bytes.size)) { "Invalid image" }
+    }
+
+    private fun decodeCanvasImage(data: String, width: Int, height: Int): ByteArray {
+        val source = decodeCanvasSource(data)
+        return try {
+            bitmapToGrayscale(source, width, height)
+        } finally { source.recycle() }
     }
 
     override fun setDashboardPosition(height: Int, depth: Int) {
@@ -1325,17 +1429,10 @@ class Nimo : SGCManager() {
     }
 
     override fun exit() {
-        Bridge.log("NIMO: exit()")
-        val appId = if (currentGlassesAppId >= 0) currentGlassesAppId else textAppId
-        textAppEntered = false
-        navAppEntered = false
-        sendFrame(
-                NimoFrameCodec.encodeFrame(
-                        NimoProtocol.CMD_CONTROL_INSTRUCTION,
-                        NimoProtocol.CTRL_QUIT_APP,
-                        byteArrayOf(appId.toByte())
-                )
-        )
+        canvasEncoder.invalidate()
+        mainHandler.post {
+            canvas.exit()
+        }
     }
 
     override fun sendShutdown() {
@@ -1396,8 +1493,8 @@ class Nimo : SGCManager() {
 
     // ---------- SGCManager: Camera & Media (no camera) ----------
 
-    override fun requestPhoto(request: PhotoRequest) {
-        Bridge.log("NIMO: requestPhoto - not supported (no camera)")
+    override fun uploadPhoto(request: PhotoRequest) {
+        Bridge.log("NIMO: uploadPhoto - not supported (no camera)")
     }
 
     override fun startStream(message: MutableMap<String, Any>) {
@@ -1406,10 +1503,6 @@ class Nimo : SGCManager() {
 
     override fun stopStream() {
         Bridge.log("NIMO: stopStream - not supported")
-    }
-
-    override fun sendStreamKeepAlive(message: MutableMap<String, Any>) {
-        Bridge.log("NIMO: sendStreamKeepAlive - not supported")
     }
 
     override fun startVideoRecording(requestId: String, save: Boolean, sound: Boolean) {
@@ -1545,40 +1638,28 @@ class Nimo : SGCManager() {
         stopScan()
         lastDeviceName = name
         lastDeviceAddress = device.address
-        connectGattLe(device)
+        connectCompanionGatt(device)
     }
 
     /**
-     * Vendor connection model (from bitfantasy_glasses_sdk_transport_ble + their
-     * flutter_blue_plus fork notes, "Android CTKD transport=BREDR"):
-     *
-     * 1. The main device is discovered over CLASSIC Bluetooth (it never advertises its
-     *    name over LE; the "<name>_BLE" peripheral is a separate ANCS-only device).
-     * 2. Pairing is a CLASSIC (BR/EDR) bond. CTKD (cross-transport key derivation)
-     *    derives the LE keys — critically the IRK — during that bond.
-     * 3. The DATA channel is GATT over LE (service 7033). The glasses advertise with a
-     *    resolvable private address, so connecting by their public MAC only works once
-     *    the phone holds the IRK from step 2. (Same reason iOS requires Settings-app
-     *    pairing first — iOS performs the classic bond + CTKD itself.)
+     * Discover and bond the main device over classic Bluetooth, then use BR/EDR ATT
+     * for Companion service 7033. The separate <name>_BLE ANCS peripheral is not the
+     * canvas data channel. This matches the vendor transport=BREDR connection path.
      */
-    private fun connectGattLe(device: android.bluetooth.BluetoothDevice) {
+    private fun connectCompanionGatt(device: android.bluetooth.BluetoothDevice) {
+        if (isDisconnecting || gatt != null) return
         // Classic discovery degrades/aborts connections — always cancel first.
         try {
             bluetoothAdapter?.cancelDiscovery()
         } catch (_: Exception) {}
 
-        val bondState =
-                try {
-                    device.bondState
-                } catch (e: SecurityException) {
-                    android.bluetooth.BluetoothDevice.BOND_NONE
-                }
+        val bondState = try { device.bondState } catch (_: SecurityException) { android.bluetooth.BluetoothDevice.BOND_NONE }
         if (bondState != android.bluetooth.BluetoothDevice.BOND_BONDED) {
-            // Bond over classic first (CTKD gives us the LE keys); connect on completion.
+            // Bond over classic first, then open the Companion bearer on completion.
             startBond(device)
             return
         }
-        connectLeTransport(device)
+        connectBredrTransport(device)
     }
 
     /**
@@ -1587,17 +1668,12 @@ class Nimo : SGCManager() {
      * called both on the initial attempt and from the BOND_NONE handler.
      */
     private fun startBond(device: android.bluetooth.BluetoothDevice) {
-        val bondState =
-                try {
-                    device.bondState
-                } catch (e: SecurityException) {
-                    android.bluetooth.BluetoothDevice.BOND_NONE
-                }
+        val bondState = try { device.bondState } catch (_: SecurityException) { android.bluetooth.BluetoothDevice.BOND_NONE }
         // A previous (apparently failed) attempt may have bonded in the background.
         if (bondState == android.bluetooth.BluetoothDevice.BOND_BONDED) {
             Bridge.log("NIMO: already bonded with ${device.address} — connecting")
             unregisterBondReceiver()
-            connectLeTransport(device)
+            connectBredrTransport(device)
             return
         }
         // Don't fire a second createBond on top of one already in flight (duplicate
@@ -1625,13 +1701,14 @@ class Nimo : SGCManager() {
                     false
                 }
         if (!started) {
-            Bridge.log("NIMO: createBond failed to start — trying LE connect anyway")
+            Bridge.log("NIMO: createBond failed to start — trying Companion BR/EDR connection")
             unregisterBondReceiver()
-            connectLeTransport(device)
+            connectBredrTransport(device)
         }
     }
 
-    private fun connectLeTransport(device: android.bluetooth.BluetoothDevice) {
+    private fun connectBredrTransport(device: android.bluetooth.BluetoothDevice) {
+        if (isDisconnecting || gatt != null) return
         // GATT over BR/EDR: the glasses pair with a legacy (non-SC) link key, so no LE
         // keys exist (le_linkkey_known:F) and the controller records the device as
         // BR_EDR-only — the 7033 UART service is served over the classic link. This is
@@ -1640,13 +1717,13 @@ class Nimo : SGCManager() {
         // for system-paired dual-mode accessories).
         Bridge.log("NIMO: connecting GATT over BR/EDR to ${device.address}")
         DeviceStore.apply("glasses", "connectionState", ConnTypes.CONNECTING)
-        gatt =
-                device.connectGatt(
-                        context,
-                        false,
-                        gattCallback,
-                        android.bluetooth.BluetoothDevice.TRANSPORT_BREDR
-                )
+        gatt = try {
+            device.connectGatt(context, false, gattCallback, android.bluetooth.BluetoothDevice.TRANSPORT_BREDR)
+        } catch (error: SecurityException) {
+            Bridge.log("NIMO: connectGatt SecurityException: ${error.message}")
+            null
+        }
+        gatt?.let { writes.connected(it) }
     }
 
     private var bondReceiver: android.content.BroadcastReceiver? = null
@@ -1688,7 +1765,7 @@ class Nimo : SGCManager() {
                                     // (right after pairing) succeeds instead of failing until the
                                     // user manually retries into the already-bonded fast path.
                                     mainHandler.postDelayed(
-                                            { connectLeTransport(device) },
+                                            { connectBredrTransport(device) },
                                             POST_BOND_SETTLE_MS
                                     )
                                 }
@@ -1743,7 +1820,7 @@ class Nimo : SGCManager() {
         return try {
             val device = adapter.getRemoteDevice(address)
             Bridge.log("NIMO: connectByAddress - ${device.name ?: address}")
-            connectGattLe(device)
+            connectCompanionGatt(device)
             true
         } catch (e: Exception) {
             Bridge.log("NIMO: connectByAddress failed: ${e.message}")
@@ -1774,18 +1851,22 @@ class Nimo : SGCManager() {
             object : BluetoothGattCallback() {
                 override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
                     mainHandler.post {
+                        if (g !== gatt) {
+                            return@post
+                        }
                         Bridge.log("NIMO: onConnectionStateChange status=$status newState=$newState")
-                        if (newState == BluetoothProfile.STATE_CONNECTED) {
+                        if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
+                            if (isDisconnecting) return@post
                             Bridge.log("NIMO: Connected to ${g.device?.name ?: "unknown"}")
                             lastDeviceAddress = g.device?.address
                             // Do NOT request a large MTU here: the vendor transport warns that
                             // requesting one during connect makes some Nimo firmwares throw a
                             // GATT error and loop reconnecting. The system negotiates the MTU;
-                            // frames larger than it go out as ATT long writes (WRITE_TYPE_DEFAULT).
+                            // canvas fragments fit the currently known writable ATT size.
                             try {
-                                g.discoverServices()
+                                if (!g.discoverServices()) abortTransport("Service discovery did not start")
                             } catch (e: SecurityException) {
-                                Bridge.log("NIMO: discoverServices SecurityException: ${e.message}")
+                                abortTransport("Service discovery permission denied")
                             }
                         } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                             Bridge.log("NIMO: Disconnected")
@@ -1796,12 +1877,16 @@ class Nimo : SGCManager() {
                             txChar = null
                             rxChar = null
                             micChar = null
+                            otaTxChar = null
+                            otaRxChar = null
                             resetSessionState()
 
                             DeviceStore.apply("glasses", "connected", false)
                             DeviceStore.apply("glasses", "fullyBooted", false)
                             DeviceStore.apply("glasses", "connectionState", ConnTypes.DISCONNECTED)
                             startReconnectionTimer()
+                        } else if (status != BluetoothGatt.GATT_SUCCESS) {
+                            abortTransport("GATT connection failed status=$status")
                         }
                     }
                 }
@@ -1809,21 +1894,21 @@ class Nimo : SGCManager() {
                 override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) {
                     Bridge.log("NIMO: onMtuChanged mtu=$mtu status=$status")
                     mainHandler.post {
-                        negotiatedMtu = mtu
-                        try {
-                            g.discoverServices()
-                        } catch (e: SecurityException) {
-                            Bridge.log("NIMO: discoverServices SecurityException: ${e.message}")
-                        }
+                        if (g !== gatt) return@post
+                        if (status == BluetoothGatt.GATT_SUCCESS) negotiatedMtu = mtu.coerceIn(23, 517)
+                        otaMtuPending?.let { otaMtuPending = null; it() }
                     }
                 }
 
                 override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
                     if (status != BluetoothGatt.GATT_SUCCESS) {
                         Bridge.log("NIMO: onServicesDiscovered failed status=$status")
+                        mainHandler.post { if (g === gatt) abortTransport("Service discovery failed status=$status") }
                         return
                     }
                     mainHandler.post {
+                        if (g !== gatt) return@post
+                        if (isDisconnecting) return@post
                         val service = g.getService(NimoBLE.SERVICE_UUID)
                         if (service == null) {
                             // Dump everything so a UUID mismatch is diagnosable from logs.
@@ -1841,8 +1926,11 @@ class Nimo : SGCManager() {
                         txChar = service.getCharacteristic(NimoBLE.CHAR_TX)
                         rxChar = service.getCharacteristic(NimoBLE.CHAR_RX)
                         micChar = service.getCharacteristic(NimoBLE.CHAR_MIC)
+                        otaTxChar = service.getCharacteristic(NimoBLE.CHAR_OTA_TX)
+                        otaRxChar = service.getCharacteristic(NimoBLE.CHAR_OTA_RX)
                         Bridge.log(
-                                "NIMO: chars tx=${txChar != null} rx=${rxChar != null} mic=${micChar != null}"
+                                "NIMO: chars tx=${txChar != null} rx=${rxChar != null} mic=${micChar != null} " +
+                                        "ota=${otaTxChar != null && otaRxChar != null}"
                         )
                         if (txChar == null || rxChar == null) {
                             Bridge.log("NIMO: required characteristics missing")
@@ -1850,8 +1938,9 @@ class Nimo : SGCManager() {
                             return@post
                         }
                         enableNotifications(g, rxChar!!) {
-                            micChar?.let { mic -> enableNotifications(g, mic) {} }
-                            startHandshake()
+                            val mic = micChar
+                            if (mic == null) startHandshake()
+                            else enableNotifications(g, mic) { startHandshake() }
                         }
                     }
                 }
@@ -1861,10 +1950,18 @@ class Nimo : SGCManager() {
                         g: BluetoothGatt,
                         characteristic: BluetoothGattCharacteristic
                 ) {
-                    val data = characteristic.value ?: return
-                    when (characteristic.uuid) {
-                        NimoBLE.CHAR_RX -> mainHandler.post { handleRxPacket(data) }
-                        NimoBLE.CHAR_MIC -> audioClient.enqueue(data)
+                    val data = characteristic.value?.copyOf() ?: return
+                    mainHandler.post {
+                        if (g !== gatt) return@post
+                        when (characteristic.uuid) {
+                            NimoBLE.CHAR_RX -> if (characteristic.service?.uuid == NimoBLE.SERVICE_UUID) {
+                                handleRxPacket(data)
+                            }
+                            NimoBLE.CHAR_MIC -> {
+                                if (!updating) audioClient.enqueue(data)
+                            }
+                            NimoBLE.CHAR_OTA_RX -> firmwareUpdater?.receive(data)
+                        }
                     }
                 }
 
@@ -1873,13 +1970,9 @@ class Nimo : SGCManager() {
                         characteristic: BluetoothGattCharacteristic,
                         status: Int
                 ) {
-                    mainHandler.postDelayed(
-                            {
-                                writeInFlight = false
-                                drainWriteQueue()
-                            },
-                            NimoBLE.INTER_FRAME_DELAY_MS
-                    )
+                    mainHandler.post {
+                        writes.written(g, characteristic, status == BluetoothGatt.GATT_SUCCESS)
+                    }
                 }
 
                 override fun onDescriptorWrite(
@@ -1887,11 +1980,11 @@ class Nimo : SGCManager() {
                         descriptor: BluetoothGattDescriptor,
                         status: Int
                 ) {
-                    mainHandler.post { descriptorWriteCompletion?.let { it() } }
+                    mainHandler.post {
+                        writes.descriptorWritten(g, descriptor, status == BluetoothGatt.GATT_SUCCESS)
+                    }
                 }
             }
-
-    private var descriptorWriteCompletion: (() -> Unit)? = null
 
     @Suppress("deprecation")
     private fun enableNotifications(
@@ -1899,66 +1992,28 @@ class Nimo : SGCManager() {
             characteristic: BluetoothGattCharacteristic,
             onComplete: () -> Unit
     ) {
-        g.setCharacteristicNotification(characteristic, true)
+        if (g !== gatt || !g.setCharacteristicNotification(characteristic, true)) {
+            abortTransport("Could not enable local notifications")
+            return
+        }
         val descriptor = characteristic.getDescriptor(NimoBLE.CLIENT_CHARACTERISTIC_CONFIG)
         if (descriptor != null) {
-            descriptorWriteCompletion = {
-                descriptorWriteCompletion = null
-                onComplete()
-            }
             descriptor.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-            g.writeDescriptor(descriptor)
+            writes.subscribe(g, descriptor, { g.writeDescriptor(descriptor) }, onComplete)
         } else {
-            onComplete()
+            abortTransport("Notification descriptor is missing")
         }
     }
 
     // ---------- Write Queue ----------
 
-    @Suppress("deprecation")
-    private fun drainWriteQueue() {
-        if (writeInFlight) return
-        val item = writeQueue.removeFirstOrNull() ?: return
-        val g = gatt
-        if (g == null) {
-            writeQueue.clear()
-            return
-        }
-        writeInFlight = true
-        item.char.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
-        item.char.value = item.bytes
-        val ok =
-                try {
-                    g.writeCharacteristic(item.char)
-                } catch (e: Exception) {
-                    Bridge.log("NIMO: writeCharacteristic failed: ${e.message}")
-                    false
-                }
-        if (!ok) {
-            // Another GATT op (e.g. a descriptor write) is in flight — requeue and retry
-            // shortly instead of dropping the frame.
-            writeInFlight = false
-            writeQueue.addFirst(item)
-            mainHandler.postDelayed({ drainWriteQueue() }, 100)
-            return
-        }
-        // Watchdog: if the write callback never arrives, unblock the queue.
-        writeWatchdog?.let { mainHandler.removeCallbacks(it) }
-        val watchdog = Runnable {
-            if (writeInFlight) {
-                Bridge.log("NIMO: write watchdog fired — forcing queue drain")
-                writeInFlight = false
-                drainWriteQueue()
-            }
-        }
-        writeWatchdog = watchdog
-        mainHandler.postDelayed(watchdog, WRITE_WATCHDOG_MS)
-    }
-
     private fun enqueueWrite(char: BluetoothGattCharacteristic, bytes: ByteArray) {
+        // The firmware update owns the link; ordinary commands wait for the next connection.
+        if (updating) return
+        val expectedGatt = gatt ?: return
         mainHandler.post {
-            writeQueue.addLast(QueuedWrite(char, bytes))
-            drainWriteQueue()
+            if (gatt !== expectedGatt) return@post
+            writes.enqueue(expectedGatt, char, listOf(bytes))
         }
     }
 
@@ -1967,14 +2022,25 @@ class Nimo : SGCManager() {
         enqueueWrite(tx, frame)
     }
 
-    private fun enqueueFrames(frames: List<ByteArray>) {
-        val tx = txChar ?: return
-        mainHandler.post {
-            for (frame in frames) {
-                writeQueue.addLast(QueuedWrite(tx, frame))
-            }
-            drainWriteQueue()
-        }
+    private fun enqueueFrames(frames: List<ByteArray>, finalStarted: () -> Unit,
+                              completed: () -> Unit): Boolean {
+        if (updating) return false
+        val tx = txChar ?: return false
+        val connection = gatt ?: return false
+        // Coordinator and GATT callbacks are Main-confined: enqueue the complete chain atomically.
+        return writes.enqueue(connection, tx, frames, finalStarted, completed)
+    }
+
+    private fun abortTransport(reason: String) {
+        Bridge.log("NIMO: resetting transport: $reason")
+        closeGatt()
+        gatt = null
+        txChar = null; rxChar = null; micChar = null; otaTxChar = null; otaRxChar = null
+        resetSessionState()
+        DeviceStore.apply("glasses", "connected", false)
+        DeviceStore.apply("glasses", "fullyBooted", false)
+        DeviceStore.apply("glasses", "connectionState", ConnTypes.DISCONNECTED)
+        if (!isDisconnecting) startReconnectionTimer()
     }
 
     // ---------- Pending ACKs ----------
@@ -1993,7 +2059,11 @@ class Nimo : SGCManager() {
             it.onResult(false)
         }
         val timeout = Runnable {
-            pendingAcks.remove(ackKey)?.onResult(false)
+            // Do not retry a timed-out key on the same transport: a late response is uncorrelated.
+            pendingAcks.remove(ackKey)?.let { expired ->
+                abortTransport("ACK timeout cmd=$cmd key=$key")
+                expired.onResult(false)
+            }
         }
         pendingAcks[ackKey] = PendingAck(onResult, timeout)
         mainHandler.postDelayed(timeout, timeoutMs)
@@ -2020,6 +2090,7 @@ class Nimo : SGCManager() {
     // ---------- Handshake ----------
 
     private fun startHandshake() {
+        if (isDisconnecting) return
         Bridge.log("NIMO: starting handshake (awaiting TWS service-connection state)")
         handshakeState = HandshakeState.AWAITING_TWS
         if (twsConnected) {
@@ -2045,6 +2116,11 @@ class Nimo : SGCManager() {
     }
 
     private var setTimeAttempts = 0
+    private var setTimeRetryRunnable: Runnable? = null
+    private fun cancelSetTimeRetry() {
+        setTimeRetryRunnable?.let(mainHandler::removeCallbacks)
+        setTimeRetryRunnable = null
+    }
 
     private fun proceedToTimeSync() {
         if (handshakeState != HandshakeState.AWAITING_TWS) return
@@ -2057,12 +2133,14 @@ class Nimo : SGCManager() {
 
     private fun attemptSetTime() {
         if (handshakeState != HandshakeState.AWAITING_TIME_ACK || gatt == null) return
+        val expectedGatt = gatt
         setTimeAttempts++
         sendAwaitingAck(
                 NimoProtocol.CMD_SET_PARAMETER,
                 NimoProtocol.SET_TIME,
                 NimoFrameCodec.encodeDeviceTime()
         ) { ok ->
+            if (gatt !== expectedGatt || handshakeState != HandshakeState.AWAITING_TIME_ACK) return@sendAwaitingAck
             if (ok) {
                 finishHandshake()
             } else if (setTimeAttempts < SET_TIME_MAX_ATTEMPTS &&
@@ -2072,7 +2150,12 @@ class Nimo : SGCManager() {
                 // The firmware can answer "busy" right after the link comes up —
                 // give it a moment and retry instead of dropping the connection.
                 Bridge.log("NIMO: setTime attempt $setTimeAttempts failed — retrying")
-                mainHandler.postDelayed({ attemptSetTime() }, SET_TIME_RETRY_DELAY_MS)
+                val retry = Runnable {
+                    setTimeRetryRunnable = null
+                    if (gatt === expectedGatt) attemptSetTime()
+                }
+                setTimeRetryRunnable = retry
+                mainHandler.postDelayed(retry, SET_TIME_RETRY_DELAY_MS)
             } else {
                 Bridge.log("NIMO: setTime failed after $setTimeAttempts attempts — handshake failed")
                 handshakeFailed()
@@ -2091,6 +2174,9 @@ class Nimo : SGCManager() {
                         needsAck = false
                 )
         )
+        // Optional setting: older firmware may reject it without preventing connection.
+        sendFrame(NimoFrameCodec.encodeFrame(NimoProtocol.CMD_SET_PARAMETER,
+            NimoProtocol.SET_SYSTEM_LANGUAGE, byteArrayOf(NimoProtocol.LANGUAGE_ENGLISH.toByte())))
         getBatteryStatus()
         requestVersionInfo()
 
@@ -2100,6 +2186,145 @@ class Nimo : SGCManager() {
         DeviceStore.apply("glasses", "fullyBooted", true)
         DeviceStore.apply("glasses", "connectionState", ConnTypes.CONNECTED)
         startTimers()
+        // The canvas starts once the reported firmware is the supported one.
+        cancelFirmwareTimer = mainScheduler.post(VERSION_WAIT_MS) {
+            cancelFirmwareTimer = null
+            checkFirmware(waited = true)
+        }
+    }
+
+    // ---------- Firmware check and update ----------
+
+    private fun canvasReadiness(ready: Boolean) {
+        if (firmwareState == FirmwareState.CURRENT) canvas.readiness(ready)
+    }
+
+    /**
+     * Runs once per connection after the version replies (or [VERSION_WAIT_MS]). The supported
+     * firmware starts the canvas; anything else gets the bundled image, after a plain-text notice
+     * that the stock firmware can show.
+     */
+    private fun checkFirmware(waited: Boolean = false) {
+        if (handshakeState != HandshakeState.READY || firmwareState != FirmwareState.UNKNOWN) return
+        if (!waited && !(versionPackedReceived && versionDetailReceived)) return
+        cancelFirmwareTimer?.invoke(); cancelFirmwareTimer = null
+        if (!versionPackedReceived ||
+                NimoFirmwareTarget.isCurrent(firmwareVersionPacked, firmwareVersionDetail)) {
+            if (!versionPackedReceived) Bridge.log("NIMO: no firmware version reply; starting normally")
+            startCanvas()
+            return
+        }
+        Bridge.log("NIMO: firmware $firmwareVersionPacked '$firmwareVersionDetail' is not " +
+                "${NimoFirmwareTarget.PACKED_VERSION}-${NimoFirmwareTarget.BUILD_TAG}")
+        val firmware = if (updateAttempts < MAX_UPDATE_ATTEMPTS) loadFirmware() else null
+        val connection = gatt
+        if (firmware == null || connection == null || otaTxChar == null || otaRxChar == null) {
+            Bridge.log("NIMO: firmware update unavailable (attempts=$updateAttempts); starting normally")
+            startCanvas()
+            return
+        }
+        updateAttempts++
+        Bridge.log("NIMO: starting firmware update attempt $updateAttempts")
+        showUpdateNotice(connection)
+        audioClient.stop() // Its stop command must be queued before ordinary writes close.
+        firmwareState = FirmwareState.UPDATING
+        stopTimers()
+        DeviceStore.apply("glasses", "micEnabled", false)
+        // Prepare the channel after the notice frames drain and the wearer has had time to read it.
+        cancelFirmwareTimer = mainScheduler.post(UPDATE_NOTICE_MS) {
+            cancelFirmwareTimer = mainScheduler.post(OTA_PREPARE_TIMEOUT_MS) {
+                cancelFirmwareTimer = null
+                abortTransport("NIMO firmware update channel did not become ready")
+            }
+            prepareUpdateChannel(connection, firmware)
+        }
+    }
+
+    private fun startCanvas() {
+        firmwareState = FirmwareState.CURRENT
+        // Launch checks peer readiness in firmware; do not wait up to a minute for
+        // the first unsolicited heartbeat just because peer status is still unknown.
+        canvas.activate()
+        canvas.readiness(twsConnected && peerCompanionReady != false)
+    }
+
+    /** The pre-canvas text page (ASR note app); it renders on the stock firmware too. */
+    private fun showUpdateNotice(connection: BluetoothGatt) {
+        val tx = txChar ?: return
+        val enter = NimoFrameCodec.encodeFrame(
+                NimoProtocol.CMD_CONTROL_INSTRUCTION,
+                NimoProtocol.CTRL_ENTER_APP,
+                byteArrayOf(NimoProtocol.APP_ID_ASR_NOTE.toByte(), NimoProtocol.APP_MODE_STANDALONE.toByte()))
+        val text = NimoFrameCodec.updateContentFrames(
+                appId = NimoProtocol.APP_ID_ASR_NOTE,
+                layoutId = 0,
+                resId = 0,
+                resType = NimoProtocol.WIDGET_TEXT_NEW,
+                content = NimoFirmwareTarget.UPDATING_TEXT.toByteArray(Charsets.UTF_8))
+        writes.enqueue(connection, tx, listOf(enter) + text)
+    }
+
+    private fun loadFirmware(): ByteArray? = try {
+        val bytes = context.assets.open(NimoFirmwareTarget.ASSET_PATH).use { it.readBytes() }
+        if (NimoFirmwareTarget.sha256(bytes) == NimoFirmwareTarget.SHA256) bytes
+        else { Bridge.log("NIMO: bundled firmware hash mismatch"); null }
+    } catch (error: Exception) {
+        Bridge.log("NIMO: bundled firmware unavailable: ${error.message}")
+        null
+    }
+
+    /** Waits for queued writes to finish, raises the MTU and subscribes to the OTA replies. */
+    private fun prepareUpdateChannel(connection: BluetoothGatt, firmware: ByteArray) {
+        if (gatt !== connection || !updating) return
+        if (writes.pendingCount() > 0) {
+            mainScheduler.post(20) { prepareUpdateChannel(connection, firmware) }
+            return
+        }
+        val subscribe = {
+            val rx = otaRxChar
+            if (gatt === connection && updating && rx != null) {
+                enableNotifications(connection, rx) { startUpdater(connection, firmware) }
+            }
+        }
+        if (negotiatedMtu - 3 > 20) { subscribe(); return }
+        // The vendor warns against MTU requests during connect; now normal traffic is stopped.
+        otaMtuPending = subscribe
+        val started = try { connection.requestMtu(517) } catch (_: SecurityException) { false }
+        if (!started) {
+            otaMtuPending = null
+            abortTransport("NIMO firmware update MTU request did not start")
+        }
+    }
+
+    private fun startUpdater(connection: BluetoothGatt, firmware: ByteArray) {
+        if (gatt !== connection || !updating) return
+        cancelFirmwareTimer?.invoke(); cancelFirmwareTimer = null
+        val capacity = (negotiatedMtu - 3).coerceIn(20, 512)
+        if (capacity <= 20) { abortTransport("NIMO firmware update needs a larger MTU"); return }
+        Bridge.log("NIMO: firmware transfer starting (${firmware.size} bytes, write capacity $capacity)")
+        val updater = NimoFirmwareUpdater(
+                firmware, capacity, mainScheduler,
+                write = { bytes, done ->
+                    val tx = otaTxChar
+                    if (gatt !== connection || tx == null ||
+                            !writes.enqueue(connection, tx, listOf(bytes), completed = { done(true) })) done(false)
+                },
+                progress = { Bridge.log("NIMO: firmware update $it%") },
+                finished = finished@{ error ->
+                    if (gatt !== connection) return@finished
+                    firmwareUpdater = null
+                    if (error != null) {
+                        abortTransport("NIMO firmware update failed: $error")
+                    } else {
+                        Bridge.log("NIMO: firmware update sent; glasses are rebooting")
+                        cancelFirmwareTimer = mainScheduler.post(POST_UPDATE_RECONNECT_MS) {
+                            cancelFirmwareTimer = null
+                            if (gatt === connection) abortTransport("NIMO did not reboot after the firmware update")
+                        }
+                    }
+                })
+        firmwareUpdater = updater
+        updater.start()
     }
 
     private fun handshakeFailed() {
@@ -2110,17 +2335,26 @@ class Nimo : SGCManager() {
 
     private fun resetSessionState() {
         handshakeState = HandshakeState.IDLE
+        cancelTwsTimeout()
+        cancelSetTimeRetry()
         twsConnected = false
-        textAppEntered = false
-        navAppEntered = false
-        currentGlassesAppId = -1
-        pendingText = null
+        peerCompanionReady = null
+        canvasEncoder.invalidate()
+        canvas.disconnected()
+        cancelFirmwareTimer?.invoke(); cancelFirmwareTimer = null
+        firmwareUpdater?.cancel(); firmwareUpdater = null
+        otaMtuPending = null
+        firmwareState = FirmwareState.UNKNOWN
+        versionPackedReceived = false
+        versionDetailReceived = false
         audioClient.stop()
+        // Nimo's decoder/stream belongs to this GATT session. Consumer demand
+        // remains in bluetooth.should_send_*; readiness must start a fresh stream
+        // even when reconnecting with this same adapter instance.
+        DeviceStore.apply("glasses", "micEnabled", false)
         receiveAssembler.reset()
-        writeQueue.clear()
-        writeInFlight = false
-        writeWatchdog?.let { mainHandler.removeCallbacks(it) }
-        writeWatchdog = null
+        writes.reset()
+        negotiatedMtu = 23
         failAllPendingAcks()
         stopTimers()
     }
@@ -2142,7 +2376,7 @@ class Nimo : SGCManager() {
         }
     }
 
-    // ---------- Timers (battery poll keepalive + text queue) ----------
+    // ---------- Timers (battery poll keepalive) ----------
 
     private fun startTimers() {
         stopTimers()
@@ -2158,123 +2392,30 @@ class Nimo : SGCManager() {
         batteryPollRunnable = battery
         mainHandler.postDelayed(battery, BATTERY_POLL_MS)
 
-        val textQueue =
-                object : Runnable {
-                    override fun run() {
-                        drainTextQueue()
-                        mainHandler.postDelayed(this, TEXT_QUEUE_TICK_MS)
-                    }
-                }
-        textQueueRunnable = textQueue
-        mainHandler.postDelayed(textQueue, TEXT_QUEUE_TICK_MS)
     }
 
     private fun stopTimers() {
         batteryPollRunnable?.let { mainHandler.removeCallbacks(it) }
         batteryPollRunnable = null
-        textQueueRunnable?.let { mainHandler.removeCallbacks(it) }
-        textQueueRunnable = null
-    }
-
-    // ---------- Text Rendering ----------
-
-    /**
-     * TEMP HW TEST: build a 160x160 grayscale test pattern (four vertical bands
-     * at the 4 quantization levels: black | dark | light | white) and push it
-     * through the exact same nav-minimap pipeline as displayBitmap. If the bands
-     * render left→right on the glasses, the SDK bitmap path works end-to-end.
-     */
-    private fun displaySampleBitmap() {
-        val w = 160
-        val h = 160
-        val gray = ByteArray(w * h)
-        for (y in 0 until h) {
-            for (x in 0 until w) {
-                val band = (x * 4 / w).coerceIn(0, 3) // 0..3 across the width
-                gray[y * w + x] = (band * 85).toByte() // 0, 85, 170, 255
-            }
-        }
-        val packed = packL8To2bpp(gray)
-        val (payload, compression) = compressAdaptive(packed)
-        if (!navAppEntered) {
-            sendFrame(
-                    NimoFrameCodec.encodeFrame(
-                            NimoProtocol.CMD_CONTROL_INSTRUCTION,
-                            NimoProtocol.CTRL_ENTER_APP,
-                            byteArrayOf(
-                                    NimoProtocol.APP_ID_NAV.toByte(),
-                                    NimoProtocol.APP_MODE_STANDALONE.toByte()
-                            )
-                    )
-            )
-            navAppEntered = true
-        }
-        val content =
-                NimoFrameCodec.imageHeader(
-                        width = w,
-                        height = h,
-                        formatBpp = NimoProtocol.FORMAT_2BPP,
-                        compression = compression,
-                        originalSize = packed.size,
-                        compressedSize =
-                                if (compression == NimoProtocol.COMPRESSION_NONE) 0
-                                else payload.size
-                ) + payload
-        val frames =
-                NimoFrameCodec.updateContentFrames(
-                        appId = NimoProtocol.APP_ID_NAV,
-                        layoutId = 0,
-                        resId = 0,
-                        resType = NimoProtocol.WIDGET_PICTURE,
-                        content = content
-                )
-        enqueueFrames(frames)
-        Bridge.log(
-                "NIMO: displaySampleBitmap → ${frames.size} frames, ${payload.size}B comp=$compression"
-        )
-    }
-
-    private fun drainTextQueue() {
-        val text = pendingText ?: return
-        if (handshakeState != HandshakeState.READY) return
-        pendingText = null
-
-        // All text (text_wall / double_text_wall / reference_card / positioned_text) renders on
-        // the ASR note page — the only text surface confirmed to render on hardware.
-        Bridge.log("NIMO: text → glasses (enterApp=${!textAppEntered}): \"${text.take(60)}\"")
-        if (!textAppEntered) {
-            sendFrame(
-                    NimoFrameCodec.encodeFrame(
-                            NimoProtocol.CMD_CONTROL_INSTRUCTION,
-                            NimoProtocol.CTRL_ENTER_APP,
-                            byteArrayOf(textAppId.toByte(), NimoProtocol.APP_MODE_STANDALONE.toByte())
-                    )
-            )
-            // Optimistic; corrected by app-state reports if the glasses refuse/exit.
-            textAppEntered = true
-        }
-
-        val frames =
-                NimoFrameCodec.updateContentFrames(
-                        appId = textAppId,
-                        layoutId = textLayoutId,
-                        resId = textResId,
-                        resType = NimoProtocol.WIDGET_TEXT_NEW,
-                        content = text.toByteArray(Charsets.UTF_8)
-                )
-        enqueueFrames(frames)
     }
 
     // ---------- Incoming Data ----------
 
     private fun handleRxPacket(packet: ByteArray) {
+        // Diagnostic packets must retain their original wire CRC and framing.
+        if (packet.size >= 10 && packet[8].toInt() == 7 && (packet[9].toInt() and 255) in listOf(1, 3, 4)) {
+            val response = NimoCanvasCodec.response(packet) ?: return
+            if (response.first == 1) Bridge.log("NIMO: canvas Launch response status=${response.second.firstOrNull()?.toInt()}")
+            canvas.response(response.first, response.second)
+            return
+        }
         receiveAssembler.cleanup()
         for (frame in receiveAssembler.ingest(packet)) {
             val decoded = NimoFrameCodec.decode(frame) ?: continue
             val cmd = decoded.cmd ?: continue
             val key = decoded.key ?: continue
             if (cmd == NimoProtocol.CMD_INSTRUCTION_REPORT) {
-                handleReport(key, decoded.data ?: ByteArray(0))
+                if (decoded.statusCode == 0) handleReport(key, decoded.data ?: ByteArray(0))
             } else {
                 handleResponse(cmd, key, decoded.statusCode ?: 1, decoded.data ?: ByteArray(0))
             }
@@ -2293,14 +2434,10 @@ class Nimo : SGCManager() {
                     Bridge.log("NIMO: app state report appId=$appId phase=$phase")
                     when (phase) {
                         NimoProtocol.STATE_ENTER -> {
-                            currentGlassesAppId = appId
-                            if (appId != textAppId) textAppEntered = false
-                            if (appId != NimoProtocol.APP_ID_NAV) navAppEntered = false
+                            canvas.nativeApp(appId, true)
                         }
                         NimoProtocol.STATE_EXIT -> {
-                            if (appId == currentGlassesAppId) currentGlassesAppId = -1
-                            if (appId == textAppId) textAppEntered = false
-                            if (appId == NimoProtocol.APP_ID_NAV) navAppEntered = false
+                            canvas.nativeApp(appId, false)
                         }
                     }
                 }
@@ -2311,7 +2448,10 @@ class Nimo : SGCManager() {
                 }
             }
             NimoProtocol.REPORT_BUSINESS -> handleBusinessReport(data)
-            NimoProtocol.REPORT_GATT_STATE -> {}
+            NimoProtocol.REPORT_GATT_STATE -> {
+                // 0605's payload is undocumented. Only the heartbeat's defined
+                // slaveGatt field can establish peer Companion readiness.
+            }
             else -> Bridge.log("NIMO: unknown report key=$key")
         }
     }
@@ -2324,7 +2464,13 @@ class Nimo : SGCManager() {
             NimoProtocol.BUSINESS_HEARTBEAT -> {
                 // [leftMv(2)][rightMv(2)][btSysStatus(4)][twsStatus(1)][slaveGatt(1)]
                 if (v.size >= 10) {
+                    peerCompanionReady = v[9].toInt() != 0
                     onTwsState((v[8].toInt() and 0xFF) >= 1)
+                    // Both predicates were sampled by this device report. TWS-only
+                    // reports and cached state cannot release a status-7 wait.
+                    if (handshakeState == HandshakeState.READY && firmwareState == FirmwareState.CURRENT) {
+                        canvas.confirmedReadiness(twsConnected && peerCompanionReady != false)
+                    }
                 }
             }
             NimoProtocol.BUSINESS_BATTERY -> {
@@ -2349,6 +2495,7 @@ class Nimo : SGCManager() {
         if (!connected && handshakeState == HandshakeState.READY) {
             Bridge.log("NIMO: TWS service dropped mid-session (arm removed/off?)")
         }
+        if (handshakeState == HandshakeState.READY) canvasReadiness(connected && peerCompanionReady != false)
     }
 
     private fun handleInputEvent(code: Int) {
@@ -2384,6 +2531,9 @@ class Nimo : SGCManager() {
             // 5 not supported, 6 bad parameter, 7 device busy.
             Bridge.log("NIMO: response cmd=$cmd key=$key error status=$statusCode")
         }
+        if (cmd == NimoProtocol.CMD_SET_PARAMETER && key == NimoProtocol.SET_SYSTEM_LANGUAGE) {
+            Bridge.log("NIMO: English menu setting acknowledged=${statusCode == 0} status=$statusCode")
+        }
         resolvePendingAck(cmd, key, statusCode == 0)
 
         if (cmd != NimoProtocol.CMD_GET_PARAMETER || statusCode != 0) return
@@ -2410,14 +2560,18 @@ class Nimo : SGCManager() {
                     val micro = (v ushr 12) and 0x1FF
                     val build = v and 0xFFF
                     firmwareVersionPacked = "$major.$minor.$micro.$build"
+                    versionPackedReceived = true
                     emitVersionInfo()
+                    checkFirmware()
                 }
             }
             NimoProtocol.GET_VERSION_DETAIL -> {
                 var end = data.size
                 while (end > 0 && data[end - 1].toInt() == 0) end--
                 firmwareVersionDetail = String(data, 0, end, Charsets.UTF_8).trim()
+                versionDetailReceived = true
                 emitVersionInfo()
+                checkFirmware()
             }
             NimoProtocol.GET_TWS_STATUS -> {
                 if (data.isNotEmpty()) onTwsState((data[0].toInt() and 0xFF) >= 1)
@@ -2448,20 +2602,15 @@ class Nimo : SGCManager() {
 
     // ---------- Bitmap Helpers ----------
 
-    /** Aspect-fit the bitmap into [width]x[height] on black, then convert to L8 grayscale. */
+    /** Scale into the exact layout box, compositing alpha over black, then convert to L8. */
     private fun bitmapToGrayscale(source: Bitmap, width: Int, height: Int): ByteArray {
         val scaled = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(scaled)
         canvas.drawColor(Color.BLACK)
-        val scale = minOf(width.toFloat() / source.width, height.toFloat() / source.height)
-        val dw = (source.width * scale).toInt()
-        val dh = (source.height * scale).toInt()
-        val left = (width - dw) / 2
-        val top = (height - dh) / 2
         canvas.drawBitmap(
                 source,
                 null,
-                Rect(left, top, left + dw, top + dh),
+                Rect(0, 0, width, height),
                 Paint(Paint.FILTER_BITMAP_FLAG)
         )
 
@@ -2471,62 +2620,11 @@ class Nimo : SGCManager() {
         for (i in pixels.indices) {
             val p = pixels[i]
             val luminance =
-                    (0.299 * Color.red(p) + 0.587 * Color.green(p) + 0.114 * Color.blue(p)).toInt()
-            // Invert luminance. MentraOS app bitmaps follow the platform convention of dark
-            // content on a light background (see BitmapJavaUtils: gray<128 -> "black"). Nimo's
-            // additive display lights up high 2bpp values (3 = white), so sending luma as-is
-            // lights the whole lens for the background and leaves the content dark — the
-            // inverted look. 255 - luma flips it so content renders lit on a dark lens.
-            gray[i] = (255 - luminance.coerceIn(0, 255)).toByte()
+                    (77 * Color.red(p) + 150 * Color.green(p) + 29 * Color.blue(p) + 128) shr 8
+            gray[i] = luminance.coerceIn(0, 255).toByte()
         }
         scaled.recycle()
         return gray
     }
 
-    /** L8 → 2bpp: thresholds 0x40/0x80/0xC0, 4 pixels per byte, MSB first. */
-    private fun packL8To2bpp(l8: ByteArray): ByteArray {
-        val outBytes = (l8.size + 3) shr 2
-        val dst = ByteArray(outBytes)
-        for (i in 0 until outBytes) {
-            var packed = 0
-            for (j in 0 until 4) {
-                val idx = i * 4 + j
-                var value = 0
-                if (idx < l8.size) {
-                    val px = l8[idx].toInt() and 0xFF
-                    value =
-                            when {
-                                px < 0x40 -> 0
-                                px < 0x80 -> 1
-                                px < 0xC0 -> 2
-                                else -> 3
-                            }
-                }
-                packed = packed or ((value and 0x03) shl (6 - 2 * j))
-            }
-            dst[i] = packed.toByte()
-        }
-        return dst
-    }
-
-    /** zlib-compress; falls back to uncompressed when that isn't smaller. */
-    private fun compressAdaptive(data: ByteArray): Pair<ByteArray, Int> {
-        if (data.isEmpty()) return Pair(data, NimoProtocol.COMPRESSION_NONE)
-        val deflater = Deflater()
-        deflater.setInput(data)
-        deflater.finish()
-        val out = ByteArrayOutputStream(data.size)
-        val buffer = ByteArray(4096)
-        while (!deflater.finished()) {
-            val n = deflater.deflate(buffer)
-            out.write(buffer, 0, n)
-        }
-        deflater.end()
-        val compressed = out.toByteArray()
-        return if (compressed.size < data.size) {
-            Pair(compressed, NimoProtocol.COMPRESSION_ZLIB)
-        } else {
-            Pair(data, NimoProtocol.COMPRESSION_NONE)
-        }
-    }
 }

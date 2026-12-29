@@ -1,0 +1,14 @@
+<!doctype html>
+<html>
+  <body>
+    <button id="send" type="button" aria-disabled="true">Form incomplete</button>
+    <p id="said"></p>
+    <script>
+      // Greyed out, but it answers the tap: it shows what's missing.
+      document.getElementById("send").addEventListener("click", () => {
+        document.getElementById("said").textContent = "Shown what's missing"
+      })
+      mentra.ready()
+    </script>
+  </body>
+</html>

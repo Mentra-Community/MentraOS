@@ -1,3 +1,4 @@
+const path = require("path")
 const {withAppBuildGradle, withPodfile} = require("expo/config-plugins")
 const {
   createGeneratedHeaderComment,
@@ -5,19 +6,18 @@ const {
   removeGeneratedContents,
 } = require("@expo/config-plugins/build/utils/generateCode")
 
-// Calling is a vendored dynamic framework: its umbrella header and LC_LOAD_DYLIB
-// both require Common.framework. Expo otherwise builds Common as a static library.
-const commonFramework = `  installer.pod_targets.each do |pod|
-    next unless pod.name == 'AzureCommunicationCommon'
-    def pod.build_type
-      Pod::BuildType.dynamic_framework
-    end
-    # Calling's Swift interface must import Common through a stable interface,
-    # including when the two SDKs have different minimum deployment targets.
-    pod.root_spec.pod_target_xcconfig = (pod.root_spec.attributes_hash['pod_target_xcconfig'] || {}).merge(
-      'BUILD_LIBRARY_FOR_DISTRIBUTION' => 'YES'
-    )
-  end`
+// Calling and Common come as Microsoft's prebuilt dynamic XCFrameworks, from
+// this module's own podspecs: Calling's umbrella header and LC_LOAD_DYLIB both
+// require Common.framework, and the Calling releases that build with Xcode 27
+// are not on CocoaPods trunk. Every host that links this module gets both. The
+// podspecs are found from the Podfile's own folder: a host that has this module
+// only through @mentra/engine can't resolve it by name under an isolated install.
+function acsPods(podfileDirectory) {
+  const moduleIos = path.relative(podfileDirectory, path.join(__dirname, "ios")).split(path.sep).join("/")
+  return `  acs_meeting_ios = File.expand_path('${moduleIos}', __dir__)
+  pod 'AzureCommunicationCommon', :podspec => File.join(acs_meeting_ios, 'AzureCommunicationCommon.podspec')
+  pod 'AzureCommunicationCalling', :podspec => File.join(acs_meeting_ios, 'AzureCommunicationCalling.podspec')`
+}
 
 module.exports = function withAcsMeeting(config) {
   config = withAppBuildGradle(config, (config) => {
@@ -46,16 +46,19 @@ dependencies {
     return config
   })
   return withPodfile(config, (config) => {
-    let contents = config.modResults.contents
-    const hook = /^\s*pre_install do \|installer\|\s*$/m
-    if (!hook.test(contents)) {
-      contents += "\npre_install do |installer|\nend\n"
+    // Podfiles generated before the vendored pods carry the old hook that
+    // built Common from source. Drop it so a prebuild in place replaces it.
+    const contents =
+      removeGeneratedContents(config.modResults.contents, "acs-common-framework") ?? config.modResults.contents
+    const anchor = /^\s*use_expo_modules!/m
+    if (!anchor.test(contents)) {
+      throw new Error("@mentra/acs-meeting needs use_expo_modules! in the Podfile's app target")
     }
     config.modResults.contents = mergeContents({
       src: contents,
-      newSrc: commonFramework,
-      tag: "acs-common-framework",
-      anchor: hook,
+      newSrc: acsPods(config.modRequest.platformProjectRoot),
+      tag: "acs-vendored-pods",
+      anchor,
       offset: 1,
       comment: "#",
     }).contents

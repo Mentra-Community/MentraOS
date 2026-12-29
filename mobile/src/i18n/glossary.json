@@ -1,0 +1,24 @@
+{
+  "es": {
+    "glasses": "gafas",
+    "miniapp": "miniapp (plural: miniapps)",
+    "pair / pairing (Bluetooth)": "vincular / vinculación",
+    "pairing mode": "modo de vinculación",
+    "workspace": "espacio de trabajo",
+    "Gallery": "Galería",
+    "Settings": "Configuración",
+    "transcription": "transcripción",
+    "captions": "subtítulos",
+    "update (software)": "actualización",
+    "sign in / sign out": "iniciar sesión / cerrar sesión"
+  },
+  "uk": {
+    "glasses": "окуляри",
+    "miniapp": "мінізастосунок",
+    "pair / pairing (Bluetooth)": "сполучити / сполучення",
+    "pairing mode": "режим сполучення",
+    "workspace": "робочий простір",
+    "Gallery": "Галерея",
+    "Settings": "Налаштування"
+  }
+}

@@ -19,18 +19,19 @@
  * full snapshot on every session.ui.onOpen.
  */
 
-import type {CloudClientStatus, MiniappSession, TranslationData, UnsubscribeFn} from "@mentra/miniapp/background"
+import type {
+  CloudClientStatus,
+  MiniappSession,
+  TranslationData,
+  TranscriptionLanguage,
+  UnsubscribeFn,
+} from "@mentra/miniapp/background"
 
-import {
-  CaptionsFormatter,
-  G1_PROFILE,
-  Z100_PROFILE,
-  NEX_PROFILE,
-  type DisplayProfile,
-  type TranscriptHistoryEntry,
-} from "../../core/CaptionsFormatter"
+import {CaptionsFormatter} from "../../core/CaptionsFormatter"
 import type {Channels} from "../../shared/channels"
-import type {TranslationEntry, TranslationSettings, TranslationsSnapshot, DisplayPreview} from "../../shared/types"
+import {MY_LANGUAGE, type DisplayPreview, type TranslationEntry, type TranslationSettings, type TranslationsSnapshot} from "../../shared/types"
+import {UI_PAGES} from "../../shared/uiPages"
+import {createNavigator} from "../uiNavigate"
 
 /** Primary language subtag, lowercased ("fr-FR" -> "fr", "FR" -> "fr"). */
 function primarySubtag(code: string | undefined): string {
@@ -88,12 +89,13 @@ interface InternalTranslationEntry {
 
 // ── Settings defaults (mirror SettingsManager) ─────────────────────────────
 const DEFAULT_SETTINGS: TranslationSettings = {
-  targetLanguage: "es",
+  targetLanguage: MY_LANGUAGE,
   displayLines: 3,
   displayWidth: 1, // 0=Narrow, 1=Medium, 2=Wide
   wordBreaking: false,
   showOriginalText: true,
   glassesDisplayMode: "translation",
+  myLanguage: null,
 }
 
 const STORAGE_KEYS = {
@@ -104,33 +106,6 @@ const STORAGE_KEYS = {
   showOriginalText: "showOriginalText",
   glassesDisplayMode: "glassesDisplayMode",
 } as const
-
-// ── Profile selection (verbatim from DisplayManager) ───────────────────────
-function getProfileForModel(modelName: string | null | undefined): DisplayProfile {
-  if (!modelName) return G1_PROFILE
-  const lower = modelName.toLowerCase()
-  if (lower.includes("g1") || lower.includes("even realities") || lower.includes("even_g1")) {
-    return G1_PROFILE
-  }
-  if (lower.includes("z100") || lower.includes("vuzix") || lower.includes("mach1") || lower.includes("mach 1")) {
-    return Z100_PROFILE
-  }
-  if (lower.includes("nex") || lower.includes("mentra display") || lower.includes("mentra_nex")) {
-    return NEX_PROFILE
-  }
-  return G1_PROFILE
-}
-
-/** Read the glasses model name from capabilities (best-effort). */
-function getModelName(session: MiniappSession): string | null {
-  try {
-    const caps = session.capabilities as Record<string, unknown> | null
-    const m = caps?.modelName
-    return typeof m === "string" ? m : null
-  } catch {
-    return null
-  }
-}
 
 export class TranslationController {
   private subscribed = false
@@ -147,6 +122,7 @@ export class TranslationController {
     send: Send
     on: On
     onOpen: (cb: () => void) => () => void
+    handle: (channel: "ui:take-navigate", fn: () => {route: string} | null) => void
   }
 
   // ── Settings state (SettingsManager) ─────────────────────────────────────
@@ -157,15 +133,19 @@ export class TranslationController {
   private readonly maxTranslations = 100
 
   // ── Display state (DisplayManager) ───────────────────────────────────────
-  private formatter!: CaptionsFormatter
-  private currentProfile: DisplayProfile = G1_PROFILE
-  private currentDisplayWidthPx: number = G1_PROFILE.displayWidthPx
-  private currentMaxLines: number = G1_PROFILE.maxLines
-  private currentWordBreaking = true
-  private currentWidthSetting = 1 // matches default displayWidth (Medium)
+  private formatter = new CaptionsFormatter()
+  private renderRevision = 0
+  private currentIsFinal = true
   private lastSpeakerId: string | undefined = undefined
+  private currentDisplayText = ""
   private lastDisplayPreview: DisplayPreview | null = null
   private cloudStatus: CloudClientStatus = {status: "disconnected", audioTransport: "none"}
+
+  private readonly nav = createNavigator({
+    pages: UI_PAGES,
+    ui: {isOpen: () => this.session.ui.isOpen()},
+    send: (route) => this.ui.send("ui:navigate", {route}),
+  })
 
   constructor(private readonly session: MiniappSession) {}
 
@@ -178,40 +158,36 @@ export class TranslationController {
       send: Send
       on: On
       onOpen: (cb: () => void) => () => void
+      handle: (channel: "ui:take-navigate", fn: () => {route: string} | null) => void
     }
 
-    // Detect initial profile from glasses capabilities.
-    this.currentProfile = getProfileForModel(getModelName(this.session))
-    this.currentDisplayWidthPx = this.currentProfile.displayWidthPx
-    this.currentMaxLines = this.currentProfile.maxLines
-    this.createFormatter()
-
-    // React to glasses model changes (re-pick profile).
-    try {
-      this.unsubs.push(
-        this.session.onCapabilitiesChange(() => {
-          const newProfile = getProfileForModel(getModelName(this.session))
-          if (newProfile.id !== this.currentProfile.id) {
-            this.updateProfile(newProfile)
-          }
-        }),
-      )
-    } catch {
-      // capabilities change not available — keep default profile.
-    }
+    const refresh = () => this.refreshDisplay()
+    this.unsubs.push(this.session.onCapabilitiesChange(refresh))
+    // Initial capabilities arrive on ready, not capabilities-change.
+    this.unsubs.push(this.session.on("ready", refresh))
 
     // Load persisted settings, then subscribe to translation accordingly.
     await this.loadSettings()
+    this.settings.myLanguage = this.session.language
+    this.unsubs.push(
+      this.session.onLanguageChange((language) => {
+        this.settings.myLanguage = language
+        // Following the person's language: translate into the new one.
+        this.subscribeTranslation()
+        this.broadcastSettings()
+      }),
+    )
     this.applySettingsToDisplay()
     this.subscribeTranslation()
     this.subscribeCloudStatus()
 
     this.registerUiHandlers()
     this.registerActions()
-    console.log(`LocalTranslation: started (target=${this.settings.targetLanguage}, profile=${this.currentProfile.id})`)
+    console.log(`LocalTranslation: started (target=${this.target()})`)
   }
 
   stop(): void {
+    this.renderRevision++
     if (this.translationCleanup) {
       try {
         this.translationCleanup()
@@ -249,6 +225,8 @@ export class TranslationController {
       }),
     )
 
+    // A screen still loading when `ui_navigate` came takes its route once (background/uiNavigate.ts).
+    this.ui.handle("ui:take-navigate", () => this.nav.take())
     this.unsubs.push(
       this.ui.on("translation:request-snapshot", () => {
         this.sendSnapshot()
@@ -305,6 +283,8 @@ export class TranslationController {
   private registerActions(): void {
     try {
       this.unsubs.push(this.session.actions.handle("start_translation", (params) => this.startTranslation(params)))
+      // `ui_navigate` shows one of its pages (shared/uiPages.ts), "translation settings".
+      this.unsubs.push(this.session.actions.handle("ui_navigate", (params) => this.nav.navigate(params)))
     } catch (err) {
       // actions module unavailable on this host, or already registered — the
       // miniapp still runs, it just can't be started via the action.
@@ -332,7 +312,13 @@ export class TranslationController {
       throw new Error("Failed to start translation — no active subscription")
     }
 
-    return {targetLanguage: this.settings.targetLanguage, status: "translating"}
+    return {targetLanguage: this.target(), status: "translating"}
+  }
+
+  /** The language translated into: the one picked here, or the person's (English on a Mentra App that sends none). */
+  private target(): string {
+    const picked = this.settings.targetLanguage
+    return picked === MY_LANGUAGE ? (this.session.language ?? "en-US") : picked
   }
 
   private sendSnapshot(): void {
@@ -450,6 +436,7 @@ export class TranslationController {
    * but recomputes the per-line content for the new mode.
    */
   private rebuildGlassesDisplay(): void {
+    this.currentDisplayText = ""
     const both = this.settings.glassesDisplayMode === "both"
     this.createFormatter()
     let lastSpeaker: string | undefined
@@ -485,7 +472,7 @@ export class TranslationController {
   // ───────────────────────────────────────────────────────────────────────
 
   private subscribeTranslation(): void {
-    const targetLanguage = this.settings.targetLanguage
+    const targetLanguage = this.target()
     if (this.translationCleanup && this.translationTarget === targetLanguage) return
 
     try {
@@ -500,7 +487,7 @@ export class TranslationController {
       // keeps the microphone/cloud translation union live while settings are
       // changed and preserves the working subscription if replacement fails.
       const previousCleanup = this.translationCleanup
-      const nextCleanup = this.session.translation.to(targetLanguage, handler)
+      const nextCleanup = this.session.translation.to(targetLanguage as TranscriptionLanguage, handler)
       this.translationCleanup = nextCleanup
       this.translationTarget = targetLanguage
       if (previousCleanup) {
@@ -592,7 +579,7 @@ export class TranslationController {
       text: data.text,
       originalText: rich.originalText,
       sourceLanguage: rich.sourceLanguage ?? rich.transcribeLanguage,
-      targetLanguage: rich.targetLanguage ?? rich.translateLanguage ?? this.settings.targetLanguage,
+      targetLanguage: rich.targetLanguage ?? rich.translateLanguage ?? this.target(),
       timestamp: data.isFinal ? Date.now() : null,
       isFinal: data.isFinal,
       receivedAt: Date.now(),
@@ -668,66 +655,18 @@ export class TranslationController {
   // ───────────────────────────────────────────────────────────────────────
 
   private createFormatter(): void {
-    this.formatter = new CaptionsFormatter(this.currentProfile, {
-      maxFinalTranscripts: 30,
-      breakMode: this.currentWordBreaking ? "character" : "word",
-      displayWidthPx: this.currentDisplayWidthPx,
-      maxLines: this.currentMaxLines,
-    })
+    this.formatter = new CaptionsFormatter()
   }
 
-  private calculateDisplayWidth(widthSetting: number, profile: DisplayProfile): number {
-    const maxWidthPx = profile.displayWidthPx
-    let widthPercent: number
-    switch (widthSetting) {
-      case 0:
-        widthPercent = 0.7
-        break
-      case 1:
-        widthPercent = 0.85
-        break
-      case 2:
-      default:
-        widthPercent = 1.0
-        break
-    }
-    return Math.round(maxWidthPx * widthPercent)
-  }
-
-  /** Apply the current settings object to the display formatter. */
   private applySettingsToDisplay(): void {
-    this.updateDisplaySettings(this.settings.displayWidth, this.settings.displayLines, this.settings.wordBreaking)
-  }
-
-  private updateDisplaySettings(displayWidth: number, numberOfLines: number, wordBreaking: boolean): void {
-    this.currentWidthSetting = displayWidth
-    this.currentDisplayWidthPx = this.calculateDisplayWidth(displayWidth, this.currentProfile)
-    this.currentMaxLines = Math.min(Math.max(2, numberOfLines), this.currentProfile.maxLines)
-    this.currentWordBreaking = wordBreaking
-
-    const previousHistory = this.formatter.getFinalTranscriptHistory()
-    this.createFormatter()
-    this.restoreHistory(previousHistory)
     this.refreshDisplay()
-  }
-
-  private updateProfile(newProfile: DisplayProfile): void {
-    const previousHistory = this.formatter.getFinalTranscriptHistory()
-    this.currentProfile = newProfile
-    this.currentDisplayWidthPx = this.calculateDisplayWidth(this.currentWidthSetting, newProfile)
-    this.currentMaxLines = Math.min(this.currentMaxLines, newProfile.maxLines)
-    this.createFormatter()
-    this.restoreHistory(previousHistory)
-    this.refreshDisplay()
-  }
-
-  private restoreHistory(previousHistory: TranscriptHistoryEntry[]): void {
-    for (const e of previousHistory) {
-      this.formatter.processTranscription(e.text, true, e.speakerId, e.hadSpeakerChange)
-    }
   }
 
   private refreshDisplay(): void {
+    if (this.currentDisplayText) {
+      this.showTextWall(this.currentDisplayText)
+      return
+    }
     const history = this.formatter.getFinalTranscriptHistory()
     if (history.length === 0) {
       this.broadcastDisplayPreview("", [""], true)
@@ -736,9 +675,7 @@ export class TranslationController {
     const result = this.formatter.processTranscription("", true, undefined, false)
     if (result.displayText.trim()) {
       const cleaned = this.cleanTranscriptText(result.displayText)
-      const lines = cleaned.split("\n")
       this.showTextWall(cleaned)
-      this.broadcastDisplayPreview(cleaned, lines, true)
     }
   }
 
@@ -753,22 +690,44 @@ export class TranslationController {
   }
 
   private showOnGlasses(text: string, isFinal: boolean): void {
+    this.currentIsFinal = isFinal
     const cleaned = this.cleanTranscriptText(text)
-    const lines = cleaned.split("\n")
     this.showTextWall(cleaned)
-    this.broadcastDisplayPreview(cleaned, lines, isFinal)
   }
 
   private showTextWall(text: string): void {
-    // One full-canvas text element with a stable id: successive translations
-    // update it in place on the glasses (no flicker). Box coordinates are raw
-    // device px — read from capabilities, falling back to the largest canvas
-    // (the host clamps to the real one). render() never throws; it resolves
-    // {status: "blocked"} instead.
+    this.currentDisplayText = text
+    const revision = ++this.renderRevision
     const d = this.session.capabilities?.display
-    void this.session.display.render([
-      {type: "text", id: "translation", box: {x: 0, y: 0, w: d?.width ?? 576, h: d?.height ?? 288}, text},
-    ])
+    const widthFraction = [0.7, 0.85, 1][this.settings.displayWidth] ?? 1
+    const isFinal = this.currentIsFinal
+    void this.session.display
+      .render(
+        [
+          {
+            type: "text",
+            id: "translation",
+            box: {
+              x: 0,
+              y: 0,
+              w: Math.round((d?.width ?? d?.resolution?.width ?? 576) * widthFraction),
+              h: d?.height ?? d?.resolution?.height ?? 288,
+            },
+            text,
+            style: {
+              maxLines: this.settings.displayLines,
+              textWindow: "end",
+              breakMode: this.settings.wordBreaking ? "character" : "word",
+            },
+          },
+        ],
+        {includeTextLayout: true},
+      )
+      .then((result) => {
+        if (revision !== this.renderRevision) return
+        const lines = result.textLayout?.translation?.lines.map((line) => line.text)
+        if (lines) this.broadcastDisplayPreview(lines.join("\n"), lines, isFinal)
+      })
   }
 
   private cleanTranscriptText(text: string): string {
@@ -793,6 +752,8 @@ export class TranslationController {
     }
     // Clear the formatter + glasses display after 40s of inactivity.
     this.inactivityTimer = setTimeout(() => {
+      this.renderRevision++
+      this.currentDisplayText = ""
       this.formatter.clear()
       this.lastSpeakerId = undefined
       void this.session.display.render([])

@@ -1,13 +1,12 @@
 /**
  * @fileoverview Recording cleanup on the Cloudflare Stream provider.
  *
- * Fixtures intentionally match Cloudflare's documented REST shapes. The live
- * input list wraps entries in `result.liveInputs`, while connection status is
- * available only from the per-input GET.
+ * Fixtures intentionally match Cloudflare's documented REST shapes.
  */
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createCloudflareStreamProvider } from "../packages/runtime/src/services/stream/providers/cloudflare-stream.provider";
+import { StreamRateLimitError } from "../packages/runtime/src/services/stream/stream-rate-limit.error";
 
 const ACCT = "acct123";
 const LIVE_INPUTS_PATH = `/client/v4/accounts/${ACCT}/stream/live_inputs`;
@@ -20,15 +19,9 @@ interface Video {
   status?: { state?: string };
 }
 
-interface InputSummary {
-  uid: string;
-  created?: string;
-  modified?: string;
-  meta?: { name?: string };
-}
-
 interface InputDetail {
   uid: string;
+  enabled?: boolean;
   status?:
     | string
     | {
@@ -44,38 +37,27 @@ interface InputDetail {
 
 interface Routes {
   videos?: Record<string, Video[]>;
-  inputs?: InputSummary[];
   details?: Record<string, InputDetail>;
   videoListStatus?: Record<string, number>;
   videoDeleteStatus?: Record<string, number>;
-  listWindowSize?: number;
+}
+
+function upstreamFailure(status: number): Response {
+  return new Response("upstream failure", { status, headers: { "Retry-After": "120" } });
 }
 
 function stubFetch(routes: Routes) {
-  const deletedInputs = new Set<string>();
-
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === "string" ? input : input.toString();
     const path = new URL(url).pathname;
     const method = init?.method ?? "GET";
     calls.push(`${method} ${path}`);
 
-    if (method === "GET" && path === LIVE_INPUTS_PATH) {
-      const remaining = (routes.inputs ?? []).filter((candidate) => !deletedInputs.has(candidate.uid));
-      const liveInputs = remaining.slice(0, routes.listWindowSize ?? remaining.length);
-      return new Response(
-        JSON.stringify({
-          success: true,
-          result: { liveInputs, range: liveInputs.length, total: remaining.length },
-        }),
-      );
-    }
-
     const videosMatch = path.match(/\/live_inputs\/([^/]+)\/videos$/);
     if (method === "GET" && videosMatch) {
       const inputUid = videosMatch[1]!;
       const status = routes.videoListStatus?.[inputUid];
-      if (status) return new Response("upstream failure", { status });
+      if (status) return upstreamFailure(status);
       return new Response(
         JSON.stringify({ success: true, result: routes.videos?.[inputUid] ?? [] }),
       );
@@ -91,14 +73,11 @@ function stubFetch(routes: Routes) {
         }),
       );
     }
-    if (method === "DELETE" && inputMatch) {
-      deletedInputs.add(inputMatch[1]!);
-    }
 
     const videoMatch = path.match(/\/stream\/([^/]+)$/);
     if (method === "DELETE" && videoMatch) {
       const status = routes.videoDeleteStatus?.[videoMatch[1]!];
-      if (status) return new Response("upstream failure", { status });
+      if (status) return upstreamFailure(status);
     }
 
     return new Response(JSON.stringify({ success: true, result: {} }));
@@ -182,7 +161,7 @@ describe("recording cleanup", () => {
 
     const result = await createCloudflareStreamProvider().reclaim!("busy");
 
-    expect(result).toEqual({ recordings: 0, input: "retained" });
+    expect(result).toEqual({ recordings: 0, input: "retained", live: true });
     expect(calls).toContain(`GET ${LIVE_INPUTS_PATH}/busy`);
     expect(calls).not.toContain(`PUT ${LIVE_INPUTS_PATH}/busy`);
     expect(calls).not.toContain(`DELETE ${LIVE_INPUTS_PATH}/busy`);
@@ -197,7 +176,7 @@ describe("recording cleanup", () => {
     const cleanup = await provider.reclaim!("busy");
     const status = await provider.status("busy");
 
-    expect(cleanup).toEqual({ recordings: 0, input: "retained" });
+    expect(cleanup).toEqual({ recordings: 0, input: "retained", live: true });
     expect(status).toMatchObject({
       streamId: "busy",
       isConnected: false,
@@ -207,24 +186,47 @@ describe("recording cleanup", () => {
     expect(calls).not.toContain(`DELETE ${LIVE_INPUTS_PATH}/busy`);
   });
 
-  test("legacy discovery parses the documented list shape and ignores foreign inputs", async () => {
-    const old = new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString();
+  test("queue recovery deletes a disabled input that Cloudflare still calls connected", async () => {
     stubFetch({
-      inputs: [
-        { uid: "owned", created: old, meta: { name: "mentra-user1" } },
-        { uid: "foreign", created: old, meta: { name: "other-service" } },
-      ],
-      listWindowSize: 1,
+      details: { stuck: { uid: "stuck", enabled: false, status: "connected" } },
+      videos: { stuck: [{ uid: "done1", status: { state: "ready" } }] },
     });
 
-    const result = await createCloudflareStreamProvider().discover!();
+    const result = await createCloudflareStreamProvider().reclaim!("stuck");
 
-    expect(result).toEqual({
-      inputs: [{ streamId: "owned", createdAt: Date.parse(old) }],
-      truncated: true,
+    expect(result).toEqual({ recordings: 1, input: "deleted" });
+    expect(calls).toContain(`DELETE ${LIVE_INPUTS_PATH}/stuck`);
+  });
+
+  test("queue recovery keeps a disabled input while its recording is processing", async () => {
+    stubFetch({
+      details: { stuck: { uid: "stuck", enabled: false, status: "connected" } },
+      videos: { stuck: [{ uid: "busy1", status: { state: "inprogress" } }] },
     });
-    expect(calls).not.toContain(`GET ${LIVE_INPUTS_PATH}/foreign`);
-    expect(calls).not.toContain(`DELETE ${LIVE_INPUTS_PATH}/foreign`);
+
+    const result = await createCloudflareStreamProvider().reclaim!("stuck");
+
+    expect(result).toEqual({ recordings: 0, input: "retained" });
+    expect(calls.filter((call) => call.startsWith("DELETE"))).toEqual([]);
+  });
+
+  test("a 429 while deleting recordings surfaces Retry-After and stops the cleanup", async () => {
+    stubFetch({
+      videos: {
+        stale: [
+          { uid: "limited", status: { state: "ready" } },
+          { uid: "next", status: { state: "ready" } },
+        ],
+      },
+      videoDeleteStatus: { limited: 429 },
+    });
+
+    const error = await createCloudflareStreamProvider().reclaim!("stale").catch((err) => err);
+
+    expect(error).toBeInstanceOf(StreamRateLimitError);
+    expect(error.retryAfterMs).toBe(120 * 1000);
+    expect(calls).not.toContain(`DELETE /client/v4/accounts/${ACCT}/stream/next`);
+    expect(calls).not.toContain(`DELETE ${LIVE_INPUTS_PATH}/stale`);
   });
 
   test("queue recovery surfaces recording deletion failures and retains the input", async () => {

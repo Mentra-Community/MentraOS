@@ -1,0 +1,33 @@
+<!doctype html>
+<html>
+  <body style="margin: 0; padding-top: 160px">
+    <button id="pin" style="position: fixed; width: 60px; height: 32px">Pin</button>
+    <button onclick="pressed('feedback')">Give feedback</button>
+    <button onclick="pressed('back')">Back</button>
+    <button onclick="declare()">Show action</button>
+    <p id="pressed">Nothing pressed</p>
+    <script>
+      // A page that makes room for the capsule a moment after it hears the capsule changed, as a framework that
+      // lays out on its next render does.
+      const pin = document.getElementById("pin")
+      const place = () => {
+        const menu = window.MentraOS.capsuleMenu
+        pin.style.top = `${menu.top}px`
+        pin.style.left = `${menu.left - 68}px`
+      }
+      const pressed = (what) => (document.getElementById("pressed").textContent = `Pressed ${what}`)
+      const declare = () => {
+        window.__mentra.post({
+          type: "mentra_chrome",
+          back: false,
+          action: {icon: "settings", label: "Settings"},
+          tabs: null,
+        })
+        pressed("show")
+      }
+      window.addEventListener("mentraos:layout", () => setTimeout(place, 200))
+      place()
+      mentra.ready()
+    </script>
+  </body>
+</html>

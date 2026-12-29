@@ -1,4 +1,6 @@
 import assert from "node:assert/strict"
+import {execFileSync} from "node:child_process"
+import {createHash} from "node:crypto"
 import {mkdirSync, mkdtempSync, readFileSync, writeFileSync} from "node:fs"
 import {tmpdir} from "node:os"
 import path from "node:path"
@@ -29,13 +31,19 @@ const releasePlan = {
   releaseIdentity: "3.1.0-beta.57",
   sourceCommit: "c".repeat(40),
   artifactNames: {
-    otaManifest: "mentra-live-ota-3.1.0-beta.57.json",
+    otaManifest: "mentra-ota-3.1.0-beta.57.json",
     asgSelection: "mentra-live-asg-selection-3.1.0-beta.57.json",
+    otaBundle: "mentra-live-ota-bundle-3.1.0-beta.57.zip",
   },
   otaInputs: {
     firmwareManifest: {path: "asg_client/ota_manifests/firmware_live.json", sha256: "d".repeat(64)},
     mtkPatches: [{start_firmware: "20260709", end_firmware: "20260730", url: "https://example.com/mtk.zip"}],
-    mtkFullOta: {end_firmware: "20260730", url: "https://example.com/full.zip", sha256: "f".repeat(64), size: 640341205},
+    mtkFullOta: {
+      end_firmware: "20260730",
+      url: "https://example.com/full.zip",
+      sha256: "f".repeat(64),
+      size: 640341205,
+    },
     besFirmware: {version: "26.8.1", url: "https://example.com/bes.bin"},
   },
 }
@@ -46,6 +54,7 @@ function fixture() {
   const apkPath = path.join(root, "artifacts", identity.apkAsset)
   const bundlePath = path.join(root, "artifacts", "mentra-live-ota-bundle-3.1.0-beta.57.zip")
   const manifestPath = path.join(root, "artifacts", releasePlan.artifactNames.otaManifest)
+  const liveManifestPath = path.join(root, "artifacts", "mentra-live-ota-3.1.0-beta.57.json")
   const selectionPath = path.join(root, "artifacts", releasePlan.artifactNames.asgSelection)
   writeFileSync(apkPath, "signed apk fixture")
   writeFileSync(bundlePath, "portable OTA bundle fixture")
@@ -58,7 +67,7 @@ function fixture() {
   })
   writeFileSync(selectionPath, serializeReleaseRecord(createAsgSelection({releasePlan, identity, provenance})))
   writeFileSync(
-    manifestPath,
+    liveManifestPath,
     `${JSON.stringify(
       {
         releaseVersion: releasePlan.releaseIdentity,
@@ -79,7 +88,54 @@ function fixture() {
       2,
     )}\n`,
   )
-  return {apkPath, bundlePath, manifestPath, selectionPath, provenance}
+  return {apkPath, bundlePath, manifestPath, liveManifestPath, selectionPath, provenance}
+}
+
+// The OTA index naming the fixture's Mentra Live manifest as it is now (ota-index.mjs).
+function index(fixtureData, live = readFileSync(fixtureData.liveManifestPath)) {
+  writeFileSync(fixtureData.manifestPath, JSON.stringify({
+    releaseVersion: releasePlan.releaseIdentity,
+    mentra_live: {url: "https://example.com/mentra-live-ota.json", sha256: createHash("sha256").update(live).digest("hex")},
+  }))
+  return fixtureData.manifestPath
+}
+
+function prepareWorkflowNames(fixtureData, reused) {
+  const root = path.dirname(path.dirname(fixtureData.apkPath))
+  mkdirSync(path.join(root, "release-intent"))
+  mkdirSync(path.join(root, "coordinated-ota-work"))
+  writeFileSync(
+    path.join(root, "release-intent/release-plan.json"),
+    JSON.stringify({
+      ...releasePlan,
+      artifactContainerTag: "mentra-builds-v3.1.0",
+      artifactNames: {...releasePlan.artifactNames, otaBundle: path.basename(fixtureData.bundlePath)},
+    }),
+  )
+  writeFileSync(path.join(root, "coordinated-ota-work/asg-build-identity.json"), JSON.stringify(identity))
+  writeFileSync(path.join(root, "coordinated-ota-work/asg-provenance.json"), JSON.stringify(fixtureData.provenance))
+  const workflow = readFileSync(new URL("../workflows/reusable-coordinated-ota.yml", import.meta.url), "utf8")
+  const step = workflow.split("      - name: Prepare immutable asset names\n")[1].split("\n      - name:")[0]
+  const script = step.split("        run: |\n")[1].replace(/^          /gm, "")
+  const output = path.join(root, "output")
+  execFileSync("bash", ["-c", script], {
+    cwd: root,
+    env: {
+      ...process.env,
+      GITHUB_OUTPUT: output,
+      REPOSITORY: "Mentra-Community/MentraOS",
+      ASG_RELEASE_TAG: "mentra-coordinated-asg",
+      ASG_REUSED: String(reused),
+      EXPECTED_APK_ASSET: identity.apkAsset,
+      EXPECTED_PROVENANCE_ASSET: identity.provenanceAsset,
+    },
+  })
+  return Object.fromEntries(
+    readFileSync(output, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => line.split("=")),
+  )
 }
 
 test("creates and verifies immutable ASG provenance", () => {
@@ -120,8 +176,13 @@ test("rejects ASG bytes that differ from recorded provenance", () => {
   )
 })
 
-test("creates a release result only for an exact ASG, MTK, and BES selection", () => {
+test("the OTA workflow reuses a historical GitHub APK URL through exact release-result validation", () => {
   const fixtureData = fixture()
+  const outputs = prepareWorkflowNames(fixtureData, true)
+  assert.equal(outputs.apk_url, fixtureData.provenance.apk.url)
+  const manifest = JSON.parse(readFileSync(fixtureData.liveManifestPath, "utf8"))
+  manifest.apps["com.mentra.asg_client"].apkUrl = outputs.apk_url
+  writeFileSync(fixtureData.liveManifestPath, JSON.stringify(manifest))
   const result = createOtaReleaseResult({
     releasePlan,
     identity,
@@ -129,11 +190,11 @@ test("creates a release result only for an exact ASG, MTK, and BES selection", (
     selectionPath: fixtureData.selectionPath,
     selectionUrl: "https://example.com/asg-selection.json",
     selectionStatus: "published",
-    manifestPath: fixtureData.manifestPath,
-    manifestUrl: `https://github.com/Mentra-Community/MentraOS/releases/download/mentra-builds-v3.1.0/${releasePlan.artifactNames.otaManifest}`,
+    manifestPath: index(fixtureData),
+    liveManifestPath: fixtureData.liveManifestPath,
+    manifestUrl: outputs.manifest_url,
     bundlePath: fixtureData.bundlePath,
-    bundleUrl:
-      "https://github.com/Mentra-Community/MentraOS/releases/download/mentra-builds-v3.1.0/mentra-live-ota-bundle-3.1.0-beta.57.zip",
+    bundleUrl: outputs.bundle_url,
     bundleStatus: "published",
     manifestStatus: "reused",
     reused: true,
@@ -155,11 +216,95 @@ test("creates a release result only for an exact ASG, MTK, and BES selection", (
   assert.match(result.manifest.sha256, /^[0-9a-f]{64}$/)
 })
 
+test("only beta releases publish a portable OTA bundle", () => {
+  const fixtureData = fixture()
+  const input = (plan, bundle) => ({
+    releasePlan: plan,
+    identity,
+    provenance: fixtureData.provenance,
+    selectionPath: fixtureData.selectionPath,
+    selectionUrl: "https://example.com/asg-selection.json",
+    selectionStatus: "published",
+    manifestPath: index(fixtureData),
+    liveManifestPath: fixtureData.liveManifestPath,
+    manifestUrl: "https://example.com/version.json",
+    ...(bundle
+      ? {bundlePath: fixtureData.bundlePath, bundleUrl: "https://example.com/bundle.zip", bundleStatus: "published"}
+      : {}),
+    manifestStatus: "published",
+    reused: false,
+    workflow: {
+      apkPath: fixtureData.apkPath,
+      signingCertificateSha256,
+      repository: "Mentra-Community/MentraOS",
+      runId: "123",
+      runAttempt: 1,
+    },
+  })
+  const {otaBundle, ...devNames} = releasePlan.artifactNames
+  const devPlan = {...releasePlan, artifactNames: devNames}
+  const dev = createOtaReleaseResult(input(devPlan, false))
+  assert.equal(dev.bundle, undefined)
+  assert.equal(dev.manifest.status, "published")
+  assert.throws(() => createOtaReleaseResult(input(devPlan, true)), /names no OTA bundle/)
+  assert.throws(() => createOtaReleaseResult(input(releasePlan, false)), new RegExp(`names the OTA bundle ${otaBundle}`))
+  assert.equal(createOtaReleaseResult(input(releasePlan, true)).bundle.asset, otaBundle)
+  // The record pins the index, which must name this Mentra Live manifest.
+  const pinned = createOtaReleaseResult(input(devPlan, false)).manifest
+  assert.equal(pinned.asset, releasePlan.artifactNames.otaManifest)
+  assert.equal(pinned.sha256, createHash("sha256").update(readFileSync(fixtureData.manifestPath)).digest("hex"))
+  const other = input(devPlan, false)
+  index(fixtureData, "another manifest")
+  assert.throws(() => createOtaReleaseResult(other), /does not name this release's Mentra Live manifest/)
+})
+
+test("the OTA workflow builds no bundle for a dev plan", () => {
+  const fixtureData = fixture()
+  const root = path.dirname(path.dirname(fixtureData.apkPath))
+  mkdirSync(path.join(root, "release-intent"))
+  mkdirSync(path.join(root, "coordinated-ota-work"))
+  const {otaBundle, ...devNames} = releasePlan.artifactNames
+  writeFileSync(
+    path.join(root, "release-intent/release-plan.json"),
+    JSON.stringify({...releasePlan, artifactContainerTag: "mentra-builds-v3.1.0", artifactNames: devNames}),
+  )
+  writeFileSync(path.join(root, "coordinated-ota-work/asg-build-identity.json"), JSON.stringify(identity))
+  const workflow = readFileSync(new URL("../workflows/reusable-coordinated-ota.yml", import.meta.url), "utf8")
+  const step = workflow.split("      - name: Prepare immutable asset names\n")[1].split("\n      - name:")[0]
+  const script = step.split("        run: |\n")[1].replace(/^          /gm, "")
+  const output = path.join(root, "output")
+  execFileSync("bash", ["-c", script], {
+    cwd: root,
+    env: {
+      ...process.env,
+      GITHUB_OUTPUT: output,
+      REPOSITORY: "Mentra-Community/MentraOS",
+      ASG_RELEASE_TAG: "mentra-coordinated-asg",
+      ASG_REUSED: "false",
+      EXPECTED_APK_ASSET: identity.apkAsset,
+      EXPECTED_PROVENANCE_ASSET: identity.provenanceAsset,
+    },
+  })
+  const outputs = readFileSync(output, "utf8")
+  assert.match(outputs, /^bundle_asset=$/m)
+  assert.match(outputs, /^bundle_url=$/m)
+  assert.ok(otaBundle)
+  assert.match(workflow, /- name: Build deterministic portable OTA bundle\n        if: steps\.names\.outputs\.bundle_asset != ''/)
+})
+
+test("the OTA workflow assigns the CDN URL to a newly built ASG APK", () => {
+  const outputs = prepareWorkflowNames(fixture(), false)
+  assert.equal(
+    outputs.apk_url,
+    `https://artifactscdn.mentraglass.com/Mentra-Community/MentraOS/releases/mentra-coordinated-asg/${identity.apkAsset}`,
+  )
+})
+
 test("rejects a manifest attributed to a different coordinated release", () => {
   const fixtureData = fixture()
-  const manifest = JSON.parse(readFileSync(fixtureData.manifestPath, "utf8"))
+  const manifest = JSON.parse(readFileSync(fixtureData.liveManifestPath, "utf8"))
   manifest.releaseVersion = "3.1.0-beta.56"
-  writeFileSync(fixtureData.manifestPath, JSON.stringify(manifest))
+  writeFileSync(fixtureData.liveManifestPath, JSON.stringify(manifest))
 
   assert.throws(
     () =>
@@ -170,7 +315,8 @@ test("rejects a manifest attributed to a different coordinated release", () => {
         selectionPath: fixtureData.selectionPath,
         selectionUrl: "https://example.com/asg-selection.json",
         selectionStatus: "published",
-        manifestPath: fixtureData.manifestPath,
+        manifestPath: index(fixtureData),
+    liveManifestPath: fixtureData.liveManifestPath,
         manifestUrl: "https://example.com/version.json",
         bundlePath: fixtureData.bundlePath,
         bundleUrl: "https://example.com/bundle.zip",
@@ -204,7 +350,8 @@ test("rejects a substituted ASG selection record", () => {
         selectionPath: fixtureData.selectionPath,
         selectionUrl: "https://example.com/asg-selection.json",
         selectionStatus: "published",
-        manifestPath: fixtureData.manifestPath,
+        manifestPath: index(fixtureData),
+    liveManifestPath: fixtureData.liveManifestPath,
         manifestUrl: "https://example.com/version.json",
         bundlePath: fixtureData.bundlePath,
         bundleUrl: "https://example.com/bundle.zip",
@@ -225,14 +372,14 @@ test("rejects a substituted ASG selection record", () => {
 
 test("compares promoted firmware semantically instead of by object key order", () => {
   const fixtureData = fixture()
-  const manifest = JSON.parse(readFileSync(fixtureData.manifestPath, "utf8"))
+  const manifest = JSON.parse(readFileSync(fixtureData.liveManifestPath, "utf8"))
   manifest.mtk_patches = manifest.mtk_patches.map((patch) => ({
     url: patch.url,
     end_firmware: patch.end_firmware,
     start_firmware: patch.start_firmware,
   }))
   manifest.bes_firmware = {url: manifest.bes_firmware.url, version: manifest.bes_firmware.version}
-  writeFileSync(fixtureData.manifestPath, JSON.stringify(manifest))
+  writeFileSync(fixtureData.liveManifestPath, JSON.stringify(manifest))
 
   assert.doesNotThrow(() =>
     createOtaReleaseResult({
@@ -242,7 +389,8 @@ test("compares promoted firmware semantically instead of by object key order", (
       selectionPath: fixtureData.selectionPath,
       selectionUrl: "https://example.com/asg-selection.json",
       selectionStatus: "published",
-      manifestPath: fixtureData.manifestPath,
+      manifestPath: index(fixtureData),
+    liveManifestPath: fixtureData.liveManifestPath,
       manifestUrl: "https://example.com/version.json",
       bundlePath: fixtureData.bundlePath,
       bundleUrl: "https://example.com/bundle.zip",
@@ -263,9 +411,9 @@ test("compares promoted firmware semantically instead of by object key order", (
 for (const field of ["bes_firmware", "mtk_full_ota"]) {
 test(`rejects a manifest whose ${field} differs from release intent`, () => {
   const fixtureData = fixture()
-  const manifest = JSON.parse(readFileSync(fixtureData.manifestPath, "utf8"))
+  const manifest = JSON.parse(readFileSync(fixtureData.liveManifestPath, "utf8"))
   manifest[field].url = "https://example.com/unexpected"
-  writeFileSync(fixtureData.manifestPath, JSON.stringify(manifest))
+  writeFileSync(fixtureData.liveManifestPath, JSON.stringify(manifest))
 
   assert.throws(
     () =>
@@ -276,7 +424,8 @@ test(`rejects a manifest whose ${field} differs from release intent`, () => {
         selectionPath: fixtureData.selectionPath,
         selectionUrl: "https://example.com/asg-selection.json",
         selectionStatus: "published",
-        manifestPath: fixtureData.manifestPath,
+        manifestPath: index(fixtureData),
+    liveManifestPath: fixtureData.liveManifestPath,
         manifestUrl: "https://example.com/version.json",
         bundlePath: fixtureData.bundlePath,
         bundleUrl: "https://example.com/bundle.zip",

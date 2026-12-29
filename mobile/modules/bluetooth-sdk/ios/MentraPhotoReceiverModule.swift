@@ -116,14 +116,14 @@ public class MentraPhotoReceiverModule: Module {
 }
 
 final class PhotoReceiverError: Exception, @unchecked Sendable {
-  private let message: String
+  private let detail: String
 
   init(_ message: String) {
-    self.message = message
+    self.detail = message
     super.init()
   }
 
   override var reason: String {
-    message
+    detail
   }
 }

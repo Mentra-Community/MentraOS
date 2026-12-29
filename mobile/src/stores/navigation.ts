@@ -107,8 +107,11 @@ export const useNavigationStore = create<NavigationState>((set, get) => ({
 
   replaceAll: (path, params) => {
     console.info("NAV: replaceAll()", path)
-    get().clearHistory()
+    // As few router actions as it needs: a screen that blocks its own removal (focusEffectLockScreen) holds each
+    // one back and replays it through its own route. clearHistory()'s dismissTo("/home") replaced a lone screen
+    // with Home, so the replayed replace below found no route to replace and the app stayed on Home.
     set({history: [path], historyParams: [params]})
+    if (router.canDismiss()) router.dismissAll()
     router.replace({pathname: path as any, params: params as any})
   },
 
@@ -172,7 +175,12 @@ export const useNavigationStore = create<NavigationState>((set, get) => ({
 
   clearHistoryAndGoHome: (params) => {
     console.info("NAV: clearHistoryAndGoHome()")
-    const {clearHistory, _resetAnimationDelayed} = get()
+    const {history, clearHistory, _resetAnimationDelayed} = get()
+    // Already on Home with nothing above it: it stays. Replacing it with a new Home would remove the screen in
+    // place, and react-native-screens holds every view of a removed screen in its removal transition: a view in it
+    // that moves to another parent in that frame (an app switcher card swapping its icon for a screenshot) can't
+    // be added there, and the app crashes ("The specified child already has a parent").
+    if (history.length === 1 && history[0] === "/home") return
     clearHistory()
     try {
       if (params?.transition) set({animation: params.transition})

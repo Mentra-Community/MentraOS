@@ -86,6 +86,9 @@ export default function DeviceInfoScreen() {
             {!!displayFirmwareVersion && (
               <RouteButton label={translate("deviceInfo:firmwareVersion")} text={displayFirmwareVersion} />
             )}
+            {!!deviceInfo.besFirmware && (
+              <RouteButton label={translate("deviceInfo:besFirmwareVersion")} text={deviceInfo.besFirmware} />
+            )}
             {!!deviceInfo.appVersion && (
               <RouteButton label={translate("deviceInfo:appVersion")} text={deviceInfo.appVersion} />
             )}

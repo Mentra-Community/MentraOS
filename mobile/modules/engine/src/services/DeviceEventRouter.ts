@@ -19,22 +19,30 @@
 import BluetoothSdk from "@mentra/bluetooth-sdk/internal"
 import {shallow} from "zustand/shallow"
 
+import audioPlaybackService from "./AudioPlaybackService"
+import {wakeWordService} from "./WakeWordService"
+import {
+  isWakeWordHandler,
+  onWakeWordEngineChange,
+  onWakeWordKeywordsChange,
+  wakeWordHandlerPackage,
+} from "./wakeWordDevelopment"
 import localMiniappRuntime from "./LocalMiniappRuntime"
 import localSttFallbackCoordinator from "./LocalSttFallbackCoordinator"
-import {phonePhotoCoordinator} from "./PhonePhotoCoordinator"
 import {phoneStreamCoordinator} from "./PhoneStreamCoordinator"
 import {isGlassesConnected} from "./GlassesReadiness"
+import {miniappWearData} from "./MiniappWear"
 import {useGlassesStore} from "../stores/glasses"
-import {useSettingsStore} from "../stores/settings"
 import {useAppStatusStore} from "../stores/apps"
-import {retirePendingSelectionOnPromotion} from "./PairingIdentity"
+import {startPairingProjection, stopPairingProjection} from "./PairingProjection"
 import GlobalEventEmitter from "../utils/GlobalEventEmitter"
-import {asgCameraApi} from "./asg/asgCameraApi"
 
 let subs: Array<{remove: () => void}> = []
+let routerRun = 0
 
 export function startDeviceEventRouter(): void {
   if (subs.length) return
+  const run = ++routerRun
 
   // --- device state → engine stores ---
 
@@ -74,6 +82,36 @@ export function startDeviceEventRouter(): void {
     ),
   })
 
+  // Wear settings → glasses store. The state itself arrives in glasses_status (wearState).
+  let heardWearSettings = false
+  subs.push(
+    BluetoothSdk.addListener("wear_settings", (settings) => {
+      heardWearSettings = true
+      useGlassesStore.getState().setGlassesInfo({wearSettings: settings})
+    }),
+  )
+  // Inside then: a native build without the method rejects here rather than throwing out of start.
+  void Promise.resolve()
+    .then(() => BluetoothSdk.getWearSettings())
+    .then((settings) => {
+      // An event of this run that came first is as new or newer; a value left from an earlier
+      // run is not, so the getter replaces it.
+      if (run === routerRun && !heardWearSettings) {
+        useGlassesStore.getState().setGlassesInfo({wearSettings: settings})
+      }
+    })
+    .catch((error) => console.warn("DeviceEventRouter: getWearSettings failed", error))
+
+  // Forward wear state and settings to miniapps (session.glasses.onWearState) from the store, on
+  // every change of either; the runtime sends the same derivation as the snapshot on subscribe.
+  subs.push({
+    remove: useGlassesStore.subscribe(
+      miniappWearData,
+      (wear) => localMiniappRuntime.forwardEvent("glasses_wear", {...wear, timestamp: Date.now()}),
+      {equalityFn: shallow},
+    ),
+  })
+
   // Incremental battery status → glasses store + local miniapps.
   subs.push(
     BluetoothSdk.addListener("battery_status", (event) => {
@@ -97,10 +135,6 @@ export function startDeviceEventRouter(): void {
       const password = enabled ? event.password : ""
       const localIp = enabled ? event.localIp : ""
       useGlassesStore.getState().setHotspotInfo(enabled, ssid, password, localIp)
-      // Always retarget the ASG camera client: on disable (or an event with no
-      // IP) fall back to the localhost default so later calls fail fast instead
-      // of hitting the previous network's stale glasses IP.
-      asgCameraApi.setServer(localIp || "localhost", 8089)
       GlobalEventEmitter.emit("hotspot_status_change", {enabled, ssid, password, local_ip: localIp})
     }),
   )
@@ -123,58 +157,20 @@ export function startDeviceEventRouter(): void {
     }),
   )
 
-  // Hardware-originated setting changes (user changes a setting ON the glasses) → store.
-  // The inbound complement to GlassesSettingsSync (which only pushes store→device).
-  subs.push(
-    BluetoothSdk.addListener("save_setting", async (event) => {
-      const settings = useSettingsStore.getState()
-      // Damp the relay: native re-echoes some settings unconditionally (e.g.
-      // the identity block at every handleDeviceReady) — a same-value echo
-      // must not become a store write (persistence churn + change-push noise).
-      if (settings.getSetting(event.key) !== event.value) {
-        await settings.setSetting(event.key, event.value)
-      }
-      // Two-phase identity: a promoted default retires the pending selection
-      // marker. The rule lives with PairingIdentity (a no-op for other keys).
-      await retirePendingSelectionOnPromotion(event.key, event.value)
-    }),
-  )
+  // Identity echo, pairing state and audio setup → stores (shared with the standalone pairing flow).
+  startPairingProjection()
 
   // --- coordinators (owns()-gated) ---
 
-  // Phone-owned photo errors settle the in-flight long-poll fast (vs. timeout).
-  // Non-owned photo responses used to forward to the Cloud V1 photo pipeline via
-  // restComms; that relay was removed with Cloud V1 app end-of-life, so they drop.
-  // Wire v2 sends a short 4-hex BLE requestId; the coordinator maps it back to
-  // the cloud requestId (resolveCloudRequestId) before ownership checks.
-  subs.push(
-    BluetoothSdk.addListener("photo_response", (event) => {
-      const cloudRequestId = event.requestId ? phonePhotoCoordinator.resolveCloudRequestId(event.requestId) : ""
-      if (cloudRequestId && phonePhotoCoordinator.owns(cloudRequestId)) {
-        if (event.state === "error") {
-          phonePhotoCoordinator.handlePhotoError(
-            event.requestId ?? cloudRequestId,
-            event.errorCode ?? "GLASSES_ERROR",
-            event.errorMessage ?? "Glasses reported an error",
-          )
-        }
-      }
-    }),
-  )
-
-  // Phone-owned stream status / keep-alive → the stream coordinator. The Cloud V1 relay
+  // Phone-owned stream status → the stream coordinator. The Cloud V1 relay
   // for non-owned streams was removed with Cloud V1 app end-of-life.
   subs.push(
     BluetoothSdk.addListener("stream_status", (event) => {
-      if (event.streamId && phoneStreamCoordinator.owns(event.streamId)) {
+      if (
+        (event.streamId && phoneStreamCoordinator.owns(event.streamId)) ||
+        (!event.streamId && event.kind === "snapshot" && event.terminal === true)
+      ) {
         phoneStreamCoordinator.handleGlassesStatus(event)
-      }
-    }),
-  )
-  subs.push(
-    BluetoothSdk.addListener("keep_alive_ack", (event) => {
-      if (event.streamId && phoneStreamCoordinator.owns(event.streamId)) {
-        phoneStreamCoordinator.handleKeepAliveAck(event)
       }
     }),
   )
@@ -185,7 +181,7 @@ export function startDeviceEventRouter(): void {
 
   subs.push(
     BluetoothSdk.addListener("button_press", (event) => {
-      localMiniappRuntime.forwardEvent("button_press", event)
+      localMiniappRuntime.handleButtonPress(event)
     }),
   )
   subs.push(
@@ -210,9 +206,48 @@ export function startDeviceEventRouter(): void {
       localMiniappRuntime.forwardEvent("head_up", {position: event.up ? "up" : "down", timestamp: Date.now()})
     }),
   )
+  // On-device "Hey Mentra" → every miniapp subscribed to the wake word. Warm
+  // up the audio player on each detection so the next sound starts quickly.
+  subs.push(
+    BluetoothSdk.addListener("wake_word", (event) => {
+      if (event.kind === "detected" && localMiniappRuntime.hasStreamSubscribers("wake_word")) {
+        void audioPlaybackService.prepareForPlayback().catch((error) => {
+          console.warn("Audio playback preparation after wake word failed", error)
+        })
+      }
+      const forwarded = wakeWordService.onNativeEvent(event)
+      if (!forwarded) return
+      // Developer setting (dev builds only): detections go to one package alone; status still reaches everyone.
+      const handler = forwarded.kind === "detected" ? wakeWordHandlerPackage() : null
+      if (handler) {
+        const sent = localMiniappRuntime.forwardEventTo("wake_word", forwarded, (appId) =>
+          isWakeWordHandler(appId, handler),
+        )
+        console.log(
+          `WAKE_WORD: routed detection to ${handler} only (${sent.length ? sent.join(", ") : "not subscribed"})`,
+        )
+        return
+      }
+      localMiniappRuntime.forwardEvent("wake_word", forwarded)
+    }),
+  )
+  // Developer settings: new keywords.txt text, or another engine, reloads a running detector.
+  subs.push({remove: onWakeWordKeywordsChange(() => wakeWordService.reload("keywords changed"))})
+  subs.push({remove: onWakeWordEngineChange(() => wakeWordService.reload("engine changed"))})
+  // Phone-side voice activity (native Silero) → `vad`, one event per start or
+  // stop. Native counts a gap in microphone audio as silence.
+  subs.push(
+    BluetoothSdk.addListener("speech_activity", (event) => {
+      localMiniappRuntime.forwardEvent("vad", {
+        status: event.speaking,
+        silentForMs: event.silentForMs,
+        timestamp: event.timestamp,
+      })
+    }),
+  )
   // On-device STT transcripts → local miniapps only while the local engine is
-  // active (cloud fallback or an explicit forceLocal subscription). The runtime
-  // filters mixed local/cloud delivery per miniapp to avoid double-delivery.
+  // active (a localOnly or preferLocal listener, or the cloud fallback). The
+  // runtime routes each listener to one source, so nothing arrives twice.
   // forwardEvent is subscriber-gated — a no-op when no miniapp listens.
   // (Was MantleManager.handle_local_transcription; its offline-captions display branch
   // went away with the pseudo captions renderer.)
@@ -235,13 +270,16 @@ export function startDeviceEventRouter(): void {
       if (app.running) {
         useAppStatusStore.getState().stop(packageName)
       } else {
-        useAppStatusStore.getState().start(app, {skipNavigation: true})
+        // Picked from the glasses' own menu: a person's choice.
+        useAppStatusStore.getState().start(app, {skipNavigation: true, trigger: "user"})
       }
     }),
   )
 }
 
 export function stopDeviceEventRouter(): void {
+  routerRun++
   for (const sub of subs) sub.remove()
   subs = []
+  stopPairingProjection()
 }

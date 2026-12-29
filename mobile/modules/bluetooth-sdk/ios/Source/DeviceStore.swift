@@ -31,10 +31,18 @@ class DeviceStore {
         store.set("glasses", "micEnabled", false)
         store.set("glasses", "voiceActivityDetectionEnabled", BluetoothSdkDefaults.voiceActivityDetectionEnabled)
         store.set("glasses", "bluetoothClassicConnected", false)
+        store.set("glasses", "bluetoothClassicProfilesConnected", false)
+        store.set("glasses", "bluetoothAudioRouted", false)
         store.set("glasses", "caseRemoved", true)
         store.set("glasses", "caseOpen", true)
         store.set("glasses", "caseCharging", false)
         store.set("glasses", "caseBatteryLevel", -1)
+        store.set("glasses", "heat", GlassesHeat.ok.rawValue)
+        store.set("glasses", WearStore.stateKey, WearState.unknown.rawValue)
+        store.set("glasses", WearStore.changedAtKey, Int64(0))
+        store.set("glasses", WearStore.sensorKey, false)
+        store.set("glasses", WearStore.timeoutMsKey, 0)
+        store.set("glasses", WearStore.timeoutSupportedKey, false)
         store.set("glasses", "headUp", false)
         store.set("glasses", "bluetoothMacAddress", "")
         store.set("glasses", "wifiMacAddress", "")
@@ -50,6 +58,7 @@ class DeviceStore {
         store.set("glasses", "hotspotSsid", "")
         store.set("glasses", "hotspotPassword", "")
         store.set("glasses", "hotspotGatewayIp", "")
+        store.set("glasses", "hotspotFrequency", 0)
         store.set("glasses", "bluetoothName", "")
         store.set("glasses", "macAddress", "")
         store.set("glasses", "controllerConnected", false)
@@ -59,6 +68,7 @@ class DeviceStore {
         store.set("glasses", "signalStrength", -1)
         store.set("glasses", "signalStrengthUpdatedAt", 0)
         store.set("glasses", "ringSignalStrength", -1)
+        store.set("glasses", "audioSetup", GlassesAudioSetupState.idle.toMap())
 
         // CORE STATE:
         store.set("bluetooth", "systemMicUnavailable", false)
@@ -94,6 +104,12 @@ class DeviceStore {
         store.set("bluetooth", "gallery_mode", true)
         store.set("bluetooth", "voice_activity_detection_enabled", BluetoothSdkDefaults.voiceActivityDetectionEnabled)
         store.set("bluetooth", "loudness_gate_enabled", BluetoothSdkDefaults.loudnessGateEnabled)
+        store.set(
+            "bluetooth", "voice_activity_detection_strictness",
+            BluetoothSdkDefaults.voiceActivityDetectionStrictness.rawValue
+        )
+        store.set("bluetooth", "wear_detection_enabled", BluetoothSdkDefaults.wearDetectionEnabled)
+        store.set("bluetooth", "unworn_power_off_enabled", BluetoothSdkDefaults.unwornPowerOffEnabled)
         // Mentra Nex feature flag (off by default; toggled from Nex Developer Settings):
         store.set("bluetooth", "nex_chinese_captions", false)
         store.set("bluetooth", "screen_disabled", false)
@@ -129,7 +145,7 @@ class DeviceStore {
         dashboardHeightDebounceTask?.cancel()
         dashboardHeightDebounceTask = Task { @MainActor in
             try? await Task.yield()
-            let h = store.get("bluetooth", "dashboard_height") as? Int ?? 4
+            let h = intValue(store.get("bluetooth", "dashboard_height")) ?? 4
             DeviceManager.shared.sgc?.setDashboardHeightOnly(h)
         }
     }
@@ -138,15 +154,39 @@ class DeviceStore {
         dashboardDepthDebounceTask?.cancel()
         dashboardDepthDebounceTask = Task { @MainActor in
             try? await Task.yield()
-            let d = store.get("bluetooth", "dashboard_depth") as? Int ?? 2
+            let d = intValue(store.get("bluetooth", "dashboard_depth")) ?? 2
             DeviceManager.shared.sgc?.setDashboardDepthOnly(d)
         }
+    }
+
+    /// Publishes `GlassesStatus.audioSetup` and `audio_setup_changed` when the state changed.
+    @discardableResult
+    func publishAudioSetup(_ state: GlassesAudioSetupState) -> Bool {
+        guard GlassesAudioSetupState(map: store.get("glasses", "audioSetup")) != state else { return false }
+        let map = state.toMap()
+        store.set("glasses", "audioSetup", map)
+        Bridge.sendTypedMessage("audio_setup_changed", body: ["state": map])
+        return true
+    }
+
+    /// Glasses without a driver-specific audio rule report `not_applicable` while ready and
+    /// `idle` otherwise. Runs before readiness is stored, so the update that marks the glasses
+    /// ready already carries the matching `audioSetup`.
+    private func publishModelDefaultAudioSetup(_ category: String, _ key: String, _ value: Any) {
+        guard ObservableStore.normalizeCategory(category) == "glasses", key == "fullyBooted",
+              let ready = value as? Bool,
+              DeviceManager.shared.sgc?.publishesAudioSetup != true
+        else { return }
+        publishAudioSetup(.modelDefault(ready: ready))
     }
 
     /// Apply changes with side effects
     func apply(_ category: String, _ key: String, _ value: Any) {
         let oldValue = store.get(category, key)
         let storeWouldSkipSet = store.wouldSkipSet(category, key, value)
+        if !storeWouldSkipSet {
+            publishModelDefaultAudioSetup(category, key, value)
+        }
         store.set(category, key, value)
         if storeWouldSkipSet {
             return
@@ -191,28 +231,40 @@ class DeviceStore {
 
         // BLUETOOTH:
 
+        case ("bluetooth", "contextual_dashboard"):
+            if value is Bool {
+                Task { @MainActor in
+                    if self.store.get("glasses", "headUp") as? Bool == true {
+                        DeviceManager.shared.sendCurrentState()
+                    }
+                }
+            }
+
         case ("bluetooth", "brightness"):
-            let b = value as? Int ?? 50
+            let b = intValue(value) ?? 50
             let auto = store.get("bluetooth", "auto_brightness") as? Bool ?? true
             Task {
-                DeviceManager.shared.sgc?.setBrightness(b, autoMode: auto)
-                await DeviceManager.shared.sgc?.sendTextWall("Set brightness to \(b)%")
+                guard let device = DeviceManager.shared.sgc else { return }
+                device.setBrightness(b, autoMode: auto)
+                guard device.showBrightnessConfirmation else { return }
+                await device.sendTextWall("Set brightness to \(b)%")
                 try? await Task.sleep(nanoseconds: 800_000_000) // 0.8 seconds
-                DeviceManager.shared.sgc?.clearDisplay()
+                if (DeviceManager.shared.sgc as AnyObject?) === (device as AnyObject) { device.clearDisplay() }
             }
 
         case ("bluetooth", "auto_brightness"):
-            let b = store.get("bluetooth", "brightness") as? Int ?? 50
+            let b = intValue(store.get("bluetooth", "brightness")) ?? 50
             let auto = value as? Bool ?? true
             let autoBrightnessChanged = (oldValue as? Bool) != auto
             Task {
-                DeviceManager.shared.sgc?.setBrightness(b, autoMode: auto)
-                if autoBrightnessChanged {
-                    await DeviceManager.shared.sgc?.sendTextWall(
+                guard let device = DeviceManager.shared.sgc else { return }
+                device.setBrightness(b, autoMode: auto)
+                if autoBrightnessChanged, device.showBrightnessConfirmation {
+                    await device.sendTextWall(
                         auto ? "Enabled auto brightness" : "Disabled auto brightness"
                     )
                     try? await Task.sleep(nanoseconds: 800_000_000) // 0.8 seconds
-                    DeviceManager.shared.sgc?.clearDisplay()
+                    if (DeviceManager.shared.sgc as AnyObject?) === (device as AnyObject) { device.clearDisplay() }
                 }
             }
 
@@ -223,7 +275,7 @@ class DeviceStore {
             scheduleDashboardDepthToGlasses()
 
         case ("bluetooth", "head_up_angle"):
-            if let angle = value as? Int {
+            if let angle = intValue(value) {
                 DeviceManager.shared.sgc?.setHeadUpAngle(angle)
             }
 
@@ -251,8 +303,23 @@ class DeviceStore {
         case ("bluetooth", "voice_activity_detection_enabled"):
             DeviceManager.shared.sgc?.sendVoiceActivityDetectionSetting()
 
+        case ("bluetooth", "voice_activity_detection_strictness"):
+            DeviceManager.shared.sgc?.sendVoiceActivityDetectionStrictness()
+
         case ("bluetooth", "loudness_gate_enabled"):
             DeviceManager.shared.sgc?.sendLoudnessGateSetting()
+
+        case ("bluetooth", "wear_detection_enabled"), ("bluetooth", "unworn_power_off_enabled"):
+            Bridge.log(
+                "DeviceStore: \(key) changed to \(String(describing: value)) — sending the wear switches"
+            )
+            DeviceManager.shared.sgc?.sendWearSettings()
+
+        // Deliberately has no seeded default: the key starts absent so that a
+        // session where the engine has not authorized tuning can only ever
+        // send a reset.
+        case ("bluetooth", "mic_tuning"):
+            DeviceManager.shared.sgc?.sendMicTuningSetting()
 
         case ("bluetooth", "screen_disabled"):
             if let disabled = value as? Bool {

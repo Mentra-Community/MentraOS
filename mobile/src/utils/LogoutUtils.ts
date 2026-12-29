@@ -2,25 +2,30 @@ import {SessionRevocationError} from "@mentra/cloud-client"
 import {engine} from "@mentra/engine"
 
 import mantle from "@/services/MantleManager"
+import {closeAccountSettings, isKeptInPlaceAtSignOut} from "@/services/accountSettings"
 import {settleFrame} from "@/utils/settleFrame"
-import GlobalEventEmitter from "@/utils/GlobalEventEmitter"
+import {accountCredentials, hasStoredAccountSession} from "@/utils/auth/accountCredentials"
 import mentraAuth from "@/utils/auth/authClient"
 import {storage} from "@/utils/storage"
 import {cloudClient} from "@/services/cloudClient"
+import {unpairSavedGlasses} from "@/utils/pairing/unpairSavedGlasses"
 
 export class LogoutUtils {
   private static readonly TAG = "LogoutUtils"
 
   /**
-   * Comprehensive logout that completely nukes all user state and connections
-   * This should be used for both regular logout and account deletion scenarios
+   * Sign out: end the session, keep the account's data on this phone for its next sign-in (`accountSettings.ts`),
+   * and leave the phone as another account would find it. With `deleteAccount`, the account's data is erased instead.
    */
-  public static async performCompleteLogout(options: {skipAuthSignOut?: boolean} = {}): Promise<void> {
+  public static async performCompleteLogout(
+    options: {skipAuthSignOut?: boolean; deleteAccount?: boolean; keepGlasses?: boolean} = {},
+  ): Promise<void> {
     console.log(`${this.TAG}: Starting complete logout process...`)
 
     try {
-      // Step 1: Revoke the Core session, then sign out so the UI leaves the
-      // screen that called us.
+      // Step 1: Invalidate both local credential owners before waiting for
+      // either remote revocation. The login route is already visible, and a
+      // process restart must not restore credentials while the network waits.
       //
       // Logout is almost always triggered from Settings → Profile → Log Out,
       // and that screen renders *inside the miniapp surface*. Step 2 tears that
@@ -31,16 +36,17 @@ export class LogoutUtils {
       // to a host exception, and the ReactHost is destroyed — leaving a white
       // screen that survives navigation and only a force-quit clears (OS-1834).
       //
-      // Revocation runs first because an expired Core access token may need the
-      // still-active upstream provider session to refresh it. Signing out then
+      // Each owner revokes using its private credential snapshot. Signing out
       // emits SIGNED_OUT, AuthContext drops the session, and the
       // tree re-renders to the auth stack, which unmounts the miniapp surface
       // on its own. That delivery is what OS-1828 fixed: before that, this
       // event never reached AuthContext at all.
       // A revocation outage must not prevent local logout and teardown.
-      try {
-        await cloudClient.clearAuthSession()
-      } catch (error) {
+      const coreSignOut = cloudClient.clearAuthSession()
+      const accountSignOut = options.skipAuthSignOut ? Promise.resolve() : this.clearAuthSession()
+      const [coreResult, accountResult] = await Promise.allSettled([coreSignOut, accountSignOut])
+      if (coreResult.status === "rejected") {
+        const error: unknown = coreResult.reason
         if (error instanceof SessionRevocationError) {
           // Local credentials are gone, but Core could not confirm revocation
           // after bounded retries, so the server session may outlive this
@@ -54,8 +60,8 @@ export class LogoutUtils {
           console.warn(`${this.TAG}: Core session revocation failed; local credentials were cleared`, error)
         }
       }
-      if (!options.skipAuthSignOut) {
-        await this.clearAuthSession()
+      if (accountResult.status === "rejected") {
+        console.error(`${this.TAG}: Account sign-out failed; continuing teardown`, accountResult.reason)
       }
 
       // Step 2: Let that unmount actually commit before destroying what it was
@@ -63,20 +69,18 @@ export class LogoutUtils {
       // described above.
       await settleFrame()
 
-      // Step 3: Disconnect and forget any connected glasses
-      await this.disconnectAndForgetGlasses()
+      // Step 3: Unpair the saved glasses, unless the sign-out keeps them (a backend switch): the pairing
+      // belongs to the phone, so the next account finds them still paired.
+      if (!options.keepGlasses) await this.unpairGlasses()
 
       // Step 4: Stop island runtime services
       await this.stopToolkitRuntime()
 
-      // Step 5: Clear all app settings and user data
-      await this.clearAppSettings()
+      // Step 5: Close the account's settings and clear the user data
+      await this.clearAppSettings(options.deleteAccount ?? false)
 
       // Step 6: Clear any remaining auth-related storage
       await this.clearAuthStorage()
-
-      // Step 7: Reset status providers and event emitters
-      await this.resetStatusProviders()
 
       console.log(`${this.TAG}: Complete logout process finished successfully`)
     } catch (error) {
@@ -86,25 +90,22 @@ export class LogoutUtils {
   }
 
   /**
-   * Disconnect and forget any connected glasses
+   * Unpair the saved glasses
    */
-  private static async disconnectAndForgetGlasses(): Promise<void> {
-    console.log(`${this.TAG}: Disconnecting and forgetting glasses...`)
+  private static async unpairGlasses(): Promise<void> {
+    console.log(`${this.TAG}: Unpairing glasses...`)
 
+    // The same Unpair as Device Settings. It needs the link: disconnecting first would discard it,
+    // so the glasses would never hear the unpair and would keep their owner and bonds.
     try {
-      // First try to disconnect any connected glasses
-      await engine.glasses.disconnect()
-      console.log(`${this.TAG}: Disconnected glasses`)
+      // Signing out is not choosing Phone Mode: the next account brings its own glasses.
+      await unpairSavedGlasses({phoneMode: false})
+      console.log(`${this.TAG}: Unpaired glasses`)
     } catch (error) {
-      console.warn(`${this.TAG}: Error disconnecting glasses:`, error)
-    }
-
-    try {
-      // Then forget the glasses completely
-      await engine.glasses.forget()
-      console.log(`${this.TAG}: Forgot glasses pairing`)
-    } catch (error) {
-      console.warn(`${this.TAG}: Error forgetting glasses:`, error)
+      console.warn(`${this.TAG}: Error unpairing glasses:`, error)
+      await engine.glasses.forget().catch((forgetError: unknown) => {
+        console.warn(`${this.TAG}: Error forgetting glasses:`, forgetError)
+      })
     }
   }
 
@@ -167,17 +168,22 @@ export class LogoutUtils {
   }
 
   /**
-   * Clear all app-specific settings from AsyncStorage
+   * Keep the account's settings and data for its next sign-in (or delete them with the account), and clear the rest
+   * of the app's storage except the phone's.
    */
-  private static async clearAppSettings(): Promise<void> {
+  private static async clearAppSettings(deleteAccount: boolean): Promise<void> {
     console.log(`${this.TAG}: Clearing app settings...`)
 
-    // burn it all:
     try {
-      engine.settings.resetAllLocal()
-      storage.clearAll()
+      closeAccountSettings({deleteAccount})
     } catch (error) {
       console.error(`${this.TAG}: Error clearing app settings:`, error)
+    }
+    // The account credentials live in the secure store, outside the app storage cleared above.
+    try {
+      await accountCredentials.clear()
+    } catch (error) {
+      console.error(`${this.TAG}: Error clearing the stored account credentials:`, error)
     }
   }
 
@@ -189,13 +195,16 @@ export class LogoutUtils {
 
     // Get all AsyncStorage keys and filter for user/auth related ones
     const allKeys = storage.getAllKeys()
+    // The phone's keys stay: phone-wide settings, such as glasses_user_disconnected when a backend switch keeps the
+    // glasses, and the miniapp data each account keeps in its partitions, whatever its keys contain.
     const authKeys = allKeys.filter(
       (key: string) =>
-        key.startsWith("supabase.auth.") ||
-        key.includes("user") ||
-        key.includes("token") ||
-        key.includes("session") ||
-        key.includes("auth"),
+        !isKeptInPlaceAtSignOut(key) &&
+        (key.startsWith("supabase.auth.") ||
+          key.includes("user") ||
+          key.includes("token") ||
+          key.includes("session") ||
+          key.includes("auth")),
     )
 
     if (authKeys.length > 0) {
@@ -209,30 +218,12 @@ export class LogoutUtils {
   }
 
   /**
-   * Reset status providers and emit cleanup events
-   */
-  private static async resetStatusProviders(): Promise<void> {
-    console.log(`${this.TAG}: Resetting status providers...`)
-
-    try {
-      // Emit event to clear WebView data and cache
-      GlobalEventEmitter.emit("CLEAR_WEBVIEW_DATA")
-
-      console.log(`${this.TAG}: Reset status providers and event listeners`)
-    } catch (error) {
-      console.error(`${this.TAG}: Error resetting status providers:`, error)
-    }
-  }
-
-  /**
    * Check if user is properly logged out by verifying key storage items
    */
   public static async verifyLogoutSuccess(): Promise<boolean> {
     // The device only holds V2 account tokens now (issue 019); logged out
-    // means the MMKV token pair is gone.
-    const access = storage.load<string>("mentra.account.accessToken")
-    const refresh = storage.load<string>("mentra.account.refreshToken")
-    const isLoggedOut = (access.is_error() || !access.value) && (refresh.is_error() || !refresh.value)
+    // means the stored token pair is gone.
+    const isLoggedOut = !(await hasStoredAccountSession().catch(() => true))
 
     console.log(`${this.TAG}: Logout verification - Success: ${isLoggedOut}`)
     return isLoggedOut

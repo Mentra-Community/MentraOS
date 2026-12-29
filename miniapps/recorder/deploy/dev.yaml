@@ -1,0 +1,15 @@
+# Recorder's dev backend (Helm release `recorder` in miniapps-dev, cluster
+# miniapps-us-west-2), deployed from dev by .github/ci/deploy-miniapp.sh with
+# deploy/charts/miniapp-backend. Settings and secrets: Doppler recorder/dev.
+resources:
+  cpu: 100m
+  memory: 256M
+liveness:
+  initialDelaySeconds: 5
+readiness:
+  initialDelaySeconds: 5
+doppler:
+  project: recorder
+  config: dev
+ingress:
+  hosts: [mentra-recorder-miniapp-dev.mentraglass.com]

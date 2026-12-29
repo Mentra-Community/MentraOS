@@ -1,32 +1,36 @@
-import {DeviceTypes, engine} from "@mentra/engine"
-import {useRoute} from "@react-navigation/native"
-import {Image, Platform, ScrollView, View} from "react-native"
+import {DeviceTypes, engine, isMentraLive} from "@mentra/engine"
+import {useRoute} from "expo-router/react-navigation"
+import {Image, ScrollView, View} from "react-native"
 import type {ImageStyle, ViewStyle} from "react-native"
 
+import {MentraLivePairingFlowHost} from "@/components/pairing/MentraLivePairingFlowHost"
+import {NimoPreparation} from "@/components/pairing/NimoPreparation"
 import {MentraLogoStandalone} from "@/components/brands/MentraLogoStandalone"
 import {Button, Header, Icon, Screen, Text} from "@/components/ignite"
 import {useAppTheme} from "@/contexts/ThemeContext"
 import {useNavigationStore} from "@/stores/navigation"
-import {translate} from "@/i18n"
 import GlassesDisplayMirror from "@/components/mirror/GlassesDisplayMirror"
 import {useState} from "react"
 import GlassesTroubleshootingModal from "@/components/glasses/GlassesTroubleshootingModal"
-import {OnboardingGuide, OnboardingStep} from "@/components/onboarding/OnboardingGuide"
-import {CDN_BASE_URL} from "@/constants/appConfig"
 import {getAr99DisplayName, getAr99ImageSource} from "@/utils/getGlassesImage"
 import {ThemedStyle} from "@/theme"
 import {preparePairingScan} from "@/utils/pairing/preparePairingScan"
-import {isMentraLiveSecurePairingEnabled} from "@/utils/pairing/securePairingFeature"
-import {deploymentStore} from "@/services/deployment"
 import {isGlassesModelAllowedByDeployment} from "@/services/deployment/glassesPolicy"
 
+/** Mentra Live starts the Engine's pairing flow on its Power on page; the other models prepare here. */
 export default function PairingPrepScreen() {
+  const route = useRoute()
+  const {deviceModel} = route.params as {deviceModel: string}
+  if (isMentraLive(deviceModel)) return <MentraLivePairingFlowHost initialPage="prep" model={deviceModel} />
+  return <OtherGlassesPrepScreen />
+}
+
+function OtherGlassesPrepScreen() {
   const route = useRoute()
   const {deviceModel, ar99ProjectName} = route.params as {deviceModel: string; ar99ProjectName?: string}
   const displayName = deviceModel === DeviceTypes.AR99 ? getAr99DisplayName(ar99ProjectName) : deviceModel
   const {goBack, push, clearHistoryAndGoHome} = useNavigationStore.getState()
   const {themed} = useAppTheme()
-  const useRemoteMedia = deploymentStore.getActive().kind === "consumer"
 
   const advanceToPairing = async () => {
     if (!isGlassesModelAllowedByDeployment(deviceModel, ar99ProjectName)) {
@@ -56,66 +60,6 @@ export default function PairingPrepScreen() {
           className="text-sm text-secondary-foreground mt-6"
         />
       </View>
-    )
-  }
-
-  const MentraLivePairingGuide = () => {
-    const CDN_BASE = `${CDN_BASE_URL}/onboarding/mentra-live/light`
-    const poster = require("@assets/onboarding/live/thumbnails/ONB0_power.png")
-    const steps: OnboardingStep[] = useRemoteMedia
-      ? [
-          {
-            name: "power_on_tutorial",
-            type: "video",
-            source: `${CDN_BASE}/ONB1_power_button_loop.mp4`,
-            poster,
-            transition: false,
-            title: translate("pairing:powerOn"),
-            subtitle: translate("onboarding:livePowerOnTutorial"),
-            info: translate("onboarding:livePowerOnInfo"),
-            playCount: -1,
-            showButtonImmediately: true,
-          },
-        ]
-      : [
-          {
-            name: "power_on_tutorial",
-            type: "image",
-            source: poster,
-            transition: false,
-            title: translate("pairing:powerOn"),
-            subtitle: translate("onboarding:livePowerOnTutorial"),
-            info: translate("onboarding:livePowerOnInfo"),
-          },
-        ]
-    if (isMentraLiveSecurePairingEnabled()) {
-      steps.push({
-        name: "pairing_mode_tutorial",
-        type: "image",
-        source: require("@assets/onboarding/live/thumbnails/ONB0_power.png"),
-        transition: false,
-        title: translate("pairing:livePairingModeTitle"),
-        subtitle: translate("pairing:livePairingModeSubtitle"),
-        info: translate("pairing:livePairingModeInfo"),
-        compactHeader: true,
-      })
-    }
-
-    return (
-      <OnboardingGuide
-        steps={steps}
-        autoStart={true}
-        showCloseButton={false}
-        showSkipButton={false}
-        showHeader={false}
-        skipFn={() => {
-          advanceToPairing()
-        }}
-        endButtonText={translate("pairing:poweredOn")}
-        endButtonFn={() => {
-          advanceToPairing()
-        }}
-      />
     )
   }
 
@@ -270,43 +214,6 @@ export default function PairingPrepScreen() {
     )
   }
 
-  const NimoPairingGuide = () => {
-    return (
-      <View className="flex-1 mt-6">
-        <ScrollView showsVerticalScrollIndicator={false}>
-          <Text tx="pairing:instructions" className="text-2xl font-bold mb-4 text-secondary-foreground" />
-          <Text
-            className="text-lg text-secondary-foreground mb-2"
-            text="1. Make sure your NIMO glasses are fully charged and turned on."
-          />
-          <Text
-            className="text-lg text-secondary-foreground mb-2"
-            text="2. Disconnect your glasses from the NIMO app, or uninstall the NIMO app."
-          />
-          <Text
-            className="text-lg text-secondary-foreground mb-2"
-            text="3. If your glasses were previously connected to the NIMO app, force stop that app, then try connecting again."
-          />
-          <Text
-            className="text-lg text-secondary-foreground mb-2"
-            text="4. If the glasses aren't responding, close both arms for about 8 seconds, then try again."
-          />
-          <Text
-            className="text-lg text-secondary-foreground mb-2"
-            text="5. If nothing else works, reset the glasses by holding the left and right touch areas at the same time for a few seconds, then restart them."
-          />
-          {Platform.OS === "ios" && (
-            <Text
-              className="text-lg text-secondary-foreground mb-2"
-              text="6. If prompted, allow the Bluetooth pairing request."
-            />
-          )}
-          <View className="h-6" />
-        </ScrollView>
-      </View>
-    )
-  }
-
   const Ar99PairingGuide = () => {
     return (
       <View className="flex-1 mt-6">
@@ -332,8 +239,6 @@ export default function PairingPrepScreen() {
         return <G1PairingGuide />
       case DeviceTypes.G2:
         return <G2PairingGuide />
-      case DeviceTypes.LIVE:
-        return <MentraLivePairingGuide />
       case DeviceTypes.MACH1:
         return <MentraMach1PairingGuide />
       case DeviceTypes.Z100:
@@ -341,7 +246,7 @@ export default function PairingPrepScreen() {
       case DeviceTypes.NEX:
         return <MentraDisplayGlassesPairingGuide />
       case DeviceTypes.NIMO:
-        return <NimoPairingGuide />
+        return <NimoPreparation onContinue={advanceToPairing} />
       case DeviceTypes.AR99:
         return <Ar99PairingGuide />
     }
@@ -355,7 +260,7 @@ export default function PairingPrepScreen() {
         return <G1Buttons />
       case DeviceTypes.G2:
         return <G2Buttons />
-      case DeviceTypes.LIVE:
+      case DeviceTypes.NIMO:
         return null
       default:
         return <Button tx="common:continue" onPress={advanceToPairing} />

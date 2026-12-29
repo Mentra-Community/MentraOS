@@ -40,6 +40,8 @@ export function TranscriptItem({
 
   return (
     <div
+      role="group"
+      aria-label="Caption"
       className={`self-stretch p-4 bg-white/80 dark:bg-zinc-900/80 rounded-md flex flex-col gap-1.5
         ${transcript.isFinal ? "opacity-100" : "opacity-80"}
         ${isFirst ? "rounded-t-2xl" : ""}
@@ -53,7 +55,7 @@ export function TranscriptItem({
           style={{ backgroundColor: colors.bg, minWidth: "20px" }}
         >
           <span
-            className="text-[10px] font-bold font-['Red_Hat_Display'] leading-none"
+            className="text-[10px] font-bold font-['Inter'] leading-none"
             style={{ color: readableTextColor(colors.bg) }}
           >
             {speakerNumber}
@@ -62,14 +64,14 @@ export function TranscriptItem({
 
         {/* Speaker name */}
         <span
-          className="text-sm font-bold font-['Red_Hat_Display'] leading-5"
+          className="text-sm font-bold font-['Inter'] leading-5"
           style={{ color: colors.text }}
         >
           {transcript.speaker}
         </span>
 
         {/* Timestamp — formatted in the device's local timezone */}
-        <span className="text-gray-600 dark:text-zinc-300 text-xs font-normal font-['Red_Hat_Display'] leading-4 ml-auto">
+        <span className="text-gray-600 dark:text-zinc-300 text-xs font-normal font-['Inter'] leading-4 ml-auto">
           {transcript.timestamp
             ? formatTimestamp(transcript.timestamp)
             : transcript.isFinal
@@ -80,7 +82,9 @@ export function TranscriptItem({
 
       {/* Transcript text */}
       <p
-        className={`selectable-text self-stretch text-gray-800 dark:text-zinc-200 text-base font-normal font-['Red_Hat_Display'] leading-6 ${
+        role="group"
+        aria-label="Caption text"
+        className={`selectable-text self-stretch text-gray-800 dark:text-zinc-200 text-base font-normal font-['Inter'] leading-6 ${
           transcript.isFinal ? "" : "italic"
         }`}
       >

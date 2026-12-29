@@ -1,6 +1,6 @@
 {
   "name": "@mentra/bluetooth-sdk",
-  "version": "3.2.0",
+  "version": "3.6.0",
   "description": "SDK for communicating with smart glasses",
   "main": "build/index.js",
   "react-native": "src/index.ts",
@@ -32,10 +32,20 @@
       "types": "./build/photo-receiver/index.d.ts",
       "default": "./build/photo-receiver/index.js"
     },
+    "./transport": {
+      "react-native": "./src/transport/index.ts",
+      "types": "./build/transport/index.d.ts",
+      "default": "./build/transport/index.js"
+    },
     "./ota-transport": {
       "react-native": "./src/ota-transport/index.ts",
       "types": "./build/ota-transport/index.d.ts",
       "default": "./build/ota-transport/index.js"
+    },
+    "./glasses-wifi": {
+      "react-native": "./src/glasses-wifi/index.ts",
+      "types": "./build/glasses-wifi/index.d.ts",
+      "default": "./build/glasses-wifi/index.js"
     },
     "./debug": {
       "react-native": "./src/debug.ts",
@@ -59,6 +69,10 @@
     "!android/lc3Lib/.cxx/**",
     "!android/lc3Lib/build",
     "!android/lc3Lib/build/**",
+    "!android/glassesMessages/build",
+    "!android/glassesMessages/build/**",
+    "!android/.cxx",
+    "!android/.cxx/**",
     "app.plugin.js",
     "build",
     "expo-module.config.json",
@@ -67,7 +81,10 @@
     "!ios/build/**",
     "!ios/Pods",
     "!ios/Pods/**",
+    "!ios/Packages/EchoCanceller/tests",
+    "!ios/Packages/EchoCanceller/tests/**",
     "plugin/build",
+    "MIGRATION.md",
     "README.md",
     "scripts",
     "src",
@@ -79,7 +96,7 @@
     "clean": "expo-module clean",
     "test": "expo-module test",
     "test:release-metadata": "node --test scripts/*.test.mjs",
-    "prepare": "expo-module prepare",
+    "prepare": "expo-module clean && expo-module build && expo-module build plugin",
     "prepack": "node scripts/inject-ios-sdk-version.mjs",
     "postpack": "node scripts/inject-ios-sdk-version.mjs --restore",
     "write:release-metadata": "node scripts/write-release-metadata.mjs",
@@ -113,10 +130,12 @@
     "access": "public",
     "registry": "https://registry.npmjs.org/"
   },
-  "dependencies": {},
+  "dependencies": {
+    "@mentra/cloud-protocol": "3.6.0"
+  },
   "devDependencies": {
     "@types/node": "^25.9.3",
-    "expo-module-scripts": "^55.0.2",
+    "expo-module-scripts": "56.0.8",
     "typescript": "~5.9.2"
   },
   "peerDependencies": {

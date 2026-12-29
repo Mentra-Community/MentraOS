@@ -1,23 +1,26 @@
 import {useEffect, useState} from "react"
-import {Image, View} from "react-native"
+import {Image, Platform, View} from "react-native"
 
 import {ConnectDeviceButton} from "@/components/glasses/ConnectDeviceButton"
-import {NotConnectedInfo} from "@/components/glasses/info/NotConnectedInfo"
-import {Icon, Text} from "@/components/ignite"
+import {Button, Icon, Text} from "@/components/ignite"
 import {RouteButton} from "@/components/ui/RouteButton"
-import {Spacer} from "@/components/ui/Spacer"
 import {useAppTheme} from "@/contexts/ThemeContext"
 import {showAlert} from "@/contexts/ModalContext"
 import {useEngineSnapshot} from "@/hooks/useEngineSnapshot"
 import {translate} from "@/i18n/translate"
+import {settingsPackageName} from "@/constants/miniapps"
 import {useNavigationStore} from "@/stores/navigation"
 import {deploymentStore} from "@/services/deployment"
-import {SETTINGS, useSetting, Capabilities, DeviceTypes, getModelCapabilities, engine} from "@mentra/engine"
+import {SETTINGS, useSetting, Capabilities, DeviceTypes, getModelCapabilities, engine, isMentraLive} from "@mentra/engine"
 import {getGlassesImage} from "@/utils/getGlassesImage"
+import {canSetGlassesWifiNetwork} from "@/utils/wifi/glassesWifiNetwork"
+import {askToForgetIosPairing} from "@/utils/pairing/iosStaleBond"
+import {unpairSavedGlasses} from "@/utils/pairing/unpairSavedGlasses"
 
 import OtaProgressSection from "@/components/glasses/OtaProgressSection"
 import {Ar99OtaModal} from "@/components/settings/Ar99OtaModal"
 import BrightnessSetting from "@/components/settings/BrightnessSetting"
+import ToggleSetting from "@/components/settings/ToggleSetting"
 
 const formatGlassesTitle = (title: string) => title.replace(/_/g, " ").replace(/\b\w/g, (char) => char.toUpperCase())
 
@@ -44,16 +47,21 @@ export function useHasDeviceInfo(): boolean {
 }
 
 /**
- * The device/glasses settings, rendered as a single flat card stack under the
- * paired device's name — matching Parth's flattened Settings design. Every row
+ * The top of the main Settings page: the paired glasses' name and picture as
+ * a plain heading on the page, Connect glasses under it while they are not
+ * connected, then the glasses settings as a flat card stack. Every row
  * is conditional on the device's capabilities; for a connected Even Realities
  * G1 the visible order is display position → dashboard → auto-brightness →
  * microphone → device info → disconnect → unpair (the design's reference
  * layout), with capability-specific rows (G2 menu, WiFi, OTA, Nex, Mentra Live
  * button, super-mode tools) slotting in where applicable.
  *
- * Embedded inline on the flattened main settings page. Returns null when no
- * device is paired.
+ * With no glasses paired, the same spot holds a line that says so and a Pair
+ * glasses button.
+ *
+ * `settings.glasses.title` is on that heading or line in both states: it is what
+ * the hardware routines (`testing/routines/shared/settings.ts`) take as the
+ * main Settings page being in front.
  */
 export function DeviceSettingsSection() {
   const {theme} = useAppTheme()
@@ -62,6 +70,7 @@ export function DeviceSettingsSection() {
   const glassesInfo = useEngineSnapshot(engine.glasses.info, (onChange) => engine.glasses.onInfo(onChange))
   const [autoBrightness, setAutoBrightness] = useSetting(SETTINGS.auto_brightness.key)
   const [brightness, setBrightness] = useSetting(SETTINGS.brightness.key)
+  const [wearDetection, setWearDetection] = useSetting<boolean>(SETTINGS.wear_detection_enabled.key)
   // Button-action settings are no longer surfaced: subscriptions route the button
   // to miniapps; otherwise the glasses handle native capture without launching an app.
   // const [defaultButtonActionEnabled, setDefaultButtonActionEnabled] = useSetting(
@@ -78,10 +87,6 @@ export function DeviceSettingsSection() {
   const features: Capabilities = getModelCapabilities(defaultWearable)
 
   const otaProgress = otaSnapshot.legacyProgress
-  const isAr99Family =
-    isAr99Identifier(defaultWearable) ||
-    isAr99Identifier(glassesInfo.model) ||
-    isAr99Identifier(glassesInfo.bluetoothName)
   const showAr99OtaEntry =
     deploymentStore.getActive().kind === "consumer" &&
     glassesConnected &&
@@ -106,12 +111,16 @@ export function DeviceSettingsSection() {
       return
     }
     try {
-      await engine.glasses.forget()
-      await engine.settings.set(SETTINGS.default_wearable.key, "", false)
-      await engine.settings.set(SETTINGS.device_name.key, "", false)
-      await engine.settings.set(SETTINGS.device_address.key, "", false)
-      await engine.settings.set(SETTINGS.pending_wearable.key, "", false)
+      const forget = askToForgetIosPairing(
+        Platform.OS,
+        defaultWearable,
+        engine.settings.get<string>(SETTINGS.device_name.key) ?? "",
+        "home",
+        engine.settings.get<boolean>(SETTINGS.mentra_live_former_owner_keys.key) === true,
+      )
+      await unpairSavedGlasses()
       useNavigationStore.getState().clearHistoryAndGoHome()
+      if (forget) push(forget.route, forget.params)
     } catch (error) {
       const code = error && typeof error === "object" && "code" in error ? String((error as {code?: unknown}).code) : ""
       // Native used to refuse forget() during CTKD bonding; Unpair now proceeds anyway.
@@ -140,26 +149,45 @@ export function DeviceSettingsSection() {
     }
   }
 
-  // No glasses paired at all — no device section to show.
+  // No glasses paired at all — offer to pair some where their name would be: plain text on the page, then the button.
   if (!defaultWearable) {
-    return null
+    return (
+      <View style={{gap: theme.spacing.s3}}>
+        <Text testID="settings.glasses.title" tx="deviceSettings:emptyState" className="text-base text-foreground" />
+        <Button
+          testID="settings.glasses.pair"
+          preset="primary"
+          tx="home:pairGlasses"
+          onPress={() => push("/pairing/select-glasses-model")}
+        />
+      </View>
+    )
   }
 
   return (
     <View style={{gap: theme.spacing.s2}}>
-      <View className="flex-row items-center justify-between">
-        <Text>{formatGlassesTitle(defaultWearable)}</Text>
+      {/* The heading of the rows below: the glasses' name and picture, straight on the page. Nothing here is pressed,
+          so it has no surface of its own. */}
+      <View className="flex-row items-center gap-4">
+        <Text
+          testID="settings.glasses.title"
+          accessibilityRole="header"
+          weight="semibold"
+          className="flex-1 text-xl text-foreground"
+          numberOfLines={1}
+          adjustsFontSizeToFit
+          text={formatGlassesTitle(defaultWearable)}
+        />
         {defaultWearable !== DeviceTypes.SIMULATED && (
-          <Image source={getGlassesImage(defaultWearable)} style={{width: 110, maxHeight: 32}} resizeMode="contain" />
+          <Image source={getGlassesImage(defaultWearable)} className="w-20 h-10" resizeMode="contain" />
         )}
       </View>
 
-      {/* Reconnect affordances when paired but not connected */}
+      {/* Connect glasses (or its connecting state) while paired but not connected */}
       {!glassesConnected && <ConnectDeviceButton />}
-      {!glassesConnected && <NotConnectedInfo />}
 
-      {/* Display position — binocular glasses only */}
-      {defaultWearable && !isAr99Family && (features?.display?.count ?? 0) > 1 && (
+      {/* Display position — models with physical display adjustment */}
+      {defaultWearable && features?.display?.position && (
         <RouteButton
           icon={<Icon name="locate" size={24} color={theme.colors.secondary_foreground} />}
           label={translate("settings:positionSettings")}
@@ -218,6 +246,16 @@ export function DeviceSettingsSection() {
         />
       )} */}
 
+      {/* Camera — action-button photo/video settings. Open while disconnected too:
+          a change is saved and sent to the glasses when they next connect. */}
+      {features?.hasButton && features?.hasCamera && (
+        <RouteButton
+          icon={<Icon name="camera" size={24} color={theme.colors.secondary_foreground} />}
+          label={translate("settings:cameraSettings")}
+          onPress={() => push("/miniapps/settings/camera")}
+        />
+      )}
+
       {/* Microphone */}
       <RouteButton
         icon={<Icon name="microphone" size={24} color={theme.colors.secondary_foreground} />}
@@ -225,7 +263,19 @@ export function DeviceSettingsSection() {
         onPress={() => push("/miniapps/settings/microphone")}
       />
 
-      {/* WiFi — connected glasses that support WiFi */}
+      {/* Wear detection — Mentra Live & Mentra Live 2 (cs_swit type 11). Saved when disconnected and synced on connect. */}
+      {isMentraLive(defaultWearable) && (
+        <ToggleSetting
+          testID={`settings.glasses.wearDetection.${wearDetection ? "on" : "off"}`}
+          label={translate("deviceSettings:wearDetection")}
+          subtitle={translate("deviceSettings:wearDetectionSubtitle")}
+          value={!!wearDetection}
+          onValueChange={(enabled) => {
+            void setWearDetection(enabled)
+          }}
+        />
+      )}
+
       {showAr99OtaEntry && (
         <>
           <RouteButton
@@ -237,12 +287,14 @@ export function DeviceSettingsSection() {
         </>
       )}
 
-      {glassesConnected && features?.hasWifi && (
+      {/* Wi-Fi network — connected glasses whose network the person may choose (not Mentra Live 2) */}
+      {glassesConnected && canSetGlassesWifiNetwork(defaultWearable) && (
         <RouteButton
           icon={<Icon name="wifi" size={24} color={theme.colors.secondary_foreground} />}
           label={translate("settings:glassesWifiSettings")}
           onPress={() => {
-            push("/wifi/scan")
+            // Wi-Fi Networks is the app's page, outside this miniapp: tell it to come back here, or its Back lands on Home.
+            push("/wifi/scan", {backToMiniapp: settingsPackageName})
           }}
         />
       )}
@@ -279,8 +331,8 @@ export function DeviceSettingsSection() {
         />
       )}
 
-      {/* Unpair glasses */}
-      {defaultWearable && (
+      {/* Unpair glasses. Phone Mode is what a phone without glasses is, so it has nothing to unpair. */}
+      {defaultWearable !== DeviceTypes.SIMULATED && (
         <RouteButton
           icon={<Icon name="unplug" size={24} color={theme.colors.secondary_foreground} />}
           label={translate("deviceSettings:forgetGlasses")}
@@ -296,9 +348,6 @@ export function DeviceSettingsSection() {
           onPress={() => push("/pairing/select-controller")}
         />
       )}
-
-      {/* a bit more space to scroll */}
-      <Spacer height={theme.spacing.s2} />
     </View>
   )
 }

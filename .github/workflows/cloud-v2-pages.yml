@@ -19,19 +19,8 @@ on:
         default: all
         options:
           - all
-          - console
           - admin
-          - portal
-  push:
-    branches:
-      - dev
-      - staging
-      - main
-    paths:
-      - "cloud-v2/websites/**"
-      - "cloud-v2/scripts/deploy-pages.ts"
-      - ".github/workflows/cloud-v2-pages.yml"
-
+          - account
 concurrency:
   group: cloud-v2-pages-${{ github.event_name == 'workflow_dispatch' && inputs.environment || github.ref_name }}
   cancel-in-progress: true
@@ -42,7 +31,10 @@ permissions:
 jobs:
   deploy:
     name: Deploy Cloud V2 Pages
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    # MentraOS dev mirrors Mentra's monorepo, whose own CI deploys dev
+    # (cloud-v2-pages.yml there); staging and main still deploy from here.
+    if: github.ref_name != 'dev'
+    runs-on: ubuntu-latest
     env:
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_PAGES_API_TOKEN }}
@@ -95,4 +87,10 @@ jobs:
 
       - name: Deploy Pages
         working-directory: cloud-v2
+        env:
+          # Public build-time values for each environment's sign-in site (the
+          # account site): the one Supabase project behind every environment.
+          # Unset: the site is skipped.
+          ACCOUNT_SUPABASE_URL: ${{ vars.ACCOUNT_SUPABASE_URL }}
+          ACCOUNT_SUPABASE_PUBLISHABLE_KEY: ${{ vars.ACCOUNT_SUPABASE_PUBLISHABLE_KEY }}
         run: bun scripts/deploy-pages.ts "${{ steps.target.outputs.environment }}" "${{ steps.target.outputs.site }}"

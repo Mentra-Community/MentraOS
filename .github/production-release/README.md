@@ -1,412 +1,170 @@
 # Production release runbook
 
-This is the employee procedure for promoting one completed coordinated beta to
-production. It covers Cloud V2 and the Mentra App on iOS and Android.
+Production is the third channel of the monorepo's release
+(`.github/workflows/release.yml` in Mentra-Community/Mentra), after dev and
+staging. It promotes a beta that staging already released and that people
+already tested: it never ships a source staging didn't release. A change to
+Cloud V2 alone ships without a release (see "Deploy Cloud V2 alone").
 
-The Bluetooth SDK Starter Kit example app is explicitly outside this production
-promotion system. These workflows do not build it, upload it to TestFlight or
-Google Play, submit it for review, or release it publicly. Do not add the example
-app manually to a promotion attempt. Its coordinated beta pipeline remains
-separate and unchanged. Publishing it to app stores later requires a reviewed
-workflow and runbook change; it is not an operator-time option.
+## Promote a beta
 
-The process is resumable. It records immutable state in a draft GitHub release
-named `mentra-production-promotion-vX.Y.Z-attempt-N`. Store review may take days;
-no GitHub runner waits for it.
+1. **Pick the beta.** Any of staging's last 10 completed releases
+   (`mentra-v<X.Y.Z>-beta.<N>` on MentraOS). Its Slack message and release
+   page list what it holds.
+2. **Fill in App Store Connect.** Create the App Store version `X.Y.Z` if it
+   doesn't exist, and write its What's New and review notes. App Review refuses
+   a submission without them, and the release submits on its own.
+3. **Open a pull request from that beta's commit to `main`** in the monorepo
+   and merge it. Usually that's `staging` itself; if staging has moved on,
+   branch from the beta's commit. The merged `main` must have exactly the
+   beta's release inputs (`.github/ci/release-inputs.mjs`): anything else fails
+   the release, and nothing is published. The PR's "Verify and deploy" checks
+   this before the merge (its `promotion` job), and names the beta. Its
+   `promotion_lab` job then checks that beta on the lab, about an hour: the
+   current production app, and the beta's app updating the glasses from
+   production's software (see "What the lab checks first").
+4. **The merge is the approval to submit.** The push to `main` starts
+   `release.yml`, whose gate names the beta it promotes in the run summary,
+   and the submission runs without waiting for anyone. Review the PR as the
+   release decision.
+5. **The submission runs** (about the time of a beta):
+   - Cloud V2 prod is deployed from the same source, after its environment
+     group is checked against `cloud-config-contract.json`.
+   - The Mentra App is built with the production backend. Android goes to
+     Google Play's production track as a draft. iOS is uploaded, attached to
+     the App Store version `X.Y.Z` and submitted for App Review, with manual
+     release and phased release.
+   - The OTA manifest and bundle are byte-identical copies of the beta's, so
+     production glasses get exactly the software the beta tested.
+   - The run then stops. It saves what publishing needs, and #prod-builds
+     gets a post with a **Publish** button. Nothing below happens until step 7.
+6. **Go live in the stores.** In Play Console, send the production draft for
+   review and roll it out. In App Store Connect, release the approved version.
+7. **Publish.** Anyone who can merge to `main` presses **Publish** in the
+   Slack post (or opens **Publish production release** in the Actions tab),
+   chooses **Run workflow** on branch `main` with version `X.Y.Z`. It
+   publishes the version's latest submission, within 90 days. Then:
+   - npm publishes `X.Y.Z` under `latest`, Maven Central publishes `X.Y.Z`,
+     and the Swift package gets the tag `X.Y.Z`.
+   - `finalize` writes `mentra-release-<X.Y.Z>.json` and tags `mentra-v<X.Y.Z>`
+     on MentraOS `main`. The GitHub release `mentra-v<X.Y.Z>` is published as
+     MentraOS's latest release, and Slack gets the result.
+   - The production docs go live last: MentraOS `production-docs` moves to
+     the released commit, and Mintlify deploys it to `docs.mentraglass.com`.
+     The merge alone changes nothing there.
 
-## Safety rules
+A failed job is rerun in place: every upload is immutable and a rerun reuses
+what it published. A published `X.Y.Z` is never replaced.
 
-- Promote only a completed coordinated beta whose MentraOS and Starter Kit
-  sources already contain their respective `main` branches. If either branch
-  has production-only commits, back-merge them into `staging` and complete a new
-  beta before promotion.
-- Start only after the selected beta's exact sources are in `main`.
-- Never patch or re-sign a beta binary. Production mobile candidates are rebuilt
-  from the frozen source with production configuration.
-- Never edit or replace an existing promotion asset. Retry the same phase or
-  start a new attempt.
-- Never paste tokens, secrets, private keys, customer data, or raw production
-  configuration into evidence.
-- Cloud deployment, candidate upload, store submission, and public release use
-  separate protected GitHub environments. A distinct approver is required for
-  production Cloud and public release.
-- A green readiness endpoint is not mobile acceptance. Both iOS and Android
-  device evidence are required.
-- Stop on any coordinate mismatch. Do not choose a build in a store by date or
-  appearance.
+## Deploy Cloud V2 alone
 
-## Release order and compatibility contract
+A push to `main` that changes nothing that ships but Cloud V2 since main's last
+run that counts deploys Cloud V2 prod from that commit, then the websites
+and the miniapps that changed, and releases nothing: no version, build number,
+app, OTA set, package or store submission.
 
-The required order is:
+1. Merge the change to staging, which deploys it to Cloud V2 staging, and
+   check it there.
+2. Cherry-pick it onto a branch from `main` and open a pull request. Its
+   `promotion` job runs the gate and says what the merge will do.
+3. Merge. `release.yml` deploys Cloud V2 prod with a release's own checks: the
+   environment group against `cloud-config-contract.json`, the rendered policy,
+   public health and the settled deployment.
 
-1. Current Mobile N source, configured as a non-promotable lab build, works with
-   staging Cloud N+1.
-2. Deploy Cloud N+1 to production.
-3. The actual Mobile N currently installed from both public stores works with
-   production Cloud N+1.
-4. Build Mobile N+1 from source with production configuration.
-5. The exact TestFlight and Play internal candidates work with Cloud N+1.
-6. Submit those exact candidates, wait for review, and release progressively.
-
-Mobile N+1 compatibility with Cloud N is not a normal gate. Customers will
-inevitably keep Mobile N after Cloud N+1 is deployed, so Mobile N with Cloud N+1
-is mandatory.
-
-## One-time repository and account setup
-
-Configure these GitHub environments:
-
-| Environment                    | Purpose                             | Required protection                        |
-| ------------------------------ | ----------------------------------- | ------------------------------------------ |
-| `production-store-status`      | Read-only store inventory/status    | Store credentials; no public mutation      |
-| `production-cloud-status`      | Cloud configuration preflight       | Porter credential; no deployment approval  |
-| `production-compatibility-lab` | Non-promotable Mobile N uploads     | Required reviewer; staging target only     |
-| `production-cloud`             | Cloud V2 deployment                 | Required reviewer different from initiator |
-| `production-mobile-candidates` | Production-signed candidate uploads | Required reviewer; no public release       |
-| `production-store-submission`  | App review submission               | Required reviewer                          |
-| `production-store-release`     | Public release and rollout evidence | Required reviewer different from initiator |
-
-Required secrets are the existing Porter, App Store Connect, Google Play,
-Android upload-signing, Apple Match, Doppler, Mapbox, and Sentry credentials
-used by the reusable release workflows. Operators do not download them locally.
-
-Before launch week, verify the Mentra App record in App Store Connect and Play
-Console:
-
-- agreements, tax, banking, compliance, privacy, export, data safety, content
-  rating, countries, support/privacy URLs, screenshots, and listing copy;
-- App Review contact, a non-expiring demo account, and complete reviewer steps;
-- internal tester membership and dedicated test devices;
-- a `Mentra Compatibility Lab` internal TestFlight group;
-- automatic TestFlight distribution is off for the production groups;
-- managed publishing is enabled in Google Play; and
-- alerting, dashboards, incident channel, release owner, QA owner, approver, and
-  rollback owner are staffed for the release window.
-
-## Operator commands
-
-First, from a clean, up-to-date `staging` checkout, promote the exact commits
-recorded by the completed coordinated beta:
-
-```bash
-git switch staging
-git pull --ff-only origin staging
-./scripts/production-release.mjs promote --beta X.Y.Z-beta.N
-```
-
-This creates and merges the Starter Kit `staging` to `main` pull request first,
-then the MentraOS `staging` to `main` pull request. It only advances branch
-history. It does not build or publish the Starter Kit, deploy Cloud, upload
-mobile apps, submit stores, or create production-promotion state. It fails
-before opening either pull request if the selected beta does not already
-contain both `main` heads.
-
-Then, from a clean, up-to-date MentraOS `main` checkout:
-
-```bash
-git switch main
-git pull --ff-only origin main
-./scripts/production-release.mjs start --beta X.Y.Z-beta.N
-./scripts/production-release.mjs status --release X.Y.Z
-```
-
-`status` is the source of truth for the current state and next action. Use
-`--json` for machine-readable output. Use `--attempt N` when inspecting an older
-attempt. Use `status --refresh` to dispatch the read-only store status workflow.
-
-Mutating commands require typing the release identity, or `--yes` in an already
-reviewed non-interactive procedure. The CLI never reads production credentials
-and never calls Porter or a store directly.
-
-## Phase 1 - select and freeze
-
-`start` dispatches `production-release-prepare.yml`. It only reads completed
-release/store records and creates the draft promotion evidence container. It
-does not deploy, upload, submit, or release anything.
-
-Preparation fails if:
-
-- the beta is incomplete or its immutable artifacts fail verification;
-- its source is not contained in `main`;
-- the public Mentra App does not match the previous production manifest;
-- store build numbers cannot be allocated monotonically; or
-- the current production release lacks provenance. For a one-time provenance
-  bootstrap, create and review an accurate immutable current-production record;
-  do not invent coordinates in the workflow.
-
-If preparation stops before `status` can find an initial state record, rerun
-`start` with the same beta. That interrupted bootstrap may leave an empty draft
-attempt, but it has not deployed Cloud, uploaded an app, or consumed a store
-build coordinate. Once `status` returns `selected`, resume that attempt with
-`next` rather than starting another one.
-
-## Phase 2 - Mobile N against staging Cloud N+1
-
-Run the next action and watch it to completion:
-
-```bash
-./scripts/production-release.mjs next --release X.Y.Z
-```
-
-After `production-compatibility-lab` approval, this rebuilds the exact frozen
-current-production Mobile N source with the allocated lab build number and
-staging configuration. It uploads iOS as TestFlight Internal Only to `Mentra
-Compatibility Lab` and Android through Play Internal App Sharing, then records
-the App Store coordinate, Play download URL, source commit, binary digests, and
-target Cloud commit. It does not create a customer-promotable candidate.
-
-Install both builds using the coordinates and content-addressed compatibility
-evidence named in the workflow summary. Diagnostics must show
-`COMPATIBILITY-LAB-NOT-FOR-PRODUCTION` and staging Cloud N+1. Apple documents that a [TestFlight
-Internal Only build cannot be submitted to
-customers](https://developer.apple.com/help/app-store-connect/test-a-beta-version/add-internal-testers/).
-Google documents that an [Internal App Sharing artifact cannot be included in a
-testing or production
-release](https://support.google.com/googleplay/android-developer/answer/9844679).
-
-On both iOS and Android record device/OS, glasses/firmware, exact app version and
-build, tester, Cloud diagnostics, and timestamps. Verify:
-
-- sign-in and session restoration;
-- glasses pair/reconnect;
-- Core and Runtime connection;
-- a short privacy-safe transcription;
-- one representative photo/media/Bluetooth path;
-- restart/reconnect; and
-- no production endpoint in diagnostics or captured traffic.
-
-Copy `evidence/staging-mobile-n.template.json`, fill it, store screenshots/logs
-at durable credential-free HTTPS URLs, then run:
-
-```bash
-./scripts/production-release.mjs attest --release X.Y.Z \
-  --check staging-mobile-n-compatibility \
-  --evidence release-evidence/X.Y.Z/staging-mobile-n.json
-```
-
-Every `appVersion` and `appBuild` must exactly match the frozen coordinates
-shown by `status`; placeholders and coordinates from another build are
-rejected.
-
-Any failure requires a fixed beta identity. Do not carry evidence across source
-changes.
-
-## Phases 3 and 4 - production config and Cloud V2
-
-Run `next` once for preflight and, after it succeeds, again for deployment:
-
-```bash
-./scripts/production-release.mjs next --release X.Y.Z
-```
-
-Preflight loads staging and production configuration into temporary mode-0600
-files, validates the versioned contract, and publishes only key names and
-pass/fail results. It never compares or publishes raw values or secret hashes.
-
-Before approving `production-cloud`, compare the frozen source, target, previous
-revision, migration notes, and rollback coordinates in the workflow summary.
-The deploy records the observed Cloud V2 deployment result, not merely the
-request. GitHub's protected-environment history records the approval; after the
-approved job succeeds, the promotion advances once from
-`production-config-ready` to `cloud-deployed`. Stop if readiness, running
-revision, digest, or migration evidence is missing.
-
-## Phase 5 - actual Mobile N against production Cloud N+1
-
-Remove lab builds. Install or update the Mentra App through the public App Store
-and Google Play and verify the displayed coordinates match the frozen current
-production record. On both platforms repeat sign-in/session restore,
-pair/reconnect, Core/Runtime, short transcription, representative media/BLE,
-release-specific backward compatibility, and restart.
-
-Use `evidence/production-mobile-n.template.json` and attest:
-
-```bash
-./scripts/production-release.mjs attest --release X.Y.Z \
-  --check production-mobile-n-compatibility \
-  --evidence release-evidence/X.Y.Z/production-mobile-n.json
-```
-
-If either platform fails, stop. Choose an explicit Cloud rollback or forward
-fix, then repeat all invalidated evidence.
-
-## Phases 6 through 8 - build, upload, and accept candidates
-
-Run:
-
-```bash
-./scripts/production-release.mjs next --release X.Y.Z
-```
-
-After `production-mobile-candidates` approval, the workflow rebuilds the two
-Mentra App candidates. They target production Cloud and use the frozen OTA pin.
-Outputs go only to:
-
-- TestFlight `Mentra Production Candidates`;
-- the Mentra App Play internal-testing track.
-
-They are normal customer-eligible candidates, never TestFlight Internal Only or
-Internal App Sharing artifacts. A retry reuses only an exact matching coordinate
-and immutable artifact. GitHub candidate archives are stored in this promotion
-attempt's private draft container, not in `mentra-vX.Y.Z`; a replacement attempt
-therefore cannot inherit an earlier attempt's archives.
-
-Install through TestFlight and Play, not local archives. On iOS and Android test
-the Mentra App clean install/upgrade, production auth/session, pair/reconnect,
-Core/Runtime, transcription, media/BLE, OTA identity, permissions/background,
-telemetry environment, no staging endpoints, and every release-specific config
+No beta vouches for the change, so the gate requires each Cloud V2 file it
+changes to be, byte for byte, a version `staging` has had, except the scripts
+that check it (`.github/scripts`), which aren't deployed. It refuses anything
+else, a cherry-pick whose conflicts were resolved differently included. The
+files may come from different times on staging: the pull request's Cloud V2
+checks and your review cover the combination. The pull request gets no lab
 check.
 
-Use `evidence/production-candidates.template.json` and attest:
+A change that also touches what the app, the glasses, the SDKs or the public
+miniapps are built from, such as Cloud V2's protocol packages, still needs a
+beta. The gate can't see a dependency on newer app behavior that shares no
+code: production's Cloud must work with the app people have.
 
-```bash
-./scripts/production-release.mjs attest --release X.Y.Z \
-  --check production-mobile-candidate-acceptance \
-  --evidence release-evidence/X.Y.Z/production-candidates.json
-```
+To roll back, revert the change on `main`: that deploys the earlier code the
+same way. A failed deploy doesn't count, so the next push deploys again.
 
-A binary/configuration failure needs a new build number and new candidate
-acceptance. Abort this attempt rather than relabeling a failed build.
+## Submit the same version again
 
-## Phases 9 and 10 - submit and wait for review
+Until step 7, `X.Y.Z` can be submitted again with new builds, for example
+after App Review rejects it or a bug turns up in review:
 
-In both consoles first complete all human-only metadata and verify exact build
-numbers. For Apple select manual release; use phased release for normal Mentra
-App updates unless the approver documents an exception. For Play verify managed
-publishing before an existing-app production submission.
+1. Don't publish it.
+2. Fix it on staging, which releases a new beta of `X.Y.Z`, and promote that
+   beta to `main` as above.
+3. The new run takes over the draft `mentra-v<X.Y.Z>`, clearing the earlier
+   submission's files, and builds with new build numbers. iOS cancels the
+   review of the earlier build if it is still waiting for or in review, and
+   submits the new one. An approved build that wasn't released must be
+   rejected first in App Store Connect (Developer Reject); the run stops and
+   says so. Play's production draft is replaced by the new one.
 
-Then run `next`. The protected workflow submits the exact iOS build with manual
-release and creates or reconciles the exact Google production draft. If a store
-field blocks the API, finish only the equivalent UI action and rerun; the
-workflow must read back the same build.
+Once publishing starts, the version is final: a fix ships as the
+next version (`bun run release:prepare-next-family`).
 
-Apple UI fallback:
+## What runs on staging instead
 
-1. App Store Connect -> app -> target iOS version.
-2. Select the exact accepted build.
-3. Choose manual release and phased release as applicable.
-4. Add for Review, open the draft submission, verify the build again, and
-   Submit for Review.
+Production used to repeat checks before each promotion. They run on the beta
+now, so a beta that passed them is ready:
 
-Google UI fallback:
+- The beta's own release builds and verifies the same source, the npm
+  packages, the SDK and the Engine consumer.
+- The lab's nightly routines test the beta's app and glasses software on
+  hardware.
 
-1. Play Console -> app -> Production -> Create/Edit release.
-2. Select the exact internal-track version code.
-3. Complete release notes/declarations, Review release, then Send for review.
-4. For existing apps, confirm the change remains in managed publishing.
+## What the lab checks first
 
-Check without holding a runner:
+People keep the production app for days after the merge, iOS users through App
+Review, while Cloud V2, the miniapps and the glasses' OTA manifest go live at
+the merge. So `promotion_lab` runs on `pro-1-lab`, the self-hosted runner of
+the lab's main machine, and runs `testing/agent/promotion.ts` from its clone:
+two suites across the lab on the PR's branch, one after the other. Its summary
+lists each routine's verdict and links its run. On the current production app,
+as the stores deliver it, signed in to the lane's test account:
 
-```bash
-./scripts/production-release.mjs status --release X.Y.Z --refresh
-```
+- `account-email-android`: sign-out and sign-in.
+- `open-close-miniapps-android`: Home with the glasses, and a miniapp.
+- `mentra-ai-android`: a Cloud miniapp, asked by voice through the glasses.
+- `glasses-version-android`: the glasses connected, with their version.
+- `first-pair-newer-glasses-android`: a fresh install pairing glasses already on
+  the beta's software, as new glasses arrive after the release, and taking the
+  version change it requires back to production's software, through to Home.
 
-Record rejection messages and responses. Metadata-only corrections may reuse
-the exact binary. Any binary/config change requires a new candidate and full
-candidate acceptance.
+And on the beta's own app, `ota-promotion-android`: glasses on production's
+software, updated by it through its normal offer and hotspot. That's how
+people get the new glasses software: a production app only offers its own
+release's.
 
-When Apple and Google show review complete for both exact coordinates, fill
-`evidence/store-review-approved.template.json` and run:
+The production app talks to production's Cloud as it is before the merge, so
+this doesn't cover the Cloud the merge deploys against old apps. A failed check
+is retried by rerunning `promotion_lab`. To run it yourself, from `testing/`:
+`bun agent/promotion.ts --beta <X.Y.Z-beta.N>`.
 
-```bash
-./scripts/production-release.mjs attest --release X.Y.Z \
-  --check store-review-approved \
-  --evidence release-evidence/X.Y.Z/store-review-approved.json
-```
+## Rehearse
 
-## Phases 11 and 12 - public release and rollout
+Run `release.yml` by hand with `channel: production` from a commit staging
+released: it rehearses that beta's promotion as a dry run, reading the store
+and package state and building, without reserving, tagging or publishing. From
+staging, the Mentra App builds with staging's configuration, since the
+production one is only readable on `main`: the rehearsal tests the run, not
+production's values.
 
-Request the protected two-person release approval:
+## Setup it relies on
 
-```bash
-./scripts/production-release.mjs release --release X.Y.Z
-```
-
-This first appends approval only. It does not pretend that a GitHub approval
-clicked a store button. After approval, perform the exact UI actions:
-
-- Apple: release the exact approved version; leave Mentra App phased release
-  enabled unless an exception was approved.
-- Google: Publishing overview -> Publish changes, then start the
-  approved staged rollout for the exact version code.
-
-The verification workflow requires the exact Google version code to be in a
-production release whose status is `inProgress` with a nonzero rollout fraction
-or `completed`. A draft, halted release, or bare production-track membership
-does not advance the promotion.
-
-Run `next` to verify the exact builds are publicly rolling out and enter
-`rolling-out`.
-
-Use dashboards, crash-free sessions, auth/session, Core/Runtime connection,
-transcription, Bluetooth/media, support reports, Cloud saturation/error rate,
-and store install telemetry. Halt rollout on unexplained regression. Prefer
-halting mobile and forward-fixing Cloud after any Mobile N+1 reaches users;
-Cloud rollback is safe only when the affected N+1-to-N pairing was separately
-proven.
-
-After changing Google rollout percentage in Play Console and verifying Apple
-phased-release state, record monotonically increasing observations:
-
-```bash
-./scripts/production-release.mjs advance --release X.Y.Z --android-percent 25
-./scripts/production-release.mjs advance --release X.Y.Z --android-percent 50
-./scripts/production-release.mjs advance --release X.Y.Z --complete
-```
-
-`--complete` first records 100 percent and enters the durable `finalizing`
-checkpoint. It then stages `mentra-release-plan-X.Y.Z.json` and
-`mentra-release-X.Y.Z.json`, plus the exact finalizing checkpoint record, in the
-draft `mentra-vX.Y.Z` release and only then closes the immutable promotion
-chain. If finalization is interrupted, rerun the same `--complete` command; it
-verifies identical existing assets and resumes. Do not abort or start a
-replacement attempt after `finalizing`: the 100 percent rollout is already
-public, so the only valid recovery is to finish reconciling this attempt.
-Do not complete until both Mentra App store pages are publicly reachable in
-intended territories, install/update returns the exact coordinates, production
-Cloud is healthy, and the release owner has recorded the final observation
-window.
-
-After completion, inspect the two canonical assets and perform the final public
-availability checks. Publish the already-staged GitHub release manually; no
-workflow in this system publishes it automatically.
-
-## Abort, retry, and incident handling
-
-Abort an attempt with:
-
-```bash
-./scripts/production-release.mjs abort --release X.Y.Z --reason "concise reason"
-```
-
-Abort is terminal and does not itself roll Cloud back or remove store builds.
-Follow the incident commander's explicit mitigation. A new attempt allocates
-new store build numbers and references the failed attempt. Never delete failed
-evidence. The workflow refuses to allocate another attempt until every prior
-attempt for that release identity is aborted, and it never permits abort after
-the 100 percent `finalizing` checkpoint. Preparation runs are serialized while
-they allocate attempts, so starting two beta selections does not create two
-active promotions. A retry resumes a zero-state container only when its selected
-beta, source commit, prior-production provenance, store inventories, release
-family, and Mentra App coordinates match exactly through one deterministic
-digest.
-
-Common stop conditions include source/lock mismatch, missing store provenance,
-unclassified Cloud config, non-backward-compatible migration, Mobile N failure,
-wrong endpoint or OTA pin, store coordinate drift, rejected binary, missing
-reviewer access, and monitoring uncertainty during rollout.
-
-## UI-only GitHub fallback
-
-If the local CLI is unavailable, open Actions, select the workflow named by the
-current state, click Run workflow, keep branch `main`, and copy release identity
-and attempt exactly from the promotion container. Never select a feature branch.
-Human evidence must first be uploaded with the immutable naming convention; the
-recommended recovery is to restore the CLI rather than improvising API calls.
-
-## Validation boundary
-
-Changes to these workflows are validated by pull-request tests and tabletop
-records. A PR must never dispatch a production workflow. The first end-to-end
-external validation necessarily occurs during an explicitly authorized release,
-with every protected approval and stop condition above still in force.
+- Environment `prod` (branch `main`): `DOPPLER_TOKEN_CI_PRD` and
+  `DOPPLER_TOKEN_MOBILE_PRD`, and access to the Copybara App's key. Its
+  miniapp, Call, Store and website deploys use the same environment.
+- `SLACK_WEBHOOK_PROD_BUILDS` in Doppler `mentra-monorepo-ci/prd`: the
+  #prod-builds webhook. Until it exists, production posts to the betas'
+  channel.
+- To rehearse publishing: run the Release workflow by hand with channel
+  `production`, then **Publish production release** with its version and that
+  run's ID. Nothing is published.
+- Mintlify's production deployment (`docs.mentraglass.com`) follows MentraOS
+  `production-docs`, not `main`.
+- npm trusts `coordinated-release.yml` on MentraOS for every package, and the
+  Mentra repository's `bluetooth-starter-kit-export.yml` moves the Starter
+  Kit's `main` once npm `latest` and the production record are served.

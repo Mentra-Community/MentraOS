@@ -19,31 +19,44 @@
  * gesture is disabled so the Compositor's own edge swipe handles
  * minimize-to-home from there.
  *
- * Back handling: hosted screens self-register capsule/back handlers on mount
+ * Capsule: the host registers the miniapp's capsule. A hosted screen's
+ * useRegisterCapsule registers none there; the screen on top of the stack
+ * gives the host its chrome (Back, actions, tabs) through
+ * HostedCapsuleContext, and the host's capsule draws it.
+ *
+ * Back handling: hosted screens self-register back handlers on mount
  * (useRegisterCapsule). Their defaults would minimize the overlay on every
  * Android back. Child effects run before parent effects, so the host
- * re-asserts its own capsule registration and androidBackFn after every
- * internal stack change (effects keyed on depth) — the host always wins.
+ * re-asserts its own androidBackFn after every internal stack change
+ * (effects keyed on depth) — the host always wins.
  */
 
 import {engine} from "@mentra/engine"
-import {useCallback, useEffect, useRef, useState} from "react"
+import {useCallback, useEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode} from "react"
 import {StyleSheet, View} from "react-native"
 import {Screen as NativeScreen, ScreenStack} from "react-native-screens"
 
 import CapsuleMenu from "@/effects/CapsuleMenu"
 import {focusEffectPreventBack} from "@/contexts/NavigationHistoryContext"
+import {
+  clearOfflineLaunchParams,
+  HostedRouteParamsProvider,
+  offlineLaunchParams,
+} from "@/components/miniapp/hostedRouteParams"
 import {offlineAppRegistry} from "@/components/miniapp/offlineAppRegistry"
 import {useAppTheme} from "@/contexts/ThemeContext"
-import {useCapsuleStore} from "@/stores/capsule"
+import {HostedCapsuleContext, useCapsuleStore, type HostedChrome} from "@/stores/capsule"
 import {useNavigationStore, type NavInterceptor} from "@/stores/navigation"
+import {SETTINGS_PAGE_REQUEST_TTL_MS, useSettingsPageRequest} from "@/stores/settingsPageRequest"
 
 interface OfflineAppHostProps {
   packageName: string
   appName?: string
   iconUrl?: string
   /** Compositor's handleBack — captures a screenshot and clears foreground. */
-  onExit: () => void
+  onExit: (capturePreview?: boolean) => void
+  onClose: () => void
+  onMinimize: () => void
   /** Capture an app-switcher screenshot without exiting. */
   onShouldCapture?: () => void
   showCapsule?: boolean
@@ -54,15 +67,30 @@ interface StackEntry {
   params?: any
 }
 
-export default function OfflineAppHost({packageName, appName, iconUrl, onExit, onShouldCapture, showCapsule = false}: OfflineAppHostProps) {
+export default function OfflineAppHost({
+  packageName,
+  appName,
+  iconUrl,
+  onExit,
+  onClose,
+  onMinimize,
+  onShouldCapture,
+  showCapsule = false,
+}: OfflineAppHostProps) {
   const def = offlineAppRegistry[packageName]
 
-  const [stack, setStack] = useState<StackEntry[]>(() => (def ? [{path: def.initialRoute}] : []))
+  // The first screen opens with the params its opener gave (`setOfflineLaunchParams`), and only this opening does.
+  const [launch] = useState(() => offlineLaunchParams(packageName))
+  useEffect(() => clearOfflineLaunchParams(packageName, launch), [packageName, launch])
+  // Opened for one of its pages (a system miniapp's settings-page request): that page over the first one.
+  const [stack, setStack] = useState<StackEntry[]>(() =>
+    def ? requestedStack(packageName, {path: def.initialRoute, params: launch}) : [],
+  )
   const stackRef = useRef(stack)
   stackRef.current = stack
   const depth = stack.length
 
-  const viewShotRef = useRef<View | null>(null)
+  const viewShotRef = useRef<ComponentRef<typeof View>>(null)
   const setForceGestureEnabled = useNavigationStore((s) => s.setForceGestureEnabled)
 
   const {theme} = useAppTheme()
@@ -92,9 +120,9 @@ export default function OfflineAppHost({packageName, appName, iconUrl, onExit, o
   // fade-out reaches the real router) THEN run the host's exit. Every exit
   // path — capsule house/X, compositor back, external-route fall-through —
   // goes through here so `activeRef` and the exit stay in lockstep.
-  const beginExit = useCallback(() => {
+  const beginExit = useCallback((capturePreview = true) => {
     activeRef.current = false
-    onExitRef.current()
+    onExitRef.current(capturePreview)
   }, [])
 
   const popOrExit = useCallback(() => {
@@ -150,7 +178,18 @@ export default function OfflineAppHost({packageName, appName, iconUrl, onExit, o
     }
   }, [def, popOrExit, isHostForegrounded])
 
-  // Android hardware back / iOS beforeRemove. The depth dependency gives the
+  // A page asked for while this screen is already open: shown the same way, over the first page.
+  useEffect(() => {
+    if (!def) return
+    return useSettingsPageRequest.subscribe((state) => {
+      const request = state.request
+      if (!request || request.packageName !== packageName || !activeRef.current) return
+      // The first page stays as it was opened, its params included.
+      setStack(requestedStack(packageName, stackRef.current[0] ?? {path: def.initialRoute}))
+    })
+  }, [def, packageName])
+
+  // Android hardware back / iOS removal. The depth dependency gives the
   // callback a fresh identity after every internal navigation, which re-runs
   // the focus effect AFTER the just-mounted hosted screen registered its own
   // androidBackFn — re-asserting the host's handler.
@@ -159,6 +198,22 @@ export default function OfflineAppHost({packageName, appName, iconUrl, onExit, o
     popOrExit()
   }, [popOrExit, depth])
   focusEffectPreventBack(handleHostBack, false)
+
+  // The chrome the screen in front gave, which the capsule draws.
+  const [hostedChrome, setHostedChromeState] = useState<(HostedChrome & {owner: object}) | null>(null)
+  const setHostedChrome = useCallback((owner: object, given: HostedChrome | null) => {
+    setHostedChromeState((current) => {
+      if (!given) return current?.owner === owner ? null : current
+      if (
+        current?.owner === owner &&
+        current.chrome === given.chrome &&
+        current.onChromePress === given.onChromePress
+      ) {
+        return current
+      }
+      return {owner, ...given}
+    })
+  }, [])
 
   // Capsule (house/X). Registered directly — useRegisterCapsule's default
   // handlers call goBack(), which the interceptor would turn into an internal
@@ -174,18 +229,15 @@ export default function OfflineAppHost({packageName, appName, iconUrl, onExit, o
       // its own <CapsuleMenu forceShow /> below (same trick as LocalMiniappView).
       visibleOnRoutes: ["/intentionally-not-a-real-route"],
       handleLeftPress: () => {
-        beginExit()
+        activeRef.current = false
+        onMinimize()
       },
       handleRightPress: () => {
-        // Stop the app BEFORE playing the exit animation so it clears from the
-        // running-apps tray immediately. The overlay's slide-out is driven by
-        // the Compositor's foreground state (renderedApp is held mounted through
-        // the animation), so stopping now — which only flips the `running` flag
-        // — doesn't interrupt it. Deferring stop() (previously by 1s) left the
-        // app lingering in the tray for the whole animation, then popping out.
-        engine.miniapps.stop(packageName)
-        beginExit()
+        activeRef.current = false
+        onClose()
       },
+      chrome: hostedChrome?.chrome,
+      onChromePress: hostedChrome?.onChromePress,
     }
     useCapsuleStore.getState().setActive(registration)
     return () => {
@@ -193,7 +245,7 @@ export default function OfflineAppHost({packageName, appName, iconUrl, onExit, o
         useCapsuleStore.getState().setActive(null)
       }
     }
-  }, [packageName, appName, iconUrl, depth])
+  }, [packageName, appName, iconUrl, depth, onClose, onMinimize, hostedChrome])
 
   // The Compositor's edge swipe (minimize-to-home) is only armed at the root
   // screen; deeper screens use the native stack's own back-swipe instead.
@@ -208,21 +260,14 @@ export default function OfflineAppHost({packageName, appName, iconUrl, onExit, o
   }
 
   return (
-    // Opaque themed backdrop: the Compositor's Screen wrapper is transparent
-    // (so its scale animation reveals home behind the overlay), but liquid
-    // glass surfaces in the hosted screens sample whatever is behind them —
-    // without this they'd pick up the home screen instead of the app
-    // background they sat on when pushed as routes.
-    // Rounded corners match LocalMiniappView's surface (same radius). Unlike
-    // the WebView there — which clips itself — the hosted screens are plain
-    // views, so the root must clip them via overflow:hidden for the radius
-    // to show.
+    // The Compositor's Screen wrapper is transparent. Keep an opaque themed
+    // backdrop so glass surfaces sample the hosted app instead of home.
+    // Fill the screen without a corner radius, matching LocalMiniappView;
+    // app-switcher cards apply their own rounding to captured previews.
     <View
       style={{
         flex: 1,
         backgroundColor: theme.colors.background,
-        borderRadius: theme.spacing.s12,
-        borderCurve: "continuous",
         overflow: "hidden",
       }}
       ref={viewShotRef}
@@ -246,7 +291,11 @@ export default function OfflineAppHost({packageName, appName, iconUrl, onExit, o
                 // After a JS-driven pop this is a no-op (entry already gone).
                 setStack((s) => (s.length > i ? s.slice(0, i) : s))
               }}>
-              <RouteComponent />
+              <HostedRouteParamsProvider value={entry.params ?? {}}>
+                <HostedScreen front={i === stack.length - 1} setChrome={setHostedChrome}>
+                  <RouteComponent />
+                </HostedScreen>
+              </HostedRouteParamsProvider>
             </NativeScreen>
           )
         })}
@@ -254,4 +303,27 @@ export default function OfflineAppHost({packageName, appName, iconUrl, onExit, o
       {showCapsule && <CapsuleMenu forceShow={true} />}
     </View>
   )
+}
+
+/** The stack to show: the first page, with the page a system miniapp asked for (taking the request) over it. */
+function requestedStack(packageName: string, first: StackEntry): StackEntry[] {
+  const {request, take} = useSettingsPageRequest.getState()
+  if (!request || request.packageName !== packageName) return [first]
+  take(request.seq)
+  if (Date.now() - request.at > SETTINGS_PAGE_REQUEST_TTL_MS) return [first]
+  return request.path === first.path ? [first] : [first, {path: request.path}]
+}
+
+/** One of the host's screens: whether it is in front, so that only that one gives the capsule its chrome. */
+function HostedScreen({
+  front,
+  setChrome,
+  children,
+}: {
+  front: boolean
+  setChrome: (owner: object, chrome: HostedChrome | null) => void
+  children: ReactNode
+}) {
+  const hosted = useMemo(() => ({front, setChrome}), [front, setChrome])
+  return <HostedCapsuleContext.Provider value={hosted}>{children}</HostedCapsuleContext.Provider>
 }

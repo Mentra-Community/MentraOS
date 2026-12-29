@@ -1,8 +1,8 @@
-import {FontAwesome} from "@expo/vector-icons"
 import {useState} from "react"
-import {View, TextInput, TouchableOpacity, ActivityIndicator, ScrollView, ViewStyle, TextStyle} from "react-native"
+import {View, TextInput, ActivityIndicator, ScrollView, ViewStyle, TextStyle} from "react-native"
 
-import {Button, Header, Screen, Text} from "@/components/ignite"
+import {Button, Header, Icon, Screen, Text} from "@/components/ignite"
+import {PasswordToggle} from "@/components/ui/PasswordToggle"
 import {Spacer} from "@/components/ui/Spacer"
 import {useAppTheme} from "@/contexts/ThemeContext"
 import {useNavigationStore} from "@/stores/navigation"
@@ -66,7 +66,7 @@ export default function ChangePasswordScreen() {
             <View style={themed($inputGroup)}>
               <Text tx="profileSettings:currentPassword" style={themed($inputLabel)} />
               <View style={themed($enhancedInputContainer)}>
-                <FontAwesome name="lock" size={16} color={theme.colors.text} />
+                <Icon name="lock" size={16} color={theme.colors.text} />
                 <Spacer width={spacing.s1} />
                 <TextInput
                   hitSlop={{top: 16, bottom: 16}}
@@ -78,18 +78,18 @@ export default function ChangePasswordScreen() {
                   secureTextEntry={!showCurrentPassword}
                   placeholderTextColor={theme.colors.textDim}
                 />
-                <TouchableOpacity
-                  hitSlop={{top: 16, bottom: 16, left: 16, right: 16}}
-                  onPress={() => setShowCurrentPassword(!showCurrentPassword)}>
-                  <FontAwesome name={showCurrentPassword ? "eye" : "eye-slash"} size={18} color={theme.colors.text} />
-                </TouchableOpacity>
+                <PasswordToggle
+                  shown={showCurrentPassword}
+                  onToggle={() => setShowCurrentPassword(!showCurrentPassword)}
+                  color={theme.colors.text}
+                />
               </View>
             </View>
 
             <View style={themed($inputGroup)}>
               <Text tx="profileSettings:newPassword" style={themed($inputLabel)} />
               <View style={themed($enhancedInputContainer)}>
-                <FontAwesome name="lock" size={16} color={theme.colors.text} />
+                <Icon name="lock" size={16} color={theme.colors.text} />
                 <Spacer width={spacing.s1} />
                 <TextInput
                   hitSlop={{top: 16, bottom: 16}}
@@ -101,18 +101,18 @@ export default function ChangePasswordScreen() {
                   secureTextEntry={!showNewPassword}
                   placeholderTextColor={theme.colors.textDim}
                 />
-                <TouchableOpacity
-                  hitSlop={{top: 16, bottom: 16, left: 16, right: 16}}
-                  onPress={() => setShowNewPassword(!showNewPassword)}>
-                  <FontAwesome name={showNewPassword ? "eye" : "eye-slash"} size={18} color={theme.colors.text} />
-                </TouchableOpacity>
+                <PasswordToggle
+                  shown={showNewPassword}
+                  onToggle={() => setShowNewPassword(!showNewPassword)}
+                  color={theme.colors.text}
+                />
               </View>
             </View>
 
             <View style={themed($inputGroup)}>
               <Text tx="profileSettings:confirmPassword" style={themed($inputLabel)} />
               <View style={themed($enhancedInputContainer)}>
-                <FontAwesome name="lock" size={16} color={theme.colors.text} />
+                <Icon name="lock" size={16} color={theme.colors.text} />
                 <Spacer width={spacing.s1} />
                 <TextInput
                   hitSlop={{top: 16, bottom: 16}}
@@ -124,11 +124,11 @@ export default function ChangePasswordScreen() {
                   secureTextEntry={!showConfirmPassword}
                   placeholderTextColor={theme.colors.textDim}
                 />
-                <TouchableOpacity
-                  hitSlop={{top: 16, bottom: 16, left: 16, right: 16}}
-                  onPress={() => setShowConfirmPassword(!showConfirmPassword)}>
-                  <FontAwesome name={showConfirmPassword ? "eye" : "eye-slash"} size={18} color={theme.colors.text} />
-                </TouchableOpacity>
+                <PasswordToggle
+                  shown={showConfirmPassword}
+                  onToggle={() => setShowConfirmPassword(!showConfirmPassword)}
+                  color={theme.colors.text}
+                />
               </View>
             </View>
 

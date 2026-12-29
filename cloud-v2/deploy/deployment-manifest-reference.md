@@ -115,12 +115,16 @@ its parameters. Editing the checked-in demo JSON alone does not change an
 Azure deployment.
 
 After the user confirms the workspace, the Mentra App persists the validated
-manifest locally. Relaunches use that snapshot; **there is no automatic
-background manifest refresh in v1**. To apply changes, log out and select the
-organization again. Logout clears the workspace selection, and activation
-clears prior local account data. Keep `deploymentId` and the workspace origin
-stable across normal upgrades: together they identify deployment-scoped
-credentials and managed miniapp ownership.
+manifest locally and re-reads it each time it opens or returns to the
+foreground, and every 15 minutes while it runs. Added, updated and removed
+managed miniapps apply then; an open miniapp asks before it updates, and one
+that was removed goes when it closes. Other changes, such as `features`, apply
+the next time the app starts from closed. A change to `deploymentId`,
+`services.coreUrl`, `services.runtimeUrl` or `auth` is not adopted; employees
+log out and select the organization again. Logout clears the workspace
+selection, and activation clears prior local account data. Keep `deploymentId`
+and the workspace origin stable across normal upgrades: together they identify
+deployment-scoped credentials and managed miniapp ownership.
 
 V1 enrollment uses manual organization-address entry and Microsoft Entra
 sign-in. QR enrollment, MDM configuration injection, directory lookup, and
@@ -136,6 +140,7 @@ All fields shown in the complete example are required, with these exceptions:
 | `branding` | No custom workspace logos. If supplied, both logo URLs are required. |
 | `miniapps` | Defaults to `{"managed": [], "configuration": {}}`. |
 | `miniapps.configuration` | Defaults to `{}`. If `miniapps` is supplied, `managed` is still required. |
+| `miniapps.defaults` | Defaults to `[]`. |
 
 An optional field is not automatically nullable. `branding: null`,
 `miniapps: null`, and `configuration: null` are invalid. Required nullable
@@ -236,6 +241,14 @@ All three fields are required and accept an HTTPS URL or `null`.
 | `artifacts.sttModelBaseUrl` | Intended base URL for speech-to-text model assets. Accepted and validated, but not currently connected to the model downloader. Use `null` for the reference profile. |
 | `artifacts.ttsModelBaseUrl` | Intended base URL for text-to-speech model assets. Accepted and validated, but not currently connected to the model downloader. Use `null` for the reference profile. |
 
+Two optional fields may follow them. `artifacts.firstPartyMiniappsUrl` (HTTPS
+URL or `null`) is where Mentra hosts its own miniapps, for example
+`https://miniapps.mentraglass.com/`: the Mentra App installs the
+[default miniapps](#default-miniapps) from it and keeps Mentra's miniapps
+updated from it. Omitted or `null`, nothing installs or updates from it.
+`artifacts.directoryUrl` is the miniapp directory's API that package links look
+up.
+
 Setting model URLs does not provide customer-hosted model routing today.
 `features.onDeviceSpeech` controls the on-device speech feature separately;
 keep it `false` for the qualified meetings-only profile.
@@ -301,6 +314,13 @@ are case-sensitive. The current system package identifiers are:
 | `com.mentra.feedback` | Feedback |
 | `com.mentra.miniappdev` | Miniapp developer tools |
 
+Approving `com.mentra.miniappdev` (or leaving the override `null`) allows
+miniapp development on the workspace. Users get **Settings → Miniapp Developer
+Settings** and can scan or load miniapps from a developer's computer under any
+package name, including one the workspace manages. Leave it out and the Mentra
+App shows no developer options and refuses developer builds. Super Mode does
+not change this.
+
 This list controls approval; it does not download packages or bypass a
 feature, build-region, or hardware restriction. A package must also exist in
 the selected Mentra App release. Downloaded userland miniapps belong in
@@ -353,18 +373,55 @@ manifest and reconciles it. This does not delete unrelated local or system
 installs. See the [managed miniapp operations guide](./azure/enterprise-reference/operations.md#customer-managed-userland-miniapps)
 for serving ZIPs from Runtime or customer ingress.
 
+## Default miniapps
+
+`miniapps.defaults` lists up to 100 package names that every phone of the
+deployment gets. On launch, and then on foreground, reconnect and every 15
+minutes, the Mentra App installs each one that is missing from
+`<artifacts.firstPartyMiniappsUrl><packageName>/` and keeps it updated from
+there; nothing is pinned. A package the list drops stays installed. A package
+in `miniapps.managed` or outside a non-null system allowlist is skipped, and
+without `artifacts.firstPartyMiniappsUrl` nothing installs.
+
+```json
+{
+  "managed": [],
+  "defaults": ["com.mentra.ai", "com.mentra.notes"],
+  "configuration": {}
+}
+```
+
+Being listed here grants no system status: the Mentra App build alone declares
+which packages are Mentra's system miniapps, and a local or development build of
+one never gets its privileges. Mentra App versions before 3.5 reject manifests
+with this field (unknown fields are invalid), so add it only once every phone of
+the workspace runs 3.5 or later. Mentra's own deployments serve their list from
+Core, `GET /api/client/deployment`, rather than from a manifest.
+
 ## Miniapp configuration
 
-`miniapps.configuration` is a package-name map of string-to-string maps. It
-defaults to `{}` and is independent of installation: it can configure both
-approved system miniapps and managed userland miniapps.
+`miniapps.configuration` is a package-name map of key-to-value maps: the
+deployment's layer of each miniapp's managed settings. It defaults to `{}` and
+is independent of installation: it can configure both approved system miniapps
+and managed userland miniapps.
+
+A miniapp declares what can be set in its `miniapp.json` `configuration`: each
+key's type (string, url, number, boolean, icon, choice, file, form, or a list of
+records),
+who may set it (`setBy`: the deployment by default, a workspace admin in
+Mentra Portal, the person), and an optional shipped `default`. The Mentra App
+merges the layers per key: a workspace's value, else the deployment's, else the
+default; a list declared with `"merge": "append"` keeps every layer's items.
+Only declared keys reach a miniapp that declares any, and a value that doesn't
+match its declaration is left out. A miniapp without a declaration receives the
+deployment's string values as they are.
 
 | Part | Constraint |
 | --- | --- |
 | Package map | At most 100 packages; package names use the same regex as managed entries. |
 | Each package's map | At most 32 entries and at most 16 KiB of UTF-8 JSON when serialized. |
 | Each key | `^[A-Za-z][A-Za-z0-9._-]{0,63}$`: 1–64 characters, starting with a letter. |
-| Each value | String of at most 2,048 UTF-8 bytes. Numbers, booleans, objects, arrays, and `null` are invalid; an empty string is allowed. |
+| Each value | A string of at most 2,048 UTF-8 bytes (an empty string is allowed), or a number, boolean, object or array, which the miniapp's declaration checks. `null` is invalid. Mentra Apps before 3.5 accept strings only and reject a manifest with any other value, so use other types once every phone runs 3.5 or later. |
 
 With a non-null system allowlist, each configured package must appear either
 in that allowlist or in `miniapps.managed`. Otherwise enrollment is rejected.
@@ -372,8 +429,10 @@ With a null system allowlist, the resolver does not perform that membership
 check. Configuration still does not install or approve a miniapp.
 
 Only the named package receives its configuration. The Mentra Miniapp SDK
-exposes asynchronous `session.configuration.get(key)`, `require(key)`, and
-`getAll()` methods. Most miniapps do not read these values. A miniapp that
+exposes asynchronous `session.configuration.get(key)`, `require(key)`,
+`getAll()` and `source(key)` (which layer a value came from), `file(value)` for
+a file value's blob, and `onChange(handler)` when a value changes while the
+miniapp runs. Most miniapps do not read these values. A miniapp that
 supports an optional backend override can explicitly choose it:
 
 ```ts
@@ -387,6 +446,81 @@ compiled default. The miniapp must validate any supplied URL and handle its
 own errors. Never put secrets here: the manifest is fetched before login.
 Backend authentication is configured separately in the
 [Core trust contract](./private-deployment.md#miniapp-backend-authentication).
+
+## Your own variant of a Mentra miniapp
+
+You can run a Mentra miniapp, such as Mentra Call, under your own package name
+and against your own backend, from Mentra's prebuilt artifacts: the miniapp ZIP
+and the backend image. Nothing is rebuilt from source. You choose one pair:
+
+| Half | Default | Meaning |
+| --- | --- | --- |
+| `packageName` | The miniapp's own, e.g. `com.mentra.call` | The name the Mentra App installs the miniapp under. Core issues the miniapp's backend tokens for this name, and the backend accepts only tokens for it. |
+| `backendUrl` | The backend compiled into the ZIP (Mentra's) | HTTPS URL of your deployment of the miniapp's backend. No credentials, query or fragment. |
+
+A renamed miniapp needs `backendUrl`: Mentra's backends accept only Mentra's
+package names. Setting only `backendUrl` keeps the package name.
+
+Only a build whose `miniapp.json` declares `"acceptsVariant": true` can be
+stamped: it reads its backend from the Mentra App and never calls its compiled
+backend under another name. Today that is Mentra Call and the Enterprise Demo,
+from their first builds that declare it; stamping refuses any other bundle,
+including earlier builds of those two.
+
+The pair is applied in two places, always together:
+
+- **Bundle.** The pair is stamped into the ZIP's `miniapp.json`: `packageName`
+  becomes yours, and `variant: {"of": "<Mentra's package>", "backendUrl": "..."}`
+  records the rest. The stamped ZIP has its own SHA-256, which pins both halves.
+  The Mentra App hands the stamped `backendUrl` to the miniapp (as its
+  `backendUrl` configuration, ahead of any `miniapps.configuration` value), and
+  lets a variant of Mentra Call make voice calls as Call does. It honors a stamp only on a release your manifest manages, matched by
+  package, version and SHA-256. Stamping removes Mentra's publisher signature,
+  because it changes `miniapp.json`, and requires Mentra App 3.5 or later
+  (`minHostVersion`). A stamped miniapp without its backend URL never falls
+  back to Mentra's backend.
+- **Backend.** Run Mentra's backend image with `PACKAGE_NAME` set to your
+  package name and its public URL (`PUBLIC_BASE_URL` for Mentra Call) set to
+  `backendUrl`, injected however your platform provides environment variables.
+  Set `MENTRA_CORE_URL` to your Core's public URL: Mentra's backends trust
+  tokens from exactly that Core and refuse to start without it.
+  The backend logs both at startup, and warns when `PACKAGE_NAME` differs from
+  the miniapp's own name, since tokens for that name are then rejected.
+
+When Runtime serves your managed ZIPs, give it the pairs in
+`DEPLOYMENT_MINIAPP_VARIANTS`, a JSON object keyed by the Mentra package name:
+
+```json
+{"com.mentra.call": {"packageName": "com.acme.call", "backendUrl": "https://call.acme.example"}}
+```
+
+Keep the manifest's `miniapps.managed` entry for Mentra's ZIP as published.
+Runtime checks that ZIP against its entry, stamps it, and serves the stamped
+ZIP at `/miniapps/<packageName>-<version>.zip` in a manifest whose entry names
+your package and the stamped SHA-256. Stamping is deterministic, so a restart
+or an upgrade that keeps the ZIP serves identical bytes. Key any
+`miniapps.configuration` for the miniapp by your package name; configuration
+keyed by Mentra's name is refused while it is renamed. The Azure reference sets
+this from its `miniappVariants` setting.
+
+When you serve the ZIPs and manifest yourself, stamp the ZIP with the tool in
+the Mentra Cloud image and publish its output:
+
+```bash
+docker run --rm -v "$PWD:/work" -w /work <mentra-cloud-image> \
+  bun /app/cloud-v2/packages/runtime/src/cli/stamp-miniapp-variant.ts \
+  com.mentra.call-2.1.62.zip --package-name com.acme.call --backend-url https://call.acme.example
+```
+
+It writes `com.acme.call-2.1.62.zip` and prints the managed entry's
+`packageName`, `version` and `sha256` (add your `bundleUrl`), and the
+`PACKAGE_NAME` and `PUBLIC_BASE_URL` for the backend, which also needs
+`MENTRA_CORE_URL`. Stamp each new Mentra
+release of the ZIP the same way.
+
+A renamed miniapp is a different package to Core: licensed features and Fleet
+assignments for Mentra's package name do not apply to it until you grant them
+for yours.
 
 ## Glasses
 
@@ -499,7 +633,7 @@ on both supported phone platforms.
 | Only Settings appears | Check the system allowlist and managed list; the reference intentionally approves only Settings. |
 | Phone Mode is missing | Include `simulated-glasses` in a non-null glasses allowlist. |
 | A managed miniapp does not install | Check ZIP reachability, size, SHA-256, inner package/version, system-package conflicts, and existing install ownership. |
-| Published edits do not appear on the phone | Redeploy/restart Runtime as needed, then log out and select the workspace again to replace the cached snapshot. |
+| Published edits do not appear on the phone | Redeploy/restart Runtime as needed, then reopen the app. Changes to `deploymentId`, Core, Runtime or `auth` need a new workspace selection. |
 | Required update has no store button | Null platform store URL selects managed-update guidance. Supply a support URL or distribute the new app through the organization's channel. |
 
 Maintainers should keep this reference aligned with the schema, resolver,

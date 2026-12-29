@@ -3,7 +3,7 @@ import {useState, useEffect, useRef, useCallback} from "react"
 import {View, ActivityIndicator, Platform, Linking} from "react-native"
 import semver from "semver"
 
-import {Button, Header, Icon, Screen, Text} from "@/components/ignite"
+import {Button, Header, Icon, type IconTypes, Screen, Text} from "@/components/ignite"
 import {MentraLogoStandalone} from "@/components/brands/MentraLogoStandalone"
 import {useAuth} from "@/contexts/AuthContext"
 import {useDeeplink} from "@/contexts/DeeplinkContext"
@@ -11,18 +11,25 @@ import {useAppTheme} from "@/contexts/ThemeContext"
 import {useNavigationStore} from "@/stores/navigation"
 import {translate} from "@/i18n"
 import mantle from "@/services/MantleManager"
-import {SETTINGS, engine, useSetting, BgTimer} from "@mentra/engine"
+import {SETTINGS, engine, useSetting, BgTimer, getAppBuildInfo} from "@mentra/engine"
 import {SplashVideo} from "@/components/splash/SplashVideo"
 import {resolvedEndpoints} from "@/services/cloudClient"
 import {fetchMinimumClientVersion} from "@/utils/cloudVersion"
-import {useDeployment} from "@/services/deployment"
-import {deploymentDebugOverrides, saveDeploymentCloudOverrides} from "@/services/deployment/debugOverrides"
+import {refreshWorkspaceManifest, useDeployment} from "@/services/deployment"
+import {deploymentDebugOverrides} from "@/services/deployment/debugOverrides"
+import {
+  cloudSwitchSignsOut,
+  deploymentSignInRoute,
+  switchCloudEndpoints,
+} from "@/services/deployment/switchCloudEndpoints"
+import {confirmCloudSwitch} from "@/utils/confirmCloudSwitch"
+import {enterPhoneModeIfAllowed} from "@/utils/pairing/unpairSavedGlasses"
 
 // Types
-type ScreenState = "loading" | "connection" | "outdated" | "success"
+type ScreenState = "loading" | "connection" | "outdated" | "missingVersion" | "success"
 
 interface StatusConfig {
-  icon: string
+  icon: IconTypes
   iconColor: string
   title: string
   description: string
@@ -60,6 +67,10 @@ export default function InitScreen() {
 
   // State
   const initStartedRef = useRef(false)
+  // Whether this boot screen is still the route. Something else may replace it while boot awaits (an ended company
+  // session lands on /auth/session-ended, Log Out on /auth/start): boot then has nowhere left to navigate from.
+  const mountedRef = useRef(true)
+  const manifestRefreshRef = useRef<Promise<void> | null>(null)
   const [state, setState] = useState<ScreenState>("loading")
   const [localVersion, setLocalVersion] = useState<string | null>(null)
   const [cloudVersion, setCloudVersion] = useState<string | null>(null)
@@ -81,14 +92,7 @@ export default function InitScreen() {
       : activeDeployment.manifest.appUpdates.storeUrls.android
 
   // Helper Functions
-  const getLocalVersion = (): string | null => {
-    try {
-      return process.env.EXPO_PUBLIC_MENTRAOS_VERSION || null
-    } catch (error) {
-      console.error("Error getting local version:", error)
-      return null
-    }
-  }
+  const getLocalVersion = (): string | null => semver.valid(getAppBuildInfo().appVersion)
 
   const checkCustomUrl = async (): Promise<boolean> => {
     const overrides = deploymentDebugOverrides(activeDeployment)
@@ -103,17 +107,32 @@ export default function InitScreen() {
     }, 800)
   }
 
+  // Leaving the boot screen is a cut, as on the way to Home: its loading view
+  // is the native splash's continuation, and a fade dissolved it into a blank
+  // frame before the next screen drew.
+  const leaveBootTo = (path: string) => {
+    if (!mountedRef.current) return
+    replaceAll(path)
+    setAnimationDelayed()
+  }
+
   useEffect(() => {
     console.log("INDEX: MOUNTED")
-    return () => console.log("INDEX: UNMOUNTED")
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      console.log("INDEX: UNMOUNTED")
+    }
   }, [])
 
   const navigateToDestination = useCallback(async () => {
     console.log("INDEX: navigateToDestination()")
+    if (!mountedRef.current) return
     if (!user?.id) {
       await new Promise((resolve) => setTimeout(resolve, NAVIGATION_DELAY))
+      if (!mountedRef.current) return
       replace(activeDeployment.kind === "workspace" ? "/auth/workspace-signin" : "/auth/start", {
-        transition: "fade",
+        transition: "none",
       })
       return
     }
@@ -125,8 +144,15 @@ export default function InitScreen() {
 
     if (!onboardingDone && !wearable) {
       await new Promise((resolve) => setTimeout(resolve, NAVIGATION_DELAY))
-      replace("/onboarding/welcome", {transition: "fade"})
+      if (!mountedRef.current) return
+      replace("/onboarding/welcome", {transition: "none"})
       return
+    }
+
+    // A phone with no glasses at all (unpaired before Unpair went to Phone Mode, or never paired) is in Phone Mode.
+    if (engine.pairing.identity().kind === "none") {
+      await enterPhoneModeIfAllowed().catch((error) => console.warn("INDEX: could not enter Phone Mode:", error))
+      if (!mountedRef.current) return
     }
 
     const pendingRoute = getPendingRoute()
@@ -134,18 +160,19 @@ export default function InitScreen() {
       setPendingRoute(null)
       // Navigate to home first so the deep link screen has a proper back destination
       clearHistoryAndGoHome({transition: "none"})
-      setTimeout(() => processUrl(pendingRoute), DEEPLINK_DELAY)
+      setTimeout(() => processUrl(pendingRoute, false, true), DEEPLINK_DELAY)
       return
     }
 
     await new Promise((resolve) => setTimeout(resolve, NAVIGATION_DELAY))
+    if (!mountedRef.current) return
     setAnimationDelayed()
     clearHistoryAndGoHome({transition: "none"})
   }, [user, getPendingRoute, processUrl, clearHistoryAndGoHome, replace, replaceAll, setPendingRoute, setAnimation])
 
   const checkLoggedIn = async (): Promise<void> => {
     if (!user) {
-      replaceAll(activeDeployment.kind === "workspace" ? "/auth/workspace-signin" : "/auth/start")
+      leaveBootTo(activeDeployment.kind === "workspace" ? "/auth/workspace-signin" : "/auth/start")
       return
     }
     await handleTokenExchange()
@@ -160,10 +187,12 @@ export default function InitScreen() {
     if (!token) {
       // A cached user alone cannot start Engine. Return to login instead of
       // leaving Continue Anyway and Retry looping on the auth-error screen.
-      replaceAll(activeDeployment.kind === "workspace" ? "/auth/workspace-signin" : "/auth/start")
+      leaveBootTo(activeDeployment.kind === "workspace" ? "/auth/workspace-signin" : "/auth/start")
       return
     }
 
+    // Engine reads the workspace's miniapps and features once, when it starts.
+    await manifestRefreshRef.current
     setBootPhase("Initializing core…")
     await mantle.init()
 
@@ -171,7 +200,8 @@ export default function InitScreen() {
     await navigateToDestination()
   }
 
-  const checkCloudVersion = async (isRetry = false): Promise<void> => {
+  // After a Core switch signed the person out, this render's `user` is stale: go to sign-in instead.
+  const checkCloudVersion = async (isRetry = false, afterSignOut = false): Promise<void> => {
     // Only show loading screen on initial load, not on retry
     if (!isRetry) {
       setState("loading")
@@ -184,8 +214,9 @@ export default function InitScreen() {
     console.log("INDEX: Local version:", localVer)
 
     if (!localVer) {
-      console.error("Failed to get local version")
-      setState("connection")
+      // A build defect, not a network failure: retrying cannot help.
+      console.error("Failed to get local version: EXPO_PUBLIC_MENTRAOS_VERSION is not set in this build")
+      setState("missingVersion")
       setIsRetrying(false)
       return
     }
@@ -241,6 +272,10 @@ export default function InitScreen() {
     }
 
     setIsRetrying(false)
+    if (afterSignOut) {
+      leaveBootTo(deploymentSignInRoute(activeDeployment))
+      return
+    }
     checkLoggedIn()
   }
 
@@ -269,11 +304,21 @@ export default function InitScreen() {
 
   const handleResetUrl = async (): Promise<void> => {
     try {
-      await saveDeploymentCloudOverrides(activeDeployment, {core: "", runtime: ""})
+      const signOut = await cloudSwitchSignsOut(activeDeployment, "")
+      if (signOut && !(await confirmCloudSwitch("reset"))) return
+      setIsRetrying(true)
+      // No miniapp is open on this screen, so it stays put and routes after the default backend's version check.
+      const {signedOut} = await switchCloudEndpoints(
+        activeDeployment,
+        {core: "", runtime: ""},
+        {signOut, navigate: false},
+      )
       setIsUsingCustomUrl(false)
-      await checkCloudVersion(true) // Pass true for retry to avoid flash
+      // Pass true for retry to avoid flash
+      await checkCloudVersion(true, signedOut)
     } catch (error) {
       console.error("Failed to reset URL:", error)
+      setIsRetrying(false)
     }
   }
 
@@ -289,9 +334,17 @@ export default function InitScreen() {
             : translate("versionCheck:connectionErrorDescription"),
         }
 
+      case "missingVersion":
+        return {
+          icon: "circle-x",
+          iconColor: theme.colors.destructive,
+          title: translate("versionCheck:missingVersionTitle"),
+          description: translate("versionCheck:missingVersionDescription"),
+        }
+
       case "outdated":
         return {
-          icon: "update",
+          icon: "download",
           iconColor: theme.colors.destructive,
           title: translate(canSkipUpdate ? "versionCheck:updateAvailableTitle" : "versionCheck:updateRequiredTitle"),
           description: translate(
@@ -311,7 +364,7 @@ export default function InitScreen() {
 
       default:
         return {
-          icon: "check-circle",
+          icon: "circle-check",
           iconColor: theme.colors.primary,
           title: translate("versionCheck:upToDateTitle"),
           description: translate("versionCheck:upToDateDescription"),
@@ -329,12 +382,17 @@ export default function InitScreen() {
     // A fresh install has not selected Mentra or a customer workspace yet.
     // Render the local selector without performing Mentra's cloud version call.
     if (!selectionResolved) {
-      replaceAll("/auth/start")
+      leaveBootTo("/auth/start")
       return
     }
 
     const init = async () => {
       console.log("INDEX: init()")
+      // Runs beside the version check, which calls the same workspace Runtime.
+      manifestRefreshRef.current = refreshWorkspaceManifest({
+        isRunning: () => mantle.isInitialized(),
+        reconcile: () => mantle.applyDeploymentUpdate(),
+      }).then((outcome) => console.log(`INDEX: workspace manifest refresh: ${outcome}`))
       await checkCustomUrl()
       await checkCloudVersion()
     }
@@ -342,7 +400,7 @@ export default function InitScreen() {
   }, [authLoading, isNavigationReady, selectionResolved])
 
   useEffect(() => {
-    setAnimation("fade")
+    setAnimation("none")
   }, [])
 
   // Render
@@ -365,7 +423,7 @@ export default function InitScreen() {
         {state === "outdated" ? (
           <MentraLogoStandalone width={100} height={48} />
         ) : (
-          <Icon name={statusConfig.icon as any} size={64} color={statusConfig.iconColor} />
+          <Icon name={statusConfig.icon} size={64} color={statusConfig.iconColor} />
         )}
         <View className="h-6" />
         <Text text={statusConfig.title} className="font-semibold text-xl text-center" />
@@ -426,7 +484,9 @@ export default function InitScreen() {
           />
         )}
 
-        {((state === "connection" && !isBlockedByVersion) || (state === "outdated" && canSkipUpdate)) && (
+        {((state === "connection" && !isBlockedByVersion) ||
+          state === "missingVersion" ||
+          (state === "outdated" && canSkipUpdate)) && (
           <Button flexContainer preset="secondary" onPress={checkLoggedIn} tx="versionCheck:continueAnyway" />
         )}
       </View>

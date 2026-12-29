@@ -14,6 +14,8 @@ The Mentra App is a React Native app built with Expo and expo-router for file-ba
 - Start dev server: `bun start` (expo start --dev-client)
 - Run on Android: `bun android` (expo run:android)
 - Run on iOS: `bun ios` (expo run:ios)
+- Miniapps (`scripts/local-miniapps.mjs`): `bun start`, `bun android` and `bun ios` serve every miniapp of the checkout from its dev server (frontend only, against its `.env.example` dev backend), and the debug build installs each from its dev server's URL as a local build, with no QR code (`MENTRA_DEV_MINIAPPS=0` serves none). A local build updates through the same updater as every miniapp, from that URL only: when it opens, and on every save, which installs the new build and restarts the whole miniapp. With the dev servers stopped, the installed builds open as they are. Every other build bundles no miniapps: it installs them from its deployment's miniapp host and keeps them updated from there. The private Mentra monorepo has more miniapps than MentraOS; the flow is the same.
+- Run the iOS app directly on an Apple Silicon Mac: `bun ios:mac` (local Release build with bundled JavaScript, background launch). Use `--build-only` to compile without replacing the running app, or `--debug` with a separate Metro server. Requires Xcode development signing; does not upload to TestFlight.
 - Setup ADB port forwarding: `bun adb`
 
 ### Building
@@ -36,17 +38,37 @@ derives `X.Y.Z-dev.N` or `X.Y.Z-beta.N` identities without source edits.
 - Beta store builds target staging services and are not production-promotable
   binaries. Production candidates are rebuilt from the selected source with
   production configuration and new store build numbers after Cloud promotion.
-- Automatic glasses OTA is enabled only when the mobile bundle contains an
-  `EXPO_PUBLIC_ASG_OTA_VERSION_URL` release pin. Local and compile-only builds
+- A CI build (PR or release, Android and iOS, Mac included) carries its own
+  values in Expo's `app.config` asset, `extra.mentraBuild`: OTA manifest URL,
+  identity, build info and build number. The app reads them only from there
+  (`packagedOtaPin`, `getAppBuildInfo`), and packaging rewrites them without
+  recompiling. A local build has no `mentraBuild` and uses its `.env`
+  (`EXPO_PUBLIC_ASG_OTA_VERSION_URL`, `EXPO_PUBLIC_MENTRAOS_VERSION`). Builds
   without a pin fail closed; a Super Mode manifest override remains available
-  for deliberate local OTA testing.
+  for deliberate local OTA testing. `MENTRAOS_OTA_CHANNEL=dev` (or
+  `bun android-release --ota dev`) sets that pin to the newest finalized dev
+  release's own manifest at build time (`scripts/ota-channel-pin.mjs`); a
+  newer release needs a new build.
+- Pull request Android APKs and signed iPhone/Mac apps are pinned to
+  `ota-pr-<n>-<head sha>.json` in the `pr-builds` artifact CDN release, published by the `MentraOS ASG Client Build`
+  workflow for the same PR head: the OTA index, which names each glasses
+  model's manifest (`-mentra-live.json`, `-mentra-live-2.json`), as a release's
+  `mentra-ota-<id>.json` does. Mentra Live's points at the coordinated ASG artifact
+  whose source fingerprint matches the PR (no ASG build needed) or, when none
+  exists, at an ASG client built from the PR. Installing a PR ASG over a
+  coordinated build is a version-code downgrade that the exact-pin OTA flow
+  handles through the uninstall-then-reinstall detour.
+- PR CI reuses signed APKs/IPAs when mobile build fingerprints match, then replaces
+  the packaged configuration and native build number and re-signs. Android also
+  runs zipalign; iOS preserves the compiled executable and nested signatures.
+  Keep PR configuration separate from the compiled JS bundle; changing ASG or
+  firmware targets must not require recompiling unchanged mobile code.
 
 ### Testing
 
 - Run tests: `bun test`
 - Run tests in watch mode: `bun test:watch`
 - Run single test: `bun test -- -t "test name"`
-- Run Maestro E2E tests: `bun test:maestro`
 - Lint code: `bun lint`
 - Type check: `bun compile`
 - Bluetooth SDK Android compile check: `../scripts/check-android-compile.sh bluetooth-sdk`
@@ -155,8 +177,18 @@ push("/settings/profile")
 ## Internationalization
 
 - Do not hard-code user-facing copy when it belongs in the translation system.
-- Add source keys to `src/i18n/en.ts`. Locale files inherit English and can
-  override a key when a translation is available.
+- Add source keys to `src/i18n/en.ts`, and only there. The languages in
+  `src/i18n/translations.lock.json` (Ukrainian and Spanish) are written from it
+  by `bun run i18n:translate` (`scripts/i18n-translate.ts`, OpenAI, needs
+  `OPENAI_API_KEY`), which translates what is new or changed. On a pull request
+  that changes `en.ts`, the `Mentra App translations` workflow runs it and
+  commits the result to the branch; `src/i18n/translations.test.ts` fails while
+  a language is behind. A fix to a translation stays until its English changes;
+  consistent terms go in `src/i18n/glossary.json`. `bun run i18n:translate --lang fr`
+  adds a language. The other locale files are partial and inherit English.
+- The screens show only the languages in `SCREEN_LANGUAGES`
+  (`src/i18n/i18n.ts`) and English for every other: translating a language
+  doesn't turn it on.
 - Use the typed `tx` prop on Ignite components for declarative text:
 
   ```tsx
@@ -202,6 +234,17 @@ push("/settings/profile")
 
 - **Public token (`pk.…`)** — runtime map rendering. Lives in `.env` as
   `EXPO_PUBLIC_MAPBOX_ACCESS_TOKEN`. Safe to ship in the app.
+- PR builds and coordinated releases take it from the Doppler config of their
+  backend (`mentra-mobile-client` dev, stg or prd). A local `.env` edit
+  updates neither.
+- Mentra Maps also embeds a public token in its bundle. App builds and dev
+  miniapp deploys pack it with the app's `EXPO_PUBLIC_MAPBOX_ACCESS_TOKEN`;
+  staging and prod miniapp deploys use the repository variable
+  `PUBLIC_MAPBOX_TOKEN`. A rotation updates all four: the three Doppler
+  configs and the variable. The token is part of the bundle's bytes, so after
+  rotating it, deploy the navigation miniapp again on each environment: the
+  host gets a build with another hash, and phones update to it. Its
+  `miniapp.json` version needs no bump.
 - **Downloads token (`sk.…`, secret scope `Downloads:Read`)** — build time only,
   authenticates downloading Mapbox's binary SDKs. Never shipped. It must live in:
   - `~/.netrc` for iOS (SPM reads it): `machine api.mapbox.com login mapbox password sk.…`
@@ -255,11 +298,11 @@ This is already set in `ios/.xcode.env`, so builds will work without Sentry cred
 
 - **macOS or Linux** (recommended) - Windows has known issues with this project
 - Use **nvm** (Node Version Manager) to manage Node.js versions
-- **Node.js 20.x** (recommended version)
+- **Node.js 22.x** (recommended version)
 
 ### Prerequisites
 
-- Node.js ^18.18.0 || >=20.0.0 (20.x recommended)
+- Node.js ^22.13.0 || ^24.3.0 || >=26.0.0 (22.x recommended; Expo SDK 58 requires it)
 - nvm (Node Version Manager - highly recommended)
 - bun (preferred package manager)
 - Android Studio (for Android development)

@@ -10,7 +10,6 @@
  * folder.
  */
 
-export {BackChevronIcon} from "./BackChevronIcon"
 export {CheckIcon} from "./CheckIcon"
 export {ClockIcon} from "./ClockIcon"
 export {CloseIcon} from "./CloseIcon"
@@ -26,7 +25,6 @@ export {PinIconOutline} from "./PinIconOutline"
 export {PinIconOutlineWithDot} from "./PinIconOutlineWithDot"
 export {PlusIcon} from "./PlusIcon"
 export {RecenterIcon} from "./RecenterIcon"
-export {SettingsIcon} from "./SettingsIcon"
 export {StarIcon} from "./StarIcon"
 export {StarIconOutline} from "./StarIconOutline"
 export {WorkIconFilled} from "./WorkIconFilled"

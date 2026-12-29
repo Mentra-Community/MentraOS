@@ -1,14 +1,18 @@
 import type {OtaCheckCurrentGlassesResult} from "./OtaUpdateCheckService"
+import {otaDeviceSessionRevision} from "./OtaDeviceSession"
 
 export const MAX_OTA_AUTO_CHAIN_PASSES = 8
 export const OTA_AUTO_CHAIN_RECONNECT_TIMEOUT_MS = 120_000
 
 type OtaAutoChainSession = {
+  deviceRevision: number
   approvedDowngrade: boolean
   passCount: number
   releaseRange: OtaAutoChainReleaseRange
   reconnectDeadline: number | null
   seenFingerprints: Set<string>
+  /** Every part ("apk", "mtk", "bes") any pass of this update planned, so the screen lists them all. */
+  plannedUpdates: string[]
 }
 
 export type OtaAutoChainReleaseRange = {
@@ -23,6 +27,11 @@ export type OtaAutoChainAdvanceResult =
   | {advance: false; reason: "inactive" | "duplicate" | "max_passes" | "downgrade_not_approved"}
 
 let session: OtaAutoChainSession | null = null
+
+function currentSession(): OtaAutoChainSession | null {
+  if (session && session.deviceRevision !== otaDeviceSessionRevision()) session = null
+  return session
+}
 
 /**
  * Identify the exact update offer that produced one OTA pass. Including the
@@ -54,22 +63,31 @@ export function beginOtaAutoChain(
   initialFingerprint: string,
   approvedDowngrade: boolean,
   releaseRange: OtaAutoChainReleaseRange,
+  updates: readonly string[] = [],
 ): void {
   session = {
+    deviceRevision: otaDeviceSessionRevision(),
     approvedDowngrade,
     passCount: 1,
     releaseRange: {...releaseRange},
     reconnectDeadline: null,
     seenFingerprints: new Set([initialFingerprint]),
+    plannedUpdates: [...updates],
   }
 }
 
 export function isOtaAutoChainActive(): boolean {
-  return session !== null
+  return currentSession() !== null
 }
 
 export function otaAutoChainReleaseRange(): OtaAutoChainReleaseRange | null {
+  currentSession()
   return session ? {...session.releaseRange} : null
+}
+
+/** Every part a pass of the active chain planned; empty with no chain. */
+export function otaAutoChainPlannedUpdates(): string[] {
+  return currentSession()?.plannedUpdates.slice() ?? []
 }
 
 /** End the current chain. Safe to call when no chain is active. */
@@ -82,6 +100,7 @@ export function stopOtaAutoChain(): void {
  * passes. Re-renders must not extend the original deadline indefinitely.
  */
 export function otaAutoChainReconnectWaitRemaining(now = performance.now()): number | null {
+  currentSession()
   if (!session) return null
 
   session.reconnectDeadline ??= now + OTA_AUTO_CHAIN_RECONNECT_TIMEOUT_MS
@@ -90,6 +109,7 @@ export function otaAutoChainReconnectWaitRemaining(now = performance.now()): num
 
 /** A successful reconnect allows a future pass to establish a fresh wait. */
 export function clearOtaAutoChainReconnectWait(): void {
+  currentSession()
   if (session) session.reconnectDeadline = null
 }
 
@@ -102,7 +122,9 @@ export function tryAdvanceOtaAutoChain(
   isDowngrade: boolean,
   targetVersion: string | null,
   releaseVersion: string | null = null,
+  updates: readonly string[] = [],
 ): OtaAutoChainAdvanceResult {
+  currentSession()
   if (!session) {
     return {advance: false, reason: "inactive"}
   }
@@ -124,6 +146,7 @@ export function tryAdvanceOtaAutoChain(
 
   session.seenFingerprints.add(fingerprint)
   session.passCount += 1
+  for (const update of updates) if (!session.plannedUpdates.includes(update)) session.plannedUpdates.push(update)
   if (targetVersion) session.releaseRange.toVersion = targetVersion
   if (releaseVersion) session.releaseRange.releaseVersion = releaseVersion
   return {advance: true, passCount: session.passCount}

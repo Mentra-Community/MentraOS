@@ -1,14 +1,15 @@
 import {ControllerTypes, DeviceTypes} from "@mentra/engine"
-import {useRoute} from "@react-navigation/native"
+import {useRoute} from "expo-router/react-navigation"
 import {Linking, PermissionsAndroid, Image, Platform, ScrollView, View} from "react-native"
 import type {Permission} from "react-native"
 
 import {MentraLogoStandalone} from "@/components/brands/MentraLogoStandalone"
-import {Button, Header, Icon, Screen, Text} from "@/components/ignite"
+import {Button, Header, Screen, Text} from "@/components/ignite"
 import {useAppTheme} from "@/contexts/ThemeContext"
 import {useNavigationStore} from "@/stores/navigation"
 import {translate} from "@/i18n"
 import {showAlert} from "@/utils/AlertUtils"
+import {logPermissionAlert} from "@/utils/permissionLog"
 import {PermissionFeatures, checkConnectivityRequirementsUI, requestFeaturePermissions} from "@/utils/PermissionsUtils"
 import {useState} from "react"
 import GlassesTroubleshootingModal from "@/components/glasses/GlassesTroubleshootingModal"
@@ -54,7 +55,7 @@ export default function PairingPrepScreen() {
 
           // Bluetooth permissions based on Android version
           if (typeof Platform.Version === "number" && Platform.Version < 31) {
-            // For Android 9, 10, and 11 (API 28-30), use legacy Bluetooth permissions
+            // For Android 10 and 11 (API 29-30), use legacy Bluetooth permissions
             bluetoothPermissions.push("android.permission.BLUETOOTH")
             bluetoothPermissions.push("android.permission.BLUETOOTH_ADMIN")
           }
@@ -85,6 +86,7 @@ export default function PairingPrepScreen() {
               )
 
               if (anyNeverAskAgain) {
+                logPermissionAlert("bluetooth", results, "bluetooth_permission_previously_denied")
                 // Show "previously denied" dialog for Bluetooth
                 showAlert(
                   translate("pairing:permissionRequired"),
@@ -101,6 +103,7 @@ export default function PairingPrepScreen() {
                   ],
                 )
               } else {
+                logPermissionAlert("bluetooth", results, "bluetooth_permission_required")
                 // Show standard permission required dialog
                 showAlert(
                   translate("pairing:bluetoothPermissionRequiredTitle"),
@@ -139,21 +142,7 @@ export default function PairingPrepScreen() {
         }
       }
 
-      // Request microphone permission (needed for both platforms)
-      console.log("Requesting microphone permission...")
-
-      // This now handles showing alerts for previously denied permissions internally
-      const micGranted = await requestFeaturePermissions(PermissionFeatures.MICROPHONE)
-
-      console.log("Microphone permission result:", micGranted)
-
-      if (!micGranted) {
-        // The specific alert for previously denied permission is already handled in requestFeaturePermissions
-        // We just need to stop the flow here
-        return
-      }
-
-      // Request location permission (needed for Android BLE scanning)
+      // Android BLE scanning also requires location access.
       if (Platform.OS === "android") {
         console.log("Requesting location permission for Android BLE scanning...")
 
@@ -213,25 +202,15 @@ export default function PairingPrepScreen() {
         showsVerticalScrollIndicator>
         <View className="flex-col items-center justify-center bg-primary-foreground rounded-xl mb-6">
           <Image
-            source={require("../../../assets/glasses/even_realities_g2/even_realities_g2.png")}
+            source={require("../../../assets/glasses/even_realities/r1/ring.png")}
             resizeMode="contain"
-            className="w-50 h-25"
-          />
-          <Icon name="chevron-down" size={36} color={theme.colors.text} />
-          <Image
-            source={require("../../../assets/guide/image_g1_pair.png")}
-            resizeMode="contain"
-            className="w-62 h-38"
+            className="w-50 h-50"
           />
         </View>
 
         <View style={{justifyContent: "flex-start", flexDirection: "column"}}>
           <Text tx="pairing:instructions" className="text-2xl font-bold mb-4 text-secondary-foreground" />
-          <Text
-            className="text-lg text-secondary-foreground"
-            text="1. Disconnect your G2 from within the Even Realities app, or uninstall the Even Realities app"
-          />
-          <Text className="text-lg text-secondary-foreground" text="2. Place your G2 in the charging case." />
+          <Text className="text-lg text-secondary-foreground" tx="pairing:r1PreviousPhone" />
         </View>
       </ScrollView>
     )
@@ -243,7 +222,7 @@ export default function PairingPrepScreen() {
       <>
         <View className="gap-4">
           <Button tx="pairing:g1Ready" onPress={advanceToPairing} />
-          {/* <Button tx="pairing:g1NotReady" preset="secondary" onPress={() => setShowTroubleshootingModal(true)} /> */}
+          <Button tx="pairing:needMoreHelp" preset="secondary" onPress={() => setShowTroubleshootingModal(true)} />
         </View>
         <GlassesTroubleshootingModal
           isVisible={showTroubleshootingModal}

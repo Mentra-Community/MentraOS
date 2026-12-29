@@ -18,38 +18,24 @@ final class OtaManifestTests: XCTestCase {
                                          currentBesVersion: "", manifest: manifest)
     }
 
-    func testFullIsUpgradeOnlyWithNumericRevisionComparison() throws {
+    func testAnyOtherMtkIsAnUpdateInEitherDirection() throws {
         let value = try manifest(full)
         XCTAssertTrue(OtaManifestChecker.hasMtkPatches(value))
-        for current in ["20260709", "MentraLive_20260908.9", "20260907.20"] {
+        for current in ["20260709", "MentraLive_20260908.9", "20260908.11", "MentraLive_20261001.1"] {
             XCTAssertTrue(try hasUpdate(value, current), current)
         }
-        for current in ["", "unknown", "20260908.10", "20260908.11", "20260909"] {
+        for current in ["", "unknown", "20260908.10", "MentraLive_20260908.10"] {
             XCTAssertFalse(try hasUpdate(value, current), current)
         }
-        var zero = full
-        zero["end_firmware"] = "20260908.0"
-        XCTAssertFalse(try hasUpdate(manifest(zero), "20260908"))
     }
 
-    func testDeltaRemainsAvailableAndFullNeedsMetadata() throws {
-        for start in [NSNull(), "20260709"] as [Any] {
-            var invalid = full
-            invalid["start_firmware"] = start
-            XCTAssertFalse(try hasUpdate(manifest(invalid), "20260709"))
-        }
+    func testTheTargetIsTheFullOtasOrTheOneEveryPatchEndsAt() throws {
         var numericTarget = full
         numericTarget["end_firmware"] = 20_260_908
         XCTAssertThrowsError(try manifest(numericTarget))
-        XCTAssertTrue(try hasUpdate(manifest(patches: [["start_firmware": "20260709"]]), "MentraLive_20260709"))
+        let delta = try manifest(patches: [["start_firmware": "20260709", "end_firmware": "20260908.10"]])
+        XCTAssertTrue(try hasUpdate(delta, "MentraLive_20260801"))
+        XCTAssertFalse(try hasUpdate(delta, "20260908.10"))
         XCTAssertFalse(try hasUpdate(manifest(), "20260709"))
-        for key in ["end_firmware", "url", "sha256", "size"] {
-            var invalid = full
-            invalid.removeValue(forKey: key)
-            XCTAssertFalse(try hasUpdate(manifest(invalid), "20260709"), key)
-        }
-        var invalid = full
-        invalid["size"] = 2_147_483_648 as Int64
-        XCTAssertFalse(try hasUpdate(manifest(invalid), "20260709"))
     }
 }

@@ -5,7 +5,7 @@
  * cross-boundary resolution.
  */
 
-import type {MentraTyped} from "@mentra/miniapp/ui"
+import type {MentraTyped, Rpc} from "@mentra/miniapp/ui"
 
 import type {RecorderSnapshot, RecorderStatus, RecordingItem, Usage} from "./types"
 
@@ -15,6 +15,8 @@ export interface Channels {
   "rec:snapshot": RecorderSnapshot
   /** Live capture status (while recording). */
   "rec:status": RecorderStatus
+  /** PCM energy for each received audio slice, positioned in capture time. */
+  "rec:waveform": {ms: number; level: number}
   /** Stop was accepted and the capture is being finalized. */
   "rec:stopping": Record<string, never>
   /** Recording ended — clears the live status. */
@@ -22,13 +24,15 @@ export interface Channels {
   /** Updated recordings list + usage (after save/delete/clear). */
   "rec:list": {recordings: RecordingItem[]; usage: Usage}
   /** Which recording (if any) is currently playing back. */
-  "rec:playback": {playingId: string | null}
+  "rec:playback": {playingId: string | null; positionMs: number}
   /** A recording's stored audio couldn't be read back (e.g. legacy/corrupt blob). */
   "rec:audio-missing": {id: string}
   /** The OS rejected a recording share for a reason other than cancellation. */
   "rec:share-failed": {id: string}
   /** Live transcript (Soniox) during a capture: committed text + in-progress tail. */
   "rec:transcript": {final: string; interim: string; lang?: string}
+  /** Show this route (the `ui_navigate` action; see background/uiNavigate.ts). */
+  "ui:navigate": {route: string}
 
   // ── UI → background ────────────────────────────────────────────────────
   "rec:start": Record<string, never>
@@ -36,13 +40,15 @@ export interface Channels {
   "rec:cancel": Record<string, never>
   "rec:pause": Record<string, never>
   "rec:resume": Record<string, never>
-  "rec:play": {id: string}
+  "rec:play": {id: string; positionMs?: number}
   "rec:stop-play": Record<string, never>
   "rec:export": {id: string}
   "rec:export-transcript": {id: string}
   "rec:delete": {id: string}
   "rec:clear": Record<string, never>
   "rec:request-snapshot": Record<string, never>
+  /** On load: the route `ui_navigate` queued before this screen was up, once; null when none. */
+  "ui:take-navigate": Rpc<void, {route: string} | null>
 }
 
 declare global {

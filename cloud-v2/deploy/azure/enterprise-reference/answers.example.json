@@ -1,0 +1,11 @@
+{
+  "subscriptionId": "<azure-subscription-id>",
+  "tenantId": "<entra-tenant-id>",
+  "displayName": "Acme",
+  "deploymentId": "acme-mentra",
+  "location": "westus2",
+  "workspaceHostname": "mentra.acme.example",
+  "verifiedEmailDomains": ["acme.example"],
+  "atlasPrivateLinkServiceId": "<atlas-private-endpoint-service-resource-id, or empty>",
+  "resourceTags": {}
+}

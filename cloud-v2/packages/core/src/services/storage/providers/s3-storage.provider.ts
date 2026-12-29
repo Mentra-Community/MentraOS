@@ -23,7 +23,10 @@ export class S3StorageProvider implements StorageProvider {
 
   async putObject(input: PutObjectInput): Promise<StoredObject> {
     const file = this.client.file(input.key);
-    await file.write(input.body, { type: input.contentType });
+    if (input.signal) {
+      const response = await this.request(input.key, 'PUT', input.signal, input.body, input.contentType);
+      if (!response.ok) throw new Error(`storage object write returned ${response.status}`);
+    } else await file.write(input.body, { type: input.contentType });
     return {
       key: input.key,
       contentType: input.contentType,
@@ -32,7 +35,21 @@ export class S3StorageProvider implements StorageProvider {
     };
   }
 
-  async getObject(key: string): Promise<Uint8Array> {
+  private async request(key: string, method: 'GET' | 'PUT', signal: AbortSignal, body?: Uint8Array, contentType?: string) {
+    const requestBody = body === undefined ? undefined : new Uint8Array(body).buffer;
+    try {
+      return await fetch(this.client.file(key).presign({method, expiresIn: 60, ...(contentType ? {type: contentType} : {})}), {
+        method, body: requestBody, signal, redirect: 'error', headers: {'Accept-Encoding': 'identity', ...(contentType ? {'Content-Type': contentType} : {})},
+      });
+    } catch {throw new Error('storage object request failed');}
+  }
+
+  async getObject(key: string, signal?: AbortSignal): Promise<Uint8Array> {
+    if (signal) {
+      const response = await this.request(key, 'GET', signal);
+      if (!response.ok) throw new Error(`storage object read returned ${response.status}`);
+      return new Uint8Array(await response.arrayBuffer());
+    }
     const file = this.client.file(key);
     if (!(await file.exists())) {
       throw new Error(`storage object not found: ${key}`);
@@ -42,6 +59,43 @@ export class S3StorageProvider implements StorageProvider {
 
   async deleteObject(key: string): Promise<void> {
     await this.client.delete(key);
+  }
+
+  async putFile(input: { key: string; path: string; contentType: string }): Promise<void> {
+    await this.client.file(input.key).write(Bun.file(input.path), { type: input.contentType });
+  }
+
+  async statObject(key: string, signal?: AbortSignal): Promise<{ sizeBytes: number }> {
+    // R2 can compress text HEAD responses and omit Content-Length. Bun's
+    // native S3 stat advertises compression and reports that missing size as 0.
+    // Request the object's original representation without downloading it.
+    let response: Response;
+    try {
+      response = await fetch(this.client.file(key).presign({ method: "HEAD", expiresIn: 60 }), {
+        method: "HEAD",
+        headers: { "Accept-Encoding": "identity" },
+        redirect: "error",
+        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(10_000)]) : AbortSignal.timeout(10_000),
+      });
+    } catch {
+      // Fetch errors can include the signed URL. Keep credentials out of logs.
+      throw new Error("storage object metadata request failed");
+    }
+    if (response.status !== 200) throw new Error(`storage object metadata request returned ${response.status}`);
+    const encoding = response.headers.get("content-encoding");
+    if (encoding && encoding.trim().toLowerCase() !== "identity") {
+      throw new Error("storage object metadata response is encoded");
+    }
+    const length = response.headers.get("content-length");
+    if (length === null || !/^(0|[1-9]\d*)$/.test(length) || !Number.isSafeInteger(Number(length))) {
+      throw new Error("storage object metadata has no valid size");
+    }
+    return { sizeBytes: Number(length) };
+  }
+
+  async streamObject(key: string, range?: { start: number; end: number }): Promise<ReadableStream<Uint8Array>> {
+    const file = this.client.file(key);
+    return (range ? file.slice(range.start, range.end + 1) : file).stream();
   }
 }
 

@@ -162,7 +162,7 @@ The current keys, their types, and defaults:
 | `preferred_mic` | enum | `"auto"` | `auto` \| `glasses` \| `phone` |
 | `lc3_frame_size` | enum (bytes) | `60` | `20` \| `40` \| `60` |
 | `sensing_enabled` | boolean | `true` | onboard sensors |
-| `voice_activity_detection_enabled` | boolean | `true` | voice-activity detection |
+| `voice_activity_detection_enabled` | boolean | `false` | voice-activity detection; when `false`, glasses mic audio streams continuously |
 | `power_saving_mode` | boolean | `false` | low-power mode |
 | `offline_mode` | boolean | `false` | offline operation |
 | `gallery_mode` | boolean | `true` | capture-to-gallery enabled — when `true`, a camera-button press takes a photo to the on-device gallery. The Mentra App auto-manages this (enabled when the camera app is running or no other app is claiming button events); set it directly only if your host has no equivalent button-routing logic |
@@ -203,8 +203,8 @@ engine.speech.stt.currentLanguage()
 engine.speech.stt.languages()
 engine.speech.stt.languageInfo()
 await engine.speech.stt.download(/* model args */)
-engine.speech.stt.activate(code)
-engine.speech.stt.cancelDownload()
+await engine.speech.stt.activate(code)               // select it and persist its native path
+engine.speech.stt.cancelDownload(code?)              // that download, or the most recent one
 await engine.speech.stt.deleteModel(/* model args */)
 engine.speech.stt.status()                       // offline-model auto-download status
 engine.speech.stt.onStatusChanged((s) => { … })  // subscribe; returns unsubscribe
@@ -347,9 +347,220 @@ await engine.miniapps.stop(packageName)
 await engine.miniapps.setForeground(packageName)
 engine.miniapps.clearForeground()
 await engine.miniapps.stopAll()
-await engine.miniapps.install(url, opts?)
+const {status} = await engine.miniapps.install(miniappUrl, {source: "link", confirm}) // "installed" | "opened" | "deferred"
+await engine.miniapps.installFromLink(link, {source: "link", confirm, schemes, directoryUrl}) // an open link, a package link or a miniapp URL
 await engine.miniapps.uninstall(packageName, version?)
+await engine.miniapps.invokeAction(packageName, actionId, params?, timeoutMs?) // host-only actions included
+const offPrompt = engine.miniapps.onUpdatePrompt((prompt) => {
+  // Show "Update {prompt.displayName}?" and answer it.
+  prompt.answer(userChoseUpdate ? "update" : "not_now")
+})
+const offFailure = engine.miniapps.onUpdateFailed(({displayName, installedVersion}) => { … })
+const offDeferred = engine.miniapps.onDeferredUpdateReady((packageName) => { … }) // check for updates again
+engine.miniapps.startWait(packageName)          // "check" | "update" | null: what its start waits for
+const offWait = engine.miniapps.onStartWaitChanged(() => { … })
 ```
+
+`install` takes a miniapp URL (the HTTPS base that serves `miniapp.json`). It fetches
+`miniapp.json`, answering the miniapp server's sign-in challenge with that package's
+token, checks that the URL's domain owns the package name, registers the URL in Core's
+registry, then calls your `confirm(preview)` to show an install sheet (omit it for a
+headless install), checks the phone can run the miniapp (its `minHostVersion`), and downloads, verifies and installs its ZIP. A miniapp's
+`hardwareRequirements` describe the glasses and never stop an install or an update:
+the preview's `missingHardware` lists the required hardware the paired glasses (or
+none) lack, for the sheet to show, as "Needs glasses with a camera." `opened` means it was already installed from that URL. A failure
+throws `InstallMiniappError`, whose `code` is one of `not_a_miniapp`,
+`domain_mismatch`, `archived`, `needs_newer_app`, `access_denied`, `age_restricted`,
+`network`, `cancelled`, `integrity` or `signature_invalid`.
+
+A URL at a local-network address (`localhost`, a private IPv4 or IPv6 address, or a
+`.local` name), such as the one `mentra dev` prints, installs as a development build,
+over HTTP or HTTPS, where the deployment allows miniapp development. Nothing registers
+it or checks its package name against a domain, so it keeps its data apart from any other
+install of that name, its miniapp tokens are marked as a local build's (a backend accepts
+them only when it allows local builds), it never gets system privileges, and it never
+updates from its URL; its development server reloads it instead. Only a person installs
+one: a `system` or `assignment` install of a local URL fails with `not_a_miniapp`. The
+preview's `local` is `true`: show "From your local network" with the address.
+
+Every install registers its URL unless `config.requireRegistry` is `false`. The engine's
+update checks also ask Core which installed URLs are archived, and never update those;
+installed copies keep running. Off, the engine installs any miniapp URL without
+registering it and asks Core nothing; the domain rule still applies. A host app that
+turns it off answers to the app stores' rules itself.
+
+### Miniapp links
+
+A miniapp link is an ordinary `https` link that opens your app on the miniapp it
+names. People tap it in a message, an email or a web page, or scan it as a QR code:
+
+```
+https://apps.mentraglass.com/open?url=<miniapp URL>        the open link
+https://apps.mentraglass.com/package/<packageName>         the package link
+```
+
+The open link names a miniapp URL directly. The package link names a miniapp listed
+in Mentra's directory, which says which URL serves it. Without an app that claims
+the link, it opens that miniapp's page on the directory website.
+
+Three things make a link open your app.
+
+**1. Claim the links in your build.** Add the engine's config plugin to your Expo
+config:
+
+```json
+{
+  "expo": {
+    "plugins": ["@mentra/engine"]
+  }
+}
+```
+
+It adds the link hosts to your iOS Associated Domains and a verified Android intent
+filter for the two paths, so the rest of the directory website stays in the browser.
+Pass `["@mentra/engine", {"miniappLinks": false}]` to claim nothing, for example in
+a development variant installed beside your released app. On iOS the Associated
+Domains capability must also be on for your App ID; EAS Build turns it on from the
+entitlement.
+
+A host with a hand-written native project declares the same two things itself:
+
+```xml
+<!-- iOS: the app's entitlements -->
+<key>com.apple.developer.associated-domains</key>
+<array>
+  <string>applinks:apps.mentraglass.com</string>
+  <string>applinks:apps.mentra.glass</string>
+</array>
+```
+
+```xml
+<!-- Android: inside the main activity in AndroidManifest.xml -->
+<intent-filter android:autoVerify="true">
+  <action android:name="android.intent.action.VIEW" />
+  <category android:name="android.intent.category.DEFAULT" />
+  <category android:name="android.intent.category.BROWSABLE" />
+  <data android:scheme="https" android:host="apps.mentraglass.com" android:path="/open" />
+  <data android:scheme="https" android:host="apps.mentraglass.com" android:pathPrefix="/package/" />
+  <data android:scheme="https" android:host="apps.mentra.glass" android:path="/open" />
+  <data android:scheme="https" android:host="apps.mentra.glass" android:pathPrefix="/package/" />
+</intent-filter>
+```
+
+`apps.mentra.glass` is the directory's former name; older links use it.
+
+**2. Ask Mentra to list your app.** iOS and Android open an `https` link in an app
+only when the link's website names that app, so Mentra has to add yours to
+`apps.mentraglass.com`. Email [help@mentra.glass](mailto:help@mentra.glass) with:
+
+- iOS: your Apple Team ID and the app's bundle identifier;
+- Android: the app's package name and the SHA-256 fingerprint of each certificate
+  that signs it (your upload key and, with Play App Signing, Google's app signing
+  key).
+
+Do this before you ship the build that claims the links. A phone checks the listing
+when your app is installed or updated, and Apple serves it from its own cache, which
+can take a day to pick up a change. Until your app is listed the links keep opening
+the directory website, and nothing in your app breaks.
+
+**3. Hand the link to the engine.** When the system gives your app a URL, pass it to
+`engine.miniapps.installFromLink` with your own install sheet as `confirm`:
+
+```ts
+import {engine, InstallMiniappError, MiniappLinkError} from "@mentra/engine"
+import {isMiniappLink} from "@mentra/engine/miniapp-links"
+import {Linking} from "react-native"
+
+const SCHEMES = ["myapp"] // your app's own URL schemes, if any
+
+async function openLink(url: string) {
+  if (!isMiniappLink(url, {schemes: SCHEMES})) return // one of your app's other links
+  try {
+    const {status, packageName} = await engine.miniapps.installFromLink(url, {
+      source: "link",
+      schemes: SCHEMES,
+      directoryUrl: "https://apps.mentraglass.com", // resolves package links
+      confirm: (preview) => showInstallSheet(preview), // resolve true to install
+    })
+    // "installed": show it on your home screen. "opened": it was installed already; open it.
+  } catch (error) {
+    if (error instanceof MiniappLinkError || error instanceof InstallMiniappError) showError(error.code)
+  }
+}
+
+Linking.addEventListener("url", ({url}) => openLink(url))
+Linking.getInitialURL().then((url) => url && openLink(url))
+```
+
+Call it once the engine has started. `installFromLink` takes the same options as
+`install`, plus:
+
+| Option | Purpose |
+|---|---|
+| `schemes` | Your app's own URL schemes, without `://`. `myapp://open?url=…` and `myapp://package/…` then read like the `https` links. A link on your own scheme opens your app without Mentra listing it, which is how to try the flow before you are listed. |
+| `directoryUrl` | The directory that resolves a package link. Mentra's is `https://apps.mentraglass.com`. Without one, a package link fails with `no_directory`. |
+
+It also accepts a miniapp URL on its own, so the same call serves a QR scanner or a
+paste box. A link that names nothing to install throws `MiniappLinkError`, whose
+`code` is `not_a_link`, `no_directory`, `unlisted` (the directory lists no such
+package) or `directory_unreachable`. Everything after that is `install`: the same
+`confirm`, the same results and the same `InstallMiniappError` codes.
+
+`@mentra/engine/miniapp-links` is the link reader on its own, with no engine runtime
+behind it, for code that runs before the engine starts (routing a cold-start link,
+for example):
+
+```ts
+import {isMiniappLink, parseMiniappLink} from "@mentra/engine/miniapp-links"
+
+isMiniappLink(url, {schemes})    // an open link or a package link, valid or not
+parseMiniappLink(text, {schemes})
+// {kind: "url", url, local} | {kind: "package", packageName} | null
+```
+
+Name the link hosts and your own schemes in `config.isHostLink` (below) once you
+claim them, so that no miniapp can open your install sheet:
+
+```ts
+import {isOnMiniappLinkHost} from "@mentra/engine/miniapp-links"
+
+engine.configure({
+  // …
+  config: {isHostLink: (url) => isOnMiniappLinkHost(url, {schemes: SCHEMES})},
+})
+```
+
+More than one app on a phone can claim the links. Android then asks the person which
+app to open; iOS opens one of them without asking.
+
+Pass `config.isHostLink(url)` to name your own app's links: its URL schemes and the
+addresses it claims as app links. A miniapp's `session.system.openUrl` never opens
+them, so no miniapp can open your install sheet, your sign-in callbacks or anything
+else your link handling does. Refuse the same links in the miniapp WebView you host.
+
+Set `config.hostAgeRating` to your app's own App Store age rating, for example `"12+"`.
+A miniapp whose `ageRating` is above it installs or opens only for a person whose
+declared age is old enough. The first time that comes up, the engine calls
+`ui.askDeclaredAge()` (resolve the whole number of years the person gives, or `null`
+when they cancel) and keeps the answer, with the date, on their Core account. It never
+sends it to a miniapp. When the gate stops a miniapp the person is installing or
+opening, the engine calls `ui.showAgeRestricted(notice)` so you can say why. An install
+with a sheet is checked before `confirm`; a headless install is checked when the
+miniapp first opens. Without `hostAgeRating`, nothing is gated.
+
+A miniapp that isn't running is checked for an update before it starts, however it
+is started (`start`, a mounted `MiniappView`, another miniapp): up to 5 seconds to
+learn whether its URL serves another build, then up to 30 more for that build to
+install. Past either limit the build it has starts, and the check carries on. Show
+the miniapp's splash as soon as it is opened, and say it is updating while
+`startWait(packageName)` is `"update"`. `stop` cancels a start that still waits:
+nothing starts.
+
+`onUpdatePrompt` is how the host renders the question before an update closes a
+running miniapp. The engine decides when a prompt may appear:
+only while the app is in the foreground, and one at a time. After Not now it asks
+again the next time the person opens that miniapp, and not before. If the update fails after the user accepts, the engine starts the
+installed version again and calls `onUpdateFailed`.
 
 ## `engine.stores.*` — escape hatch (not the OEM contract)
 
@@ -370,6 +581,12 @@ optional **config** — engine owns the entire runtime. The only required seam i
 `auth.getSubjectToken` (passed to `configure()`); engine owns token exchange, refresh,
 storage, the cloud client, glasses/BLE, settings, speech, display, and the miniapp
 runtime from there.
+
+**Native peer packages.** The engine declares its native dependencies as peer
+dependencies, so your app installs them (see `peerDependencies` in
+`@mentra/engine`'s `package.json`). `expo-secure-store` (`~58.0.3`) is required:
+the engine keeps Mentra Core sign-in credentials in the iOS Keychain and the
+Android Keystore through it.
 
 <Note>
 You may see internal `configureRuntime(...)` wiring in the first-party Mentra App —

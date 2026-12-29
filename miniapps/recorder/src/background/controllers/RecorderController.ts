@@ -12,6 +12,9 @@
  *     (writeAt), then commit.
  *   - Playback uses `session.speaker.play` on the blob's file:// uri; export uses
  *     `session.blob.share` (OS share sheet).
+ *   - The library (`../library.ts`) backs each saved recording up to the person's
+ *     Mentra account and lists the account's recordings too; playing or sharing
+ *     one the phone no longer holds downloads it first.
  *
  * Alongside the audio, a live Soniox transcript is captured via
  * `session.transcription` while recording (pushed to the UI in real time and
@@ -27,8 +30,11 @@ import {base64ToBytes, bytesToBase64} from "@mentra/miniapp/background"
 import type {AudioChunkData, BlobMeta, BlobWriter, MiniappSession, UnsubscribeFn} from "@mentra/miniapp/background"
 
 import type {Channels} from "../../shared/channels"
-import type {RecorderStatus, RecordingItem, Usage} from "../../shared/types"
-import {buildInfoChunk, buildWavHeader, pcmDurationMs, pcmPeakLevel, WAV_HEADER_BYTES} from "../wav"
+import {titleOf, type RecorderStatus, type RecordingItem, type TranscriptSegment, type Usage} from "../../shared/types"
+import {UI_PAGES} from "../../shared/uiPages"
+import {RecordingLibrary} from "../library"
+import {createNavigator} from "../uiNavigate"
+import {buildInfoChunk, buildWavHeader, pcmDurationMs, pcmPeakLevel, pcmRmsLevel, WAV_HEADER_BYTES} from "../wav"
 
 type Send = <C extends keyof Channels & string>(channel: C, payload: Channels[C]) => void
 type On = <C extends keyof Channels & string>(channel: C, cb: (payload: Channels[C]) => void) => () => void
@@ -43,19 +49,24 @@ const WAV_SOFTWARE = "Mentra Recorder"
 const FLUSH_BYTES = 48 * 1024
 /** Throttle UI status pushes to ~5/sec (keyed off captured audio ms, not a timer). */
 const PROGRESS_MS = 200
-/**
- * Keep accepting PCM briefly after the user taps stop. Glasses audio crosses
- * BLE and two JS/native bridges, so the newest frames can still be in flight
- * when the UI command reaches this controller. Unsubscribing immediately drops
- * that tail even though it was spoken before the tap.
- */
-const STOP_TAIL_DRAIN_MS = 1500
+/** Recorder's routed actions (miniapp.json): the Mentra App calls their routes itself, these handlers serve older ones. */
+const ROUTED_ACTIONS = ["list_recordings", "get_recording", "search_recordings"] as const
 
 export class RecorderController {
   private started = false
   private readonly unsubs: Array<() => void> = []
 
-  private ui!: {send: Send; on: On; onOpen: (cb: () => void) => () => void}
+  private ui!: {
+    send: Send
+    on: On
+    onOpen: (cb: () => void) => () => void
+    handle: (channel: "ui:take-navigate", fn: () => {route: string} | null) => void
+  }
+  private readonly nav = createNavigator({
+    pages: UI_PAGES,
+    ui: {isOpen: () => this.session.ui.isOpen()},
+    send: (route) => this.ui.send("ui:navigate", {route}),
+  })
 
   // Capture state
   private recordingId: string | null = null
@@ -65,6 +76,7 @@ export class RecorderController {
   private chunks: Uint8Array[] = []
   private bufBytes = 0
   private pcmBytes = 0
+  private capturedBytes = 0
   private sampleRate = DEFAULT_SAMPLE_RATE
   private lastLevel = 0
   private lastEmitMs = 0
@@ -81,6 +93,10 @@ export class RecorderController {
   private interimTranscript = ""
   /** Detected/active transcription language tag (e.g. "en-US"). */
   private lang = ""
+  /** The capture's transcript, phrase by phrase, where each is in the audio. */
+  private segments: TranscriptSegment[] = []
+  /** Where in the audio the phrase being heard began (its first words), or null between phrases. */
+  private segmentStartMs: number | null = null
   /** Shared start promise so duplicate UI/action starts create one writer. */
   private startPromise: Promise<void> | null = null
   /** True while a stop/cancel is finalizing the blob — blocks a new start from racing its state. */
@@ -95,15 +111,23 @@ export class RecorderController {
   // Mirrored UI state
   private lastStatus: RecorderStatus | null = null
   private playingId: string | null = null
-  /** Monotonic playback token — only the latest play() owns the UI playing state. */
+  /** New play/stop requests invalidate pending blob lookups without orphaning active audio. */
+  private playRequestSeq = 0
+  /** Only a valid replacement or stop transfers ownership of playback completion. */
   private playSeq = 0
+  private playStartedAt = 0
+  private playPositionMs = 0
   private recordings: RecordingItem[] = []
   private usage: Usage = EMPTY_USAGE
+  private readonly library: RecordingLibrary
 
   constructor(
     private readonly session: MiniappSession,
-    private readonly stopTailDrainMs = STOP_TAIL_DRAIN_MS,
-  ) {}
+    private readonly minimumSavingMs = 1000,
+    private readonly stopTailDrainMs = 1500,
+  ) {
+    this.library = new RecordingLibrary(session, () => this.publishList())
+  }
 
   // ── Lifecycle ────────────────────────────────────────────────────────────
 
@@ -115,6 +139,7 @@ export class RecorderController {
       send: Send
       on: On
       onOpen: (cb: () => void) => () => void
+      handle: (channel: "ui:take-navigate", fn: () => {route: string} | null) => void
     }
 
     this.registerUiHandlers()
@@ -144,7 +169,9 @@ export class RecorderController {
       /* not available — ignore */
     }
 
+    await this.library.load()
     await this.refreshList()
+    void this.library.requestSync()
     this.renderHud()
     console.log(`Recorder: started (${this.recordings.length} recordings, hasMic=${this.session.mic.hasPermission})`)
   }
@@ -153,6 +180,7 @@ export class RecorderController {
     // Best-effort: stop the mic feed, transcription, and playback. An in-flight
     // capture is left for the host to clean up (it aborts the partial blob on
     // app teardown).
+    this.library.stop()
     try {
       this.micUnsub?.()
     } catch {
@@ -169,7 +197,12 @@ export class RecorderController {
   // ── UI bus ───────────────────────────────────────────────────────────────
 
   private registerUiHandlers(): void {
-    this.unsubs.push(this.ui.onOpen(() => this.sendSnapshot()))
+    this.unsubs.push(
+      this.ui.onOpen(() => {
+        this.sendSnapshot()
+        this.library.opened()
+      }),
+    )
     this.unsubs.push(this.ui.on("rec:request-snapshot", () => this.sendSnapshot()))
 
     this.unsubs.push(this.ui.on("rec:start", () => void this.startRecording()))
@@ -178,7 +211,7 @@ export class RecorderController {
     this.unsubs.push(this.ui.on("rec:pause", () => this.pauseRecording()))
     this.unsubs.push(this.ui.on("rec:resume", () => this.resumeRecording()))
 
-    this.unsubs.push(this.ui.on("rec:play", ({id}) => void this.play(id)))
+    this.unsubs.push(this.ui.on("rec:play", ({id, positionMs}) => void this.play(id, positionMs)))
     this.unsubs.push(this.ui.on("rec:stop-play", () => this.stopPlay()))
     this.unsubs.push(this.ui.on("rec:export", ({id}) => void this.exportRecording(id)))
     this.unsubs.push(this.ui.on("rec:export-transcript", ({id}) => void this.exportTranscript(id)))
@@ -188,8 +221,22 @@ export class RecorderController {
 
   private registerActions(): void {
     try {
-      this.unsubs.push(this.session.actions.handle("start_recording", () => this.startRecordingAction()))
+      this.unsubs.push(
+        this.session.actions.handle("start_recording", (params) =>
+          this.startRecordingAction((params as Record<string, unknown> | undefined)?.title),
+        ),
+      )
       this.unsubs.push(this.session.actions.handle("stop_recording", () => this.stopRecordingAction()))
+      this.unsubs.push(
+        this.session.actions.handle("rename_recording", (params) => this.renameRecordingAction(params as Record<string, unknown>)),
+      )
+      // `ui_navigate` shows one of its pages (shared/uiPages.ts): "search my recordings". A screen still loading
+      // takes the route once.
+      this.unsubs.push(this.session.actions.handle("ui_navigate", (params) => this.nav.navigate(params)))
+      this.ui.handle("ui:take-navigate", () => this.nav.take())
+      for (const id of ROUTED_ACTIONS) {
+        this.unsubs.push(this.session.actions.handle(id, (params) => this.library.action(id, params as Record<string, unknown>)))
+      }
     } catch (err) {
       console.log("Recorder: failed to register actions", err)
     }
@@ -202,6 +249,7 @@ export class RecorderController {
       recordings: this.recordings,
       usage: this.usage,
       playingId: this.playingId,
+      playPositionMs: this.playingId ? this.playPositionMs + Date.now() - this.playStartedAt : 0,
       hasMic: this.session.mic.hasPermission,
       // Restore the in-progress transcript so a WebView reopened mid-capture
       // shows what's been transcribed so far (not just text from new speech).
@@ -212,9 +260,10 @@ export class RecorderController {
 
   // ── Recording (capture in the miniapp) ─────────────────────────────────────
 
-  private async startRecordingAction(): Promise<{
+  private async startRecordingAction(title?: unknown): Promise<{
     status: "recording"
     recordingId: string
+    title: string
     startedAt: number
     paused: boolean
   }> {
@@ -225,13 +274,14 @@ export class RecorderController {
       throw new Error("The previous recording is still being saved")
     }
 
-    await this.startRecording()
+    await this.startRecording(titleOf(title))
     if (!this.recordingId || !this.lastStatus) {
       throw new Error("Failed to start recording")
     }
     return {
       status: "recording",
       recordingId: this.recordingId,
+      title: this.captureTitle,
       startedAt: this.lastStatus.startedAt,
       paused: this.lastStatus.paused === true,
     }
@@ -247,22 +297,49 @@ export class RecorderController {
     await this.stopRecording()
     return {
       status: "stopped",
-      recording: this.recordings.find((recording) => recording.id === recordingId) ?? null,
+      recording: listed(this.recordings.find((recording) => recording.id === recordingId) ?? null),
     }
   }
 
-  private startRecording(): Promise<void> {
+  private async renameRecordingAction(params: Record<string, unknown>): Promise<{recording: RecordingItem}> {
+    const id = typeof params?.recording_id === "string" ? params.recording_id : ""
+    if (!id) throw new Error("recording_id is required")
+    const title = titleOf(params.title)
+    if (!title) throw new Error("title is required")
+    // The one being recorded is named as it is saved.
+    if (id === this.recordingId) {
+      this.captureTitle = title
+      return {recording: {...(listed(this.library.item(id) ?? null) ?? this.liveItem(id)), title}}
+    }
+    const item = await this.library.rename(id, title)
+    if (!item) throw new Error(`No recording ${id}`)
+    return {recording: listed(item)!}
+  }
+
+  /** The recording being made, before the library has it. */
+  private liveItem(id: string): RecordingItem {
+    return {
+      id,
+      name: this.captureTitle,
+      createdAt: this.captureStartedAt,
+      bytes: WAV_HEADER_BYTES + this.capturedBytes,
+      durationMs: pcmDurationMs(this.capturedBytes, this.sampleRate),
+      sampleRate: this.sampleRate,
+    }
+  }
+
+  private startRecording(title?: string): Promise<void> {
     if (this.startPromise) return this.startPromise
     if (this.recordingId || this.finalizing) return Promise.resolve()
 
-    const start = this.beginRecording()
+    const start = this.beginRecording(title)
     this.startPromise = start.finally(() => {
       this.startPromise = null
     })
     return this.startPromise
   }
 
-  private async beginRecording(): Promise<void> {
+  private async beginRecording(givenTitle?: string): Promise<void> {
     // Recording and playback are mutually exclusive. Stop synchronously before
     // opening the writer so no old clip keeps playing over the new capture.
     this.stopPlay()
@@ -271,7 +348,7 @@ export class RecorderController {
       // ICRD date tag so they all agree.
       const startedAt = new Date()
       const fileName = makeName(startedAt)
-      const title = makeTitle(startedAt)
+      const title = givenTitle ?? makeTitle(startedAt)
       const writer = await this.session.blob.createWriteStream(makeKey(), {
         mimeType: "audio/wav",
         name: fileName,
@@ -285,6 +362,7 @@ export class RecorderController {
       this.chunks = []
       this.bufBytes = 0
       this.pcmBytes = 0
+      this.capturedBytes = 0
       this.sampleRate = DEFAULT_SAMPLE_RATE
       this.lastLevel = 0
       this.lastEmitMs = 0
@@ -295,6 +373,8 @@ export class RecorderController {
       this.finalTranscript = ""
       this.interimTranscript = ""
       this.lang = ""
+      this.segments = []
+      this.segmentStartMs = null
       this.drainChain = Promise.resolve()
 
       this.micUnsub = this.session.mic.onAudioChunk((d) => this.onChunk(d))
@@ -330,6 +410,10 @@ export class RecorderController {
     this.chunks.push(bytes)
     this.bufBytes += bytes.length
     this.lastLevel = pcmPeakLevel(bytes)
+    this.capturedBytes += bytes.length
+    if (!this.finalizing) {
+      this.ui.send("rec:waveform", {ms: pcmDurationMs(this.capturedBytes, this.sampleRate), level: pcmRmsLevel(bytes)})
+    }
     this.maybeEmitProgress()
     if (this.bufBytes >= FLUSH_BYTES) this.scheduleDrain()
   }
@@ -373,7 +457,9 @@ export class RecorderController {
   }
 
   private maybeEmitProgress(): void {
-    const captured = this.pcmBytes + this.bufBytes
+    // Tail audio is still saved, but the displayed timer freezes at Stop.
+    if (this.finalizing) return
+    const captured = this.capturedBytes
     const ms = pcmDurationMs(captured, this.sampleRate)
     if (ms - this.lastEmitMs < PROGRESS_MS) return
     this.lastEmitMs = ms
@@ -393,7 +479,7 @@ export class RecorderController {
 
   /** Suspend the mic + transcription feeds; the partial blob stays open. */
   private pauseRecording(): void {
-    if (!this.recordingId || this.paused) return
+    if (!this.recordingId || this.finalizing || this.paused) return
     // Set paused first so any mic/transcription event that fires during the
     // teardown window below is dropped (onChunk + onTranscript both bail on
     // paused) — no audio-less words or trailing PCM after the pause edge.
@@ -418,11 +504,24 @@ export class RecorderController {
     if (!t) return
     this.finalTranscript = this.finalTranscript ? `${this.finalTranscript} ${t}` : t
     this.interimTranscript = ""
+    this.endSegment(t)
+  }
+
+  /** Where the capture is in its audio, in ms: what was recorded so far, pauses left out. */
+  private audioMs(): number {
+    return pcmDurationMs(this.capturedBytes, this.sampleRate)
+  }
+
+  /** A phrase is final: it spans from its first words to now. */
+  private endSegment(text: string): void {
+    const endMs = this.audioMs()
+    this.segments.push({startMs: Math.min(this.segmentStartMs ?? endMs, endMs), endMs, text})
+    this.segmentStartMs = null
   }
 
   /** Re-arm the mic + transcription feeds and continue appending. */
   private resumeRecording(): void {
-    if (!this.recordingId || !this.paused) return
+    if (!this.recordingId || this.finalizing || !this.paused) return
     this.paused = false
     this.micUnsub = this.session.mic.onAudioChunk((d) => this.onChunk(d))
     this.subscribeTranscription()
@@ -432,7 +531,7 @@ export class RecorderController {
   /** Push the current capture state to the UI (used on pause/resume edges). */
   private emitStatus(): void {
     if (!this.recordingId) return
-    const captured = this.pcmBytes + this.bufBytes
+    const captured = this.capturedBytes
     this.lastStatus = {
       recordingId: this.recordingId,
       startedAt: this.captureStartedAt,
@@ -449,7 +548,8 @@ export class RecorderController {
 
   private subscribeTranscription(): void {
     try {
-      this.transcriptUnsub = this.session.transcription.on((d) => this.onTranscript(d))
+      // On the phone whenever its on-device model is running, so recordings don't pay for cloud speech.
+      this.transcriptUnsub = this.session.transcription.on((d) => this.onTranscript(d), {processing: "preferLocal"})
     } catch {
       // Transcription unavailable on this host — capture audio only.
       this.transcriptUnsub = null
@@ -470,9 +570,13 @@ export class RecorderController {
     // transcript can't gain words with no matching recorded audio.
     if (!this.recordingId || this.paused) return
     if (d.language) this.lang = d.language
+    if (this.segmentStartMs === null && d.text.trim()) this.segmentStartMs = this.audioMs()
     if (d.isFinal) {
       const t = d.text.trim()
-      if (t) this.finalTranscript = this.finalTranscript ? `${this.finalTranscript} ${t}` : t
+      if (t) {
+        this.finalTranscript = this.finalTranscript ? `${this.finalTranscript} ${t}` : t
+        this.endSegment(t)
+      }
       this.interimTranscript = ""
     } else {
       this.interimTranscript = d.text
@@ -489,9 +593,10 @@ export class RecorderController {
     if (!this.recordingId || !this.writer) return Promise.resolve()
 
     this.finalizingRecordingId = this.recordingId
-    // Acknowledge the tap before the tail-drain/save work begins so the UI can
-    // stop animating immediately without sacrificing in-flight audio frames.
+    // Freeze visible progress immediately while preserving the audio tail drain.
+    this.finalizing = true
     this.ui.send("rec:stopping", {})
+    this.renderHud()
     const stop = this.finalizeRecording()
     this.stopPromise = stop.finally(() => {
       this.stopPromise = null
@@ -506,11 +611,12 @@ export class RecorderController {
     // `finalizing` blocks a new start from racing this recording's capture state
     // (pcmBytes/sampleRate/buffers) while we flush + write the header.
     this.finalizing = true
+    const savingFeedback = new Promise<void>((resolve) => setTimeout(resolve, this.minimumSavingMs))
     try {
-      // Audio spoken just before the tap may still be crossing BLE/native
-      // bridges. Keep the subscriptions alive for a short tail-drain window so
-      // those frames land before we freeze and finalize the WAV.
-      await delay(this.stopTailDrainMs)
+      // Preserve the existing window for audio still crossing BLE/native bridges.
+      // No status updates are emitted during this window.
+      if (this.stopTailDrainMs > 0) await new Promise((resolve) => setTimeout(resolve, this.stopTailDrainMs))
+      this.paused = true
       try {
         this.micUnsub?.()
       } catch {
@@ -519,12 +625,12 @@ export class RecorderController {
       this.micUnsub = null
       this.unsubscribeTranscription()
       const transcript = `${this.finalTranscript} ${this.interimTranscript}`.trim()
+      // Words not yet final when it stopped are its last phrase.
+      if (this.interimTranscript.trim()) this.endSegment(this.interimTranscript.trim())
       // Snapshot title/date before resetCapture() clears them below.
       const title = this.captureTitle
       const startedAt = this.captureStartedAt
-      this.recordingId = null
-      this.lastStatus = null
-      this.ui.send("rec:stopped", {})
+      // Keep the frozen status for snapshots while the file is saving.
 
       try {
         await this.drainChain // queued writes
@@ -555,6 +661,7 @@ export class RecorderController {
         // UI can show a "capped" badge.
         if (this.writeErrored) meta.truncated = true
         if (transcript) meta.transcript = transcript
+        if (this.segments.length) meta.segments = JSON.stringify(this.segments)
         await writer.close(meta)
       } catch (err) {
         console.log("Recorder: finalize failed", err)
@@ -564,15 +671,19 @@ export class RecorderController {
           /* ignore */
         }
       }
-      await this.resetCapture(false)
       await this.refreshList()
+      void this.library.requestSync()
+      await savingFeedback
+      await this.resetCapture(false)
       this.renderHud()
     } finally {
       this.finalizing = false
+      this.ui.send("rec:stopped", {})
     }
   }
 
   private async cancelRecording(): Promise<void> {
+    if (this.finalizing) return this.stopPromise ?? undefined
     const writer = this.writer
     if (!this.recordingId || !writer) return
     this.finalizing = true
@@ -624,6 +735,7 @@ export class RecorderController {
     this.chunks = []
     this.bufBytes = 0
     this.pcmBytes = 0
+    this.capturedBytes = 0
     this.writeErrored = false
     this.captureStartedAt = 0
     this.captureTitle = ""
@@ -631,29 +743,32 @@ export class RecorderController {
     this.finalTranscript = ""
     this.interimTranscript = ""
     this.lang = ""
+    this.segments = []
+    this.segmentStartMs = null
     this.lastStatus = null
   }
 
   // ── Library ──────────────────────────────────────────────────────────────
 
   private async refreshList(): Promise<void> {
+    await this.library.reconcile()
     try {
-      const [blobs, usage] = await Promise.all([this.session.blob.list(), this.session.blob.usage()])
-      this.recordings = blobs.map(toItem)
-      this.usage = usage
+      this.usage = await this.session.blob.usage()
     } catch (err) {
-      console.log("Recorder: list failed", err)
+      console.log("Recorder: usage failed", err)
     }
-    this.ui.send("rec:list", {recordings: this.recordings, usage: this.usage})
+    this.publishList()
+  }
+
+  /** The library's list, to the screen. */
+  private publishList(): void {
+    this.recordings = this.library.items()
+    this.ui?.send("rec:list", {recordings: this.recordings.map((r) => listed(r)!), usage: this.usage})
   }
 
   private async remove(id: string): Promise<void> {
     if (this.playingId === id) this.stopPlay()
-    try {
-      await this.session.blob.delete(id)
-    } catch (err) {
-      console.log("Recorder: delete failed", err)
-    }
+    await this.library.remove(id)
     await this.refreshList()
   }
 
@@ -662,32 +777,34 @@ export class RecorderController {
     // Stop an active capture first — clear() deletes the blob dir, so a writer
     // left open would keep writing to a now-deleted .part file.
     if (this.recordingId) await this.cancelRecording()
-    try {
-      await this.session.blob.clear()
-    } catch (err) {
-      console.log("Recorder: clear failed", err)
-    }
+    await this.library.clear()
     await this.refreshList()
   }
 
   // ── Playback ─────────────────────────────────────────────────────────────
 
-  private async play(id: string): Promise<void> {
+  private async play(id: string, positionMs = 0): Promise<void> {
+    const requestSeq = ++this.playRequestSeq
     let meta: BlobMeta | null = null
     try {
       meta = await this.session.blob.get(id)
     } catch {
       meta = null
     }
+    // Backed up, and trimmed from the phone since: download it again.
+    if (!meta && requestSeq === this.playRequestSeq) meta = await this.library.download(id)
+    if (requestSeq !== this.playRequestSeq) return
     if (!meta) {
       // Stored audio is gone/unreadable — tell the UI instead of a dead tap.
       this.ui.send("rec:audio-missing", {id})
       return
     }
+    const durationMs = Number(meta.meta?.durationMs ?? 0)
+    const startPositionMs = Number.isFinite(positionMs) ? Math.max(0, Math.min(positionMs, durationMs)) : 0
     const seq = ++this.playSeq
-    this.setPlaying(id)
+    this.setPlaying(id, startPositionMs)
     try {
-      await this.session.speaker.play({audioUrl: meta.uri, stopOtherAudio: true})
+      await this.session.speaker.play({audioUrl: meta.uri, stopOtherAudio: true, startPositionMs})
     } catch (err) {
       console.log("Recorder: playback failed", err)
     } finally {
@@ -699,6 +816,8 @@ export class RecorderController {
   }
 
   private stopPlay(): void {
+    ++this.playRequestSeq
+    ++this.playSeq
     try {
       this.session.speaker.stop()
     } catch {
@@ -707,16 +826,22 @@ export class RecorderController {
     this.setPlaying(null)
   }
 
-  private setPlaying(id: string | null): void {
-    if (this.playingId === id) return
+  private setPlaying(id: string | null, positionMs = 0): void {
     this.playingId = id
-    this.ui.send("rec:playback", {playingId: id})
+    this.playPositionMs = positionMs
+    this.playStartedAt = Date.now()
+    this.ui.send("rec:playback", {playingId: id, positionMs})
   }
 
   // ── Export ───────────────────────────────────────────────────────────────
 
   private async exportRecording(id: string): Promise<void> {
     try {
+      // Backed up, and trimmed from the phone since: download it again.
+      if (this.library.item(id)?.cloud && !(await this.session.blob.get(id)) && !(await this.library.download(id))) {
+        this.ui.send("rec:audio-missing", {id})
+        return
+      }
       const result = await this.session.blob.share(id)
       if (!result.success && !result.cancelled) this.ui.send("rec:share-failed", {id})
     } catch (err) {
@@ -736,17 +861,13 @@ export class RecorderController {
    * An explicit text file can never be confused with the audio.
    */
   private async exportTranscript(id: string): Promise<void> {
-    let meta: BlobMeta | null = null
-    try {
-      meta = await this.session.blob.get(id)
-    } catch {
-      meta = null
-    }
-    const transcript = typeof meta?.meta?.transcript === "string" ? meta.meta.transcript : ""
+    // The library has it whether or not the phone still holds the audio.
+    const item = this.library.item(id)
+    const transcript = item?.transcript ?? ""
     if (!transcript.trim()) return
-    const title = typeof meta?.meta?.title === "string" ? meta.meta.title : (meta?.name ?? id)
-    const durationMs = Number(meta?.meta?.durationMs ?? 0)
-    const createdAt = meta?.createdAt ?? Date.now()
+    const title = item?.title ?? item?.name ?? id
+    const durationMs = item?.durationMs ?? 0
+    const createdAt = item?.createdAt ?? Date.now()
     const body = `${title}\n${fmtClock(durationMs)} · ${new Date(createdAt).toLocaleString()}\n\n${transcript}\n`
     try {
       await this.session.system.share({
@@ -765,7 +886,9 @@ export class RecorderController {
   private renderHud(): void {
     const text =
       this.recordingId && this.lastStatus
-        ? `${this.lastStatus.paused ? "❚❚ PAUSED" : "● REC"}   ${fmtClock(this.lastStatus.ms)}`
+        ? `${this.finalizing ? "Saving…" : this.lastStatus.paused ? "❚❚ PAUSED" : "● REC"}   ${fmtClock(
+            this.lastStatus.ms,
+          )}`
         : "Recorder ready"
     // Full-canvas text element with a stable id — the ticking clock updates in
     // place on the glasses. render() never throws; on a displayless device it
@@ -777,21 +900,14 @@ export class RecorderController {
   }
 }
 
-function toItem(m: BlobMeta): RecordingItem {
-  return {
-    id: m.key,
-    name: m.name ?? m.key,
-    title: typeof m.meta?.title === "string" ? m.meta.title : undefined,
-    createdAt: m.createdAt,
-    bytes: m.bytes,
-    durationMs: Number(m.meta?.durationMs ?? 0),
-    sampleRate: Number(m.meta?.sampleRate ?? 0),
-    truncated: m.meta?.truncated === true,
-    transcript: typeof m.meta?.transcript === "string" ? m.meta.transcript : undefined,
-  }
+/** A stable storage key for one recording. */
+/** A recording as the screen's list and the actions show it: without its timed segments, which can be long. */
+function listed(item: RecordingItem | null): RecordingItem | null {
+  if (!item?.segments) return item
+  const {segments: _segments, ...rest} = item
+  return rest
 }
 
-/** A stable storage key for one recording. */
 function makeKey(): string {
   return `rec-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
 }
@@ -866,8 +982,4 @@ function fmtClock(ms: number): string {
   const m = Math.floor(s / 60)
   const r = s % 60
   return `${m}:${r.toString().padStart(2, "0")}`
-}
-
-function delay(ms: number): Promise<void> {
-  return ms > 0 ? new Promise((resolve) => setTimeout(resolve, ms)) : Promise.resolve()
 }

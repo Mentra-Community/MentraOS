@@ -1,6 +1,6 @@
-import {DeviceTypes, SETTINGS, useSetting} from "@mentra/engine"
+import {DeviceTypes, SETTINGS, isMentraLive, useSetting} from "@mentra/engine"
 import {useRef} from "react"
-import {View, TouchableOpacity, Platform, ScrollView, Image} from "react-native"
+import {View, Pressable, Platform, ScrollView, Image} from "react-native"
 
 import {EvenRealitiesLogo} from "@/components/brands/EvenRealitiesLogo"
 import {MentraLogo} from "@/components/brands/MentraLogo"
@@ -47,6 +47,7 @@ export default function SelectGlassesModelScreen() {
       case DeviceTypes.G2:
         return <EvenRealitiesLogo color={theme.colors.text} />
       case DeviceTypes.LIVE:
+      case DeviceTypes.LIVE_2:
       case DeviceTypes.NEX:
       case DeviceTypes.MACH1:
         return <MentraLogo color={theme.colors.text} />
@@ -62,7 +63,15 @@ export default function SelectGlassesModelScreen() {
   const getDisplayName = (option: GlassesOption) => option.displayName ?? option.deviceModel
   const getImageSource = (option: GlassesOption) => option.imageSource ?? getGlassesImage(option.deviceModel)
 
-  const SUPER_MODE_ONLY_MODELS = new Set<string>([DeviceTypes.NEX, DeviceTypes.NIMO])
+  // Models offered only in Super Mode (dev mode); existing pairings keep working.
+  const SUPER_MODE_ONLY_MODELS = new Set<string>([
+    DeviceTypes.G1,
+    DeviceTypes.AR99,
+    DeviceTypes.Z100,
+    DeviceTypes.MACH1,
+    DeviceTypes.NEX,
+    DeviceTypes.NIMO,
+  ])
 
   const ar99Options: GlassesOption[] = AR99_MODEL_OPTIONS.map((option) => ({
     key: option.key,
@@ -76,6 +85,7 @@ export default function SelectGlassesModelScreen() {
 
   const sharedOptions: GlassesOption[] = [
     {deviceModel: DeviceTypes.LIVE, key: "mentra_live", modelId: "mentra-live"},
+    {deviceModel: DeviceTypes.LIVE_2, key: "mentra_live_2", modelId: "mentra-live-2"},
     ...ar99Options,
     {deviceModel: DeviceTypes.G1, key: "evenrealities_g1", modelId: "even-realities-g1"},
     {deviceModel: DeviceTypes.G2, key: "evenrealities_g2", modelId: "even-realities-g2"},
@@ -92,7 +102,7 @@ export default function SelectGlassesModelScreen() {
   )
 
   const triggerGlassesPairingGuide = async (option: GlassesOption) => {
-    if (option.deviceModel === DeviceTypes.LIVE) {
+    if (isMentraLive(option.deviceModel)) {
       if (pairingStartPending.current) return
       pairingStartPending.current = true
       try {
@@ -128,9 +138,13 @@ export default function SelectGlassesModelScreen() {
           {glassesOptions
             .filter((glasses) => !SUPER_MODE_ONLY_MODELS.has(glasses.deviceModel) || superMode)
             .map((glasses) => (
-              <TouchableOpacity
+              <Pressable
                 key={glasses.key}
                 testID={`pairing-model-${glasses.key}`}
+                accessibilityRole="button"
+                accessibilityLabel={getDisplayName(glasses)}
+                onAccessibilityTap={() => triggerGlassesPairingGuide(glasses)}
+                style={({pressed}) => ({opacity: pressed ? 0.2 : 1})}
                 onPress={() => triggerGlassesPairingGuide(glasses)}>
                 <GlassView className="bg-primary-foreground flex-col items-center justify-center p-6 rounded-2xl overflow-hidden">
                   <View className="flex-row gap-4">
@@ -148,7 +162,7 @@ export default function SelectGlassesModelScreen() {
                     <Image source={getImageSource(glasses)} className="w-[90px] max-h-[80px] object-contain" />
                   </View>
                 </GlassView>
-              </TouchableOpacity>
+              </Pressable>
             ))}
           <Spacer height={theme.spacing.s4} />
         </View>

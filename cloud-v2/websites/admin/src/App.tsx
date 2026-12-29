@@ -1,52 +1,22 @@
-import { QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertCircle, Bug, Check, ClipboardList, CloudUpload, FileText, History, Home, Loader2, MessageSquareWarning, PackageCheck, RefreshCcw, RotateCcw, ShieldCheck, X } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import {LoadingIndicator} from "./components/loading-indicator";
+import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from "@tanstack/react-query";
+import { AlertCircle, Boxes, Bug, FileText, Globe, History, KeyRound, RefreshCcw, ShieldCheck, Ticket, Users, X } from "lucide-react";
+import { useEffect, useState } from "react";
 import { AppShell, type NavItem } from "@/components/app-shell";
 import { Button } from "@/components/ui/button";
 import mentraLogo from "./assets/mentra-logo.svg";
+import { pageFromSearch, resolvePage, visiblePages, type AdminMe, type AdminPageKey } from "./lib/admin-access";
+import { api, ApiError } from "./lib/api";
+import { LicensesPage } from "./pages/licenses";
+import { OperatorKeysPage } from "./pages/operator-keys";
+import { WebsitesPage } from "./pages/websites";
+import { RegistryPage } from "./pages/registry";
+import { WorkspacesPage } from "./pages/workspaces";
+import { loginHref, signOut as signOutEverywhere } from "./lib/session";
+import { SignedOutScreen } from "./components/signed-out";
+import { RecordingVideo } from "./components/recording-video";
 
 type Environment = "debug" | "dev" | "staging" | "prod";
-type InstallPolicy = "install_once" | "keep_updated" | "mandatory";
-type AdminPageKey = "home" | "review" | "preinstalled" | "audit" | "incidents";
-type ReleaseStatus = "draft" | "submitted" | "in_review" | "accepted" | "rejected" | "published" | "suspended";
-
-interface AdminUser {
-  developerId: string;
-  email: string;
-}
-
-interface Registry {
-  id: string;
-  name: string;
-  environment: Environment;
-  status: string;
-  activeRevisionId: string | null;
-}
-
-interface ReleaseSummary {
-  id: string;
-  packageName: string;
-  displayName: string;
-  version: string;
-  status: ReleaseStatus;
-  bundleSha256: string | null;
-  reviewNotes?: string | null;
-  submittedAt?: string | null;
-  reviewedAt?: string | null;
-  publishedAt?: string | null;
-}
-
-interface RegistryRevision {
-  id: string;
-  status: string;
-  entries: Array<{
-    releaseId: string;
-    installPolicy: InstallPolicy;
-    required: boolean;
-  }>;
-  createdAt: string | null;
-  promotedAt: string | null;
-}
 
 interface AuditEvent {
   id: string;
@@ -63,7 +33,7 @@ type ReportStatus = "collecting" | "ready" | "closed";
 
 interface ReportArtifact {
   artifactId: string;
-  type: "logs" | "screenshot" | "state_snapshot";
+  type: "logs" | "screenshot" | "state_snapshot" | "video";
   source: string;
   filename: string | null;
   contentType: string | null;
@@ -85,13 +55,15 @@ interface ReportSummary {
   } | null;
   report: ({ actualBehavior?: string; expectedBehavior?: string; userSeverity?: number; contactEmail?: string } & Record<string, unknown>) | null;
   feedback: Record<string, unknown> | null;
-  artifacts: ReportArtifact[];
+  artifactCount: number;
   createdAt: string | null;
   updatedAt: string | null;
 }
 
 interface ReportDetailResponse {
-  report: ReportSummary & { context: Record<string, unknown> };
+  report: Omit<ReportSummary, "artifactCount"> & { artifacts: ReportArtifact[]; context: Record<string, unknown>; logCollection?: Record<string, {
+    state: 'requested' | 'received' | 'failed' | 'unavailable' | 'timed-out'; reason?: string; entryCount?: number;
+  }> };
   assets: Array<{
     artifactId: string;
     fileName: string | null;
@@ -119,12 +91,19 @@ const queryClient = new QueryClient({
 });
 
 const ADMIN_NAV: readonly NavItem[] = [
-  { key: "home", label: "Home", icon: Home },
-  { key: "review", label: "Miniapp review", icon: ClipboardList },
-  { key: "preinstalled", label: "Preinstalled miniapps", icon: PackageCheck },
-  { key: "audit", label: "Audit log", icon: History },
   { key: "incidents", label: "Incident system", icon: Bug },
+  { key: "workspaces", label: "Workspaces", icon: Users },
+  { key: "licenses", label: "Licenses", icon: Ticket },
+  { key: "registry", label: "Miniapp registry", icon: Boxes },
+  { key: "websites", label: "Miniapp websites", icon: Globe },
+  { key: "operator-keys", label: "Operator keys", icon: KeyRound },
+  { key: "audit", label: "Audit log", icon: History },
 ];
+
+/** The navigation items for the pages this principal may open, in navigation order. */
+export function visibleNav(visible: readonly AdminPageKey[]): NavItem[] {
+  return ADMIN_NAV.filter(item => visible.includes(item.key as AdminPageKey));
+}
 
 /**
  * The admin environment is bound to the hostname, not chosen in-app (PRD: no
@@ -154,32 +133,35 @@ export function App() {
 // out the param must stay in the address bar so LoginGate's return_to brings
 // it back through the auth round-trip. Navigating between pages spends it.
 let pendingDeepLinkReportId = new URLSearchParams(window.location.search).get("report");
+// A link to a page: /?page=workspaces opens on it (the Teammate portal links to Workspaces this way). It stays in
+// the address bar, which survives the sign-in round-trip as the report link does; it is only where the portal starts.
+const deepLinkPage = pageFromSearch(window.location.search);
 
 function AdminPage() {
   const qc = useQueryClient();
   const env = ENVIRONMENT;
-  const [page, setPage] = useState<AdminPageKey>(pendingDeepLinkReportId ? "incidents" : "home");
+  // The page asked for, if any. What shows is `resolvePage(page, visible)`: a page this principal cannot
+  // open (a deep link, say) falls back to their first visible page.
+  const [page, setPage] = useState<AdminPageKey | null>(() => pendingDeepLinkReportId ? "incidents" : deepLinkPage);
   const [deepLinkReportId, setDeepLinkReportId] = useState<string | null>(pendingDeepLinkReportId);
-  const [selectedReleaseIds, setSelectedReleaseIds] = useState<Set<string>>(new Set());
-  const [detailReleaseId, setDetailReleaseId] = useState<string | null>(null);
-  const [message, setMessage] = useState<string | null>(null);
-  const [signingOut, setSigningOut] = useState(false);
+  // Signing out, then on the way to Core's sign-out ("leaving"), or signed out here without one ("signed-out").
+  const [signOutState, setSignOutState] = useState<"signing-out" | "leaving" | "signed-out" | null>(null);
+  const signingOut = signOutState !== null;
 
   async function signOut() {
-    setSigningOut(true);
-    try {
-      await fetch("/api/console/auth/logout", { method: "POST", headers: { accept: "application/json" } });
-    } catch {
-      // best-effort; reload still drops us at the login gate
-    }
-    window.location.reload();
+    setSignOutState("signing-out");
+    const outcome = await signOutEverywhere();
+    if (outcome === "signed-out") qc.clear();
+    setSignOutState(outcome);
   }
 
   const me = useQuery({
     queryKey: ["admin-me"],
-    queryFn: () => api<{ authenticated: true; admin: true; user: AdminUser | null }>("/api/admin/me"),
+    queryFn: () => api<AdminMe>("/api/admin/me"),
     retry: false,
   });
+  const visible = me.data ? visiblePages(me.data) : [];
+  const active = resolvePage(page, visible);
 
   useEffect(() => {
     // The deep link is safe in state now, so drop it from the address bar —
@@ -187,211 +169,70 @@ function AdminPage() {
     // the parameter to survive the auth round-trip. Idempotent on re-runs.
     if (me.isSuccess && pendingDeepLinkReportId) {
       pendingDeepLinkReportId = null;
-      window.history.replaceState(null, "", window.location.pathname);
+      const url = new URL(window.location.href);
+      url.searchParams.delete("report");
+      window.history.replaceState(null, "", url.pathname + url.search + url.hash);
     }
   }, [me.isSuccess]);
-  const submissions = useQuery({
-    queryKey: ["admin-submissions"],
-    queryFn: () => api<{ submissions: ReleaseSummary[] }>("/api/admin/submissions"),
-    enabled: me.isSuccess,
-  });
-  const registries = useQuery({
-    queryKey: ["admin-registries"],
-    queryFn: () => api<{ registries: Registry[] }>("/api/admin/preinstalled/registries"),
-    enabled: me.isSuccess,
-  });
-  const releases = useQuery({
-    queryKey: ["admin-releases"],
-    queryFn: () => api<{ releases: ReleaseSummary[] }>("/api/admin/preinstalled/releases"),
-    enabled: me.isSuccess,
-  });
-  const audit = useQuery({
-    queryKey: ["admin-audit"],
-    queryFn: () => api<{ events: AuditEvent[] }>("/api/admin/audit-log"),
-    enabled: me.isSuccess,
-  });
-  const activeRegistry = useMemo(
-    () => registries.data?.registries.find(registry => registry.environment === env && registry.name === "default"),
-    [env, registries.data?.registries],
-  );
-  const revisions = useQuery({
-    queryKey: ["admin-revisions", activeRegistry?.id],
-    queryFn: () => api<{ revisions: RegistryRevision[] }>(`/api/admin/preinstalled/registries/${activeRegistry?.id}/revisions`),
-    enabled: Boolean(activeRegistry?.id),
-  });
-
-  // Review decisions carry the reviewer's typed notes. "Request changes" is a
-  // reject with feedback the developer sees; the backend has no separate verb.
-  const reviewMutation = useMutation({
-    mutationFn: (input: { releaseId: string; action: "approve" | "reject" | "publish"; notes: string }) =>
-      api<{ release: ReleaseSummary }>(`/api/admin/submissions/${input.releaseId}/${input.action}`, {
-        method: "POST",
-        body: { notes: input.notes },
-      }),
-    onSuccess: async () => {
-      setDetailReleaseId(null);
-      await Promise.all([
-        qc.invalidateQueries({ queryKey: ["admin-submissions"] }),
-        qc.invalidateQueries({ queryKey: ["admin-releases"] }),
-        qc.invalidateQueries({ queryKey: ["admin-audit"] }),
-      ]);
-    },
-  });
-
-  const publishRegistry = useMutation({
-    mutationFn: async () => {
-      const registry = await api<{ registry: Registry }>("/api/admin/preinstalled/registries", {
-        method: "POST",
-        body: { environment: env },
-      });
-      const revision = await api<{ revision: RegistryRevision }>(
-        `/api/admin/preinstalled/registries/${registry.registry.id}/revisions`,
-        {
-          method: "POST",
-          body: {
-            reason: `Admin preinstall registry publish for ${env}`,
-            entries: [...selectedReleaseIds].map((releaseId, index) => ({
-              releaseId,
-              required: false,
-              installPolicy: "keep_updated" satisfies InstallPolicy,
-              priority: index,
-            })),
-          },
-        },
-      );
-      return api<{ registry: Registry; revision: RegistryRevision }>(
-        `/api/admin/preinstalled/registries/${registry.registry.id}/revisions/${revision.revision.id}/promote`,
-        { method: "POST" },
-      );
-    },
-    onSuccess: async data => {
-      setMessage(`Published ${data.revision.entries.length} release(s) to ${envLabel(env)}.`);
-      setSelectedReleaseIds(new Set());
-      await Promise.all([
-        qc.invalidateQueries({ queryKey: ["admin-registries"] }),
-        qc.invalidateQueries({ queryKey: ["admin-revisions"] }),
-        qc.invalidateQueries({ queryKey: ["admin-audit"] }),
-      ]);
-    },
-  });
-
-  // Restore (rollback): re-promote a previous revision. Same promote endpoint.
-  const restoreRevision = useMutation({
-    mutationFn: (revisionId: string) =>
-      api(`/api/admin/preinstalled/registries/${activeRegistry?.id}/revisions/${revisionId}/promote`, { method: "POST" }),
-    onSuccess: async () => {
-      setMessage(`Restored a previous preinstall revision for ${envLabel(env)}.`);
-      await Promise.all([
-        qc.invalidateQueries({ queryKey: ["admin-registries"] }),
-        qc.invalidateQueries({ queryKey: ["admin-revisions"] }),
-        qc.invalidateQueries({ queryKey: ["admin-audit"] }),
-      ]);
-    },
-  });
-
-  const submissionList = submissions.data?.submissions ?? [];
-  const releaseList = releases.data?.releases ?? [];
-  const revisionList = revisions.data?.revisions ?? [];
-  const auditEvents = audit.data?.events ?? [];
-  const pendingReviews = submissionList.filter(release => ["submitted", "in_review"].includes(release.status));
-  const selectedReleases = releaseList.filter(release => selectedReleaseIds.has(release.id));
-  const detailRelease = [...submissionList, ...releaseList].find(release => release.id === detailReleaseId) ?? null;
 
   const pageMeta: Record<AdminPageKey, { title: string; body: string }> = {
-    home: { title: "Operations home", body: "Pending review, the active preinstall list, and recent admin actions." },
-    review: { title: "Miniapp review", body: "Review developer-submitted releases before they are published to the store." },
-    preinstalled: { title: "Preinstalled miniapps", body: "The managed default set MentraOS installs and keeps updated without a mobile app release." },
-    audit: { title: "Audit log", body: "Every admin mutation: who approved, rejected, published, or promoted something." },
     incidents: { title: "Incident system", body: "Bug reports and feedback filed from the Mentra App, with their screenshots and log bundles." },
+    workspaces: { title: "Workspaces", body: "Every workspace in this organization: find one, or make one and invite its owner. Manage an active one in Mentra Portal, with its Admin tools." },
+    licenses: { title: "Licenses", body: "Every product bought in this organization's workspaces: which workspace holds it, how many licenses are assigned and what it is paid through." },
+    registry: { title: "Miniapp registry", body: "Every miniapp URL installed in the Mentra App. Archive a URL, a package, a domain or everything one account registered, and register URLs yourself." },
+    websites: { title: "Miniapp websites", body: "The websites registered to sign people in with Mentra, each for one miniapp." },
+    "operator-keys": { title: "Operator keys", body: "Organization keys for incident, support-profile and test-run tooling." },
+    audit: { title: "Audit log", body: "Admin actions recorded by Core, such as support-profile lookups." },
   };
 
+  // On the way to Core's sign-out, which signs the person out of their Mentra account and brings them back to `/`.
+  if (signOutState === "leaving") return <Splash label="Signing out" />;
+  if (signOutState === "signed-out") return <SignedOutScreen />;
   if (me.isLoading) return <Splash label="Checking admin session" />;
   if (me.isError) {
-    // A 403 means the Mentra login itself worked but the account isn't on the
-    // admin allowlist; offering the login button again would be misleading.
-    return <LoginGate denied={me.error instanceof ApiError && me.error.status === 403} />;
+    // A 403 means the sign-in itself worked but this caller may not use the admin portal; offering the
+    // sign-in button again would be misleading.
+    return (
+      <LoginGate
+        denied={me.error instanceof ApiError && me.error.status === 403}
+        onSignOut={signOut}
+        signingOut={signingOut}
+      />
+    );
   }
+  // Signed in, but no organization capability opens any page here: not an Organization Admin.
+  if (!active) return <LoginGate denied onSignOut={signOut} signingOut={signingOut} />;
+  const principal = me.data!;
 
   return (
     <AppShell
       brandTitle="Admin"
       brandSubtitle="MentraOS"
       badge={<EnvBadge env={env} />}
-      nav={ADMIN_NAV}
-      activeKey={page}
+      nav={visibleNav(visible)}
+      activeKey={active}
       onSelect={key => {
         setPage(key as AdminPageKey);
         // Any navigation spends the deep link: coming back to the Incident
         // system page starts unselected.
         setDeepLinkReportId(null);
       }}
-      title={pageMeta[page].title}
-      description={pageMeta[page].body}
-      userEmail={me.data?.user?.email ?? "Admin"}
+      title={pageMeta[active].title}
+      description={pageMeta[active].body}
+      userEmail={principal.user?.email ?? principal.credential?.label ?? "Admin"}
       accountLabel="Admin"
       onSignOut={signOut}
       signingOut={signingOut}
-      headerAction={
-        page === "preinstalled" && selectedReleases.length > 0 ? (
-          <div className="rounded-full border border-[#dfe3dc] bg-white px-4 py-2 text-sm font-semibold text-[#4f5d54]">
-            {selectedReleases.length} selected
-          </div>
-        ) : undefined
-      }
     >
-      {page === "home" ? (
-        <HomePage
-          env={env}
-          loading={submissions.isLoading || registries.isLoading}
-          pendingReviews={pendingReviews}
-          activeRegistry={activeRegistry}
-          activeRevision={revisionList.find(rev => rev.id === activeRegistry?.activeRevisionId)}
-          auditEvents={auditEvents}
-          onOpenRelease={setDetailReleaseId}
-          onGo={setPage}
-        />
+      {active === "incidents" ? <ReportsPage initialReportId={deepLinkReportId} /> : null}
+      {active === "workspaces" ? (
+        <WorkspacesPage portalUrl={principal.portal?.url ?? null} />
       ) : null}
-
-      {page === "review" ? (
-        <ReviewQueue
-          submissions={submissionList}
-          loading={submissions.isLoading}
-          onOpen={setDetailReleaseId}
-        />
-      ) : null}
-
-      {page === "preinstalled" ? (
-        <PreinstalledPage
-          env={env}
-          releases={releaseList}
-          loading={releases.isLoading}
-          selectedReleaseIds={selectedReleaseIds}
-          setSelectedReleaseIds={setSelectedReleaseIds}
-          onPublish={() => publishRegistry.mutate()}
-          publishing={publishRegistry.isPending}
-          error={publishRegistry.error}
-          message={message}
-          activeRegistry={activeRegistry}
-          revisions={revisionList}
-          onRestore={id => restoreRevision.mutate(id)}
-          restoring={restoreRevision.isPending}
-        />
-      ) : null}
-
-      {page === "audit" ? <AuditPage events={auditEvents} loading={audit.isLoading} /> : null}
-
-      {page === "incidents" ? <ReportsPage initialReportId={deepLinkReportId} /> : null}
-
-      {detailRelease ? (
-        <SubmissionDetail
-          release={detailRelease}
-          history={submissionList.filter(r => r.packageName === detailRelease.packageName)}
-          pending={reviewMutation.isPending}
-          error={reviewMutation.error}
-          onClose={() => setDetailReleaseId(null)}
-          onAction={(action, notes) => reviewMutation.mutate({ releaseId: detailRelease.id, action, notes })}
-        />
-      ) : null}
+      {active === "licenses" ? <LicensesPage /> : null}
+      {active === "registry" ? <RegistryPage /> : null}
+      {active === "websites" ? <WebsitesPage /> : null}
+      {active === "operator-keys" ? <OperatorKeysPage /> : null}
+      {active === "audit" ? <AuditPage /> : null}
     </AppShell>
   );
 }
@@ -419,375 +260,14 @@ function EnvBadge({ env }: { env: Environment }) {
   );
 }
 
-function HomePage(props: {
-  env: Environment;
-  loading: boolean;
-  pendingReviews: ReleaseSummary[];
-  activeRegistry?: Registry;
-  activeRevision?: RegistryRevision;
-  auditEvents: AuditEvent[];
-  onOpenRelease: (id: string) => void;
-  onGo: (page: AdminPageKey) => void;
-}) {
-  return (
-    <div className="space-y-6">
-      <div className="grid gap-4 sm:grid-cols-3">
-        <StatCard
-          label="Pending reviews"
-          value={String(props.pendingReviews.length)}
-          hint="Releases awaiting a decision"
-          tone={props.pendingReviews.length > 0 ? "alert" : "calm"}
-          onClick={() => props.onGo("review")}
-        />
-        <StatCard
-          label={`Preinstall · ${envLabel(props.env)}`}
-          value={props.activeRegistry?.activeRevisionId ? `${props.activeRevision?.entries.length ?? 0} apps` : "None"}
-          hint={props.activeRegistry?.activeRevisionId ? "Active managed default set" : "No active list yet"}
-          tone="calm"
-          onClick={() => props.onGo("preinstalled")}
-        />
-        <StatCard
-          label="Recent admin actions"
-          value={String(props.auditEvents.length)}
-          hint="In the audit log"
-          tone="calm"
-          onClick={() => props.onGo("audit")}
-        />
-      </div>
-
-      <div className="grid gap-6 xl:grid-cols-[1fr_360px]">
-        <section className="rounded-[24px] border border-[#e0e4de] bg-white shadow-[0_1px_2px_rgba(20,21,27,0.06)]">
-          <div className="flex items-center justify-between gap-4 border-b border-[#eceeeb] p-5">
-            <h2 className="text-xl font-bold">Review queue</h2>
-            <Button variant="ghost" className="rounded-full text-[#087d50] hover:bg-[#eef8f2]" onClick={() => props.onGo("review")}>
-              Open queue
-            </Button>
-          </div>
-          {props.loading ? (
-            <div className="p-5"><InlineLoading label="Loading queue" /></div>
-          ) : props.pendingReviews.length === 0 ? (
-            <EmptyState title="Queue is clear" body="No releases are waiting for review right now." />
-          ) : (
-            <div className="divide-y divide-[#eceeeb]">
-              {props.pendingReviews.slice(0, 5).map(release => (
-                <button
-                  key={release.id}
-                  className="flex w-full items-center gap-4 p-5 text-left hover:bg-[#fafbfa]"
-                  onClick={() => props.onOpenRelease(release.id)}
-                >
-                  <ReleaseIdentity release={release} compact />
-                  <span className="shrink-0 text-sm font-semibold text-[#087d50]">Review →</span>
-                </button>
-              ))}
-            </div>
-          )}
-        </section>
-
-        <section className="rounded-[24px] border border-[#e0e4de] bg-white p-5 shadow-[0_1px_2px_rgba(20,21,27,0.06)]">
-          <h2 className="text-xl font-bold">Recent actions</h2>
-          <div className="mt-4 space-y-3">
-            {props.auditEvents.length > 0 ? props.auditEvents.slice(0, 6).map(event => (
-              <AuditRow key={event.id} event={event} compact />
-            )) : <p className="text-sm text-[#68746d]">No admin actions yet.</p>}
-          </div>
-        </section>
-      </div>
-    </div>
-  );
-}
-
-function StatCard(props: { label: string; value: string; hint: string; tone: "alert" | "calm"; onClick: () => void }) {
-  return (
-    <button
-      onClick={props.onClick}
-      className="rounded-[20px] border border-[#e0e4de] bg-white p-5 text-left shadow-[0_1px_2px_rgba(20,21,27,0.06)] transition hover:border-[#cfe6da] hover:shadow-[0_8px_24px_-18px_rgba(20,21,27,0.4)]"
-    >
-      <div className="text-xs font-medium uppercase tracking-[0.1em] text-[#a0a3aa]">{props.label}</div>
-      <div className={`mt-2 text-3xl font-bold tracking-[-0.02em] ${props.tone === "alert" ? "text-[#a64235]" : "text-[#14151b]"}`}>{props.value}</div>
-      <div className="mt-1 text-sm text-[#747780]">{props.hint}</div>
-    </button>
-  );
-}
-
-function ReviewQueue(props: { submissions: ReleaseSummary[]; loading: boolean; onOpen: (id: string) => void }) {
-  const queue = props.submissions.filter(release => release.status !== "draft");
-  return (
-    <section className="rounded-[24px] border border-[#e0e4de] bg-white shadow-[0_1px_2px_rgba(20,21,27,0.06)]">
-      <div className="flex items-center justify-between gap-4 border-b border-[#eceeeb] p-5">
-        <div>
-          <h2 className="text-xl font-bold">Submitted releases</h2>
-          <p className="mt-1 text-sm text-[#68746d]">Open a release to inspect its metadata and approve, request changes, or publish.</p>
-        </div>
-        <ClipboardList className="size-5 text-[#087d50]" />
-      </div>
-      {props.loading ? (
-        <div className="p-5"><InlineLoading label="Loading submissions" /></div>
-      ) : queue.length === 0 ? (
-        <EmptyState title="No submissions" body="Developer releases appear here after they are submitted for review." />
-      ) : (
-        <div className="divide-y divide-[#eceeeb]">
-          {queue.map(release => (
-            <button key={release.id} className="flex w-full items-center gap-4 p-5 text-left hover:bg-[#fafbfa]" onClick={() => props.onOpen(release.id)}>
-              <ReleaseIdentity release={release} />
-              <span className="shrink-0 text-sm font-semibold text-[#087d50]">Open →</span>
-            </button>
-          ))}
-        </div>
-      )}
-    </section>
-  );
-}
-
-function SubmissionDetail(props: {
-  release: ReleaseSummary;
-  history: ReleaseSummary[];
-  pending: boolean;
-  error: unknown;
-  onClose: () => void;
-  onAction: (action: "approve" | "reject" | "publish", notes: string) => void;
-}) {
-  const { release } = props;
-  const [notes, setNotes] = useState("");
-  const priorHistory = props.history.filter(r => r.id !== release.id);
-
-  return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-[#111217]/30" onClick={props.onClose}>
-      <div
-        className="h-full w-full max-w-[560px] overflow-y-auto bg-[#f7f8f6] shadow-2xl"
-        onClick={event => event.stopPropagation()}
-      >
-        <div className="sticky top-0 z-10 flex items-center justify-between border-b border-[#e4e6e2] bg-white/90 px-6 py-4 backdrop-blur">
-          <h2 className="font-display text-lg font-bold">Release review</h2>
-          <Button variant="ghost" size="icon" className="rounded-full" onClick={props.onClose} aria-label="Close">
-            <X className="size-5" />
-          </Button>
-        </div>
-
-        <div className="space-y-5 p-6">
-          <div className="rounded-[18px] border border-[#e0e4de] bg-white p-5">
-            <div className="text-lg font-bold">{release.displayName}</div>
-            <div className="mt-1 font-mono text-sm text-[#68746d]">{release.packageName}</div>
-            <div className="mt-3 flex flex-wrap gap-2">
-              <Tag>{release.version}</Tag>
-              <StatusTag status={release.status} />
-            </div>
-          </div>
-
-          <DetailGrid
-            rows={[
-              ["Bundle SHA-256", release.bundleSha256 ? `${release.bundleSha256.slice(0, 16)}…` : "—"],
-              ["Submitted", formatDate(release.submittedAt)],
-              ["Reviewed", formatDate(release.reviewedAt)],
-              ["Published", formatDate(release.publishedAt)],
-            ]}
-          />
-
-          {release.reviewNotes ? (
-            <div className="rounded-[18px] border border-[#e0e4de] bg-white p-5">
-              <div className="text-xs font-medium uppercase tracking-[0.1em] text-[#a0a3aa]">Last review notes</div>
-              <p className="mt-2 text-sm leading-6 text-[#4f5d54]">{release.reviewNotes}</p>
-            </div>
-          ) : null}
-
-          {priorHistory.length > 0 ? (
-            <div className="rounded-[18px] border border-[#e0e4de] bg-white p-5">
-              <div className="text-xs font-medium uppercase tracking-[0.1em] text-[#a0a3aa]">Prior releases for this package</div>
-              <div className="mt-3 space-y-2">
-                {priorHistory.map(prior => (
-                  <div key={prior.id} className="flex items-center justify-between text-sm">
-                    <span className="font-mono text-[#4f5d54]">{prior.version}</span>
-                    <StatusTag status={prior.status} small />
-                  </div>
-                ))}
-              </div>
-            </div>
-          ) : null}
-
-          <div className="rounded-[18px] border border-[#e0e4de] bg-white p-5">
-            <label className="text-xs font-medium uppercase tracking-[0.1em] text-[#a0a3aa]">Review notes (shared with developer on reject / request changes)</label>
-            <textarea
-              value={notes}
-              onChange={event => setNotes(event.target.value)}
-              rows={3}
-              placeholder="Optional for approve / publish. Required when requesting changes."
-              className="mt-2 w-full rounded-[12px] border border-[#e0e4de] bg-white p-3 text-sm outline-none focus:border-[#1bbd7e] focus:ring-2 focus:ring-[#1bbd7e]/20"
-            />
-            {props.error ? <ErrorText error={props.error} /> : null}
-            <div className="mt-4 flex flex-wrap gap-2">
-              {["submitted", "in_review", "rejected"].includes(release.status) ? (
-                <Button
-                  className="rounded-full bg-[#e9f8f1] text-[#087d50] hover:bg-[#dff5eb]"
-                  disabled={props.pending}
-                  onClick={() => props.onAction("approve", notes.trim() || "Approved")}
-                >
-                  <Check className="size-4" /> Approve
-                </Button>
-              ) : null}
-              {["submitted", "in_review", "accepted"].includes(release.status) ? (
-                <Button
-                  className="rounded-full bg-[#fff7df] text-[#a66a00] hover:bg-[#fff0c4]"
-                  disabled={props.pending || notes.trim().length === 0}
-                  onClick={() => props.onAction("reject", notes.trim())}
-                  title={notes.trim().length === 0 ? "Add notes explaining what to change" : undefined}
-                >
-                  <MessageSquareWarning className="size-4" /> Request changes
-                </Button>
-              ) : null}
-              {["submitted", "in_review", "accepted"].includes(release.status) ? (
-                <Button
-                  className="rounded-full bg-[#fff3f1] text-[#a64235] hover:bg-[#ffe7e2]"
-                  disabled={props.pending}
-                  onClick={() => props.onAction("reject", notes.trim() || "Rejected")}
-                >
-                  <X className="size-4" /> Reject
-                </Button>
-              ) : null}
-              {release.status === "accepted" ? (
-                <Button
-                  className="rounded-full bg-[#111217] text-white hover:bg-[#25262c]"
-                  disabled={props.pending}
-                  onClick={() => props.onAction("publish", notes.trim() || "Published")}
-                >
-                  Publish to store
-                </Button>
-              ) : null}
-              {props.pending ? <Loader2 className="size-5 animate-spin self-center text-[#68746d]" /> : null}
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function PreinstalledPage(props: {
-  env: Environment;
-  releases: ReleaseSummary[];
-  loading: boolean;
-  selectedReleaseIds: Set<string>;
-  setSelectedReleaseIds: React.Dispatch<React.SetStateAction<Set<string>>>;
-  onPublish: () => void;
-  publishing: boolean;
-  error: unknown;
-  message: string | null;
-  activeRegistry?: Registry;
-  revisions: RegistryRevision[];
-  onRestore: (revisionId: string) => void;
-  restoring: boolean;
-}) {
-  return (
-    <div className="grid gap-6 xl:grid-cols-[1fr_340px]">
-      <section className="space-y-6">
-        <section className="rounded-[24px] border border-[#e0e4de] bg-white shadow-[0_1px_2px_rgba(20,21,27,0.06)]">
-          <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#eceeeb] p-5">
-            <div>
-              <h2 className="text-xl font-bold">Preinstalled miniapp list</h2>
-              <p className="mt-1 max-w-2xl text-sm leading-6 text-[#68746d]">
-                Mobile clients fetch this list, so we can add or update default miniapps without shipping a new iOS or Android build.
-              </p>
-            </div>
-            <div className="flex h-9 items-center gap-2 rounded-full border border-[#dfe3dc] bg-[#f6f7f5] px-4 text-sm font-semibold text-[#4f5d54]">
-              {envLabel(props.env)} environment
-            </div>
-          </div>
-
-          <div className="p-5">
-            <div className="mb-4 rounded-[18px] bg-[#f5f7f4] p-4 text-sm leading-6 text-[#68746d]">
-              <span className="font-semibold text-[#111318]">Managed set:</span> selected releases become the default set for <span className="font-semibold">{envLabel(props.env)}</span>. Existing users receive updates through mobile registry sync.
-            </div>
-            <div className="space-y-3">
-              {props.loading ? (
-                <InlineLoading label="Loading approved releases" />
-              ) : props.releases.length === 0 ? (
-                <EmptyState title="No publishable releases" body="Publish a miniapp release from review before adding it to the preinstalled list." />
-              ) : props.releases.map(release => {
-                const selected = props.selectedReleaseIds.has(release.id);
-                return (
-                  <button
-                    key={release.id}
-                    className={`flex w-full items-center gap-4 rounded-[18px] border p-4 text-left ${selected ? "border-[#1bbd7e] bg-[#effaf5]" : "border-[#e0e4de] bg-white"}`}
-                    onClick={() =>
-                      props.setSelectedReleaseIds(current => {
-                        const next = new Set(current);
-                        if (next.has(release.id)) next.delete(release.id);
-                        else next.add(release.id);
-                        return next;
-                      })
-                    }
-                  >
-                    <span className={`flex size-10 items-center justify-center rounded-[14px] ${selected ? "bg-[#1bbd7e] text-white" : "bg-[#e9f8f1] text-[#087d50]"}`}>
-                      {selected ? <Check className="size-4" /> : <PackageCheck className="size-4" />}
-                    </span>
-                    <ReleaseIdentity release={release} compact />
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-[#eceeeb] pt-5">
-              <p className="max-w-xl text-sm leading-6 text-[#68746d]">
-                Publishing replaces the active preinstalled miniapp list for {envLabel(props.env)}.
-              </p>
-              <Button className="h-12 rounded-full bg-[#111217] px-6 text-white hover:bg-[#25262c]" disabled={props.selectedReleaseIds.size === 0 || props.publishing} onClick={props.onPublish}>
-                {props.publishing ? <Loader2 className="size-4 animate-spin" /> : <CloudUpload className="size-4" />}
-                Publish preinstalled list
-              </Button>
-            </div>
-            {props.error ? <ErrorText error={props.error} /> : null}
-            {props.message ? <p className="mt-3 rounded-[14px] bg-[#e9f8f1] p-3 text-sm text-[#087d50]">{props.message}</p> : null}
-          </div>
-        </section>
-      </section>
-
-      <aside className="space-y-6">
-        <section className="rounded-[24px] bg-[#111318] p-5 text-white shadow-[0_18px_42px_-22px_rgba(20,21,27,0.55)]">
-          <PackageCheck className="mb-4 size-7 text-[#57d391]" />
-          <h2 className="text-xl font-bold">Active list</h2>
-          <p className="mt-2 text-sm leading-6 text-white/65">
-            {props.activeRegistry?.activeRevisionId ? `${envLabel(props.env)} has an active preinstall list.` : `No active ${envLabel(props.env)} list yet.`}
-          </p>
-        </section>
-
-        <section className="rounded-[24px] border border-[#e0e4de] bg-white p-5 shadow-[0_1px_2px_rgba(20,21,27,0.06)]">
-          <h2 className="text-xl font-bold">Revision history</h2>
-          <p className="mt-1 text-sm text-[#68746d]">Restore re-promotes a past revision as the live list.</p>
-          <div className="mt-4 space-y-3">
-            {props.revisions.length > 0 ? props.revisions.map(revision => {
-              const active = revision.id === props.activeRegistry?.activeRevisionId;
-              return (
-                <div key={revision.id} className="rounded-[16px] bg-[#f5f7f4] p-4">
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold">{revision.entries.length} miniapp(s)</span>
-                    {active ? (
-                      <span className="rounded-full bg-[#e9f8f1] px-3 py-1 text-xs font-bold uppercase tracking-[0.1em] text-[#087d50]">Active</span>
-                    ) : (
-                      <span className="rounded-full bg-white px-3 py-1 text-xs uppercase tracking-[0.12em] text-[#68746d]">{revision.status}</span>
-                    )}
-                  </div>
-                  <p className="mt-2 text-xs text-[#68746d]">{formatDate(revision.promotedAt ?? revision.createdAt)}</p>
-                  {!active ? (
-                    <Button
-                      variant="ghost"
-                      className="mt-2 h-8 rounded-full px-3 text-xs text-[#4f5d54] hover:bg-white"
-                      disabled={props.restoring}
-                      onClick={() => props.onRestore(revision.id)}
-                    >
-                      <RotateCcw className="size-3.5" /> Restore
-                    </Button>
-                  ) : null}
-                </div>
-              );
-            }) : <p className="text-sm text-[#68746d]">No publishes yet.</p>}
-          </div>
-        </section>
-      </aside>
-    </div>
-  );
-}
-
-function AuditPage(props: { events: AuditEvent[]; loading: boolean }) {
+function AuditPage() {
+  const audit = useQuery({
+    queryKey: ["admin-audit"],
+    queryFn: () => api<{ events: AuditEvent[] }>("/api/admin/audit-log"),
+  });
+  const events = audit.data?.events ?? [];
   const [filter, setFilter] = useState("");
-  const filtered = props.events.filter(event => {
+  const filtered = events.filter(event => {
     if (!filter.trim()) return true;
     const q = filter.toLowerCase();
     return [event.action, event.targetType, event.targetId, event.adminId, event.reason ?? ""].some(value => value.toLowerCase().includes(q));
@@ -797,7 +277,7 @@ function AuditPage(props: { events: AuditEvent[]; loading: boolean }) {
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#eceeeb] p-5">
         <div>
           <h2 className="text-xl font-bold">Audit log</h2>
-          <p className="mt-1 text-sm text-[#68746d]">{props.events.length} recorded admin actions.</p>
+          <p className="mt-1 text-sm text-[#68746d]">{events.length} recorded admin actions.</p>
         </div>
         <input
           value={filter}
@@ -806,10 +286,10 @@ function AuditPage(props: { events: AuditEvent[]; loading: boolean }) {
           className="h-10 w-full max-w-xs rounded-full border border-[#e0e4de] bg-[#f7f8f6] px-4 text-sm outline-none focus:border-[#1bbd7e] focus:bg-white sm:w-72"
         />
       </div>
-      {props.loading ? (
+      {audit.isLoading ? (
         <div className="p-5"><InlineLoading label="Loading audit log" /></div>
       ) : filtered.length === 0 ? (
-        <EmptyState title="No matching events" body={props.events.length === 0 ? "Admin actions will be recorded here." : "Try a different filter."} />
+        <EmptyState title="No matching events" body={events.length === 0 ? "Admin actions will be recorded here." : "Try a different filter."} />
       ) : (
         <div className="divide-y divide-[#eceeeb]">
           {filtered.map(event => <AuditRow key={event.id} event={event} />)}
@@ -819,16 +299,7 @@ function AuditPage(props: { events: AuditEvent[]; loading: boolean }) {
   );
 }
 
-function AuditRow({ event, compact = false }: { event: AuditEvent; compact?: boolean }) {
-  if (compact) {
-    return (
-      <div className="rounded-[16px] bg-[#f5f7f4] p-4">
-        <div className="font-mono text-xs text-[#087d50]">{event.action}</div>
-        <div className="mt-1 truncate text-sm font-semibold">{event.targetType}:{event.targetId}</div>
-        <div className="mt-1 text-xs text-[#747780]">{formatDate(event.createdAt)}</div>
-      </div>
-    );
-  }
+function AuditRow({ event }: { event: AuditEvent }) {
   return (
     <div className="grid gap-2 p-5 md:grid-cols-[180px_1fr_180px] md:items-center">
       <span className="inline-flex w-fit rounded-full bg-[#eef8f2] px-3 py-1 font-mono text-xs font-semibold text-[#087d50]">{event.action}</span>
@@ -843,15 +314,15 @@ function AuditRow({ event, compact = false }: { event: AuditEvent; compact?: boo
 }
 
 function ReportsPage({ initialReportId = null }: { initialReportId?: string | null }) {
-  const [kind, setKind] = useState<"all" | ReportKind>("all");
+  const [category, setCategory] = useState<"all" | ReportKind | "internal" | "testing">("bug");
   const [status, setStatus] = useState<"all" | ReportStatus>("all");
   const [detailId, setDetailId] = useState<string | null>(initialReportId);
 
   const reports = useQuery({
-    queryKey: ["admin-reports", kind, status],
+    queryKey: ["admin-reports", category, status],
     queryFn: () => {
       const params = new URLSearchParams();
-      if (kind !== "all") params.set("kind", kind);
+      if (category !== "all") params.set("category", category);
       if (status !== "all") params.set("status", status);
       const qs = params.toString();
       return api<{ reports: ReportSummary[] }>(`/api/admin/reports${qs ? `?${qs}` : ""}`);
@@ -866,14 +337,14 @@ function ReportsPage({ initialReportId = null }: { initialReportId?: string | nu
           <div>
             <h2 className="text-xl font-bold">User reports</h2>
             <p className="mt-1 text-sm text-[#68746d]">
-              Everything filed through the Mentra App reporting flow — open a report for its context, screenshots, and logs.
+              Internal contains bugs and feedback from admin accounts. Testing contains harness reports; other automatic reports stay in Automatic.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <FilterPills
-              value={kind}
-              onChange={setKind}
-              options={[["all", "All kinds"], ["bug", "Bug"], ["feedback", "Feedback"], ["automatic", "Automatic"]]}
+              value={category}
+              onChange={setCategory}
+              options={[["all", "All kinds"], ["bug", "Bug"], ["feedback", "Feedback"], ["internal", "Internal"], ["testing", "Testing"], ["automatic", "Automatic"]]}
             />
             <FilterPills
               value={status}
@@ -897,7 +368,7 @@ function ReportsPage({ initialReportId = null }: { initialReportId?: string | nu
         ) : reports.isError ? (
           <div className="p-5"><ErrorText error={reports.error} /></div>
         ) : rows.length === 0 ? (
-          <EmptyState title="No reports" body="Bug reports and feedback submitted from the Mentra App will appear here." />
+          <EmptyState title="No reports" body={category === "internal" ? "Bugs and feedback submitted by admin accounts will appear here." : category === "testing" ? "Reports submitted by the automated testing harness will appear here." : "Reports matching these filters will appear here."} />
         ) : (
           <div className="divide-y divide-[#eceeeb]">
             {rows.map(report => (
@@ -910,9 +381,10 @@ function ReportsPage({ initialReportId = null }: { initialReportId?: string | nu
                   <div className="flex flex-wrap items-center gap-2">
                     <ReportKindTag kind={report.kind} />
                     <ReportStatusTag status={report.status} />
-                    {report.artifacts.length > 0 ? (
+                    {isBesCrashReport(report) ? <BesCrashTag /> : null}
+                    {report.artifactCount > 0 ? (
                       <span className="rounded-full bg-[#f0f2ef] px-2.5 py-0.5 text-xs font-semibold text-[#4f5d54]">
-                        {report.artifacts.length} artifact{report.artifacts.length === 1 ? "" : "s"}
+                        {report.artifactCount} artifact{report.artifactCount === 1 ? "" : "s"}
                       </span>
                     ) : null}
                   </div>
@@ -946,12 +418,12 @@ function FilterPills<T extends string>(props: {
   options: ReadonlyArray<readonly [T, string]>;
 }) {
   return (
-    <div className="flex h-9 items-center gap-1 rounded-full border border-[#e0e4de] bg-[#f7f8f6] p-1">
+    <div className="flex min-h-9 flex-wrap items-center gap-1 rounded-[18px] border border-[#e0e4de] bg-[#f7f8f6] p-1">
       {props.options.map(([value, label]) => (
         <button
           key={value}
           onClick={() => props.onChange(value)}
-          className={`h-7 rounded-full px-3 text-xs font-semibold ${
+          className={`h-7 whitespace-nowrap rounded-full px-3 text-xs font-semibold ${
             props.value === value ? "bg-white text-[#14151b] shadow-sm" : "text-[#68746d] hover:text-[#14151b]"
           }`}
         >
@@ -987,10 +459,27 @@ function ReportDetailDrawer(props: { reportId: string; onClose: () => void }) {
           {detail.isError ? <ErrorText error={detail.error} /> : null}
           {report ? (
             <>
+              {report.logCollection ? (
+                <div className="rounded-[18px] border border-[#e0e4de] bg-white p-5">
+                  <div className="text-xs font-medium uppercase tracking-[0.1em] text-[#a0a3aa]">Log collection</div>
+                  <table className="mt-3 w-full text-left text-sm">
+                    <thead><tr className="text-[#68746d]"><th className="py-2 font-medium">Source</th><th className="py-2 font-medium">Status</th><th className="py-2 font-medium">Details</th></tr></thead>
+                    <tbody>{Object.entries(report.logCollection).map(([source, result]) => (
+                      <tr key={source} className="border-t border-[#e0e4de]">
+                        <td className="py-2">{source.replaceAll('_', ' ')}</td>
+                        <td className={`py-2 ${result.state === 'received' ? 'text-green-700' : result.state === 'requested' ? 'text-[#68746d]' : 'text-amber-700'}`}>{result.state}</td>
+                        <td className="py-2 text-[#68746d]">{result.state === 'received' ? `${result.entryCount ?? 0} entries` : result.reason ?? 'Waiting for upload'}</td>
+                      </tr>
+                    ))}</tbody>
+                  </table>
+                </div>
+              ) : null}
+
               <div className="rounded-[18px] border border-[#e0e4de] bg-white p-5">
                 <div className="flex flex-wrap items-center gap-2">
                   <ReportKindTag kind={report.kind} />
                   <ReportStatusTag status={report.status} />
+                  {isBesCrashReport(report) ? <BesCrashTag /> : null}
                 </div>
                 <div className="mt-3 font-mono text-xs text-[#68746d]">{report.reportId}</div>
                 <p className="mt-3 whitespace-pre-wrap text-sm leading-6 text-[#14151b]">{reportSummaryText(report)}</p>
@@ -1019,7 +508,7 @@ function ReportDetailDrawer(props: { reportId: string; onClose: () => void }) {
                   Artifacts ({report.artifacts.length})
                 </div>
                 {report.artifacts.length === 0 ? (
-                  <p className="mt-2 text-sm text-[#68746d]">No screenshots or logs were attached.</p>
+                  <p className="mt-2 text-sm text-[#68746d]">No screenshots, videos or logs were attached.</p>
                 ) : (
                   <div className="mt-3 space-y-4">
                     {report.artifacts.map(artifact => (
@@ -1056,7 +545,11 @@ function isPreviewableImage(contentType: string | null | undefined): boolean {
   return PREVIEWABLE_IMAGE_TYPES.has(contentType.split(";")[0].trim().toLowerCase());
 }
 
-function ReportArtifactView({ reportId, artifact }: { reportId: string; artifact: ReportArtifact }) {
+function isPlayableVideo(contentType: string | null | undefined): boolean {
+  return contentType?.split(";")[0].trim().toLowerCase() === "video/mp4";
+}
+
+export function ReportArtifactView({ reportId, artifact }: { reportId: string; artifact: ReportArtifact }) {
   const url = `/api/admin/reports/${reportId}/artifacts/${artifact.artifactId}`;
   const header = (
     <div className="flex flex-wrap items-center gap-2 text-xs text-[#68746d]">
@@ -1078,6 +571,22 @@ function ReportArtifactView({ reportId, artifact }: { reportId: string; artifact
             loading="lazy"
             className="mt-2 max-h-72 rounded-[10px] border border-[#e0e4de] bg-white"
           />
+        </a>
+      </div>
+    );
+  }
+  if (artifact.type === "video" && isPlayableVideo(artifact.contentType)) {
+    // Same-origin artifact URL, like screenshots: the browser sends the admin
+    // session cookie and the API serves the MP4 inline.
+    return (
+      <div className="rounded-[14px] bg-[#f5f7f4] p-3">
+        {header}
+        <RecordingVideo
+          src={url}
+          className="mt-2 border border-[#e0e4de]"
+        />
+        <a className="mt-2 inline-flex items-center gap-2 text-sm font-semibold text-[#087d50]" href={url} download>
+          <FileText className="size-4" /> Download payload
         </a>
       </div>
     );
@@ -1110,9 +619,14 @@ function LogArtifactViewer({ url }: { url: string }) {
 
   if (!open) {
     return (
-      <Button variant="ghost" className="mt-2 h-8 rounded-full px-3 text-xs text-[#087d50] hover:bg-white" onClick={() => setOpen(true)}>
-        <FileText className="size-3.5" /> View log entries
-      </Button>
+      <div className="mt-2 flex flex-wrap items-center gap-1">
+        <Button variant="ghost" className="h-8 rounded-full px-3 text-xs text-[#087d50] hover:bg-white" onClick={() => setOpen(true)}>
+          <FileText className="size-3.5" /> View log entries
+        </Button>
+        <a className="inline-flex h-8 items-center gap-1 rounded-full px-3 text-xs font-semibold text-[#087d50] hover:bg-white" href={url} download>
+          Download log
+        </a>
+      </div>
     );
   }
   if (logs.isLoading) return <div className="mt-2"><InlineLoading label="Loading log entries" /></div>;
@@ -1142,6 +656,20 @@ function ReportKindTag({ kind }: { kind: ReportKind }) {
   return <span className={`rounded-full px-2.5 py-0.5 text-xs font-semibold uppercase tracking-[0.08em] ${tone[kind]}`}>{kind}</span>;
 }
 
+export const BES_CRASH_TRIGGER_SOURCE = "glasses_firmware_crash";
+
+export function isBesCrashReport(report: Pick<ReportSummary, "kind" | "trigger">): boolean {
+  return report.kind === "automatic" && report.trigger?.source === BES_CRASH_TRIGGER_SOURCE;
+}
+
+export function BesCrashTag() {
+  return (
+    <span className="rounded-full bg-[#fff3f1] px-2.5 py-0.5 text-xs font-semibold uppercase tracking-[0.08em] text-[#a64235]">
+      BES crash
+    </span>
+  );
+}
+
 function ReportStatusTag({ status }: { status: ReportStatus }) {
   const tone: Record<ReportStatus, string> = {
     collecting: "bg-[#fff7df] text-[#a66a00]",
@@ -1151,7 +679,7 @@ function ReportStatusTag({ status }: { status: ReportStatus }) {
   return <span className={`rounded-full px-2.5 py-0.5 text-xs font-semibold uppercase tracking-[0.08em] ${tone[status]}`}>{status}</span>;
 }
 
-function reportSummaryText(report: ReportSummary): string {
+function reportSummaryText(report: Pick<ReportSummary, "report" | "feedback" | "trigger">): string {
   if (report.report?.actualBehavior) return String(report.report.actualBehavior);
   if (report.feedback) {
     if (typeof report.feedback.message === "string" && report.feedback.message) return report.feedback.message;
@@ -1165,40 +693,6 @@ function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-function ReleaseIdentity({ release, compact = false }: { release: ReleaseSummary; compact?: boolean }) {
-  return (
-    <div className="min-w-0 flex-1">
-      <div className={`${compact ? "text-sm" : "text-base"} truncate font-bold`}>{release.displayName}</div>
-      <div className="mt-1 truncate font-mono text-xs text-[#68746d]">{release.packageName}</div>
-      <div className="mt-2 flex flex-wrap gap-2">
-        <Tag>{release.version}</Tag>
-        <StatusTag status={release.status} small />
-      </div>
-    </div>
-  );
-}
-
-function Tag({ children }: { children: React.ReactNode }) {
-  return <span className="rounded-full bg-[#f0f2ef] px-2.5 py-1 font-mono text-xs">{children}</span>;
-}
-
-function StatusTag({ status, small = false }: { status: ReleaseStatus; small?: boolean }) {
-  const tone: Record<ReleaseStatus, string> = {
-    draft: "bg-[#f0f2ef] text-[#68746d]",
-    submitted: "bg-[#eef2ff] text-[#3a55c8]",
-    in_review: "bg-[#fff7df] text-[#a66a00]",
-    accepted: "bg-[#e9f8f1] text-[#087d50]",
-    published: "bg-[#111217] text-white",
-    rejected: "bg-[#fff3f1] text-[#a64235]",
-    suspended: "bg-[#fff3f1] text-[#a64235]",
-  };
-  return (
-    <span className={`rounded-full px-2.5 ${small ? "py-0.5" : "py-1"} text-xs font-semibold uppercase tracking-[0.08em] ${tone[status]}`}>
-      {status.replace("_", " ")}
-    </span>
-  );
 }
 
 function DetailGrid({ rows }: { rows: Array<[string, string]> }) {
@@ -1235,19 +729,10 @@ function formatDate(value: string | null | undefined): string {
   return date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 }
 
-function LoginGate({ denied = false }: { denied?: boolean }) {
-  // The full URL (not just the origin) so a /?report=… deep link survives the
-  // login round-trip; safeReturnTo on Core validates the origin either way.
-  const loginUrl = `/api/console/auth/login?return_to=${encodeURIComponent(window.location.href)}`;
-
-  async function signOutAndReload() {
-    try {
-      await fetch("/api/console/auth/logout", { method: "POST", headers: { accept: "application/json" } });
-    } catch {
-      // best-effort; the reload lands back on this gate either way
-    }
-    window.location.reload();
-  }
+export function LoginGate({ denied = false, onSignOut, signingOut = false }: { denied?: boolean; onSignOut?: () => void; signingOut?: boolean }) {
+  // The relative path and query preserve report deep links
+  // through the sign-in round trip; Core accepts only a relative return_to.
+  const loginUrl = loginHref();
 
   return (
     <main className="relative flex min-h-screen items-center justify-center overflow-hidden bg-[linear-gradient(180deg,#ffffff_0%,#f4f8f6_100%)] px-5 py-10 text-[#14141a]">
@@ -1274,8 +759,8 @@ function LoginGate({ denied = false }: { denied?: boolean }) {
             <div className="h-2.5" />
             <p className="mx-auto max-w-[300px] font-body text-[13.5px] leading-[20px] text-[#7a7a82]">
               {denied
-                ? "You're signed in, but this account isn't on the admin allowlist. Switch accounts, or ask for your email to be added to the Core admin allowlist."
-                : "Review miniapp releases, publish preinstalled registries, and manage internal operations."}
+                ? "You're signed in, but this account has no administrator access here: that needs a verified email on the Core admin allowlist. Manage your own workspaces in Mentra Portal, switch accounts, or ask for your email to be added."
+                : "Triage incidents, and manage workspaces and other internal operations."}
             </p>
 
             <div className="h-8" />
@@ -1283,7 +768,8 @@ function LoginGate({ denied = false }: { denied?: boolean }) {
               <button
                 type="button"
                 className="flex h-[48px] w-full items-center justify-center rounded-full bg-[#14141a] px-[18px] font-display text-sm font-semibold text-white shadow-[0_18px_44px_-10px_rgba(20,20,26,0.25),inset_0_1px_0_rgba(255,255,255,0.14)] transition hover:bg-[#24242b] focus:outline-none focus:ring-4 focus:ring-[#14141a]/10"
-                onClick={signOutAndReload}
+                onClick={onSignOut}
+                disabled={signingOut}
               >
                 Sign out and switch account
               </button>
@@ -1292,7 +778,16 @@ function LoginGate({ denied = false }: { denied?: boolean }) {
                 className="flex h-[48px] w-full items-center justify-center rounded-full bg-[#14141a] px-[18px] font-display text-sm font-semibold text-white shadow-[0_18px_44px_-10px_rgba(20,20,26,0.25),inset_0_1px_0_rgba(255,255,255,0.14)] transition hover:bg-[#24242b] focus:outline-none focus:ring-4 focus:ring-[#14141a]/10"
                 href={loginUrl}
               >
-                Continue with Mentra login
+                Sign in
+              </a>
+            )}
+            {denied ? null : (
+              // The identity provider would otherwise sign in the account it already holds, without asking.
+              <a
+                className="mt-3 block font-display text-[13px] font-semibold text-[#14141a] underline-offset-4 hover:underline"
+                href={`${loginUrl}&prompt=select_account`}
+              >
+                Use another account
               </a>
             )}
 
@@ -1311,20 +806,14 @@ function Splash(props: { label: string }) {
   return (
     <main className="grid min-h-screen place-items-center bg-[#f5f7f4]">
       <div className="flex items-center gap-3 rounded-full bg-white px-5 py-3 shadow-sm ring-1 ring-black/10">
-        <Loader2 className="size-5 animate-spin text-[#038755]" />
-        <span>{props.label}</span>
+        <LoadingIndicator inline label={props.label} />
       </div>
     </main>
   );
 }
 
 function InlineLoading(props: { label: string }) {
-  return (
-    <div className="flex items-center gap-3 rounded-[18px] bg-[#f5f7f4] px-5 py-4 text-[#68746d]">
-      <Loader2 className="size-5 animate-spin" />
-      {props.label}
-    </div>
-  );
+  return <LoadingIndicator label={props.label} />;
 }
 
 function ErrorText({ error }: { error: unknown }) {
@@ -1333,34 +822,6 @@ function ErrorText({ error }: { error: unknown }) {
       {error instanceof Error ? error.message : "Request failed"}
     </p>
   );
-}
-
-class ApiError extends Error {
-  constructor(message: string, readonly status: number) {
-    super(message);
-  }
-}
-
-async function api<T>(path: string, opts?: { method?: string; body?: unknown }): Promise<T> {
-  const res = await fetch(path, {
-    method: opts?.method ?? "GET",
-    headers: {
-      accept: "application/json",
-      ...(opts?.body ? { "content-type": "application/json" } : {}),
-    },
-    body: opts?.body ? JSON.stringify(opts.body) : undefined,
-  });
-  if (!res.ok) {
-    let detail = `${res.status} ${res.statusText}`;
-    try {
-      const body = await res.json() as { error_description?: string; message?: string };
-      detail = body.error_description ?? body.message ?? detail;
-    } catch {
-      // keep status detail
-    }
-    throw new ApiError(detail, res.status);
-  }
-  return res.json() as Promise<T>;
 }
 
 export default App;

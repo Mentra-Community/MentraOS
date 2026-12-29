@@ -87,6 +87,29 @@ public enum AcsAudioPolicy {
   }
 }
 
+/// Which of the two possible sources of the wearer's voice this call listens to. Mirrors Android's
+/// `GlassesPcmRouting`.
+///
+/// SoftAP takes BLE LC3 from the host (`pushOutgoingPcm`) and ignores the WHIP track, which the
+/// glasses publish video-only (`captureAudio=false`). WHEP has no such flag: the wearer's voice is
+/// already mixed into the subscribed track, so that call takes the relay. Exactly one source is
+/// ever on; both at once is the same room on the call twice, an echo nobody can mute.
+public struct GlassesPcmRouting: Equatable, Sendable {
+  public var relayPcm: Bool
+  public var externalPcm: Bool
+
+  public init(relayPcm: Bool, externalPcm: Bool) {
+    self.relayPcm = relayPcm
+    self.externalPcm = externalPcm
+  }
+
+  public static func decide(softap: Bool, enabled: Bool) -> GlassesPcmRouting {
+    softap
+      ? GlassesPcmRouting(relayPcm: false, externalPcm: enabled)
+      : GlassesPcmRouting(relayPcm: enabled, externalPcm: false)
+  }
+}
+
 public enum CallGuard {
   public static func require<T>(_ value: T?) -> Result<T, Error> {
     if let value {

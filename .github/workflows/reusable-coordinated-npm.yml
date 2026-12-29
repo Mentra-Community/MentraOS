@@ -22,10 +22,6 @@ on:
       ota_manifest_sha256:
         required: false
         type: string
-      npm_tag:
-        description: Optional temporary dist-tag used to defer a coordinated stable latest pointer.
-        required: false
-        type: string
       dry_run:
         required: false
         default: false
@@ -40,8 +36,17 @@ permissions:
 jobs:
   publish:
     name: Publish exact npm family closure
+    # The one job that stays GitHub-hosted: npm accepts `npm publish
+    # --provenance` only from cloud-hosted runners, and Blacksmith runners
+    # register as self-hosted.
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # Every npm member reads its published metadata back before the next one
+    # publishes, and publish-release-npm.mjs waits at least 30 minutes (2
+    # minutes per MiB for large tarballs) for npm to finish processing each
+    # one. Budget the ~6 minutes of install/build/publish work, a slow
+    # Bluetooth SDK (~36 minutes), a full floor for Engine, and a few minutes
+    # for each small package, with margin.
+    timeout-minutes: 120
     steps:
       - name: Checkout exact package source
         uses: actions/checkout@v4
@@ -91,9 +96,6 @@ jobs:
           if [[ -n "$OTA_MANIFEST_URL" || -n "$OTA_MANIFEST_SHA256" ]]; then
             args+=(--ota-manifest-url "$OTA_MANIFEST_URL" --ota-manifest-sha256 "$OTA_MANIFEST_SHA256")
           fi
-          if [[ -n "$NPM_TAG" ]]; then
-            args+=(--npm-tag "$NPM_TAG")
-          fi
           node .github/scripts/publish-release-npm.mjs "${args[@]}"
         env:
           DRY_RUN: ${{ inputs.dry_run }}
@@ -101,7 +103,6 @@ jobs:
           OTA_MANIFEST_SHA256: ${{ inputs.ota_manifest_sha256 }}
           OTA_MANIFEST_URL: ${{ inputs.ota_manifest_url }}
           RELEASE_MEMBERS: ${{ inputs.members }}
-          NPM_TAG: ${{ inputs.npm_tag }}
 
       - name: Upload exact npm artifacts and publication records
         uses: actions/upload-artifact@v4

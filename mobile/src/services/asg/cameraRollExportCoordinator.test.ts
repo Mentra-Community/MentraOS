@@ -6,6 +6,7 @@ import {cameraRollExportLedger} from "../../../modules/engine/src/services/asg/c
 import {galleryTransferLedger} from "../../../modules/engine/src/services/asg/galleryTransferLedger"
 import {localStorageService, type DownloadedFile} from "../../../modules/engine/src/services/asg/localStorageService"
 import {MediaLibraryPermissions} from "../../../modules/engine/src/utils/permissions/MediaLibraryPermissions"
+import {configure, resetForTests} from "../../../modules/engine/src/runtime/bootstrap"
 import {storage} from "../../../modules/engine/src/utils/storage"
 
 let mockFiles: Record<string, DownloadedFile> = {}
@@ -91,7 +92,76 @@ describe("cameraRollExportCoordinator", () => {
     })
   })
 
-  afterEach(() => cameraRollExportCoordinator.cleanup())
+  afterEach(() => {
+    cameraRollExportCoordinator.cleanup()
+    resetForTests()
+  })
+
+  describe("under the company's data protection", () => {
+    let saveAllowed = false
+    const canSaveToPhotoLibrary = jest.fn(async () => saveAllowed)
+
+    beforeEach(() => {
+      saveAllowed = false
+      canSaveToPhotoLibrary.mockClear()
+      configure({
+        auth: {} as never,
+        dataProtection: {canSaveToPhotoLibrary, canOpenFrom: async () => true, showBlocked: () => {}},
+      })
+    })
+
+    it("keeps a blocked source in the app's gallery and lets the glasses' copy go", async () => {
+      const file = legacyFile("IMG_blocked_by_policy")
+      mockFiles[file.name] = file
+
+      await expect(cameraRollExportCoordinator.exportForSource(file, file.name)).resolves.toBeUndefined()
+
+      expect(canSaveToPhotoLibrary).toHaveBeenCalled()
+      expect(MediaLibraryPermissions.saveToLibraryWithReceipt).not.toHaveBeenCalled()
+      expect(cameraRollExportLedger.list()[0]).toMatchObject({state: "BLOCKED_POLICY", localPresent: true})
+      expect(cameraRollExportCoordinator.getSummary()).toMatchObject({blockedPolicy: 1, pending: 0, failed: 0})
+    })
+
+    it("asks before the photo-library permission, so a blocked save never needs it", async () => {
+      const file = legacyFile("IMG_blocked_no_permission")
+      mockFiles[file.name] = file
+      ;(MediaLibraryPermissions.checkPermission as jest.Mock).mockResolvedValue(false)
+
+      await cameraRollExportCoordinator.initialize()
+      await cameraRollExportCoordinator.resume("test")
+
+      expect(cameraRollExportCoordinator.getSummary()).toMatchObject({blockedPolicy: 1, blockedPermission: 0})
+    })
+
+    it("saves what it kept out once the policy allows it, at the next resume", async () => {
+      const file = legacyFile("IMG_allowed_later")
+      mockFiles[file.name] = file
+      await cameraRollExportCoordinator.initialize()
+      await cameraRollExportCoordinator.resume("blocked")
+      expect(cameraRollExportLedger.list()[0].state).toBe("BLOCKED_POLICY")
+
+      await cameraRollExportCoordinator.resume("still blocked")
+      expect(MediaLibraryPermissions.saveToLibraryWithReceipt).not.toHaveBeenCalled()
+
+      saveAllowed = true
+      await cameraRollExportCoordinator.resume("app foreground")
+
+      expect(MediaLibraryPermissions.saveToLibraryWithReceipt).toHaveBeenCalledWith(file.filePath, file.modified)
+      expect(cameraRollExportCoordinator.getSummary()).toMatchObject({exported: 1, blockedPolicy: 0})
+    })
+
+    it("retries a save whose check failed, rather than saving it", async () => {
+      const file = legacyFile("IMG_check_failed")
+      mockFiles[file.name] = file
+      canSaveToPhotoLibrary.mockRejectedValueOnce(new Error("no answer"))
+
+      await cameraRollExportCoordinator.initialize()
+      await cameraRollExportCoordinator.resume("test")
+
+      expect(MediaLibraryPermissions.saveToLibraryWithReceipt).not.toHaveBeenCalled()
+      expect(cameraRollExportLedger.list()[0].state).toBe("FAILED_RETRYABLE")
+    })
+  })
 
   it("does not emit a default enabled state before durable settings load", async () => {
     mockAutoSaveEnabled = false

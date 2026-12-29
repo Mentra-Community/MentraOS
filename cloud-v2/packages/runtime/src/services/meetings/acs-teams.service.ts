@@ -1,7 +1,25 @@
-import {CommunicationIdentityClient, type CommunicationUserToken} from "@azure/communication-identity"
-import * as jose from "jose"
+/**
+ * @fileoverview ACS credentials for the Mentra App's phone-native Teams calls.
+ *
+ * A person signed in with Microsoft gets an ACS token as their own Teams user:
+ * the app sends its Microsoft token for ACS's Teams scopes, and Microsoft
+ * exchanges it (`getTokenForTeamsUser`) against the app it was issued to and
+ * the person's object ID, both from here, never from the request. Everyone
+ * else, and a person Microsoft says has no Teams license, gets a guest token.
+ *
+ * Which Microsoft sign-ins are Teams users (`teamsSubjectFor`), from
+ * `ENTRA_CLIENT_ID` (the app the person's Microsoft token is issued to) and
+ * `ENTRA_TENANT_ID`:
+ *   - a directory ID: a Private Cloud's own directory, the only one;
+ *   - `organizations`: hosted Mentra, with Mentra's multitenant app. Every
+ *     directory Core signs a person in from with that app, which Core does
+ *     only for a directory that has connected (`(entra:<tid>, oid)`), and
+ *     never Microsoft's directories for personal accounts.
+ */
 
-const REQUIRED_TEAMS_SCOPES = new Set(["Teams.ManageCalls", "Teams.ManageChats"])
+import {CommunicationIdentityClient, type CommunicationUserToken} from "@azure/communication-identity"
+import type {VerifiedAccessToken} from "@mentra/cloud-shared"
+
 export const ACS_GUEST_TOKEN_EXPIRES_IN_MINUTES = 120
 export const ACS_GUEST_MINT_LIMIT_PER_WINDOW = 12
 export const ACS_GUEST_MINT_WINDOW_MS = 10 * 60 * 1000
@@ -10,7 +28,6 @@ export const ACS_GUEST_STATE_IDLE_TTL_MS = 4 * 60 * 60 * 1000
 export const ACS_GUEST_STATE_MAX_ENTRIES = 10_000
 const ACS_GUEST_STATE_SWEEP_INTERVAL_MS = 5 * 60 * 1000
 const ACS_GUEST_STATE_SWEEP_BATCH_SIZE = 25
-let microsoftJwks: ReturnType<typeof jose.createRemoteJWKSet> | undefined
 
 export interface AcsIdentityClient {
   createUserAndToken(
@@ -36,6 +53,7 @@ export type AcsMeetingCredential =
       expiresOn: string
       identityMode: "guest"
       acsUserId: string
+      guestReason?: "teams-license-unavailable"
     }
   | {
       token: string
@@ -73,7 +91,7 @@ export class AcsCredentialError extends Error {
   }
 }
 
-export interface VerifiedTeamsSubject {
+export interface TeamsSubject {
   token: string
   tenantId: string
   objectId: string
@@ -83,77 +101,98 @@ export function assertAcsTeamsConfigured(): void {
   if (!process.env.ACS_CONNECTION_STRING?.trim()) throw new Error("meetings service requires ACS_CONNECTION_STRING")
 }
 
-export async function verifyTeamsSubjectToken(
-  token: string,
-  expected: {tenantId: string; objectId: string},
-): Promise<VerifiedTeamsSubject> {
-  const {tenantId, clientId} = teamsUserConfiguration()
-  if (expected.tenantId !== tenantId)
-    throw new TeamsIdentityRejectedError("Teams token tenant does not match Runtime identity")
+/** `ENTRA_TENANT_ID` on hosted Mentra: every directory Core signs people in from with Mentra's multitenant app. */
+export const ANY_CONNECTED_DIRECTORY = "organizations"
 
-  microsoftJwks ??= jose.createRemoteJWKSet(
-    new URL(`https://login.microsoftonline.com/${tenantId}/discovery/v2.0/keys`),
-  )
-  const issuers = [`https://login.microsoftonline.com/${tenantId}/v2.0`, `https://sts.windows.net/${tenantId}/`]
-  let payload: jose.JWTPayload
-  try {
-    ;({payload} = await jose.jwtVerify(token, microsoftJwks, {
-      issuer: issuers,
-      audience: process.env.ENTRA_TEAMS_TOKEN_AUDIENCE ?? "https://auth.msft.communication.azure.com",
-      algorithms: ["RS256"],
-      clockTolerance: "2 minutes",
-    }))
-  } catch (error) {
-    // Signature/claim/key mismatches are credential rejection. Network and
-    // JWKS timeouts remain provider outages so the API can return a 5xx.
-    if (error instanceof jose.errors.JOSEError && error.code !== "ERR_JWKS_TIMEOUT") {
-      throw new TeamsIdentityRejectedError("Teams token verification failed")
-    }
-    throw error
-  }
-  validateTeamsSubjectClaims(payload, expected, {tenantId, clientId})
-  return {token, tenantId, objectId: expected.objectId}
+/** Microsoft's directories for personal (consumer) accounts: never a Teams user here. */
+const CONSUMER_DIRECTORY_IDS: ReadonlySet<string> = new Set([
+  "9188040d-6c67-4c5b-b112-36a304b66dad",
+  "9cd80435-793b-4f48-844b-6b3f37d1c1f3",
+])
+
+function isDirectoryId(value: string): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value)
 }
 
-export function validateTeamsSubjectClaims(
-  payload: jose.JWTPayload,
-  expected: {tenantId: string; objectId: string},
-  configuration: {tenantId: string; clientId: string},
-): void {
-  const tokenTenant = typeof payload.tid === "string" ? payload.tid : undefined
-  const objectId = typeof payload.oid === "string" ? payload.oid : undefined
-  const authorizedParty =
-    typeof payload.azp === "string" ? payload.azp : typeof payload.appid === "string" ? payload.appid : undefined
-  const scopes = new Set(typeof payload.scp === "string" ? payload.scp.split(" ").filter(Boolean) : [])
+/** Whether people of directory `tid` may be Teams users on this Runtime. */
+function directoryAllowed(tid: string, directory: string): boolean {
+  if (directory === ANY_CONNECTED_DIRECTORY) return isDirectoryId(tid) && !CONSUMER_DIRECTORY_IDS.has(tid)
+  return tid === directory
+}
 
-  if (expected.tenantId !== configuration.tenantId) {
-    throw new TeamsIdentityRejectedError("Teams token tenant does not match Runtime identity")
-  }
-  if (tokenTenant !== configuration.tenantId || objectId !== expected.objectId) {
-    throw new TeamsIdentityRejectedError("Teams token subject does not match Runtime identity")
-  }
-  if (authorizedParty !== configuration.clientId)
-    throw new TeamsIdentityRejectedError("Teams token was issued to an unexpected client")
-  for (const scope of REQUIRED_TEAMS_SCOPES) {
-    if (!scopes.has(scope))
-      throw new TeamsIdentityRejectedError("Teams token is missing required delegated permissions")
-  }
+/**
+ * The Teams user an authenticated Runtime caller is, for the opaque Microsoft token they sent. Their directory and
+ * object ID come from the Core-signed identity, never from the request or the token: ACS, the token's resource
+ * server, checks the token against them. Microsoft-owned access tokens are not necessarily readable JWTs:
+ * https://learn.microsoft.com/entra/identity-platform/access-tokens#token-ownership
+ */
+export function teamsSubjectFor(identity: VerifiedAccessToken, token: string): TeamsSubject {
+  const federated = identity.federatedIdentity
+  const rejected = () => new TeamsIdentityRejectedError("Teams identity exchange rejected")
+  if (!federated || federated.providerKind !== "microsoft-entra") throw rejected()
+  const tid = federated.directoryTenantId
+  if (!tid || !federated.subject) throw rejected()
+  // The directory's own v2.0 issuer: a sign-in from one directory never passes as another's.
+  if (federated.issuer !== `https://login.microsoftonline.com/${tid}/v2.0`) throw rejected()
+  const {directory} = teamsUserConfiguration()
+  if (!directoryAllowed(tid, directory)) throw rejected()
+  // Hosted Mentra: Core keys a person of Mentra's multitenant app `entra:<tid>`, and signs them in only once their
+  // directory has connected. Another sign-in source on that Core is not a Teams user of Mentra's app.
+  if (directory === ANY_CONNECTED_DIRECTORY && identity.tenantId !== `entra:${tid}`) throw rejected()
+  return {token, tenantId: tid, objectId: federated.subject}
 }
 
 export async function exchangeAcsTeamsUserToken(
-  subject: VerifiedTeamsSubject,
+  subject: TeamsSubject,
 ): Promise<Extract<AcsMeetingCredential, {identityMode: "teams-user"}>> {
-  const {clientId} = teamsUserConfiguration()
+  const {directory, clientId} = teamsUserConfiguration()
+  if (!directoryAllowed(subject.tenantId, directory) || !subject.objectId)
+    throw new TeamsIdentityRejectedError("Teams token subject does not match Runtime identity")
   const client = identityClient()
-  const result = await client.getTokenForTeamsUser({
-    teamsUserAadToken: subject.token,
-    clientId,
-    userObjectId: subject.objectId,
-  })
+  let result
+  try {
+    // These trusted identifiers must never come from the request body or a decoded
+    // access token. Microsoft validates both against its opaque token.
+    result = await client.getTokenForTeamsUser({
+      teamsUserAadToken: subject.token,
+      clientId,
+      userObjectId: subject.objectId,
+    })
+  } catch (error) {
+    if (isTeamsLicenseUnavailable(error)) throw error
+    const status = error && typeof error === "object" && "statusCode" in error ? error.statusCode : undefined
+    if (status === 400 || status === 401 || status === 403)
+      throw new TeamsIdentityRejectedError(
+        "Microsoft could not verify your Teams account. Sign in again or contact your administrator",
+      )
+    if (status === 429) throw new AcsCredentialError("Microsoft Teams is busy; try again later", 429)
+    // Azure errors can include the request (and its bearer). Never forward/log them.
+    throw new AcsCredentialError("Teams identity provider unavailable", 502)
+  }
   return {
     token: result.token,
     expiresOn: result.expiresOn.toISOString(),
     identityMode: "teams-user",
+  }
+}
+
+/** Only Microsoft's explicit license rejection permits automatic guest joining. */
+export function isTeamsLicenseUnavailable(error: unknown): boolean {
+  return (
+    typeof error === "object" && error !== null && "code" in error && error.code === "UserLicenseNotPresentForbidden"
+  )
+}
+
+/** The subject identifiers must come from the authenticated Runtime user. */
+export async function issueAcsTeamsCredential(
+  subject: TeamsSubject,
+  authenticatedUserId: string,
+): Promise<AcsMeetingCredential> {
+  try {
+    return await exchangeAcsTeamsUserToken(subject)
+  } catch (error) {
+    if (!isTeamsLicenseUnavailable(error)) throw error
+    return {...(await mintAcsGuestToken(authenticatedUserId)), guestReason: "teams-license-unavailable"}
   }
 }
 
@@ -223,7 +262,6 @@ async function mintGuestTokenForState(
 }
 
 export function resetAcsTeamsAuthCache(): void {
-  microsoftJwks = undefined
   guestMintState.clear()
   lastGuestStateSweepAt = 0
   testClient = null
@@ -246,16 +284,17 @@ function identityClient(): AcsIdentityClient {
   return testClient ?? new CommunicationIdentityClient(process.env.ACS_CONNECTION_STRING!)
 }
 
+/** The app people's Teams tokens are issued to, and the directory they may be from (or `organizations`). */
 function teamsUserConfiguration(): {
-  tenantId: string
+  directory: string
   clientId: string
 } {
-  const tenantId = process.env.ENTRA_TENANT_ID?.trim()
+  const directory = process.env.ENTRA_TENANT_ID?.trim()
   const clientId = process.env.ENTRA_CLIENT_ID?.trim()
-  if (!tenantId || !clientId) {
+  if (!directory || !clientId) {
     throw new AcsCredentialError("Microsoft Teams employee identity is not configured", 503)
   }
-  return {tenantId, clientId}
+  return {directory, clientId}
 }
 
 async function guestStateFor(authenticatedUserId: string, now: number): Promise<GuestMintState> {

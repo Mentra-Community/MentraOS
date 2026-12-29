@@ -1,12 +1,17 @@
 {
   "name": "recorder-miniapp",
   "private": true,
-  "description": "Capture the glasses microphone to a real audio file on your phone — record, play back, export WAV.",
+  "description": "Capture the glasses microphone to a real audio file on your phone, backed up to your Mentra account \u2014 record, play back, export WAV.",
   "scripts": {
     "dev": "mentra-miniapp dev",
     "build": "bun run build.ts",
     "pack": "mentra-miniapp pack",
-    "release": "mentra-miniapp release"
+    "release": "mentra-miniapp release",
+    "typecheck": "tsc --noEmit -p tsconfig.json && bun run backend:install && cd backend && bun run typecheck",
+    "test": "bun run backend:install && bun test ./src ./backend/src",
+    "scenarios": "bun run build && bun scenarios/run.ts",
+    "backend:install": "cd backend && bun install --frozen-lockfile",
+    "backend:dev": "cd backend && bun install && bun run dev"
   },
   "dependencies": {
     "@mentra/miniapp": "workspace:*",
@@ -19,6 +24,7 @@
   },
   "devDependencies": {
     "@mentra/miniapp-cli": "workspace:*",
+    "@mentra/miniapp-harness": "workspace:*",
     "@types/react": "^19.1.6",
     "@types/react-dom": "^19.1.6",
     "bun-plugin-tailwind": "^0.1.2"

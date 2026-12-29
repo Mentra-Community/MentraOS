@@ -18,8 +18,11 @@ jest.mock("@mentra/engine", () => ({
     NIMO: "Nimo",
   },
   SETTINGS: {super_mode: {key: "super_mode"}},
-  useSetting: () => [false],
+  isMentraLive: (model: string) => model === "Mentra Live" || model === "Mentra Live 2",
+  useSetting: () => [mockSuperMode],
 }))
+
+let mockSuperMode = false
 
 jest.mock("@/stores/navigation", () => ({
   useNavigationStore: {getState: jest.fn()},
@@ -38,7 +41,16 @@ jest.mock("@/contexts/ThemeContext", () => ({
 }))
 
 jest.mock("@/utils/getGlassesImage", () => ({
-  AR99_MODEL_OPTIONS: [],
+  AR99_MODEL_OPTIONS: [
+    {
+      key: "xingyi_ar99",
+      deviceModel: "AR99",
+      projectName: "AR99",
+      manufacturerName: "Xingyi Intelligent",
+      displayName: "Xingyi AR99",
+      imageSource: 1,
+    },
+  ],
   getGlassesImage: jest.fn(() => 1),
 }))
 
@@ -80,6 +92,7 @@ describe("glasses model selection", () => {
 
   beforeEach(() => {
     jest.clearAllMocks()
+    mockSuperMode = false
     ;(useNavigationStore.getState as jest.Mock).mockReturnValue({push, goBack})
     ;(preparePairingScan as jest.Mock).mockResolvedValue(true)
     ;(deploymentStore.getActive as jest.Mock).mockReturnValue({
@@ -103,13 +116,77 @@ describe("glasses model selection", () => {
   it("keeps the existing prep flow for other glasses", () => {
     const {getByTestId} = render(<SelectGlassesModelScreen />)
 
-    fireEvent.press(getByTestId("pairing-model-evenrealities_g1"))
+    fireEvent.press(getByTestId("pairing-model-evenrealities_g2"))
 
     expect(preparePairingScan).not.toHaveBeenCalled()
     expect(push).toHaveBeenCalledWith("/pairing/prep", {
-      deviceModel: "Even Realities G1",
+      deviceModel: "Even Realities G2",
       ar99ProjectName: undefined,
     })
+  })
+
+  it("exposes native accessibility activation on the labeled model button", async () => {
+    const {getByRole} = render(<SelectGlassesModelScreen />)
+    const model = getByRole("button", {name: "Mentra Live"})
+
+    await act(async () => {
+      fireEvent(model, "accessibilityTap")
+    })
+
+    expect(preparePairingScan).toHaveBeenCalledTimes(1)
+    expect(preparePairingScan).toHaveBeenCalledWith("Mentra Live")
+    expect(push).toHaveBeenCalledTimes(1)
+    expect(push).toHaveBeenCalledWith("/pairing/scan", {deviceModel: "Mentra Live"})
+  })
+
+  it("keeps denied prerequisites on model selection for accessibility activation", async () => {
+    ;(preparePairingScan as jest.Mock).mockResolvedValue(false)
+    const {getByRole} = render(<SelectGlassesModelScreen />)
+
+    await act(async () => {
+      fireEvent(getByRole("button", {name: "Mentra Live"}), "accessibilityTap")
+    })
+
+    expect(preparePairingScan).toHaveBeenCalledTimes(1)
+    expect(push).not.toHaveBeenCalled()
+  })
+
+  it("preserves other models' preparation through accessibility activation", () => {
+    const {getByRole} = render(<SelectGlassesModelScreen />)
+
+    fireEvent(getByRole("button", {name: "Even Realities G2"}), "accessibilityTap")
+
+    expect(preparePairingScan).not.toHaveBeenCalled()
+    expect(push).toHaveBeenCalledTimes(1)
+    expect(push).toHaveBeenCalledWith("/pairing/prep", {
+      deviceModel: "Even Realities G2",
+      ar99ProjectName: undefined,
+    })
+  })
+
+  it("shares the pending guard between touch and accessibility activation", async () => {
+    let finishPreparation!: (ready: boolean) => void
+    ;(preparePairingScan as jest.Mock).mockImplementation(
+      () =>
+        new Promise<boolean>((resolve) => {
+          finishPreparation = resolve
+        }),
+    )
+    const {getByRole} = render(<SelectGlassesModelScreen />)
+    const model = getByRole("button", {name: "Mentra Live"})
+
+    await act(async () => {
+      fireEvent(model, "accessibilityTap")
+      fireEvent.press(model)
+    })
+    expect(preparePairingScan).toHaveBeenCalledTimes(1)
+    expect(push).not.toHaveBeenCalled()
+
+    await act(async () => {
+      finishPreparation(true)
+    })
+    expect(push).toHaveBeenCalledTimes(1)
+    expect(push).toHaveBeenCalledWith("/pairing/scan", {deviceModel: "Mentra Live"})
   })
 
   it("stays on model selection when pairing prerequisites are denied", async () => {
@@ -123,6 +200,40 @@ describe("glasses model selection", () => {
     expect(push).not.toHaveBeenCalled()
   })
 
+  const SUPER_MODE_ONLY_KEYS = ["evenrealities_g1", "xingyi_ar99", "vuzix-z100", "mentra_mach1", "mentra_nex", "nimo"]
+
+  it("hides Super Mode only models without Super Mode", () => {
+    const {getByTestId, queryByTestId} = render(<SelectGlassesModelScreen />)
+
+    expect(getByTestId("pairing-model-mentra_live")).toBeTruthy()
+    expect(getByTestId("pairing-model-evenrealities_g2")).toBeTruthy()
+    for (const key of SUPER_MODE_ONLY_KEYS) {
+      expect(queryByTestId(`pairing-model-${key}`)).toBeNull()
+    }
+  })
+
+  it("offers every model in Super Mode", () => {
+    mockSuperMode = true
+    const {getByTestId} = render(<SelectGlassesModelScreen />)
+
+    for (const key of ["mentra_live", "evenrealities_g2", ...SUPER_MODE_ONLY_KEYS]) {
+      expect(getByTestId(`pairing-model-${key}`)).toBeTruthy()
+    }
+  })
+
+  it("offers NIMO in Super Mode and preserves its pairing preparation", () => {
+    mockSuperMode = true
+    const {getByTestId} = render(<SelectGlassesModelScreen />)
+
+    fireEvent.press(getByTestId("pairing-model-nimo"))
+
+    expect(push).toHaveBeenCalledWith("/pairing/prep", {
+      deviceModel: "Nimo",
+      ar99ProjectName: undefined,
+    })
+    expect(preparePairingScan).not.toHaveBeenCalled()
+  })
+
   it("shows only model ids approved by the workspace manifest", () => {
     ;(deploymentStore.getActive as jest.Mock).mockReturnValue({
       kind: "workspace",
@@ -132,5 +243,6 @@ describe("glasses model selection", () => {
 
     expect(getByTestId("pairing-model-mentra_live")).toBeTruthy()
     expect(queryByTestId("pairing-model-evenrealities_g1")).toBeNull()
+    expect(queryByTestId("pairing-model-nimo")).toBeNull()
   })
 })

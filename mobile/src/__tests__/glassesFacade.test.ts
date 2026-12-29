@@ -35,6 +35,15 @@ describe("glasses facade", () => {
     expect(st.btClassic).toBe(true)
   })
 
+  it("status() carries chargerConnected while connected; undefined from glasses that don't say and after a disconnect", () => {
+    expect(glasses.status().chargerConnected).toBeUndefined()
+    useGlassesStore.getState().setGlassesInfo({connection: {state: "connected", fullyBooted: true} as never, chargerConnected: true, charging: false})
+    expect(glasses.status().chargerConnected).toBe(true)
+    expect(glasses.status().charging).toBe(false)
+    useGlassesStore.getState().setGlassesInfo({connection: {state: "disconnected"} as never})
+    expect(glasses.status().chargerConnected).toBeUndefined()
+  })
+
   it("info() projects device info from the store", () => {
     useGlassesStore.setState({
       deviceModel: "Even Realities G1",
@@ -60,6 +69,15 @@ describe("glasses facade", () => {
     expect(BluetoothSdk.disconnect).toHaveBeenCalled()
     await glasses.forget()
     expect(BluetoothSdk.forget).toHaveBeenCalled()
+  })
+
+  it("explicit unpair uses the reset-capable path while passive forget remains separate", async () => {
+    await glasses.unpair()
+    expect(BluetoothSdk.unpair).toHaveBeenCalledTimes(1)
+    expect(BluetoothSdk.forget).not.toHaveBeenCalled()
+    await glasses.forget()
+    expect(BluetoothSdk.unpair).toHaveBeenCalledTimes(1)
+    expect(BluetoothSdk.forget).toHaveBeenCalledTimes(1)
   })
 
   it("connectDefault() seeds the phone's device settings to native before connecting", async () => {

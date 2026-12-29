@@ -7,18 +7,19 @@ import {useSaferAreaInsets} from "@/contexts/SaferAreaContext"
 import {Header, Icon, Screen, Text} from "@/components/ignite"
 import AppIcon from "@/components/home/AppIcon"
 import LoadingOverlay from "@/components/ui/LoadingOverlay"
-import Divider from "@/components/ui/Divider"
 import InfoCardSection from "@/components/ui/InfoCard"
 import {RouteButton} from "@/components/ui/RouteButton"
-import {focusEffectPreventBack} from "@/contexts/NavigationHistoryContext"
+import {focusEffectPreventBack, useCaptureOnNativeBack} from "@/contexts/NavigationHistoryContext"
 import {useAppTheme} from "@/contexts/ThemeContext"
 import {useNavigationStore} from "@/stores/navigation"
 import {translate} from "@/i18n"
 import {engine, useApps, useRefresh} from "@mentra/engine"
+import {hasAssignmentReason} from "@mentra/engine-host-internal"
 
 import {SYSTEM_APPS} from "@/constants/miniapps"
 import {ThemedStyle} from "@/theme"
 import {showAlert} from "@/utils/AlertUtils"
+import {blockUpdatingMiniapp} from "@/utils/miniappUpdatingAlert"
 import {captureRef} from "react-native-view-shot"
 
 // App info screen for installed (local/offline) miniapps. The Cloud V1
@@ -82,6 +83,8 @@ export default function AppSettings() {
   }, [appsLoaded, appInfo, packageName, replaceAll])
 
   const uninstallable = !SYSTEM_APPS.includes(packageName)
+  // A miniapp a workspace assigned shows no Uninstall anywhere on the phone, and no explanation.
+  const managed = hasAssignmentReason(packageName)
 
   const viewShotRef = useRef(null)
   const saveScreenshot = async () => {
@@ -100,18 +103,22 @@ export default function AppSettings() {
     await saveScreenshot()
     goBack()
   }
+  // On iOS, iosDontPreventBack=true lets the native swipe navigate, and the handler below would
+  // only run once the screen is gone: the screenshot is taken as the swipe starts instead. On
+  // Android, preventBack is still true, so the handler captures and then goes back itself.
+  useCaptureOnNativeBack(() => {
+    void saveScreenshot()
+  })
   focusEffectPreventBack(() => {
     console.log("SETTINGS: focusEffectPreventBack() called")
-    // On iOS, iosDontPreventBack=true lets the native gesture handle navigation,
-    // so we only need to capture the screenshot. On Android, preventBack is still
-    // true so we must also call goBack() to navigate.
-    saveScreenshot()
     if (Platform.OS === "android") {
+      void saveScreenshot()
       goBack()
     }
   }, true)
 
   const handleUninstallApp = () => {
+    if (blockUpdatingMiniapp(packageName)) return
     console.log(`Uninstalling app: ${packageName}`)
 
     showAlert(
@@ -126,12 +133,14 @@ export default function AppSettings() {
           text: translate("appSettings:uninstall"),
           style: "destructive",
           onPress: async () => {
+            if (blockUpdatingMiniapp(packageName)) return
             try {
               setIsUninstalling(true)
               // First stop the app if it's running
               if (appInfo?.running) {
                 await engine.miniapps.stop(packageName)
               }
+              if (blockUpdatingMiniapp(packageName)) return
 
               // Then uninstall it via the island app store
               const res = await engine.miniapps.uninstall(packageName)
@@ -139,12 +148,8 @@ export default function AppSettings() {
                 throw res.error
               }
 
-              // Show success message and navigate after dismissal
-              showAlert(
-                translate("common:success"),
-                translate("appSettings:uninstalledSuccess", {appName: appInfo?.name || appName}),
-                [{text: translate("common:ok"), onPress: () => replaceAll("/home")}],
-              )
+              // Straight back to Home, where the miniapp is gone.
+              replaceAll("/home")
             } catch (error: any) {
               console.error("Error uninstalling app:", error)
               refreshApplets()
@@ -238,19 +243,17 @@ export default function AppSettings() {
                 paddingHorizontal: theme.spacing.s3,
                 paddingVertical: theme.spacing.s2,
               }}>
-              <Icon name="alert" size={16} color={theme.colors.error} />
+              <Icon name="alert-triangle" size={16} color={theme.colors.error} />
               <Text style={{color: theme.colors.error, flex: 1}}>{translate("appSettings:appOfflineWarning")}</Text>
             </View>
           )}
 
-          <Divider variant="full" />
-
-          {/* Description Section */}
-          <View style={themed($descriptionSection)}>
-            <Text style={themed($descriptionText)}>{translate("appSettings:noDescription")}</Text>
-          </View>
-
-          <Divider variant="full" />
+          {/* What the miniapp says it does. One that says nothing has no such section. */}
+          {!!appInfo.description && (
+            <View style={themed($descriptionSection)}>
+              <Text style={themed($descriptionText)}>{appInfo.description}</Text>
+            </View>
+          )}
 
           {/* Additional Information Section */}
           <View>
@@ -275,20 +278,21 @@ export default function AppSettings() {
           </View>
 
           {/* Uninstall Button at the bottom */}
-          <RouteButton
-            label={translate("appSettings:uninstall")}
-            preset="destructive"
-            onPress={() => {
-              if (uninstallable) {
-                handleUninstallApp()
-              } else {
-                showAlert(translate("appSettings:cannotUninstall"), translate("appSettings:cannotUninstallMessage"), [
-                  {text: translate("common:ok"), style: "default"},
-                ])
-              }
-            }}
-            disabled={!uninstallable}
-          />
+          {!managed && (
+            <RouteButton
+              label={translate("appSettings:uninstall")}
+              onPress={() => {
+                if (uninstallable) {
+                  handleUninstallApp()
+                } else {
+                  showAlert(translate("appSettings:cannotUninstall"), translate("appSettings:cannotUninstallMessage"), [
+                    {text: translate("common:ok"), style: "default"},
+                  ])
+                }
+              }}
+              disabled={!uninstallable}
+            />
+          )}
 
           {/* Bottom safe area padding */}
           <View style={{height: Math.max(40, insets.bottom + 20)}} />
@@ -322,24 +326,20 @@ const $appIconLarge: ThemedStyle<ViewStyle> = ({spacing}) => ({
 const $appNameSmall: ThemedStyle<TextStyle> = ({colors}) => ({
   fontSize: 24,
   fontWeight: "600",
-  fontFamily: "Montserrat-Bold",
   color: colors.text,
 })
 
 const $versionText: ThemedStyle<TextStyle> = ({colors}) => ({
   fontSize: 16,
-  fontFamily: "Montserrat-Regular",
   color: colors.textDim,
 })
 
 const $descriptionSection: ThemedStyle<ViewStyle> = ({spacing}) => ({
   paddingVertical: spacing.s2,
-  paddingHorizontal: spacing.s4,
 })
 
 const $descriptionText: ThemedStyle<TextStyle> = ({colors}) => ({
   fontSize: 16,
-  fontFamily: "Montserrat-Regular",
   lineHeight: 22,
   color: colors.text,
 })

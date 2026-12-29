@@ -1,9 +1,19 @@
-import {appRegistry} from "@mentra/engine-host-internal"
+import {
+  appRegistry,
+  canShowRunningUpdatePrompt,
+  installMiniappRelease,
+  markMiniappUpdateDeferred,
+  MiniappInstallCancelledError,
+  miniappLauncher,
+  MiniappRunningError,
+  sha256Hex,
+} from "@mentra/engine-host-internal"
 import {Directory, File, Paths} from "expo-file-system"
 
+import {shouldSkipMiniappInstall} from "./miniappVisibility"
 import type {ActiveDeployment, DeploymentManagedMiniapp} from "@/services/deployment"
+import {deploymentStore} from "@/services/deployment/store"
 
-import {sha256Hex} from "./preinstalledMiniappSync"
 import {preflightMiniappZip} from "./miniappZipPreflight"
 
 const LOG_TAG = "DeploymentManagedMiniappSync"
@@ -11,6 +21,38 @@ const STATE_FILE_NAME = "deployment-managed-miniapps.json"
 // Matches Runtime's managed-bundle ceiling. The archive is hashed in memory,
 // so refuse oversized downloads before reading them.
 const MAX_BUNDLE_BYTES = 64 * 1024 * 1024
+
+class SupersededSync extends Error {}
+
+interface SyncContext {
+  id: number
+  signal: AbortSignal
+  assertCurrent(): void
+}
+
+let nextSyncId = 0
+let activeSync: AbortController | undefined
+let reconciliation = Promise.resolve()
+
+// Downloads may outlive cancellation in Expo. Stop waiting for them so a new
+// workspace can proceed, but keep every registry/state mutation serialized.
+async function waitForDownload<T>(download: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const cancel = () => reject(new SupersededSync())
+    signal.addEventListener("abort", cancel, {once: true})
+    if (signal.aborted) cancel()
+    download.then(
+      (value) => {
+        signal.removeEventListener("abort", cancel)
+        resolve(value)
+      },
+      (error) => {
+        signal.removeEventListener("abort", cancel)
+        reject(error)
+      },
+    )
+  })
+}
 
 interface ManagedInstallRecord {
   packageName: string
@@ -66,7 +108,7 @@ function writeState(state: ManagedInstallState | null): void {
     if (file.exists) file.delete()
     return
   }
-  file.write(JSON.stringify(state))
+  file.writeSync(JSON.stringify(state))
 }
 
 function recordKey(entry: Pick<ManagedInstallRecord, "packageName" | "version">): string {
@@ -92,12 +134,13 @@ function discoverOwnedEntries(deploymentId: string, workspaceOrigin: string): Ma
     )
 }
 
-async function uninstallOwnedEntries(state: ManagedInstallState): Promise<boolean> {
+async function uninstallOwnedEntries(state: ManagedInstallState, context: SyncContext): Promise<boolean> {
   const entries = new Map<string, ManagedInstallRecord>()
   for (const entry of [...state.entries, ...discoverOwnedEntries(state.deploymentId, state.workspaceOrigin)]) {
     entries.set(recordKey(entry), entry)
   }
   for (const entry of entries.values()) {
+    context.assertCurrent()
     if (!hasExactOwnership(state.deploymentId, state.workspaceOrigin, entry)) {
       console.warn(`${LOG_TAG}: refusing to remove unowned ${entry.packageName}@${entry.version}`)
       continue
@@ -111,39 +154,39 @@ async function uninstallOwnedEntries(state: ManagedInstallState): Promise<boolea
   return true
 }
 
-async function downloadVerifiedBundle(entry: DeploymentManagedMiniapp): Promise<string> {
+function removeCachedBundle(file: File): void {
+  try {
+    if (file.exists) file.delete()
+  } catch {
+    // Cache cleanup must never change the outcome of an installation.
+  }
+}
+
+async function downloadVerifiedBundle(entry: DeploymentManagedMiniapp, context: SyncContext): Promise<string> {
   const downloadDir = new Directory(Paths.cache, "deployment_managed_miniapps")
   if (!downloadDir.exists) downloadDir.create()
-  const target = new File(downloadDir, `${entry.packageName}-${entry.version}.zip`)
+  const target = new File(downloadDir, `${context.id}-${entry.packageName}-${entry.version}.zip`)
   if (target.exists) target.delete()
 
-  let output: File
   try {
-    output = await File.downloadFileAsync(entry.bundleUrl, target, {idempotent: true})
+    const output = await File.downloadFileAsync(entry.bundleUrl, target, {idempotent: true})
+    context.assertCurrent()
+    const size = output.size
+    if (size == null || size > MAX_BUNDLE_BYTES) {
+      throw new Error(`bundle exceeds ${MAX_BUNDLE_BYTES} bytes (${size ?? "unknown"})`)
+    }
+    const bytes = await output.bytes()
+    const actualSha256 = await sha256Hex(bytes)
+    context.assertCurrent()
+    if (actualSha256 !== entry.sha256.toLowerCase()) {
+      throw new Error(`bundle SHA-256 mismatch: expected ${entry.sha256}, got ${actualSha256}`)
+    }
+    preflightMiniappZip(bytes)
+    return output.uri
   } catch (error) {
-    throw new Error(`bundle download failed: ${(error as Error)?.message ?? error}`)
+    removeCachedBundle(target)
+    throw error
   }
-  const size = output.size
-  if (size == null || size > MAX_BUNDLE_BYTES) {
-    try {
-      output.delete()
-    } catch {
-      // Best-effort cache cleanup.
-    }
-    throw new Error(`bundle exceeds ${MAX_BUNDLE_BYTES} bytes (${size ?? "unknown"})`)
-  }
-  const bytes = await output.bytes()
-  const actualSha256 = await sha256Hex(bytes)
-  if (actualSha256 !== entry.sha256.toLowerCase()) {
-    try {
-      output.delete()
-    } catch {
-      // Best-effort cache cleanup. The bundle is never passed to AppRegistry.
-    }
-    throw new Error(`bundle SHA-256 mismatch: expected ${entry.sha256}, got ${actualSha256}`)
-  }
-  preflightMiniappZip(bytes)
-  return output.uri
 }
 
 async function installEntry(
@@ -151,7 +194,9 @@ async function installEntry(
   workspaceOrigin: string,
   entry: DeploymentManagedMiniapp,
   previous: ManagedInstallRecord | undefined,
+  context: SyncContext,
 ): Promise<boolean> {
+  context.assertCurrent()
   const installedVersions = appRegistry.getInstalledVersions(entry.packageName)
   const desiredIdentity = appRegistry.getReleaseIdentity(entry.packageName, entry.version)
   const desiredOwnedByDeployment =
@@ -169,51 +214,95 @@ async function installEntry(
       appRegistry.setActiveVersion(entry.packageName, entry.version)
       return true
     }
-    console.warn(`${LOG_TAG}: refusing unverified existing ${entry.packageName}@${entry.version}`)
-    return false
+    if (desiredIdentity?.source === "deployment_manifest") {
+      console.warn(`${LOG_TAG}: refusing unverified existing ${entry.packageName}@${entry.version}`)
+      return false
+    }
+    // An older logout may have erased provenance while leaving this state and
+    // the files intact. Re-download and verify before recovering ownership.
   } else if (desiredOwnedByDeployment) {
     // The install completed but ownership state was not persisted (for
     // example, the app stopped between those two operations). Recover it.
     appRegistry.setActiveVersion(entry.packageName, entry.version)
     return true
-  } else if (installedVersions.includes(entry.version)) {
+  } else if (installedVersions.includes(entry.version) && desiredIdentity?.source === "deployment_manifest") {
     console.warn(`${LOG_TAG}: refusing to replace existing unowned ${entry.packageName}@${entry.version}`)
     return false
   }
 
-  const desiredWasInstalled = installedVersions.includes(entry.version)
+  const isUpdate = installedVersions.length > 0 && !installedVersions.includes(entry.version)
+  if (isUpdate && miniappLauncher.isRunning(entry.packageName) && !canAskToUpdate(entry.packageName)) {
+    // Like a Store release, an update the user would not be asked about now is
+    // not downloaded: it waits until the miniapp closes or a prompt can appear.
+    markMiniappUpdateDeferred(entry.packageName)
+    console.log(`${LOG_TAG}: ${entry.packageName}@${entry.version} waits until the open miniapp closes`)
+    return false
+  }
+
+  let zipPath: string | undefined
   try {
-    const zipPath = await downloadVerifiedBundle(entry)
-    const result = await appRegistry.installFromLocalZip(zipPath, {
+    zipPath = await waitForDownload(downloadVerifiedBundle(entry, context), context.signal)
+    context.assertCurrent()
+    if (shouldSkipMiniappInstall(entry.packageName)) return false
+    const adoptIdenticalInstalledVersion = desiredIdentity?.source !== "deployment_manifest"
+    const release = {
       expectedPackageName: entry.packageName,
       expectedVersion: entry.version,
       rejectExistingVersion: true,
       releaseIdentity: {
-        source: "deployment_manifest",
+        source: "deployment_manifest" as const,
         deploymentId,
         deploymentOrigin: workspaceOrigin,
         bundleSha256: entry.sha256.toLowerCase(),
       },
-    })
+    }
+    if (isUpdate) {
+      // A new version of an installed miniapp updates like a Store release: an
+      // idle one at once, an open one after asking. "Not now" waits until it
+      // closes, when its deferred update syncs the workspace again.
+      await installMiniappRelease(
+        {localZipPath: zipPath, adoptIdenticalInstalledVersion},
+        {...release, onlyIfStopped: true, askIfRunning: true, isCancelled: () => context.signal.aborted},
+      )
+      return true
+    }
+    const result = await appRegistry.installFromLocalZip(zipPath, {...release, adoptIdenticalInstalledVersion})
     if (result.is_error()) throw result.error
     return true
   } catch (error) {
-    if (!desiredWasInstalled && appRegistry.getInstalledVersions(entry.packageName).includes(entry.version)) {
-      const cleanup = await appRegistry.uninstall(entry.packageName, entry.version)
-      if (cleanup.is_error()) console.warn(`${LOG_TAG}: failed to clean partial install`, cleanup.error)
+    if (error instanceof SupersededSync) throw error
+    if (error instanceof MiniappInstallCancelledError) throw new SupersededSync()
+    if (error instanceof MiniappRunningError) {
+      console.log(`${LOG_TAG}: ${entry.packageName}@${entry.version} waits until the open miniapp closes`)
+      return false
     }
+    // AppRegistry owns rollback of the directory it creates. A pre-download
+    // existence snapshot cannot establish ownership of a later installation.
     console.warn(`${LOG_TAG}: failed to install ${entry.packageName}@${entry.version}`, error)
     return false
+  } finally {
+    if (zipPath) {
+      removeCachedBundle(new File(zipPath))
+    }
   }
 }
 
-async function syncWorkspace(deployment: Extract<ActiveDeployment, {kind: "workspace"}>): Promise<void> {
+/** An open miniapp's update asks first; that is possible only for one the user sees, when a prompt may appear. */
+function canAskToUpdate(packageName: string): boolean {
+  return miniappLauncher.isProjectedRunning(packageName) && canShowRunningUpdatePrompt(packageName)
+}
+
+async function syncWorkspace(
+  deployment: Extract<ActiveDeployment, {kind: "workspace"}>,
+  context: SyncContext,
+): Promise<void> {
   let state = readState()
   if (
     state &&
     (state.deploymentId !== deployment.manifest.deploymentId || state.workspaceOrigin !== deployment.workspaceOrigin)
   ) {
-    if (!(await uninstallOwnedEntries(state))) return
+    if (!(await uninstallOwnedEntries(state, context))) return
+    context.assertCurrent()
     state = null
     writeState(null)
   }
@@ -222,13 +311,23 @@ async function syncWorkspace(deployment: Extract<ActiveDeployment, {kind: "works
   const currentEntries = new Map<string, ManagedInstallRecord>()
   for (const entry of [...(state?.entries ?? []), ...recoveredEntries]) currentEntries.set(recordKey(entry), entry)
   const nextEntries = new Map(currentEntries)
-  const desiredNames = new Set(deployment.manifest.miniapps.managed.map((entry) => entry.packageName))
+  const desiredNames = new Set(
+    deployment.manifest.miniapps.managed
+      .filter((entry) => !shouldSkipMiniappInstall(entry.packageName))
+      .map((entry) => entry.packageName),
+  )
 
   for (const entry of deployment.manifest.miniapps.managed) {
+    context.assertCurrent()
+    if (shouldSkipMiniappInstall(entry.packageName)) {
+      console.log(`${LOG_TAG}: skipping platform-hidden ${entry.packageName}@${entry.version}`)
+      continue
+    }
     const previous = [...currentEntries.values()].find(
       (candidate) => candidate.packageName === entry.packageName && candidate.version === entry.version,
     )
-    if (!(await installEntry(deployment.manifest.deploymentId, deployment.workspaceOrigin, entry, previous))) continue
+    if (!(await installEntry(deployment.manifest.deploymentId, deployment.workspaceOrigin, entry, previous, context)))
+      continue
 
     const next = {packageName: entry.packageName, version: entry.version, sha256: entry.sha256.toLowerCase()}
     nextEntries.set(recordKey(next), next)
@@ -240,7 +339,12 @@ async function syncWorkspace(deployment: Extract<ActiveDeployment, {kind: "works
       workspaceOrigin: deployment.workspaceOrigin,
       entries: [...nextEntries.values()],
     })
+    // An unzip already committing when cancelled must finish before the next
+    // reconciliation. Record its ownership so that reconciliation can remove
+    // it; no newer workspace can have written state while we hold the queue.
+    context.assertCurrent()
     for (const old of [...nextEntries.values()]) {
+      context.assertCurrent()
       if (old.packageName !== entry.packageName || old.version === entry.version) continue
       if (!hasExactOwnership(deployment.manifest.deploymentId, deployment.workspaceOrigin, old)) {
         nextEntries.delete(recordKey(old))
@@ -253,6 +357,7 @@ async function syncWorkspace(deployment: Extract<ActiveDeployment, {kind: "works
       }
       nextEntries.delete(recordKey(old))
     }
+    context.assertCurrent()
     writeState({
       schemaVersion: 1,
       deploymentId: deployment.manifest.deploymentId,
@@ -262,9 +367,15 @@ async function syncWorkspace(deployment: Extract<ActiveDeployment, {kind: "works
   }
 
   for (const previous of [...nextEntries.values()]) {
+    context.assertCurrent()
     if (desiredNames.has(previous.packageName)) continue
     if (!hasExactOwnership(deployment.manifest.deploymentId, deployment.workspaceOrigin, previous)) {
       nextEntries.delete(recordKey(previous))
+      continue
+    }
+    if (miniappLauncher.isRunning(previous.packageName)) {
+      // The workspace removed a miniapp that is open: it goes when it closes.
+      markMiniappUpdateDeferred(previous.packageName)
       continue
     }
     const uninstall = await appRegistry.uninstall(previous.packageName, previous.version)
@@ -273,6 +384,7 @@ async function syncWorkspace(deployment: Extract<ActiveDeployment, {kind: "works
       continue
     }
     nextEntries.delete(recordKey(previous))
+    context.assertCurrent()
     writeState({
       schemaVersion: 1,
       deploymentId: deployment.manifest.deploymentId,
@@ -281,6 +393,7 @@ async function syncWorkspace(deployment: Extract<ActiveDeployment, {kind: "works
     })
   }
 
+  context.assertCurrent()
   writeState({
     schemaVersion: 1,
     deploymentId: deployment.manifest.deploymentId,
@@ -290,27 +403,57 @@ async function syncWorkspace(deployment: Extract<ActiveDeployment, {kind: "works
 }
 
 export const deploymentManagedMiniappSync = {
-  async sync(deployment: ActiveDeployment): Promise<void> {
-    try {
-      if (deployment.kind === "workspace") {
-        await syncWorkspace(deployment)
-        return
-      }
+  cancel(): Promise<void> {
+    activeSync?.abort()
+    return reconciliation
+  },
 
-      const state = readState()
-      if (state) {
-        if (await uninstallOwnedEntries(state)) writeState(null)
-        return
-      }
-      // Recover installs created before the ownership state file was flushed.
-      const orphaned = appRegistry.getDeploymentOwnedReleases()
-      for (const {packageName, version} of orphaned) {
-        const result = await appRegistry.uninstall(packageName, version)
-        if (result.is_error())
-          console.warn(`${LOG_TAG}: failed to remove orphan ${packageName}@${version}`, result.error)
-      }
-    } catch (error) {
-      console.warn(`${LOG_TAG}: reconciliation failed`, error)
+  sync(deployment: ActiveDeployment): Promise<void> {
+    if (deploymentStore.getActive() !== deployment) return Promise.resolve()
+    activeSync?.abort()
+    const controller = new AbortController()
+    activeSync = controller
+    const context: SyncContext = {
+      id: ++nextSyncId,
+      signal: controller.signal,
+      assertCurrent: () => {
+        if (controller.signal.aborted || deploymentStore.getActive() !== deployment) throw new SupersededSync()
+      },
     }
+    const unsubscribe = deploymentStore.subscribe(() => {
+      if (deploymentStore.getActive() !== deployment) controller.abort()
+    })
+    reconciliation = reconciliation.then(async () => {
+      try {
+        context.assertCurrent()
+        if (deployment.kind === "workspace") {
+          await syncWorkspace(deployment, context)
+          return
+        }
+
+        const state = readState()
+        if (state) {
+          if (await uninstallOwnedEntries(state, context)) {
+            context.assertCurrent()
+            writeState(null)
+          }
+          return
+        }
+        // Recover installs created before the ownership state file was flushed.
+        const orphaned = appRegistry.getDeploymentOwnedReleases()
+        for (const {packageName, version} of orphaned) {
+          context.assertCurrent()
+          const result = await appRegistry.uninstall(packageName, version)
+          if (result.is_error())
+            console.warn(`${LOG_TAG}: failed to remove orphan ${packageName}@${version}`, result.error)
+        }
+      } catch (error) {
+        if (!(error instanceof SupersededSync)) console.warn(`${LOG_TAG}: reconciliation failed`, error)
+      } finally {
+        unsubscribe()
+        if (activeSync === controller) activeSync = undefined
+      }
+    })
+    return reconciliation
   },
 }

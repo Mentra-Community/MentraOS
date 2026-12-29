@@ -1,20 +1,16 @@
 # Cloud V2 websites on Cloudflare Pages
 
-Cloud V2 has three browser surfaces:
+MentraOS deploys the admin console and the sign-in site:
 
 | Surface | Local package | Pages project pattern | Hostname pattern |
 | --- | --- | --- | --- |
-| Developer console | `websites/console` | `mentra-console2-<env>` | `console2.<env>.mentraglass.com` |
 | Admin console | `websites/admin` | `mentra-admin-<env>` | `admin.<env>.mentraglass.com` |
-| Enterprise portal | `websites/portal` | `mentra-enterprise-portal-<env>` | `portal.<env>.mentraglass.com` |
 
-Production hostnames omit the environment label:
+Production hostnames omit the environment label (`admin.mentraglass.com`).
 
-| Surface | Production hostname |
-| --- | --- |
-| Developer console | `console2.mentraglass.com` |
-| Admin console | `admin.mentraglass.com` |
-| Enterprise portal | `portal.mentraglass.com` |
+The workspace portal (`portal.mentraglass.com`, the `mentra-enterprise-portal-<env>`
+projects), Mentra Console and the Store website are separate, closed-source
+sites, deployed outside MentraOS.
 
 Use one Pages project per surface per environment. That keeps each website's
 `CORE_URL` plain and prevents dev, staging, and production domains from
@@ -24,9 +20,9 @@ depending on branch-preview behavior.
 
 | Branch | Workflow target | Pages projects |
 | --- | --- | --- |
-| `dev` | dev | `mentra-console2-dev`, `mentra-admin-dev`, `mentra-enterprise-portal-dev` |
-| `staging` | staging | `mentra-console2-staging`, `mentra-admin-staging`, `mentra-enterprise-portal-staging` |
-| `main` | prod | `mentra-console2-prod`, `mentra-admin-prod`, `mentra-enterprise-portal-prod` |
+| `dev` | dev | `mentra-admin-dev` |
+| `staging` | staging | `mentra-admin-staging` |
+| `main` | prod | `mentra-admin-prod` |
 
 The workflow can also be run manually from a PR branch with an explicit
 environment and site selection. The environment comes from the website URL and
@@ -36,7 +32,7 @@ Each website is a static React bundle plus a Pages Function at `/api/*`. The
 function proxies API requests to `CORE_URL` so browser auth stays same-origin:
 
 ```text
-browser -> https://console2.dev.mentraglass.com/api/... -> CORE_URL/api/...
+browser -> https://admin.dev.mentraglass.com/api/... -> CORE_URL/api/...
 ```
 
 Required Pages environment variable:
@@ -52,7 +48,7 @@ Deploy manually:
 
 ```bash
 bun run deploy:pages dev
-bun run deploy:pages staging console
+bun run deploy:pages staging admin
 ```
 
 Attach custom domains through the Pages Domains API or Cloudflare dashboard.

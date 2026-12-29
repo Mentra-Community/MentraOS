@@ -1,5 +1,4 @@
 import {AsyncResult, result as Res} from "typesafe-ts"
-
 import {storage} from "@/utils/storage"
 import {SETTINGS, engine} from "@mentra/engine"
 
@@ -60,9 +59,19 @@ const migrations: Migration[] = [
       }
     },
   },
+  {
+    version: 5,
+    run: async () => {
+      // Reserved: earlier PR builds unconditionally unhid iOS Call here.
+      // Current visibility is reconciled at every boot and explicit opt-in,
+      // including on devices that already ran this migration.
+    },
+  },
 ]
 
-const migration_version_key = "migration_version"
+/** The storage key of the last migration this phone ran. Logout keeps it: see LogoutUtils. */
+export const MIGRATION_VERSION_KEY = "migration_version"
+const migration_version_key = MIGRATION_VERSION_KEY
 const current_version = migrations.length
 
 const runMigrations = (fromVersion: number): AsyncResult<void, Error> => {

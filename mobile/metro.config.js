@@ -30,6 +30,14 @@ config.resolver.sourceExts = [...config.resolver.sourceExts, "svg"]
 // Add HTML to asset extensions
 config.resolver.assetExts = [...config.resolver.assetExts, "html"]
 
+// Gradle replaces these directories during native builds. Watching them can
+// crash Metro with ENOENT while JavaScript development is running alongside Gradle.
+const previousBlockList = config.resolver.blockList
+config.resolver.blockList = [
+  ...(Array.isArray(previousBlockList) ? previousBlockList : previousBlockList ? [previousBlockList] : []),
+  /[/\\](?:android|ios)[/\\](?:[^/\\]+[/\\])?(?:build(?:Output_[^/\\]+)?|\.gradle|\.cxx|Pods)(?:[/\\]|$)/,
+]
+
 // Watch the local modules and Cloud V2 client/protocol sources for changes.
 config.watchFolders = [
   path.resolve(__dirname, "./modules/bluetooth-sdk"),
@@ -105,10 +113,11 @@ const MINIAPP_ALIASES = {
 // module (cold boots land on "Unmatched Route") and breaks components into
 // `undefined`. Forcing these to the app's own copy makes resolution immune to
 // install-layout drift.
+// They resolve as if imported from the app's root, which finds the app's copy
+// first and still honors each package's "exports" map (react-native/setup-env,
+// for one, exists only there).
 const SINGLETONS = ["react-native", "expo", "react"]
-const singletonPath = Object.fromEntries(
-  SINGLETONS.map((name) => [name, path.resolve(__dirname, "node_modules", name)]),
-)
+const APP_ORIGIN = path.join(__dirname, "package.json")
 
 const baseResolveRequest = config.resolver.resolveRequest
 config.resolver.resolveRequest = (context, moduleName, platform) => {
@@ -123,9 +132,11 @@ config.resolver.resolveRequest = (context, moduleName, platform) => {
   }
   for (const name of SINGLETONS) {
     if (moduleName === name || moduleName.startsWith(`${name}/`)) {
-      const target =
-        moduleName === name ? singletonPath[name] : path.join(singletonPath[name], moduleName.slice(name.length + 1))
-      return (baseResolveRequest ?? context.resolveRequest)(context, target, platform)
+      return (baseResolveRequest ?? context.resolveRequest)(
+        {...context, originModulePath: APP_ORIGIN},
+        moduleName,
+        platform,
+      )
     }
   }
   // @mentra/engine (+ /ota) -> TypeScript SOURCE. The package
@@ -150,6 +161,16 @@ config.resolver.resolveRequest = (context, moduleName, platform) => {
   }
   if (moduleName === "@mentra/engine/ota") {
     return (baseResolveRequest ?? context.resolveRequest)(context, path.join(ENGINE_SRC, "react/index"), platform)
+  }
+  if (moduleName === "@mentra/engine/pairing") {
+    return (baseResolveRequest ?? context.resolveRequest)(context, path.join(ENGINE_SRC, "react/pairing"), platform)
+  }
+  if (moduleName === "@mentra/engine/miniapp-links") {
+    return (baseResolveRequest ?? context.resolveRequest)(
+      context,
+      path.join(ENGINE_SRC, "miniapp-links/index"),
+      platform,
+    )
   }
   const miniappAlias = MINIAPP_ALIASES[moduleName]
   if (miniappAlias) return (baseResolveRequest ?? context.resolveRequest)(context, miniappAlias, platform)

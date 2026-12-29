@@ -5,6 +5,7 @@ import {deploymentStore} from "./store"
 const MODEL_IDS: Record<string, string> = {
   [DeviceTypes.SIMULATED]: "simulated-glasses",
   [DeviceTypes.LIVE]: "mentra-live",
+  [DeviceTypes.LIVE_2]: "mentra-live-2",
   [DeviceTypes.G1]: "even-realities-g1",
   [DeviceTypes.G2]: "even-realities-g2",
   [DeviceTypes.MACH1]: "mentra-mach1",

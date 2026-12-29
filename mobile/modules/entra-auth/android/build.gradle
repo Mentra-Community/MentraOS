@@ -10,10 +10,17 @@ useCoreDependencies()
 useExpoPublishing()
 useDefaultAndroidSdkVersions()
 
+// Microsoft's Intune App SDK, from the Maven repository the app's prebuild adds (plugin/withIntune.js).
+def intuneSdk = new groovy.json.JsonSlurper().parse(file("../intune-sdk.json")).android
+
 android {
   namespace "com.mentra.entraauth"
 }
 
 dependencies {
   implementation 'com.microsoft.identity.client:msal:8.4.1'
+  implementation "com.microsoft.intune.mam:intune-mam-sdk:${intuneSdk.version}"
+  testImplementation 'junit:junit:4.13.2'
+  // Android's org.json is a stub in JVM tests.
+  testImplementation 'org.json:json:20240303'
 }

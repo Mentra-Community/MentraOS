@@ -4,7 +4,7 @@ import {tmpdir} from "node:os"
 import path from "node:path"
 import test from "node:test"
 
-import {inspectDeployment, publishDeployment, uploadAutomaticDeployment} from "./sonatype-central-deployment.mjs"
+import {inspectDeployment, uploadDeployment} from "./sonatype-central-deployment.mjs"
 
 const deploymentId = "28570f16-da32-4c14-bd2e-c1acc0782365"
 const deploymentName = "mentra-3.1.0-beta.57-android-sdk"
@@ -35,7 +35,7 @@ function jsonResponse(value, status = 200) {
 
 test("uploads an automatically published deployment and returns a durable recovery record", async () => {
   let request
-  const result = await uploadAutomaticDeployment({
+  const result = await uploadDeployment({
     bundle: bundle(),
     token: "token",
     deploymentName,
@@ -52,69 +52,7 @@ test("uploads an automatically published deployment and returns a durable recove
   assert.equal(result.deploymentId, deploymentId)
   assert.equal(result.bundleSha256.length, 64)
   assert.deepEqual(result.expectedPurls, expectedPurls)
-})
-
-test("publishes a persisted deployment only after validation", async () => {
-  const states = ["PENDING", "VALIDATED", "VALIDATED", "PUBLISHING", "PUBLISHED"]
-  let publicationRequests = 0
-  const result = await publishDeployment({
-    record: record(),
-    token: "token",
-    fetchImpl: async (url) => {
-      if (String(url).includes(`/deployment/${deploymentId}`)) {
-        publicationRequests += 1
-        return new Response(null, {status: 204})
-      }
-      const deploymentState = states.shift()
-      return jsonResponse({
-        deploymentId,
-        deploymentName,
-        deploymentState,
-        purls: deploymentState === "PUBLISHED" ? expectedPurls : [],
-      })
-    },
-    sleepImpl: async () => {},
-  })
-
-  assert.equal(publicationRequests, 1)
-  assert.equal(result.deploymentState, "PUBLISHED")
-})
-
-test("resumes a publishing deployment without sending another publication request", async () => {
-  const states = ["PUBLISHING", "PUBLISHED"]
-  let publicationRequests = 0
-  await publishDeployment({
-    record: record(),
-    token: "token",
-    fetchImpl: async (url) => {
-      if (String(url).includes(`/deployment/${deploymentId}`)) publicationRequests += 1
-      const deploymentState = states.shift()
-      return jsonResponse({deploymentId, deploymentName, deploymentState, purls: expectedPurls})
-    },
-    sleepImpl: async () => {},
-  })
-  assert.equal(publicationRequests, 0)
-})
-
-test("accepts published deployment while optional PURLs are absent", async () => {
-  let publicationRequests = 0
-  const result = await publishDeployment({
-    record: record(),
-    token: "token",
-    fetchImpl: async (url) => {
-      if (String(url).includes(`/deployment/${deploymentId}`)) publicationRequests += 1
-      return jsonResponse({
-        deploymentId,
-        deploymentName,
-        deploymentState: "PUBLISHED",
-        purls: [],
-      })
-    },
-    sleepImpl: async () => {},
-  })
-
-  assert.equal(publicationRequests, 0)
-  assert.deepEqual(result.purls, [])
+  assert.equal(result.publishingType, "AUTOMATIC")
 })
 
 test("replaces a persisted deployment only after Sonatype reports it failed", async () => {
@@ -144,17 +82,5 @@ test("resumes a published deployment when status PURLs are incomplete", async ()
   })
 
   assert.equal(result.disposition, "resume")
-  assert.deepEqual(result.purls, [expectedPurls[0]])
-})
-
-test("preserves partial published PURLs for observability", async () => {
-  const result = await publishDeployment({
-    record: record(),
-    token: "token",
-    fetchImpl: async () =>
-      jsonResponse({deploymentId, deploymentName, deploymentState: "PUBLISHED", purls: [expectedPurls[0]]}),
-    sleepImpl: async () => {},
-  })
-
   assert.deepEqual(result.purls, [expectedPurls[0]])
 })

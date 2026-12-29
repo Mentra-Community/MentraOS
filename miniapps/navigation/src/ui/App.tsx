@@ -2,16 +2,34 @@ import {useEffect, useState} from "react"
 import {useColorScheme} from "@mentra/miniapp/ui"
 
 import "@/shared/channels"
-import {RouterProvider, useRouter} from "@/ui/router"
+import {RouterProvider, routeFor, useRouter} from "@/ui/router"
 import {NavigationPage} from "@/ui/pages/NavigationPage/NavigationPage"
 import {AddPlacePage} from "@/ui/pages/AddPlacePage"
 import {SettingsPage} from "@/ui/pages/SettingsPage"
+import {FOCUS_SEARCH_EVENT} from "@/ui/pages/NavigationPage/components/LocationSearch/LocationSearch"
 import {getMapbox} from "@/ui/lib/mapbox"
 import {ToastProvider} from "@/ui/components/Toast/Toast"
 
 function Pages() {
-  const {route, pop} = useRouter()
+  const {route, pop, goTo} = useRouter()
   const [savedPlacesVersion, setSavedPlacesVersion] = useState(0)
+
+  // The `ui_navigate` action (e.g. Mentra AI on "navigation settings"): the route sent while this screen is up, or the
+  // one queued before it loaded. See background/uiNavigate.ts. "/search" is the map with its search field focused.
+  useEffect(() => {
+    const show = (path: string) => {
+      const r = routeFor(path)
+      if (!r) return
+      goTo(r)
+      if (path === "/search") setTimeout(() => window.dispatchEvent(new Event(FOCUS_SEARCH_EVENT)), 0)
+    }
+    const off = mentra.on("ui:navigate", ({route}) => show(route))
+    mentra.request("ui:take-navigate", undefined).then(
+      (queued) => queued && show(queued.route),
+      () => {},
+    )
+    return off
+  }, [goTo])
 
   // No AnimatePresence wrapper. iOS WKWebView owns the back-swipe
   // animation natively — its snapshot at the moment of history.pushState

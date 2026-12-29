@@ -1,5 +1,6 @@
-import {RefObject, useCallback, useEffect, useRef, useState} from "react"
-import {View, Dimensions, Pressable, Platform, BackHandler} from "react-native"
+import {useFocusEffect} from "expo-router"
+import {RefObject, useCallback, useEffect, useRef, useState, type ComponentRef} from "react"
+import {View, Pressable, Platform, BackHandler, useWindowDimensions} from "react-native"
 import {Image, useImage} from "expo-image"
 import {Text} from "@/components/ignite/"
 import Animated, {
@@ -13,26 +14,42 @@ import Animated, {
   SharedValue,
   useAnimatedReaction,
   useAnimatedProps,
+  Easing,
 } from "react-native-reanimated"
 import {Gesture, GestureDetector} from "react-native-gesture-handler"
 import {runOnJS, scheduleOnRN} from "react-native-worklets"
-import {BgTimer, saveLastOpenTime, sortAppsByLastOpenTime, engine, type ClientApp, useActiveApps, useSetForeground} from "@mentra/engine"
+import {
+  BgTimer,
+  saveLastOpenTime,
+  sortAppsByLastOpenTime,
+  engine,
+  type ClientApp,
+  useActiveApps,
+  useForegroundApp,
+  useSetForeground,
+} from "@mentra/engine"
 import AppIcon from "@/components/home/AppIcon"
 import {isOfflineHosted} from "@/components/miniapp/offlineHostedPackages"
 import {useSaferAreaInsets} from "@/contexts/SaferAreaContext"
 import {useNavigationStore} from "@/stores/navigation"
+import {SWITCHER_CARD_RADIUS, setMiniappOpeningAnimation, useMiniappPresentationStore} from "@/stores/miniappLaunch"
+import {miniappIconRect, setMiniappZoomOrigin} from "@/stores/miniappZoom"
 import {SETTINGS, useSetting} from "@mentra/engine"
 import {BlurView} from "expo-blur"
 import GlassView from "@/components/ui/GlassView"
 import {hapticBuzz} from "@/utils/utils"
 import {storage} from "@/utils/storage"
+import {translate} from "@/i18n"
 
-const {width: SCREEN_WIDTH, height: SCREEN_HEIGHT} = Dimensions.get("window")
 const CARD_SCALE = 0.67
-const CARD_WIDTH = SCREEN_WIDTH * CARD_SCALE
-const CARD_HEIGHT = SCREEN_HEIGHT * CARD_SCALE
 const CARD_SPACING = 0
+const CARD_RADIUS = SWITCHER_CARD_RADIUS
+/** The card's header (icon and name) above its screenshot. */
+const CARD_HEADER_HEIGHT = 48
 const DISMISS_THRESHOLD = -180
+/** A dismissed card fades out this fast; then the cards beside it close its slot (GAP_CLOSE). */
+const DISMISS_FADE_MS = 120
+const GAP_CLOSE = {duration: 160, easing: Easing.out(Easing.cubic)}
 const VELOCITY_THRESHOLD = -800
 
 interface AppCard {
@@ -42,21 +59,47 @@ interface AppCard {
   color?: string
 }
 
+/** Where a card's screenshot is on screen, relative to the cards' row. */
+interface CardFrame {
+  x: number
+  y: number
+  width: number
+  height: number
+  radius: number
+}
+
 interface AppCardItemProps {
   app: ClientApp
-  index: number
   onDismiss: (packageName: string) => void
-  onSelect: (packageName: string) => void
+  onSelect: (packageName: string, frame: CardFrame) => void
   translateX: SharedValue<number>
-  count: number
+  cardOrder: SharedValue<string[]>
+  gapIndex: SharedValue<number>
+  gapSize: SharedValue<number>
+  gapBefore: SharedValue<number>
 }
 
 const AnimatedPressable = Animated.createAnimatedComponent(Pressable)
 
-function AppCardItem({app, index, count, translateX, onDismiss, onSelect}: AppCardItemProps) {
+/** Card geometry follows the window, so rotating a tablet resizes the tray. */
+function useSwitcherMetrics() {
+  const {width, height} = useWindowDimensions()
+  return {SCREEN_WIDTH: width, SCREEN_HEIGHT: height, CARD_WIDTH: width * CARD_SCALE, CARD_HEIGHT: height * CARD_SCALE}
+}
+
+function AppCardItem({
+  app,
+  translateX,
+  cardOrder,
+  gapIndex,
+  gapSize,
+  gapBefore,
+  onDismiss,
+  onSelect,
+}: AppCardItemProps) {
+  const {SCREEN_WIDTH, SCREEN_HEIGHT, CARD_WIDTH, CARD_HEIGHT} = useSwitcherMetrics()
   const translateY = useSharedValue(0)
   const cardOpacity = useSharedValue(1)
-  const animatedIndex = useSharedValue(index)
   const loadedImage = useImage(
     app.screenshot ??
       "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkAAIAAAoAAv/lxKUAAAAASUVORK5CYII=",
@@ -77,25 +120,16 @@ function AppCardItem({app, index, count, translateX, onDismiss, onSelect}: AppCa
     storage.save(`app_screenshot_aspect_ratio`, imageAspectRatio)
   }
 
-  useEffect(() => {
-    if (animatedIndex.value < index && index == count - 1) {
-      // teleport to the end of the list if we're updating the order:
-      animatedIndex.value = withTiming(index, {duration: 0})
-      return
-    }
-    // otherwise, animate as normal:
-    if (index != animatedIndex.value) {
-      animatedIndex.value = withSpring(index, {damping: 200, stiffness: 200})
-    }
-  }, [index])
-
   const dismissCard = useCallback(() => {
     onDismiss(app.packageName)
   }, [app.packageName, onDismiss])
 
-  const selectCard = useCallback(() => {
-    onSelect(app.packageName)
-  }, [app.packageName, onSelect])
+  const selectCard = useCallback(
+    (frame: CardFrame) => {
+      onSelect(app.packageName, frame)
+    },
+    [app.packageName, onSelect],
+  )
 
   const panGesture = Gesture.Pan()
     .activeOffsetY([-10, 10])
@@ -111,8 +145,10 @@ function AppCardItem({app, index, count, translateX, onDismiss, onSelect}: AppCa
       const shouldDismiss = translateY.value < DISMISS_THRESHOLD || event.velocityY < VELOCITY_THRESHOLD
 
       if (shouldDismiss) {
-        translateY.value = withTiming(-SCREEN_HEIGHT, {duration: 250})
-        cardOpacity.value = withTiming(0, {duration: 200}, () => {
+        scheduleOnRN(hapticBuzz)
+        // Gone quickly, carrying on up as it fades; the cards beside it then close the gap (AppSwitcher).
+        translateY.value = withTiming(translateY.value - SCREEN_HEIGHT * 0.15, {duration: DISMISS_FADE_MS})
+        cardOpacity.value = withTiming(0, {duration: DISMISS_FADE_MS}, () => {
           scheduleOnRN(dismissCard)
         })
       } else {
@@ -122,23 +158,22 @@ function AppCardItem({app, index, count, translateX, onDismiss, onSelect}: AppCa
       }
     })
 
-  const tapGesture = Gesture.Tap().onEnd(() => {
-    scheduleOnRN(selectCard)
-  })
-
-  const composedGesture = Gesture.Exclusive(panGesture, tapGesture)
-
   let cardWidth = CARD_WIDTH + CARD_SPACING
 
-  const cardAnimatedStyle = useAnimatedStyle(() => {
-    let animIndex = animatedIndex.value
+  // The card's transform, from the strip's offset: where it slides to, and how much it shrinks. It takes the shared
+  // values' contents, not the shared values: a style updates only on the shared values its own closure reads.
+  const cardTransform = (stripX: number, order: string[], gapAt: number, gap: number, before: number, ty: number) => {
+    "worklet"
+    const animIndex = Math.max(0, order.indexOf(app.packageName))
 
     // let stat = -animIndex * cardWidth
     // let stat = -index * cardWidth // use real index for stat!!
     let stat = 0
 
     // let howFar = SCREEN_WIDTH / 4
-    let lin = translateX.value / cardWidth + animIndex
+    // A dismissed card leaves a slot behind that closes over time, so the
+    // cards after it slide in instead of jumping one slot.
+    let lin = stripX / cardWidth + animIndex + (animIndex >= gapAt ? gap : before)
     if (lin < 0) {
       lin = 0
     }
@@ -156,16 +191,61 @@ function AppCardItem({app, index, count, translateX, onDismiss, onSelect}: AppCa
     // res = res - offset * animIndex
     res = res - offset
     // scale = 1
+    return {translateY: ty, scale, translateX: res}
+  }
 
+  // Where the card's screenshot is now, relative to the row: the card is laid out at the row's left edge and moved by
+  // its transform, about its centre (translateY, then scale, then translateX, scaled).
+  const cardFrame = (): CardFrame => {
+    "worklet"
+    const t = cardTransform(
+      translateX.value,
+      cardOrder.value,
+      gapIndex.value,
+      gapSize.value,
+      gapBefore.value,
+      translateY.value,
+    )
+    const width = CARD_WIDTH - 4
+    const height = CARD_HEIGHT - 24
+    const centerX = width / 2 + t.scale * t.translateX
+    // The screenshot's centre is below the card's by the header, less half of the 24 it is shorter than the card.
+    const centerY = CARD_HEIGHT / 2 + t.translateY + t.scale * (CARD_HEADER_HEIGHT - 12)
     return {
-      transform: [{translateY: translateY.value}, {scale: scale}, {translateX: res}],
+      x: centerX - (t.scale * width) / 2,
+      y: centerY - (t.scale * height) / 2,
+      width: t.scale * width,
+      height: t.scale * height,
+      radius: t.scale * CARD_RADIUS,
+    }
+  }
+
+  const tapGesture = Gesture.Tap().onEnd(() => {
+    scheduleOnRN(selectCard, cardFrame())
+  })
+
+  const composedGesture = Gesture.Exclusive(panGesture, tapGesture)
+
+  const cardAnimatedStyle = useAnimatedStyle(() => {
+    const t = cardTransform(
+      translateX.value,
+      cardOrder.value,
+      gapIndex.value,
+      gapSize.value,
+      gapBefore.value,
+      translateY.value,
+    )
+    return {
+      transform: [{translateY: t.translateY}, {scale: t.scale}, {translateX: t.translateX}],
       opacity: cardOpacity.value,
     }
   })
 
   const titleAnimatedStyle = useAnimatedStyle(() => {
-    let animIndex = animatedIndex.value
-    let lin = translateX.value / cardWidth + animIndex
+    const animIndex = Math.max(0, cardOrder.value.indexOf(app.packageName))
+    // A dismissed card leaves a slot behind that closes over time, so the
+    // cards after it slide in instead of jumping one slot.
+    let lin = translateX.value / cardWidth + animIndex + (animIndex >= gapIndex.value ? gapSize.value : gapBefore.value)
     if (lin < 0) {
       lin = 0
     }
@@ -199,6 +279,16 @@ function AppCardItem({app, index, count, translateX, onDismiss, onSelect}: AppCa
   return (
     <GestureDetector gesture={composedGesture}>
       <AnimatedPressable
+        accessible
+        accessibilityRole="button"
+        accessibilityLabel={app.name}
+        testID={`runningApps.miniapp.${app.packageName}`}
+        onAccessibilityTap={() => selectCard(cardFrame())}
+        accessibilityActions={[{name: "activate"}, {name: "dismiss", label: translate("navigation:closeMiniapp")}]}
+        onAccessibilityAction={({nativeEvent}) => {
+          if (nativeEvent.actionName === "activate") selectCard(cardFrame())
+          if (nativeEvent.actionName === "dismiss") dismissCard()
+        }}
         className="items-start"
         style={[
           {
@@ -220,8 +310,9 @@ function AppCardItem({app, index, count, translateX, onDismiss, onSelect}: AppCa
           </Animated.View>
         </View>
         <View
-          className="rounded-4xl overflow-hidden w-full shadow-2xl bg-primary-foreground"
+          className="overflow-hidden w-full shadow-2xl bg-primary-foreground"
           style={{
+            borderRadius: CARD_RADIUS,
             boxShadow: "0px 8px 32px 0px rgba(0, 0, 0, 0.2)",
             // height: imageHeight,
             height: CARD_HEIGHT - 24,
@@ -245,7 +336,7 @@ function AppCardItem({app, index, count, translateX, onDismiss, onSelect}: AppCa
 
 interface AppSwitcherProps {
   swipeProgress: SharedValue<number>
-  blurTargetRef: RefObject<View | null>
+  blurTargetRef: RefObject<ComponentRef<typeof View> | null>
 }
 
 // for testing:
@@ -272,26 +363,41 @@ interface AppSwitcherProps {
 const AnimatedBlurView = Animated.createAnimatedComponent(BlurView)
 
 export default function AppSwitcher({swipeProgress, blurTargetRef: _blurTargetRef}: AppSwitcherProps) {
+  const {SCREEN_WIDTH, CARD_WIDTH, CARD_HEIGHT} = useSwitcherMetrics()
   const translateX = useSharedValue(0)
   const offsetX = useSharedValue(0)
   const targetIndex = useSharedValue(0)
   const prevTranslationX = useSharedValue(0)
   const openX = useSharedValue(-1)
+  const cardOrder = useSharedValue<string[]>([])
+  const gapIndex = useSharedValue(0)
+  const gapSize = useSharedValue(0)
+  // The slot a card dismissed before the centered one leaves: the cards before it close it (-1 to 0).
+  const gapBefore = useSharedValue(0)
   const {push} = useNavigationStore.getState()
   const setForeground = useSetForeground()
   const insets = useSaferAreaInsets()
   let directApps = useActiveApps()
-  let [apps, setApps] = useState<ClientApp[]>([])
-  const prevAppsLength = useRef(0)
-  const [blurPointerEvents, setBlurPointerEvents] = useState<"auto" | "none">("none")
+  const [sortedApps, setApps] = useState<ClientApp[]>([])
+  const [dismissingPackages, setDismissingPackages] = useState<Set<string>>(() => new Set())
+  const startedStops = useRef(new Set<string>())
+  const closingPackageName = useMiniappPresentationStore((s) => s.closingPackageName)
+  const apps = sortedApps.filter(
+    (app) =>
+      !dismissingPackages.has(app.packageName) &&
+      app.packageName !== closingPackageName &&
+      directApps.some((active) => active.packageName === app.packageName),
+  )
   const [_androidBlur] = useSetting(SETTINGS.android_blur.key)
   const [showNoAppsMessage, setShowNoAppsMessage] = useState(true)
-  // JS-thread mirror of swipeProgress open-ness, so the Android hardware back
-  // gesture can dismiss the switcher (the switcher is an overlay, not a route,
-  // so navigation's back handler never sees it). Synced from the swipeProgress
-  // useAnimatedReaction below.
+  // Whether the switcher is fully open: the only state in which it takes touches, so a closed
+  // or closing switcher, invisible over Home, can never hold them. Synced from swipeProgress by
+  // the useAnimatedReaction below on every change, whatever it saw before.
   const [isOpen, setIsOpen] = useState(false)
+  const shownOpen = useSharedValue<boolean | null>(null)
   const dotsPanGestureRef = useRef(Gesture.Pan())
+  // The cards' row: where a tapped card's screenshot is on screen is its frame in this row, offset by the row's place.
+  const cardRowRef = useRef<ComponentRef<typeof View>>(null)
 
   // for testing:
   //   apps = [...DUMMY_APPS, ...apps]
@@ -301,49 +407,73 @@ export default function AppSwitcher({swipeProgress, blurTargetRef: _blurTargetRe
   //   return useAppletStatusStore.getState().apps.filter((a) => activePackageNames.includes(a.packageName))
   // }, [activePackageNames])
 
-  // While a card tap is mid-flight (selection → app opens under the drawer →
-  // drawer closes ~750ms later), the store updates several times
+  // While a card tap is mid-flight (selection → app opens → drawer is hidden),
+  // the store updates several times
   // (last-open-time save, foregrounded flip) and each poll would re-sort the
   // VISIBLE card stack — the tapped card jumps to the end of the list and the
   // whole strip thrashes left/right ("seizure" during open,
   // rep_01KY6D2EMFXC8JQKZH9EGMZ5G3). Freeze the rendered order for the whole
   // selection window and apply the final order once, after the close finishes.
   const selectionInFlight = useRef(false)
+  const [selectedPackage, setSelectedPackage] = useState<string | null>(null)
+  const foregroundApp = useForegroundApp()
+  const revealedPackageName = useMiniappPresentationStore((s) => s.revealedPackageName)
   const directAppsRef = useRef(directApps)
   directAppsRef.current = directApps
+
+  // A stop acknowledgment must clear its dismissal even while selection freezes
+  // the visible order. Otherwise a relaunch can inherit the old hidden marker.
+  useEffect(() => {
+    setDismissingPackages((pending) => {
+      const remaining = new Set([...pending].filter((pkg) => directApps.some((app) => app.packageName === pkg)))
+      return remaining.size === pending.size ? pending : remaining
+    })
+  }, [directApps])
 
   useEffect(() => {
     if (selectionInFlight.current) return
     let cancelled = false
     sortAppsByLastOpenTime(directApps).then((sorted) => {
-      if (!cancelled && !selectionInFlight.current) setApps(sorted)
+      if (cancelled || selectionInFlight.current) return
+      setApps(sorted)
     })
     return () => {
       cancelled = true
     }
   }, [directApps])
 
+  // Stop only after React has committed the card's removal from the tray.
+  useEffect(() => {
+    for (const packageName of startedStops.current) {
+      if (!dismissingPackages.has(packageName)) startedStops.current.delete(packageName)
+    }
+    for (const packageName of dismissingPackages) {
+      if (startedStops.current.has(packageName)) continue
+      startedStops.current.add(packageName)
+      void engine.miniapps.stop(packageName).catch((error) => {
+        console.error(`AppSwitcher: failed to stop ${packageName}`, error)
+        setDismissingPackages((pending) => {
+          const remaining = new Set(pending)
+          remaining.delete(packageName)
+          return remaining
+        })
+      })
+    }
+  }, [dismissingPackages])
+
   const activeIndex = useDerivedValue(() => {
     return -translateX.value / (CARD_WIDTH + CARD_SPACING) + 2
   })
 
-  // Initialize card position when apps load
-  // useEffect(() => {
-  //   if (apps.length > 0) {
-  //     translateX.value = -((apps.length - 2) * CARD_WIDTH)
-  //   }
-  // }, [apps.length])
+  // Rotation changes the card width; keep the same card centered.
+  const cardStep = CARD_WIDTH + CARD_SPACING
+  const previousCardStep = useRef(cardStep)
   useEffect(() => {
-    if (prevAppsLength.current === 0 && apps.length > 0) {
-      translateX.value = -((apps.length - 2) * CARD_WIDTH)
-      // Opened-before-mount case (see mount-sync effect below): snap to the
-      // most recent card once the async-sorted list lands.
-      if (swipeProgress.value > 0.5) {
-        goToIndex(apps.length - 1, true)
-      }
-    }
-    prevAppsLength.current = apps.length
-  }, [apps.length])
+    if (previousCardStep.current === cardStep) return
+    previousCardStep.current = cardStep
+    translateX.value = -targetIndex.value * cardStep
+    offsetX.value = translateX.value
+  }, [cardStep, translateX, offsetX, targetIndex])
 
   // The Compositor's bottom swipe-up can commit while home isn't mounted
   // (clearHistoryAndGoHome remounts this screen with the shared progress
@@ -352,11 +482,22 @@ export default function AppSwitcher({swipeProgress, blurTargetRef: _blurTargetRe
   useEffect(() => {
     if (swipeProgress.value > 0.5) {
       openX.value = 0
-      setBlurPointerEvents("auto")
       setShowNoAppsMessage(false)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  // The switcher belongs to the Home it opened on. Leaving Home for another screen, as Install on
+  // an update offer over it does, closes it: otherwise the Home that comes back after that screen
+  // would show it again, open by itself.
+  useFocusEffect(
+    useCallback(
+      () => () => {
+        swipeProgress.value = 0
+      },
+      [swipeProgress],
+    ),
+  )
 
   // Derive animations from swipeProgress
   const backdropStyle = useAnimatedStyle(() => ({
@@ -377,22 +518,6 @@ export default function AppSwitcher({swipeProgress, blurTargetRef: _blurTargetRe
   const openXAnimatedStyle = useAnimatedStyle(() => {
     return {
       transform: [{translateX: openX.value * SCREEN_WIDTH}],
-    }
-  })
-
-  // fix for android because it doesn't handle pointer events correctly
-  const parentContainerStyle = useAnimatedStyle(() => {
-    if (Platform.OS === "android") {
-      return {
-        pointerEvents: swipeProgress.value > 0.98 ? "auto" : "none",
-      }
-    }
-    return {}
-  })
-
-  const blurStyle = useAnimatedStyle(() => {
-    return {
-      pointerEvents: swipeProgress.value > 0.98 ? "auto" : "none",
     }
   })
 
@@ -579,67 +704,11 @@ export default function AppSwitcher({swipeProgress, blurTargetRef: _blurTargetRe
   //   return () => clearInterval(sub)
   // }, [])
 
-  const handleDismiss = useCallback(
-    (packageName: string) => {
-      let lastApp = apps[apps.length - 1]
-      // Adjust if we were on the last card
-      if (lastApp.packageName === packageName) {
-        // let cardWidth = CARD_WIDTH + CARD_SPACING
-        // let newTarget = Math.round(-translateX.value / cardWidth) - 1
-        // // console.log("newTarget", newTarget)
-        // console.log("newTarget", -newTarget * cardWidth)
-        // translateX.value = withSpring(-newTarget * cardWidth, {
-        //   damping: 1000,
-        //   stiffness: 350,
-        //   overshootClamping: true,
-        // })
+  const handleDismiss = useCallback((packageName: string) => {
+    setDismissingPackages((pending) => new Set(pending).add(packageName))
+  }, [])
 
-        let index = apps.length - 2
-        goToIndex(index)
-      }
-      // setTimeout(() => {
-      engine.miniapps.stop(packageName)
-      // }, 100)
-
-      // Auto-close is handled by the drained-list effect (near handleClose)
-      // rather than a guard here: `stop()` updates the store async, and rapid
-      // multi-swipes fire several dismiss callbacks that all close over the
-      // same stale `apps.length`, so an `apps.length === 1` check here never
-      // matches and the switcher gets stuck open on an empty (blurred) screen.
-    },
-    [apps.length, translateX.value, apps],
-  )
-
-  const goToEnd = useCallback(() => {
-    goToIndex(apps.length-1, true)
-  }, [apps.length])
-
-  const goToIndex = useCallback(
-    (index: number, instant: boolean = false) => {
-      index = index - 1
-      const cardWidth = CARD_WIDTH + CARD_SPACING
-      const clamped = Math.max(-1, Math.min(index, apps.length - 1))
-      console.log("APPSWITCHER: goToIndex()", index, clamped, instant, apps.length)
-      if (clamped === targetIndex.value) {
-        // console.log("APPSWITCHER: goToIndex() - already at index", index)
-        return
-      }
-      targetIndex.value = clamped
-      let target = -clamped * cardWidth
-      if (instant) {
-        translateX.value = withTiming(target, {duration: 10})
-      } else {
-        translateX.value = withSpring(target, {
-          damping: 500,
-          stiffness: 350,
-          overshootClamping: true,
-        })
-      }
-    },
-    [apps.length],
-  )
-
-  const handleSelect = (packageName: string) => {
+  const handleSelect = (packageName: string, frame: CardFrame) => {
     // console.log("selecting", packageName)
 
     const applet = apps.find((app) => app.packageName === packageName)
@@ -649,8 +718,23 @@ export default function AppSwitcher({swipeProgress, blurTargetRef: _blurTargetRe
     }
 
     // Freeze the visible card order until the drawer has fully closed (see
-    // the sort effect above). Released in handleClose's settle timeout.
+    // the sort effect above). Release it after hiding the covered drawer.
     selectionInFlight.current = true
+
+    if (isOfflineHosted(applet.packageName) || applet.local) {
+      setSelectedPackage(applet.packageName)
+      // The card's screenshot grows to fill the screen (Compositor); without one, the open zooms from the card.
+      const row = miniappIconRect(cardRowRef.current, 0)
+      const rect = row
+        ? {x: row.x + frame.x, y: row.y + frame.y, width: frame.width, height: frame.height, radius: frame.radius}
+        : null
+      if (rect && applet.screenshot) {
+        setMiniappOpeningAnimation(applet.packageName, "expand", {screenshot: applet.screenshot, rect})
+      } else {
+        setMiniappZoomOrigin(applet.packageName, {rect})
+        setMiniappOpeningAnimation(applet.packageName, "zoom")
+      }
+    }
 
     // Handle apps with custom routes (offline or online with offlineRoute override)
     if (applet.offlineRoute && isOfflineHosted(applet.packageName)) {
@@ -674,11 +758,33 @@ export default function AppSwitcher({swipeProgress, blurTargetRef: _blurTargetRe
       })
     }
 
-    // do this after the app is started:
-    BgTimer.setTimeout(() => {
-      handleClose()
-    }, 500)
+    // Overlay miniapps hide the tray on actual page reveal, below. Ordinary
+    // router destinations keep their existing dismissal path.
+    if (!isOfflineHosted(applet.packageName) && !applet.local) {
+      BgTimer.setTimeout(() => handleClose(), 500)
+    }
   }
+
+  const finishSelection = useCallback(() => {
+    setSelectedPackage(null)
+    if (!selectionInFlight.current) return
+    selectionInFlight.current = false
+    sortAppsByLastOpenTime(directAppsRef.current).then((sorted) => {
+      if (!selectionInFlight.current) setApps(sorted)
+    })
+  }, [])
+
+  useEffect(() => {
+    if (!selectedPackage) return
+    if (revealedPackageName === selectedPackage) {
+      // Startup and the page reveal are done. Hide the covered tray without animation.
+      swipeProgress.value = 0
+      finishSelection()
+    } else if (!foregroundApp || foregroundApp.packageName !== selectedPackage) {
+      // A failed or cancelled launch leaves the tray available instead of frozen.
+      finishSelection()
+    }
+  }, [selectedPackage, revealedPackageName, foregroundApp, swipeProgress, finishSelection])
 
   const handleClose = useCallback(() => {
     // reset the translateX:
@@ -689,14 +795,9 @@ export default function AppSwitcher({swipeProgress, blurTargetRef: _blurTargetRe
       // goToIndex(apps.length - 1, true)
       // Selection window over (drawer is fully hidden): unfreeze the card
       // order and apply the sort that was suppressed during the open/close.
-      if (selectionInFlight.current) {
-        selectionInFlight.current = false
-        sortAppsByLastOpenTime(directAppsRef.current).then((sorted) => {
-          if (!selectionInFlight.current) setApps(sorted)
-        })
-      }
+      finishSelection()
     }, 250)
-  }, [apps.length])
+  }, [swipeProgress, finishSelection])
 
   // Edge-triggered close when the open switcher's app list has actually drained
   // to empty. Driven off the real rendered `apps` list (the source of truth),
@@ -712,23 +813,85 @@ export default function AppSwitcher({swipeProgress, blurTargetRef: _blurTargetRe
   // while open and consume the event so it doesn't fall through to navigating away
   // from home.
   useEffect(() => {
-    if (Platform.OS !== "android" || !isOpen) return
+    if (Platform.OS !== "android" || !isOpen || foregroundApp) return
     const sub = BackHandler.addEventListener("hardwareBackPress", () => {
       handleClose()
       return true
     })
     return () => sub.remove()
-  }, [isOpen, handleClose])
+  }, [isOpen, handleClose, foregroundApp])
 
   useAnimatedReaction(
-    () => swipeProgress.value,
-    (current, previous) => {
-      if (previous !== null && current == 1 && previous < 1) {
-        // setTimeout(() => {
-        if (apps.length > 1) {
-          console.log("APPSWITCHER: swipeProgress.value - opening to last index", apps.length - 1)
-          runOnJS(goToEnd)()
+    () => ({progress: swipeProgress.value, appCount: apps.length, packages: apps.map((app) => app.packageName)}),
+    (currentState, previousState) => {
+      const {progress: current, appCount, packages} = currentState
+      const previous = previousState?.progress ?? null
+      // Center on the UI thread before revealing the cards. An async sort can
+      // add the newly launched app after opening starts, so also track growth.
+      // Assign both values even when the target index matches: an old spring
+      // or drag may have left the actual offset somewhere else.
+      if (
+        previousState === null ||
+        current === 0 ||
+        (current > 0 && previous === 0) ||
+        appCount > previousState.appCount
+      ) {
+        const lastTarget = Math.max(-1, appCount - 2)
+        targetIndex.value = lastTarget
+        translateX.value = -lastTarget * (CARD_WIDTH + CARD_SPACING)
+        offsetX.value = translateX.value
+        gapSize.value = 0
+        gapBefore.value = 0
+      } else if (packages.join("\n") !== cardOrder.value.join("\n")) {
+        // Preserve the centered miniapp by identity when another card leaves.
+        // If it was removed, choose the nearest surviving slot instead.
+        const previousOrder = cardOrder.value
+        const centeredIndex = Math.max(
+          0,
+          Math.min(previousOrder.length - 1, Math.round(-translateX.value / (CARD_WIDTH + CARD_SPACING)) + 1),
+        )
+        const centeredPackage = previousOrder[centeredIndex]
+        const survivingIndex = packages.indexOf(centeredPackage)
+        const nextIndex = survivingIndex >= 0 ? survivingIndex : Math.min(centeredIndex, appCount - 1)
+        const nextTarget = Math.max(-1, nextIndex - 1)
+        const nextX = -nextTarget * (CARD_WIDTH + CARD_SPACING)
+        let removedIndex = 0
+        while (removedIndex < packages.length && packages[removedIndex] === previousOrder[removedIndex]) removedIndex++
+        const oneCardLeft =
+          packages.length === previousOrder.length - 1 &&
+          packages.slice(removedIndex).join("\n") === previousOrder.slice(removedIndex + 1).join("\n")
+        targetIndex.value = nextTarget
+        if (oneCardLeft && removedIndex >= centeredIndex) {
+          // The centered card, or one after it, was dismissed. Nothing has to
+          // jump: keep the freed slot open for this frame, then close it and
+          // slide the strip to the new centered card.
+          gapIndex.value = removedIndex
+          gapBefore.value = 0
+          gapSize.value = 1
+          gapSize.value = withTiming(0, GAP_CLOSE)
+          translateX.value = withTiming(nextX, GAP_CLOSE)
+          offsetX.value = nextX
+        } else if (oneCardLeft) {
+          // A card before the centered one was dismissed: the strip's offset shifts in this frame so the cards after it
+          // stay put, and the cards before it close the slot it left, in the same one motion.
+          gapIndex.value = removedIndex
+          gapSize.value = 0
+          gapBefore.value = -1
+          gapBefore.value = withTiming(0, GAP_CLOSE)
+          translateX.value = nextX
+          offsetX.value = nextX
+        } else {
+          // The order changed: shift the offset in the same frame so the visible cards stay put.
+          gapSize.value = 0
+          gapBefore.value = 0
+          translateX.value = nextX
+          offsetX.value = nextX
         }
+      }
+      // Cards read this same UI-thread order rather than running independent
+      // index springs, so reindexing and offset correction reach one frame.
+      cardOrder.value = packages
+      if (previous !== null && current == 1 && previous < 1) {
         openX.value = withSpring(0, {damping: 200, stiffness: 1000, overshootClamping: true})
         // }, 200)
         // scheduleOnRN(() => {setIsOpen(true)})
@@ -737,19 +900,17 @@ export default function AppSwitcher({swipeProgress, blurTargetRef: _blurTargetRe
         // scheduleOnRN(() => {setIsOpen(false)})
       }
       if (previous !== null && current > 0 && previous == 0) {
-        console.log("APPSWITCHER: JUST OPENED: swipeProgress.value - opening to last index", apps.length - 1)
-        runOnJS(goToEnd)()
-        runOnJS(setBlurPointerEvents)("auto")
-        runOnJS(setIsOpen)(true)
         if (apps.length > 0) {
           runOnJS(setShowNoAppsMessage)(false)
         }
       }
       if (previous !== null && current == 0 && previous > 0) {
-        // console.log("just closed")
-        runOnJS(setBlurPointerEvents)("none")
         runOnJS(setShowNoAppsMessage)(true)
-        runOnJS(setIsOpen)(false)
+      }
+      const open = current > 0.98
+      if (shownOpen.value !== open) {
+        shownOpen.value = open
+        runOnJS(setIsOpen)(open)
       }
     },
   )
@@ -759,35 +920,32 @@ export default function AppSwitcher({swipeProgress, blurTargetRef: _blurTargetRe
     if (Platform.OS === "android" /*&& !androidBlur*/) {
       return (
         <Animated.View className="absolute inset-0 bg-background/75" style={backdropStyle}>
-          <Pressable className="flex-1" onPress={handleClose} />
+          <Pressable accessible={false} className="flex-1" onPress={handleClose} />
         </Animated.View>
       )
     }
     return (
       <AnimatedBlurView
         animatedProps={blurAnimatedProps}
-        // pointerEvents={blurPointerEvents}
-        pointerEvents={blurPointerEvents}
         className="absolute inset-0"
-        style={blurStyle}
         blurMethod="dimezisBlurViewSdk31Plus"
         blurReductionFactor={7}
         // blurTarget={blurTargetRef}// doesn't work yet on android for some reason :(
       >
-        <Pressable className="flex-1" onPress={handleClose} />
+        <Pressable accessible={false} className="flex-1" onPress={handleClose} />
       </AnimatedBlurView>
     )
   }
 
   return (
     <Animated.View
+      testID="home.runningApps"
+      accessibilityElementsHidden={!isOpen}
+      importantForAccessibility={isOpen ? "auto" : "no-hide-descendants"}
       className="absolute inset-0"
-      pointerEvents="box-none"
-      style={[{paddingBottom: insets.bottom}, parentContainerStyle]}>
+      pointerEvents={isOpen ? "box-none" : "none"}
+      style={{paddingBottom: insets.bottom}}>
       {/* Blurred Backdrop */}
-      {/* <Animated.View className="absolute inset-0 bg-black/70" style={backdropStyle}> */}
-      {/* <AnimatedBlurView animatedProps={blurAnimatedProps} className="absolute inset-0" style={[{pointerEvents: blurPointerEvents}]}> */}
-      {/* <AnimatedBlurView animatedProps={blurAnimatedProps} className="absolute inset-0" style={[blurStyle, {pointerEvents: blurPointerEvents}]}> */}
       {renderBackground()}
 
       {/* Main Container */}
@@ -806,18 +964,36 @@ export default function AppSwitcher({swipeProgress, blurTargetRef: _blurTargetRe
         {/* Cards Carousel */}
         <GestureDetector gesture={panGesture}>
           <Animated.View className="flex-1 justify-center" style={openXAnimatedStyle}>
-            <Pressable className="absolute inset-0" onPress={handleClose} />
-            <Animated.View className="flex-row items-center">
-              {apps.map((app, index) => (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={translate("appSwitcher:close")}
+              testID="home.runningApps.close"
+              className="absolute inset-0"
+              onPress={handleClose}
+              onAccessibilityTap={handleClose}
+              accessibilityActions={[{name: "activate"}]}
+              onAccessibilityAction={({nativeEvent}) => {
+                if (nativeEvent.actionName === "activate") handleClose()
+              }}
+            />
+            {/* Absolute cards need a measured parent for the native accessibility tree. */}
+            <Animated.View
+              ref={cardRowRef}
+              pointerEvents="box-none"
+              className="flex-row items-center"
+              style={{height: CARD_HEIGHT}}>
+              {apps.map((app) => (
                 <AppCardItem
                   key={app.packageName}
                   app={app}
                   onDismiss={handleDismiss}
                   onSelect={handleSelect}
-                  count={apps.length}
                   // activeIndex={activeIndex}
                   translateX={translateX}
-                  index={index}
+                  cardOrder={cardOrder}
+                  gapIndex={gapIndex}
+                  gapSize={gapSize}
+                  gapBefore={gapBefore}
                 />
               ))}
             </Animated.View>

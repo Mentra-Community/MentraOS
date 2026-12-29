@@ -1,8 +1,7 @@
 import {useState, useMemo, useCallback, FC} from "react"
 import {View, TouchableOpacity, ViewStyle, TextStyle, Modal, ScrollView, TextInput, Platform} from "react-native"
-import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons"
 
-import {Text} from "@/components/ignite"
+import {Icon, Text} from "@/components/ignite"
 import AppIcon from "@/components/home/AppIcon"
 import {Group} from "@/components/ui/Group"
 import {useAppTheme} from "@/contexts/ThemeContext"
@@ -117,14 +116,18 @@ export const AppPicker: FC<AppPickerProps> = ({
           {/* Header */}
           <View style={themed($header)}>
             <Text text={title} style={themed($title)} />
-            <TouchableOpacity onPress={handleClose} style={themed($closeButton)}>
-              <MaterialCommunityIcons name="close" size={24} color={theme.colors.text} />
+            <TouchableOpacity
+              onPress={handleClose}
+              accessibilityRole="button"
+              accessibilityLabel={translate("common:close")}
+              style={themed($closeButton)}>
+              <Icon name="x" size={24} color={theme.colors.text} />
             </TouchableOpacity>
           </View>
 
           {/* Search Bar */}
           <View style={themed($searchContainer)}>
-            <MaterialCommunityIcons name="magnify" size={20} color={theme.colors.textDim} style={themed($searchIcon)} />
+            <Icon name="search" size={20} color={theme.colors.textDim} containerStyle={themed($searchIcon)} />
             <TextInput
               style={themed($searchInput)}
               placeholder="Search"
@@ -135,8 +138,12 @@ export const AppPicker: FC<AppPickerProps> = ({
               autoCorrect={false}
             />
             {searchQuery.length > 0 && (
-              <TouchableOpacity onPress={() => setSearchQuery("")} style={themed($clearButton)}>
-                <MaterialCommunityIcons name="close-circle" size={20} color={theme.colors.textDim} />
+              <TouchableOpacity
+                onPress={() => setSearchQuery("")}
+                accessibilityRole="button"
+                accessibilityLabel={translate("home:searchClear")}
+                style={themed($clearButton)}>
+                <Icon name="circle-x-filled" size={20} color={theme.colors.textDim} />
               </TouchableOpacity>
             )}
           </View>
@@ -149,7 +156,7 @@ export const AppPicker: FC<AppPickerProps> = ({
             <Group>
               {filteredApps.length === 0 ? (
                 <View style={themed($emptyState)}>
-                  <MaterialCommunityIcons name="application-outline" size={48} color={theme.colors.textDim} />
+                  <Icon name="apps" size={48} color={theme.colors.textDim} />
                   <Text
                     text={searchQuery ? translate("common:noResults") : translate("common:noApps")}
                     style={themed($emptyText)}
@@ -175,16 +182,14 @@ export const AppPicker: FC<AppPickerProps> = ({
                             <Text text={app.name} style={themed($appName)} numberOfLines={1} />
                             {isOffline && (
                               <View style={[themed($badge), {backgroundColor: theme.colors.success}]}>
-                                <MaterialCommunityIcons name="home" size={12} color={theme.colors.palette.white} />
+                                <Icon name="home" size={12} color={theme.colors.palette.white} />
                               </View>
                             )}
-                            {isSelected && (
-                              <MaterialCommunityIcons name="check-circle" size={20} color={theme.colors.success} />
-                            )}
+                            {isSelected && <Icon name="circle-check" size={20} color={theme.colors.success} />}
                           </View>
                           {!isCompatible && showCompatibilityWarnings && compatibilityMessage && (
                             <View style={themed($warningContainer)}>
-                              <MaterialCommunityIcons name="alert-circle" size={14} color={theme.colors.error} />
+                              <Icon name="alert-circle" size={14} color={theme.colors.error} />
                               <Text text={compatibilityMessage} style={themed($warningText)} numberOfLines={2} />
                             </View>
                           )}

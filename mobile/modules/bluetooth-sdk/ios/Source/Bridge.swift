@@ -15,17 +15,6 @@ class Bridge {
     private static let micChannels = 1
     private static let lc3FrameDurationMs = 10
     private static let defaultLc3FrameSizeBytes = 60
-    private static let audioTraceMetadataKeys = [
-        "sampleRate",
-        "bitsPerSample",
-        "channels",
-        "encoding",
-        "frameDurationMs",
-        "frameSizeBytes",
-        "bitrate",
-        "packetizedFromGlasses",
-        "voiceActivityDetectionEnabled",
-    ]
     private static let eventSinkLock = NSLock()
     private static let defaultEventSinkId = "default"
     private static var eventSinks: [String: (String, [String: Any]) -> Void] = [:]
@@ -96,8 +85,10 @@ class Bridge {
         Bridge.sendTypedMessage("head_up", body: data)
     }
 
-    static func sendPairFailureEvent(_ error: String) {
-        let data = ["error": error]
+    /// `code` is the machine-readable reason (`pair_failure.code`), e.g. `ios_forget_pairing`.
+    static func sendPairFailureEvent(_ error: String, code: String? = nil) {
+        var data: [String: Any] = ["error": error]
+        if let code { data["code"] = code }
         Bridge.sendTypedMessage("pair_failure", body: data)
     }
 
@@ -106,21 +97,30 @@ class Bridge {
         pairingCode: String? = nil,
         classicBondReady: Bool = false,
         securePairingCapable: Bool = true,
-        protocolVersion: Int = 1
+        protocolVersion: Int = 1,
+        ownershipTransfer: Bool = false,
+        ownerCommitted: Bool = false,
+        autoAudio: Bool? = nil
     ) {
         var body: [String: Any] = [
             "had_previous_bond": hadPreviousBond,
             "classic_bond_ready": classicBondReady,
             "secure_pairing_capable": securePairingCapable,
             "protocol_version": protocolVersion,
+            "ownership_transfer": ownershipTransfer,
+            "owner_committed": ownerCommitted,
         ]
         if let pairingCode { body["pairing_code"] = pairingCode }
+        if let autoAudio { body["auto_audio"] = autoAudio }
         Bridge.sendTypedMessage("pairing_info", body: body)
     }
 
+    /// `position`: where `data` begins on the microphone timeline (`DeviceManager.handlePcm` counts it).
     @MainActor
-    static func sendMicPcm(_ data: Data) {
-        Bridge.sendTypedMessage("mic_pcm", body: micPcmEventBody(data))
+    static func sendMicPcm(_ data: Data, position: Int64) {
+        var body = micPcmEventBody(data)
+        body["position"] = position
+        Bridge.sendTypedMessage("mic_pcm", body: body)
     }
 
     @MainActor
@@ -148,6 +148,13 @@ class Bridge {
             "channels": micChannels,
             "encoding": "pcm_s16le",
             "voiceActivityDetectionEnabled": voiceActivityDetectionEnabled,
+            // Stamped per frame so a consumer that asked for a specific microphone can verify it
+            // rather than assume it. Read now, not captured: the point is which microphone is
+            // selected for this buffer. Empty when the SDK has not selected one.
+            "source": DeviceStore.shared.get("bluetooth", "currentMic") as? String ?? "",
+            // The app's own speech may be in this buffer (OwnSpeechPlayback): a miniapp that sends the
+            // microphone on while the app speaks holds it back, or it hears itself.
+            "ownSpeechAudible": OwnSpeechPlayback.audibleToMic(),
         ]
     }
 
@@ -156,7 +163,7 @@ class Bridge {
         let voiceActivityDetectionEnabled =
             DeviceStore.shared.get("glasses", "voiceActivityDetectionEnabled") as? Bool
                 ?? BluetoothSdkDefaults.voiceActivityDetectionEnabled
-        let frameSizeBytes = DeviceStore.shared.get("bluetooth", "lc3_frame_size") as? Int ?? defaultLc3FrameSizeBytes
+        let frameSizeBytes = intValue(DeviceStore.shared.get("bluetooth", "lc3_frame_size")) ?? defaultLc3FrameSizeBytes
         return [
             "lc3": data,
             "sampleRate": micSampleRate,
@@ -252,6 +259,20 @@ class Bridge {
         }
     }
 
+    /// Drops glasses from the search results, for example when their pairing window closed.
+    static func removeDiscoveredDevice(_ deviceModel: String, _ deviceName: String) {
+        Task {
+            await MainActor.run {
+                let searchResults = DeviceStore.shared.get("bluetooth", "searchResults") as? [[String: Any]] ?? []
+                let remaining = searchResults.filter {
+                    !($0["model"] as? String == deviceModel && $0["name"] as? String == deviceName)
+                }
+                if remaining.count == searchResults.count { return }
+                DeviceStore.shared.set("bluetooth", "searchResults", remaining)
+            }
+        }
+    }
+
     private static func mergeStableSearchResults(
         _ currentResults: [[String: Any]],
         newResult: [String: Any],
@@ -284,14 +305,16 @@ class Bridge {
 
     // MARK: - Hardware Events
 
-    static func sendButtonPress(buttonId: String, pressType: String) {
+    static func sendButtonPress(buttonId: String, pressType: String, photo: String? = nil, local: Bool = false) {
         // Send as typed message so it gets handled locally by MantleBridge.tsx
         // This allows the React Native layer to process it before forwarding to server
-        let body: [String: Any] = [
+        var body: [String: Any] = [
             "buttonId": buttonId,
             "pressType": pressType,
             "timestamp": Int(Date().timeIntervalSince1970 * 1000),
         ]
+        body["photo"] = photo
+        if local { body["local"] = true }
         Bridge.sendTypedMessage("button_press", body: body)
     }
 
@@ -335,7 +358,52 @@ class Bridge {
         Bridge.sendTypedMessage("switch_status", body: body)
     }
 
-    static func sendRgbLedControlResponse(requestId: String, success: Bool, error: String?) {
+    /// Mic tuning values the glasses report as actually in force (post-clamp),
+    /// from sr_mictun / sr_micst.
+    static func sendMicTuningState(_ state: [String: Any]) {
+        Bridge.sendTypedMessage("mic_tuning_state", body: state)
+    }
+
+    /// The raw wear report (sr_wrst / worn) for Super Mode tooling. Internal: the public wear
+    /// state is `WearStore`'s, published as `wear_state`.
+    static func sendWearDiagnostics(
+        worn: Bool,
+        elapsedMs: Int? = nil,
+        timeoutMs: Int? = nil,
+        enabled: Bool? = nil,
+        armed: Bool? = nil,
+        inhibited: Bool? = nil,
+        confirmed: Bool? = nil,
+        sensing: Bool? = nil
+    ) {
+        var body: [String: Any] = ["worn": worn]
+        if let elapsedMs { body["elapsedMs"] = elapsedMs }
+        if let timeoutMs { body["timeoutMs"] = timeoutMs }
+        if let enabled { body["enabled"] = enabled }
+        if let armed { body["armed"] = armed }
+        if let inhibited { body["inhibited"] = inhibited }
+        if let confirmed { body["confirmed"] = confirmed }
+        if let sensing { body["sensing"] = sensing }
+        Bridge.sendTypedMessage("wear_diagnostics", body: body)
+    }
+
+    /// Wear vote config the glasses report as in force, from sr_weartun.
+    static func sendWearTuningState(_ state: [String: Any]) {
+        Bridge.sendTypedMessage("wear_tuning", body: state)
+    }
+
+    /// Disposable mic RMS sample from sr_micrms.
+    static func sendMicRms(rms: Int, gateOpen: Bool, speakerElevated: Bool, generation: Int) {
+        let body: [String: Any] = [
+            "rms": rms,
+            "gateOpen": gateOpen,
+            "speakerElevated": speakerElevated,
+            "generation": generation,
+        ]
+        Bridge.sendTypedMessage("mic_rms", body: body)
+    }
+
+    static func sendRgbLedControlResponse(requestId: String, success: Bool, error: String?, message: String? = nil) {
         guard !requestId.isEmpty else { return }
         var body: [String: Any] = [
             "type": "rgb_led_control_response",
@@ -344,6 +412,7 @@ class Bridge {
         ]
         if !success {
             body["errorCode"] = error ?? "unknown_error"
+            body["errorMessage"] = message
         }
         Bridge.sendTypedMessage("rgb_led_control_response", body: body)
     }
@@ -366,9 +435,12 @@ class Bridge {
         Bridge.sendTypedMessage(type, body: body)
     }
 
-    static func sendVersionInfo(_ values: [String: Any]) {
+    static func sendVersionInfo(_ values: [String: Any], responseChunk: String = "version_info") {
         var body: [String: Any] = [
             "type": "version_info",
+            VersionInfoResponseAccumulator.responseChunkKey: responseChunk,
+            "versionInfoType": stringValue(values, "versionInfoType", "version_info_type") ?? "",
+            "sid": stringValue(values, "sid") ?? "",
             "androidVersion": stringValue(values, "androidVersion", "android_version") ?? "",
             "firmwareVersion": stringValue(values, "firmwareVersion", "firmware_version") ?? "",
             "besFirmwareVersion": stringValue(values, "besFirmwareVersion", "bes_fw_version") ?? "",
@@ -377,8 +449,24 @@ class Bridge {
             "otaVersionUrl": stringValue(values, "otaVersionUrl", "ota_version_url") ?? "",
             "appVersion": stringValue(values, "appVersion", "app_version") ?? "",
         ]
+        for (wireKey, internalKey) in [
+            "chunkIndex": VersionInfoResponseAccumulator.responseIndexKey,
+            "chunkCount": VersionInfoResponseAccumulator.responseCountKey,
+            "final": VersionInfoResponseAccumulator.responseFinalKey,
+            "sid": VersionInfoResponseAccumulator.responseSidKey,
+        ] {
+            body[internalKey] = values[wireKey]
+        }
+        if let responseRequestId = stringValue(values, "requestId", "request_id"),
+           !responseRequestId.isEmpty
+        {
+            body[VersionInfoResponseAccumulator.responseRequestIdKey] = responseRequestId
+        }
         if let systemTimeMs = intValue(values["systemTimeMs"]) ?? intValue(values["system_time_ms"]) {
             body["systemTimeMs"] = systemTimeMs
+        }
+        if let boardFaults = values["boardFaults"] ?? values["board_faults"] {
+            body["boardFaults"] = boardFaults
         }
         if let hotspotOtaVersion = intValue(values["hotspotOtaVersion"])
             ?? intValue(values["hotspot_ota_version"])
@@ -389,6 +477,16 @@ class Bridge {
         // package_name, so an unconditional "" would clobber a known identity.
         if let packageName = stringValue(values, "packageName", "package_name"), !packageName.isEmpty {
             body["packageName"] = packageName
+        }
+        if let version = values["wifiForgetResultVersion"]
+            ?? values["wifi_forget_result_version"]
+        {
+            body["wifiForgetResultVersion"] = version
+        }
+        if let version = values["savedWifiNetworksVersion"]
+            ?? values["saved_wifi_networks_version"]
+        {
+            body["savedWifiNetworksVersion"] = version
         }
         Bridge.sendTypedMessage("version_info", body: body)
     }
@@ -472,6 +570,57 @@ class Bridge {
             body["error"] = error
         }
         Bridge.sendTypedMessage("wifi_status_change", body: body)
+    }
+
+    static func sendWifiForgetResult(
+        requestId: String,
+        sid: String,
+        ssid: String,
+        protocolVersion: Int,
+        outcome: String,
+        legacyDispatched: Bool?,
+        connected: Bool?,
+        currentSsid: String,
+        localIp: String,
+        error: String?
+    ) {
+        guard let body = normalizeWifiForgetResultEvent(
+            requestId: requestId,
+            sid: sid,
+            ssid: ssid,
+            protocolVersion: protocolVersion,
+            outcome: outcome,
+            legacyDispatched: legacyDispatched,
+            connected: connected,
+            currentSsid: currentSsid,
+            localIp: localIp,
+            error: error
+        ) else {
+            log("Dropping malformed wifi_forget_result without modern or legacy fields")
+            return
+        }
+        Bridge.sendTypedMessage("wifi_forget_result", body: body)
+    }
+
+    static func sendSavedWifiNetworks(
+        requestId: String,
+        sid: String,
+        protocolVersion: Int,
+        outcome: String,
+        networks: [String],
+        error: String?
+    ) {
+        var body: [String: Any] = [
+            "requestId": requestId,
+            "sid": sid,
+            "protocolVersion": protocolVersion,
+            "outcome": outcome,
+            "networks": networks,
+        ]
+        if let error {
+            body["error"] = error
+        }
+        Bridge.sendTypedMessage("saved_wifi_networks", body: body)
     }
 
     /// Claim the WiFi scan-results store for a newly requested scan. Called by the
@@ -623,47 +772,22 @@ class Bridge {
         dispatchEvent(type, body)
     }
 
+    /// Returns nil for events that must not be traced.
+    ///
+    /// "log" is excluded so tracing never recurses back through the log event. Audio payload
+    /// events are excluded because they arrive at frame rate, which made every microphone
+    /// frame emit a second bridge event. On Android that overflowed the JNI global reference
+    /// table and aborted the process; here it is wasted work on the audio path. Audio faults
+    /// (sequence gaps, decode failures) are still reported through "mic_health", and healthy
+    /// frames need no trace.
     private static func tracePayloadForTypedMessage(_ type: String, body: [String: Any]) -> [String: Any]? {
-        if type == "log" {
+        if type == "log" || isAudioPayloadEvent(type) {
             return nil
-        }
-        if isAudioPayloadEvent(type) {
-            return audioTracePayload(type, body: body)
         }
         return body
     }
 
     private static func isAudioPayloadEvent(_ type: String) -> Bool {
         type == "mic_pcm" || type == "mic_lc3"
-    }
-
-    private static func audioTracePayload(_ type: String, body: [String: Any]) -> [String: Any] {
-        var payload: [String: Any] = [
-            "type": type,
-            "timestamp": Int(Date().timeIntervalSince1970 * 1000),
-            "payloadOmitted": true,
-            "payloadOmittedReason": "audio",
-        ]
-
-        switch type {
-        case "mic_pcm":
-            if let data = body["pcm"] as? Data {
-                payload["audioBytes"] = data.count
-            }
-        case "mic_lc3":
-            if let data = body["lc3"] as? Data {
-                payload["audioBytes"] = data.count
-            }
-        default:
-            break
-        }
-
-        for key in audioTraceMetadataKeys {
-            if let value = body[key] {
-                payload[key] = value
-            }
-        }
-
-        return payload
     }
 }

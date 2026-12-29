@@ -1,8 +1,7 @@
-import {MaterialCommunityIcons} from "@expo/vector-icons"
 import {useState} from "react"
 import {TouchableOpacity, View, ViewStyle} from "react-native"
 
-import {Text} from "@/components/ignite"
+import {Icon, Text} from "@/components/ignite"
 import {AppPicker} from "@/components/settings/AppPicker"
 import ToggleSetting from "@/components/settings/ToggleSetting"
 import {useAppTheme} from "@/contexts/ThemeContext"
@@ -64,7 +63,7 @@ export function ButtonSettings({enabled, selectedApp, applets, onEnabledChange, 
                   {applets.find((app) => app.packageName === selectedApp)?.name || "Select app"}
                 </Text>
               </View>
-              <MaterialCommunityIcons name="chevron-right" size={20} color={theme.colors.textDim} />
+              <Icon name="chevron-right" size={20} color={theme.colors.textDim} />
             </TouchableOpacity>
           </>
         )}

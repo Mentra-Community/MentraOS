@@ -1,6 +1,6 @@
-import {useLocalSearchParams} from "expo-router"
 import * as ImagePicker from "expo-image-picker"
-import {useRef, useState} from "react"
+import * as Clipboard from "expo-clipboard"
+import {useRef, useState, type ComponentRef} from "react"
 import {Image, Platform, Pressable, ScrollView, TextInput, View, Linking, ActivityIndicator} from "react-native"
 
 import {Button, Icon, Screen, Text} from "@/components/ignite"
@@ -18,11 +18,15 @@ import {buildReportTrigger} from "@/services/bugReport/bugReportCategorization"
 import {useNavigationStore} from "@/stores/navigation"
 import {engine, SETTINGS, useSetting} from "@mentra/engine"
 import showAlert from "@/utils/AlertUtils"
+import {logPermissionAlert} from "@/utils/permissionLog"
 import {useRegisterCapsule} from "@/stores/capsule"
+import {useFeedbackFormOpen} from "@/effects/ScreenshotFeedbackPrompt"
+import {useRouteParams} from "@/components/miniapp/hostedRouteParams"
 import {deploymentStore} from "@/services/deployment"
 
 export default function FeedbackPage() {
-  const params = useLocalSearchParams<{
+  useFeedbackFormOpen()
+  const params = useRouteParams<{
     triggerSource?: string
     triggerReason?: string
     sourceRoute?: string
@@ -32,8 +36,7 @@ export default function FeedbackPage() {
   const [savedContactEmail, setSavedContactEmail] = useSetting(SETTINGS.contact_email.key)
   const [email, setEmail] = useState((savedContactEmail as string) || "")
   const [feedbackType, setFeedbackType] = useState<"bug" | "feature">("bug")
-  const [expectedBehavior, setExpectedBehavior] = useState("")
-  const [actualBehavior, setActualBehavior] = useState("")
+  const [description, setDescription] = useState("")
   const [severityRating, setSeverityRating] = useState<number | null>(null)
   const [feedbackText, setFeedbackText] = useState("")
   const [experienceRating, setExperienceRating] = useState<number | null>(null)
@@ -44,7 +47,7 @@ export default function FeedbackPage() {
 
   const {theme} = useAppTheme()
   const {user} = useAuth()
-  const viewShotRef = useRef<View>(null)
+  const viewShotRef = useRef<ComponentRef<typeof View>>(null)
   const {goBack, getPreviousRoute} = useNavigationStore.getState()
   const deployment = deploymentStore.getActive()
   const reviewUrl =
@@ -66,6 +69,11 @@ export default function FeedbackPage() {
     // Request permission
     const {status} = await ImagePicker.requestMediaLibraryPermissionsAsync()
     if (status !== "granted") {
+      logPermissionAlert(
+        "photo_library",
+        `requestMediaLibraryPermissionsAsync status=${status}`,
+        "feedback_photo_permission",
+      )
       showAlert(translate("common:error"), translate("feedback:photoPermissionRequired"), [
         {text: translate("common:ok")},
       ])
@@ -115,6 +123,7 @@ export default function FeedbackPage() {
       sourceAppletName,
     })
 
+    let reportId: string
     // Bug reports and feature requests both go through the engine reports surface.
     if (feedbackType === "bug") {
       const trigger = buildReportTrigger({
@@ -124,8 +133,7 @@ export default function FeedbackPage() {
         sourceAppletName: sourceAppletName || undefined,
       })
       const report = buildReportDetails({
-        expectedBehavior,
-        actualBehavior,
+        actualBehavior: description,
         userSeverity: severityRating as 1 | 2 | 3 | 4 | 5,
         contactEmail: isApplePrivateRelay && email.trim() ? email.trim() : undefined,
       })
@@ -147,6 +155,7 @@ export default function FeedbackPage() {
         ])
         return
       }
+      reportId = submitRes.reportId
     } else {
       const feedbackPayload = {
         type: feedbackType,
@@ -175,6 +184,7 @@ export default function FeedbackPage() {
           ])
           return
         }
+        reportId = submitRes.reportId
       } catch (error) {
         setIsSubmitting(false)
         console.error("Error sending feedback:", error)
@@ -194,14 +204,23 @@ export default function FeedbackPage() {
 
     // Clear form
     setFeedbackText("")
-    setExpectedBehavior("")
-    setActualBehavior("")
+    setDescription("")
     setSeverityRating(null)
     setExperienceRating(null)
     setScreenshots([])
 
     // Show thank you message
-    showAlert(translate("feedback:thankYou"), translate("feedback:feedbackReceived"), [
+    showAlert(translate("feedback:thankYou"), translate("feedback:reportReceived", {reportId}), [
+      {
+        text: translate("feedback:copyReportId"),
+        onPress: () => {
+          void Clipboard.setStringAsync(reportId)
+            .then(() => goBack())
+            .catch(() => {
+              showAlert(translate("common:error"), `${translate("feedback:copyReportIdFailed")}\n\n${reportId}`)
+            })
+        },
+      },
       {
         text: translate("common:ok"),
         onPress: () => {
@@ -232,7 +251,7 @@ export default function FeedbackPage() {
       return false
     }
     if (feedbackType === "bug") {
-      return !!(actualBehavior.trim() && severityRating !== null)
+      return !!(description.trim() && severityRating !== null)
     } else {
       return !!(feedbackText.trim() && experienceRating !== null)
     }
@@ -291,33 +310,17 @@ export default function FeedbackPage() {
           {feedbackType === "bug" ? (
             <>
               <View>
-                <Text className="text-sm font-semibold text-foreground mb-2">
-                  {translate("feedback:expectedBehavior")}
-                </Text>
+                <Text className="text-sm font-semibold text-foreground mb-2">{translate("feedback:description")}</Text>
                 <TextInput
                   className="bg-background border border-border rounded-xl p-4 text-base text-foreground min-h-[120px]"
                   multiline
                   numberOfLines={4}
-                  placeholder={translate("feedback:share")}
+                  testID="feedback.description"
+                  accessibilityLabel={translate("feedback:description")}
+                  placeholder={translate("feedback:descriptionPlaceholder")}
                   placeholderTextColor={theme.colors.muted_foreground}
-                  value={expectedBehavior}
-                  onChangeText={setExpectedBehavior}
-                  textAlignVertical="top"
-                />
-              </View>
-
-              <View>
-                <Text className="text-sm font-semibold text-foreground mb-2">
-                  {translate("feedback:actualBehavior")}
-                </Text>
-                <TextInput
-                  className="bg-background border border-border rounded-xl p-4 text-base text-foreground min-h-[120px]"
-                  multiline
-                  numberOfLines={4}
-                  placeholder={translate("feedback:actualShare")}
-                  placeholderTextColor={theme.colors.muted_foreground}
-                  value={actualBehavior}
-                  onChangeText={setActualBehavior}
+                  value={description}
+                  onChangeText={setDescription}
                   textAlignVertical="top"
                 />
               </View>
@@ -396,6 +399,7 @@ export default function FeedbackPage() {
         </View>
         <View className="flex-1 min-h-6" />
         <Button
+          testID="feedback.submit"
           text={
             isSubmitting ? "" : feedbackType === "bug" ? translate("feedback:continue") : translate("feedback:submit")
           }

@@ -1,23 +1,59 @@
 import "tsx/cjs"
 import {ExpoConfig, ConfigContext} from "@expo/config"
+import {AndroidConfig, withStringsXml, type ConfigPlugin} from "expo/config-plugins"
 import {VARIANT_RE, resolveAndroidPackageName} from "./scripts/android-package-name.cjs"
 import {getBuildNumber} from "./scripts/build-number.mjs"
+import {resolveAppTrack} from "./scripts/app-track.cjs"
+import {backendTarget} from "./scripts/backend-target.cjs"
 
 const familyBaseVersion = require("../package.json").version as string
+const intuneSdk = require("./modules/entra-auth/intune-sdk.json") as {ios: {deploymentTarget: string}}
+
+// The app's name under its icon on Android, apart from the native project's name.
+const withAppLabel =
+  (label: string): ConfigPlugin =>
+  (config) =>
+    withStringsXml(config, (modConfig) => {
+      modConfig.modResults = AndroidConfig.Strings.setStringItem(
+        [{_: label, $: {name: "app_name", translatable: "false"}}],
+        modConfig.modResults,
+      )
+      return modConfig
+    })
 
 const VARIANTS = {
   default: {
     appName: "Mentra",
     packageName: "com.mentra.mentra",
+    scheme: "com.mentra",
+    miniappLinkPrefix: "",
     includeFirebase: true,
     googleServicesFile: "./google-services.json",
     googleServicesPlist: "./GoogleService-Info.plist",
     icon: "./assets/app-icons/ic_launcher.png",
     adaptiveIcon: "./assets/app-icons/ic_launcher_foreground.png",
   },
+  // The dev app, beside the Mentra App on one phone: its own scheme, so a
+  // sign-in or `open` link returns to the app that started it, and its own
+  // miniapp links under /dev (`apps.mentraglass.com/dev/open?url=…`), so the
+  // two apps never claim the same link.
+  dev: {
+    appName: "Mentra Dev",
+    packageName: "com.mentra.mentra.dev",
+    scheme: "com.mentra.dev",
+    miniappLinkPrefix: "/dev",
+    includeFirebase: true,
+    googleServicesFile: "./google-services.json",
+    googleServicesPlist: "./GoogleService-Info-dev.plist",
+    // The Mentra icon with a DEV badge, so the two apps tell apart on a home screen.
+    icon: "./assets/app-icons/ic_launcher_dev.png",
+    adaptiveIcon: "./assets/app-icons/ic_launcher_foreground_dev.png",
+  },
   cn: {
     appName: "Mentra",
     packageName: "com.mentra.mentra.cn",
+    scheme: "com.mentra",
+    miniappLinkPrefix: "",
     includeFirebase: false,
     googleServicesFile: null,
     googleServicesPlist: null,
@@ -27,6 +63,8 @@ const VARIANTS = {
   stable: {
     appName: "Mentra Stable",
     packageName: "com.mentra.mentra.stable",
+    scheme: "com.mentra",
+    miniappLinkPrefix: "",
     includeFirebase: true,
     googleServicesFile: "./google-services.json",
     googleServicesPlist: "./GoogleService-Info.plist",
@@ -35,7 +73,12 @@ const VARIANTS = {
   },
 } as const
 
-const variant = process.env.EXPO_PUBLIC_DEPLOYMENT_REGION === "china" ? VARIANTS.cn : VARIANTS.default
+const variant =
+  process.env.EXPO_PUBLIC_DEPLOYMENT_REGION === "china"
+    ? VARIANTS.cn
+    : resolveAppTrack() === "dev"
+    ? VARIANTS.dev
+    : VARIANTS.default
 
 /**
  * @param config ExpoConfig coming from the static config app.json if it exists
@@ -54,7 +97,11 @@ module.exports = ({config}: ConfigContext): Partial<ExpoConfig> => {
       `MENTRAOS_BUILD_NAME="${variantName}" is invalid. Must start with a letter and contain only letters, digits, spaces, or underscores.`,
     )
   }
-  const appName = isValidVariant ? variantName : variant.appName
+  const appName = variantName && isValidVariant ? variantName : variant.appName
+  // The native projects keep the Mentra App's name, which the build scripts and
+  // CI open (ios/Mentra.xcworkspace, scheme Mentra): only the name a person sees
+  // follows the app (CFBundleDisplayName, Android's app_name).
+  const projectName = variantName && isValidVariant ? variantName : VARIANTS.default.appName
   const androidPackage = resolveAndroidPackageName()
   const iosBundleId = androidPackage
 
@@ -86,27 +133,68 @@ module.exports = ({config}: ConfigContext): Partial<ExpoConfig> => {
   }
 
   const buildNumber = getBuildNumber()
+  const coreUrl = backendTarget(process.env.EXPO_PUBLIC_CLOUD_CORE_URL)
+  // Generated target metadata cannot be inherited from a previous Expo config.
+  const {mentraBackendTarget: _previousBackendTarget, ...originalExtra} = config.extra ?? {}
+  const packagedExtra = {
+    ...originalExtra,
+    mentraBackendTarget: {schemaVersion: 1, coreUrl},
+    // The Mentra App's own age rating, as App Store Connect shows it. A miniapp rated above it installs or opens
+    // only for a person whose declared age is old enough. Change it with the App Store rating.
+    MENTRA_APP_AGE_RATING: "12+",
+  }
 
-  return {
+  return withAppLabel(appName)({
     ...config,
-    name: appName,
+    extra: packagedExtra,
+    // A CI build (PR or release) carries its per-build values here, never in the JS bundle, so packaging can rewrite
+    // them without recompiling (.github/scripts/pr_mobile_config.py). The app reads them only from here; a local
+    // developer build has no mentraBuild and keeps its .env values.
+    ...(process.env.MENTRA_MOBILE_FINGERPRINT
+      ? {
+          extra: {
+            ...packagedExtra,
+            mentraBuild: {
+              schemaVersion: 2,
+              mobileFingerprint: process.env.MENTRA_MOBILE_FINGERPRINT,
+              mobileSourceCommit: process.env.MENTRA_MOBILE_SOURCE_COMMIT,
+              // Expo's config serializer transforms nested nulls: an unset value is "" until packaging writes it.
+              otaManifestUrl: process.env.MENTRA_OTA_MANIFEST_URL || "",
+              identity: process.env.MENTRA_APP_IDENTITY || familyBaseVersion,
+              buildInfo: process.env.MENTRA_BUILD_COMMIT
+                ? {
+                    commit: process.env.MENTRA_BUILD_COMMIT,
+                    branch: process.env.MENTRA_BUILD_BRANCH,
+                    time: process.env.MENTRA_BUILD_TIME,
+                    user: process.env.MENTRA_BUILD_USER,
+                  }
+                : "",
+              buildNumber,
+            },
+          },
+        }
+      : {}),
+    name: projectName,
     slug: "Mentra",
     // Coordinated prereleases expose their full identity (for example,
     // 3.1.0-beta.57) to shipped JavaScript while stores retain the plain
     // marketing version so the exact tested binary can be promoted.
     version: process.env.MENTRAOS_NATIVE_MARKETING_VERSION || familyBaseVersion,
-    scheme: "com.mentra",
+    scheme: variant.scheme,
     orientation: "portrait",
     userInterfaceStyle: "automatic",
     icon: variant.icon,
     updates: {
       fallbackToCacheTimeout: 0,
     },
-    jsEngine: "hermes",
     assetBundlePatterns: ["**/*"],
     android: {
       // icon: "./assets/app-icons/ic_launcher.png",
       package: androidPackage,
+      // The native window starts in the app's default theme (light), not the
+      // OS one; ThemeProvider switches it when the theme setting is dark or
+      // system. iOS stays "automatic" so the system option can read the OS.
+      userInterfaceStyle: "light",
       // Keep the current BackHandler behavior while API 36 predictive-back
       // flows are validated on device. React Native supports the new dispatcher,
       // so this temporary opt-out can be removed after regression testing.
@@ -126,31 +214,16 @@ module.exports = ({config}: ConfigContext): Partial<ExpoConfig> => {
         "ACCESS_NETWORK_STATE",
         "CHANGE_WIFI_STATE",
         "CHANGE_NETWORK_STATE",
+        // Local-network access is implicit through INTERNET while targeting SDK 36.
+        // Declare and request ACCESS_LOCAL_NETWORK when moving to target SDK 37+.
       ],
       // The Google Navigation SDK manifest merges in ACCESS_BACKGROUND_LOCATION,
       // but navigation runs in a location foreground service and works with
       // while-in-use permission only. Blocking it avoids the Play Store
       // background-location declaration/video review.
       blockedPermissions: ["android.permission.ACCESS_BACKGROUND_LOCATION"],
-      intentFilters: [
-        {
-          action: "VIEW",
-          autoVerify: true,
-          data: [
-            {
-              scheme: "https",
-              host: "apps.mentra.glass",
-              pathPrefix: "/package/",
-            },
-            {
-              scheme: "https",
-              host: "apps.mentraglass.com",
-              pathPrefix: "/package/",
-            },
-          ],
-          category: ["DEFAULT", "BROWSABLE"],
-        },
-      ],
+      // App Links for the miniapp links come from the @mentra/engine plugin below.
+      intentFilters: [],
     },
     ios: {
       icon: variant.icon,
@@ -160,15 +233,17 @@ module.exports = ({config}: ConfigContext): Partial<ExpoConfig> => {
       bundleIdentifier: iosBundleId,
       appleTeamId: "T5XXXL6N36",
       ...(variant.googleServicesPlist ? {googleServicesFile: variant.googleServicesPlist} : {}),
-      associatedDomains: ["applinks:apps.mentra.glass", "applinks:apps.mentraglass.com"],
+      // Universal Links for the miniapp links come from the @mentra/engine plugin below.
+      associatedDomains: [],
       infoPlist: {
+        CFBundleDisplayName: appName,
         // Native collection must remain off until the deployment profile has
         // been restored. FirebaseAnalyticsSetup enables it for consumer or
         // explicitly opted-in workspace deployments.
         FIREBASE_ANALYTICS_COLLECTION_ENABLED: false,
         CFBundleURLTypes: [
           {
-            CFBundleURLSchemes: ["com.mentra"],
+            CFBundleURLSchemes: [variant.scheme],
           },
           {
             CFBundleURLSchemes: [`msauth.${iosBundleId}`],
@@ -177,7 +252,7 @@ module.exports = ({config}: ConfigContext): Partial<ExpoConfig> => {
         LSApplicationQueriesSchemes: ["msauthv2", "msauthv3"],
         NSCameraUsageDescription: "This app needs access to your camera to capture images.",
         NSMicrophoneUsageDescription:
-          "Mentra uses your microphone to enable the 'Hey Mira' AI assistant and provide live captions for deaf and hard-of-hearing users on smart glasses. For example, you can say 'Hey Mira, what's on my calendar today?' or the app can caption conversations in real-time on your glasses display.",
+          "The Mentra App uses your phone microphone for features such as live captions, translation, notes, and video recording when they use phone audio. You can connect glasses and use other features without allowing microphone access.",
         NSBluetoothAlwaysUsageDescription: "This app needs access to your Bluetooth to connect to your glasses.",
         NSLocationWhenInUseUsageDescription:
           "Mentra uses your location to display nearby points of interest, weather updates, and navigation directions on your smart glasses. For example, when you're walking, the app can show restaurants within 100 meters or provide turn-by-turn directions to your destination on your glasses display.",
@@ -218,9 +293,14 @@ module.exports = ({config}: ConfigContext): Partial<ExpoConfig> => {
         NSLocationAlwaysAndWhenInUseUsageDescription:
           "Mentra requires background location access to deliver continuous updates for apps like navigation and running, even when the app isn't in the foreground.",
         UIRequiresFullScreen: true,
+        // Every orientation, so an unfolded foldable iPhone shows the app full
+        // screen in landscape rather than letterboxing a portrait window.
+        // plugins/ios-large-screen-rotation.ts keeps phones in portrait.
         UISupportedInterfaceOrientations: [
           "UIInterfaceOrientationPortrait",
           "UIInterfaceOrientationPortraitUpsideDown",
+          "UIInterfaceOrientationLandscapeLeft",
+          "UIInterfaceOrientationLandscapeRight",
         ],
         BGTaskSchedulerPermittedIdentifiers: ["com.mentra.background-timer"],
         // Mapbox Navigation SDK v3 (iOS) reads its public access token from
@@ -248,9 +328,16 @@ module.exports = ({config}: ConfigContext): Partial<ExpoConfig> => {
     plugins: [
       // our custom plugins:
       "./plugins/remove-ipad-orientations.js",
+      "./plugins/ios-large-screen-rotation.ts",
       // Crust owns the Android dependencies and iOS Mapbox SPM/build-order setup.
       "@mentra/crust",
       "@mentra/acs-meeting",
+      // Microsoft's Intune App SDK.
+      "@mentra/entra-auth",
+      // The engine claims the miniapp links (the open link and the package link) as Universal Links and App Links
+      // on the directory website's hosts; the rest of that website stays in the browser. The dev app claims them
+      // under /dev; the website's apple-app-site-association file lists each app's paths.
+      variant.miniappLinkPrefix ? ["@mentra/engine", {miniappLinkPrefix: variant.miniappLinkPrefix}] : "@mentra/engine",
       "./plugins/android.ts",
       // Xcode 26 rejects pod resource-bundle targets still pinned to iOS 11.
       "./plugins/ios-pod-min-deployment-target.ts",
@@ -258,10 +345,12 @@ module.exports = ({config}: ConfigContext): Partial<ExpoConfig> => {
         "./modules/bluetooth-sdk/app.plugin.js",
         {
           node: true,
-          // The Mentra App sends identified support telemetry through Cloud V2.
-          // Keep the SDK's anonymous analytics enabled by default for standalone
-          // integrators, but disable the duplicate embedded copy in this host.
-          analytics: false,
+          // Bluetooth SDK usage analytics are the single source of truth for
+          // glasses WAU across every host, the Mentra App included. Cloud V2
+          // support profiles are a separate per-account diagnostic and do not
+          // replace them. The lane lets PostHog separate store builds from the
+          // dev and staging release lanes that share this bundle id.
+          analytics: {environment: process.env.EXPO_PUBLIC_BUILD_ENV || "dev"},
         },
       ],
       // "./plugins/withSplashScreen.ts",
@@ -285,12 +374,11 @@ module.exports = ({config}: ConfigContext): Partial<ExpoConfig> => {
           image: "./assets/logo/logo_light.png",
           resizeMode: "cover",
           imageWidth: 100,
+          // No dark variant: the native splash (and Android's starting window
+          // when the app resumes) is drawn from the OS theme before any JS
+          // runs, but the app's theme is its own setting, light by default.
+          // A dark splash in system dark mode flashed dark, then light.
           backgroundColor: "#fff",
-          dark: {
-            // backgroundColor: "#fff",
-            backgroundColor: "#171717",
-            image: "./assets/logo/logo_dark.png",
-          },
         },
       ],
       "expo-router",
@@ -324,25 +412,18 @@ module.exports = ({config}: ConfigContext): Partial<ExpoConfig> => {
         "expo-build-properties",
         {
           android: {
-            minSdkVersion: 28,
+            minSdkVersion: 29,
             targetSdkVersion: 36,
-            compileSdkVersion: 36,
+            compileSdkVersion: 37, // Expo SDK 58's; targetSdkVersion is what changes runtime behavior
             enableCoreLibraryDesugaring: true,
+            // Expo SDK 58's template turns R8 on for release builds. Ours have never been
+            // minified; doing so needs keep rules (EventBus subscribers, JNI) and a device pass.
+            enableMinifyInReleaseBuilds: false,
           },
           ios: {
-            deploymentTarget: "15.5", // for react-native-zip-archive
+            // iOS 18, the Intune App SDK's minimum (MSAL's is 17, Expo SDK 58's 16.4).
+            deploymentTarget: intuneSdk.ios.deploymentTarget,
             extraPods: [
-              {
-                // AzureCommunicationCalling is a dynamic binary framework and
-                // links AzureCommunicationCommon as another dynamic framework.
-                // The public Common CocoaPod builds a static library unless the
-                // entire React Native project enables use_frameworks!, which is
-                // incompatible with other binary dependencies in this app. Use
-                // Microsoft's official Common XCFramework (the same artifact its
-                // SwiftPM package consumes) through our small local podspec.
-                name: "AzureCommunicationCommon",
-                podspec: "../podspecs/AzureCommunicationCommon.podspec",
-              },
               {
                 name: "FirebaseCore",
                 modular_headers: true,
@@ -423,5 +504,5 @@ module.exports = ({config}: ConfigContext): Partial<ExpoConfig> => {
       tsconfigPaths: true,
       typedRoutes: true,
     },
-  }
+  } as ExpoConfig)
 }

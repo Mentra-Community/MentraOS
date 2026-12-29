@@ -35,16 +35,61 @@ const stream = await session.stream.startStream({
 | Option | Type | What it is |
 |---|---|---|
 | `destinations` | `Array<string \| { url; name? }>` | Restream targets the relay fans out to (YouTube, Twitch, …). Bare URLs or `{ url, name? }` objects, mixed freely. |
-| `ingest` | `"srt" \| "whip"` | Latency/durability trade. `"srt"` (default): ~10-20s latency, HLS/DASH playback, recording. `"whip"`: sub-second WebRTC playback, no HLS/DASH, no recording. |
+| `ingest` | `"srt" \| "whip" \| "rtmp"` | Latency/durability trade. `"srt"` (default): ~10-20s latency, HLS/DASH playback, recording; on iPhone the phone sends RTMPS instead, with the same playback. `"whip"`: sub-second WebRTC playback (`webrtcUrl`), no HLS/DASH, no recording; see [Streams go through the phone](#streams-go-through-the-phone). `"rtmp"`: RTMPS over TCP 443 with HLS playback, for networks that block UDP. |
 | `video` | `StreamVideoConfig` | `width`, `height`, `bitrate`, `fps` (all optional). |
 | `audio` | `StreamAudioConfig` | `bitrate`, `sampleRate`, `echoCancellation`, `noiseSuppression` (all optional). |
 | `sound` | `boolean` | Play glasses-side start/stop sounds. Defaults to `true`. |
 
+### Sizes and frame rates the glasses hold
+
+The glasses accept many sizes, but they hold only some for as long as a call
+lasts: past those, they overheat or their encoder falls behind and WebRTC
+steps the picture down. `session.capabilities.camera.video.modes` lists the
+ones they hold, largest first, each with its frame rates. Offer those, and
+pass one as `video`:
+
+```typescript src/background/index.ts
+const modes = session.capabilities?.camera?.video.modes ?? [];
+// For example: [{width: 1280, height: 720, fps: [15, 24, 30]}, {width: 960, height: 540, fps: [15, 24, 30]}]
+const mode = modes[0];
+if (mode) {
+  await session.stream.startStream({
+    ingest: "whip",
+    video: {width: mode.width, height: mode.height, fps: mode.fps.at(-1)},
+  });
+}
+```
+
+| Field | Type | What it is |
+|---|---|---|
+| `width`, `height` | `number` | The picture size the glasses encode. |
+| `fps` | `number[]` | The frame rates they hold at that size, slowest first. |
+
+`modes` is absent on Mentra Apps before 3.6.0, and on glasses without a camera
+`camera` is `null`. Without it, stay at the glasses' default (omit `video`)
+rather than guessing from the model name. Read the capabilities once the
+session is [ready](/app-devs/core-concepts/session#lifecycle).
+
+The same goes for bitrate. `camera.video.maxBitrateBps`, when present, is the
+most the glasses hold for a whole call: a `video.bitrate` above it is lowered
+to it before the glasses get the request. Omit `bitrate` and the glasses use
+their own default.
+
+### Streams go through the phone
+
+Whatever the protocol, the glasses send the stream to the phone, and the phone
+sends it on over whatever internet connection it has. So:
+
+- The phone needs working internet while it streams.
+- Keep the phone near the glasses, and keep the Mentra App running.
+- If the connection drops, the stream reconnects by itself and reports
+  `reconnecting`, then `reconnected`; see [Stream status](#stream-status).
+
 ## Direct streaming
 
-Pass `direct` with your own ingest URL (rtmp/rtmps/srt/whip) and the glasses
-publish straight to it, with no Mentra relay. You manage the endpoint, and no
-playback URLs come back.
+Pass `direct` with your own ingest URL (rtmp/rtmps/srt/whip) and the phone
+sends the stream straight to it, without Mentra's cloud. You manage the
+endpoint, and no playback URLs come back.
 
 ```typescript src/background/index.ts
 const stream = await session.stream.startStream({
@@ -71,6 +116,36 @@ const stream = await session.stream.startStream({
 | `webrtcUrl` | `string` | WHEP playback URL. Managed streams in `"whip"` mode. |
 | `liveInputId` | `string` | Hosted live-input UID, for building player URLs. Managed streams only. |
 | `mode` | `"hls" \| "webrtc"` | Which playback the stream serves. Managed streams only. |
+
+## Stream status
+
+`onStatus` reports what happens to the stream after it starts. It returns an
+unsubscribe function.
+
+```typescript src/background/index.ts
+const unsubscribe = session.stream.onStatus((status) => {
+  if (status.status === "reconnecting") showBanner("Reconnecting…");
+  if (status.status === "reconnected") hideBanner();
+  if (status.source === "coordinator" && status.status === "error") {
+    // The stream has ended. Start a new one; it has new playback URLs.
+    void session.stream.startStream({ ingest: "whip" });
+  }
+});
+```
+
+Each `StreamStatus` has `streamId`, `status`, and a `source` saying who reported it:
+
+| `source` | Statuses | What it means |
+|---|---|---|
+| `"glasses"` | `streaming`, `reconnecting`, `reconnected`, `error`, `stopped`, … | The glasses publisher. Reconnects carry `attempt` and `maxAttempts`; `terminal: true` means it gave up. |
+| `"coordinator"` | `connected`, `reconnecting`, `reconnected` | The phone relay of a `"whip"` stream (`transport: "softap_relay"`). |
+| `"coordinator"` | `suspended`, `resumed` | Bluetooth to the glasses dropped and came back. The stream ends if it stays down for 15 seconds. |
+| `"coordinator"` | `hls_ready`, `webrtc_ready` | Playback is live. |
+| `"coordinator"` | `error` | The stream has ended and must be started again. `reason` says why. |
+| `"cloudflare"` | `connected`, `disconnected` | Whether the hosted ingest is receiving video, checked every 5 seconds. Managed streams only. |
+
+A stream that reconnects by itself keeps its `streamId` and playback URLs. After
+an `error` from `"coordinator"`, call `startStream()` again.
 
 ## Stop
 

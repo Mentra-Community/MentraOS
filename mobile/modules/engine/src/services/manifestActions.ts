@@ -12,6 +12,9 @@ export function normalizeManifestActions(raw: unknown): DeclaredAction[] {
     description?: unknown
     parameters?: unknown
     outputSchema?: unknown
+    lifecycle?: unknown
+    audience?: unknown
+    route?: unknown
   }>) {
     if (a && typeof a.id === "string" && typeof a.description === "string") {
       out.push({
@@ -23,8 +26,30 @@ export function normalizeManifestActions(raw: unknown): DeclaredAction[] {
         ...(a.outputSchema && typeof a.outputSchema === "object" && !Array.isArray(a.outputSchema)
           ? {outputSchema: a.outputSchema as Record<string, unknown>}
           : {}),
+        lifecycle: a.lifecycle === "transient" ? "transient" : "persistent",
+        audience: a.audience === "host" ? "host" : "system",
+        ...(isActionRoute(a.route) ? {route: a.route} : {}),
       })
     }
   }
   return out
+}
+
+/** An action's backend route as the Mentra Miniapp CLI allows it: plain path segments, no query, `..` or `//`. */
+function isActionRoute(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length <= 200 &&
+    /^(\/[A-Za-z0-9._~-]+)+\/?$/.test(value) &&
+    !value.split("/").some((segment) => segment === "." || segment === "..")
+  )
+}
+
+/** Project the actions other miniapps may call; host-audience actions stay undiscoverable. */
+export function projectSystemActions(
+  actions: readonly DeclaredAction[],
+  available = true,
+): Array<Omit<DeclaredAction, "audience">> {
+  if (!available) return []
+  return actions.filter((action) => action.audience === "system").map(({audience: _audience, ...action}) => action)
 }

@@ -4,10 +4,24 @@ import {router} from "expo-router"
 
 import {initI18n} from "@/i18n"
 import mantle from "@/services/MantleManager"
+import {miniappUpdateScheduler} from "@/services/miniapps/miniappUpdateScheduler"
+import {defaultMiniapps, installDefaultMiniapp} from "@/services/miniapps/defaultMiniapps"
+import builtInMiniappCatalog from "@/services/miniapps/BuiltInMiniappCatalog"
+import {linkLingoPackageName, mentraCallPackageName, notifyPackageName} from "@/constants/miniapps"
+import {deploymentStore} from "@/services/deployment/store"
+import {createConsumerDeployment} from "@/services/deployment/officialManifest"
+import type {WorkspaceDeployment} from "@/services/deployment/types"
+import {storage} from "@/utils/storage"
+import {shouldHideMiniapp} from "@/services/miniapps/miniappVisibility"
+import {deploymentManagedMiniappSync} from "@/services/miniapps/deploymentManagedMiniappSync"
+import {installCloudWorkspaceApi} from "@/services/fleet/cloudWorkspaceApi"
 import {
+  appRegistry,
   audioPlaybackService,
   localDisplayManager,
   localMiniappRuntime,
+  miniappLauncher,
+  saveLocalAppRunningState,
   useAppStatusStore,
   useCoreStore,
   useDisplayStore,
@@ -25,6 +39,14 @@ import {
   getBluetoothSdkListenerCount,
   resetBluetoothSdkMock,
 } from "@/test-utils/mockBluetoothSdk"
+
+// The DevTools screenshot reads the capsule's view, whose UI this test doesn't load.
+jest.mock("@/utils/captureMiniappScreen", () => ({captureMiniappScreen: jest.fn()}))
+// The default miniapps install from the deployment's host: defaultMiniapps.test.ts covers them.
+jest.mock("@/services/miniapps/defaultMiniapps", () => ({
+  defaultMiniapps: {sync: jest.fn(async () => {}), reset: jest.fn()},
+  installDefaultMiniapp: jest.fn(async () => {}),
+}))
 
 jest.mock("@mentra/bluetooth-sdk-internal", () => {
   const {bluetoothSdkMock} = require("@/test-utils/mockBluetoothSdk")
@@ -56,6 +78,10 @@ jest.mock("@/services/Migrations", () => ({
   migrate: jest.fn(() => Promise.resolve()),
 }))
 
+jest.mock("@/services/fleet/cloudWorkspaceApi", () => ({
+  installCloudWorkspaceApi: jest.fn(() => () => {}),
+}))
+
 jest.mock("@/utils/PermissionsUtils", () => ({
   PermissionFeatures: {
     LOCATION: "location",
@@ -68,7 +94,7 @@ jest.mock("@/utils/e2eMetrics", () => ({
   logE2EMetric: jest.fn(),
 }))
 
-jest.mock("expo-calendar", () => ({
+jest.mock("expo-calendar/legacy", () => ({
   getCalendarsAsync: jest.fn(() => Promise.resolve([])),
   getEventsAsync: jest.fn(() => Promise.resolve([])),
   EntityTypes: {EVENT: "event"},
@@ -103,12 +129,21 @@ function resetMantleTestState() {
   useDisplayStore.setState({view: "main"})
 }
 
+let miniappConfig: Record<string, any>
 let requestWifiSetup: (reason?: string, packageName?: string) => Promise<void>
 let routerPushSpy: jest.SpiedFunction<typeof router.push>
 let syncCoreDisplayOwner: () => void
 let syncGlassesPresentationState: (status: {state: string}) => void
 
 describe("MantleManager", () => {
+  const originalOverride = process.env.EXPO_PUBLIC_ENABLE_MENTRA_CALL_IOS
+  beforeAll(() => {
+    delete process.env.EXPO_PUBLIC_ENABLE_MENTRA_CALL_IOS
+  })
+  afterAll(() => {
+    if (originalOverride === undefined) delete process.env.EXPO_PUBLIC_ENABLE_MENTRA_CALL_IOS
+    else process.env.EXPO_PUBLIC_ENABLE_MENTRA_CALL_IOS = originalOverride
+  })
   const originalPlatform = Platform.OS
   beforeAll(() => {
     Object.defineProperty(Platform, "OS", {configurable: true, value: "android"})
@@ -132,6 +167,7 @@ describe("MantleManager", () => {
     }))
     await mantle.init()
     requestWifiSetup = (engine.configure as jest.Mock).mock.calls[0][0].ui.requestWifiSetup
+    miniappConfig = (engine.configure as jest.Mock).mock.calls[0][0].config
     syncCoreDisplayOwner = (useAppStatusStore.subscribe as jest.Mock).mock.calls.at(-1)![0]
     syncGlassesPresentationState = (engine.glasses.onStatus as jest.Mock).mock.calls.at(-1)![0]
   })
@@ -143,6 +179,7 @@ describe("MantleManager", () => {
   })
 
   afterAll(() => {
+    miniappUpdateScheduler.stop()
     jest.clearAllTimers()
     jest.useRealTimers()
   })
@@ -159,7 +196,7 @@ describe("MantleManager", () => {
         contextual_dashboard: true,
         auth_email: "from-server@example.com",
         power_saving_mode: false,
-        voice_activity_detection_enabled: true,
+        voice_activity_detection_enabled: false,
       }),
     )
     expect(bluetoothSdkMock.updateBluetoothSettings).not.toHaveBeenCalledWith(
@@ -215,13 +252,13 @@ describe("MantleManager", () => {
     useGlassesStore.getState().setGlassesInfo({deviceModel: "Even Realities G1"})
     ;(bluetoothSdkMock.updateBluetoothSettings as jest.Mock).mockClear()
     await useSettingsStore.getState().setSetting(SETTINGS.core_token.key, "new-token", false)
-    await useSettingsStore.getState().setSetting(SETTINGS.voice_activity_detection_enabled.key, false, false)
+    await useSettingsStore.getState().setSetting(SETTINGS.voice_activity_detection_enabled.key, true, false)
     // Setting pushes are debounced (300ms) and merged into one native write.
     jest.runOnlyPendingTimers()
     expect(bluetoothSdkMock.updateBluetoothSettings).toHaveBeenCalledWith(
       expect.objectContaining({
         core_token: "new-token",
-        voice_activity_detection_enabled: false,
+        voice_activity_detection_enabled: true,
       }),
     )
   })
@@ -283,7 +320,7 @@ describe("MantleManager", () => {
     expect(bluetoothSdkMock.updateBluetoothSettings).not.toHaveBeenCalled()
 
     expect(useSettingsStore.getState().getBluetoothSettings()).toHaveProperty("power_saving_mode")
-    expect(useSettingsStore.getState().getBluetoothSettings()).toHaveProperty("voice_activity_detection_enabled", true)
+    expect(useSettingsStore.getState().getBluetoothSettings()).toHaveProperty("voice_activity_detection_enabled", false)
     expect(useSettingsStore.getState().getBluetoothSettings()).toHaveProperty("metric_system")
     expect(useSettingsStore.getState().getBluetoothSettings()).toHaveProperty("twelve_hour_time")
     ;(bluetoothSdkMock.updateBluetoothSettings as jest.Mock).mockClear()
@@ -611,6 +648,7 @@ describe("MantleManager", () => {
 
   it("prompts before opening Wi-Fi setup and backgrounds the requesting miniapp", async () => {
     ;(engine.glasses.status as jest.Mock).mockReturnValue({state: "connected"})
+    await engine.settings.set(SETTINGS.default_wearable.key, "Mentra Live")
     const cancelRequest = requestWifiSetup("Streaming needs Wi-Fi")
     const [, message, cancelButtons] = mockShowAlert.mock.calls.at(-1)!
 
@@ -630,5 +668,512 @@ describe("MantleManager", () => {
       pathname: "/wifi/scan",
       params: {returnToMiniapp: "com.mentra.livestreamer"},
     })
+  })
+
+  it("refuses Wi-Fi setup on Mentra Live 2, which has no Wi-Fi network to choose", async () => {
+    ;(engine.glasses.status as jest.Mock).mockReturnValue({state: "connected"})
+    await engine.settings.set(SETTINGS.default_wearable.key, "Mentra Live 2")
+    mockShowAlert.mockClear()
+
+    await expect(requestWifiSetup("Streaming needs Wi-Fi", "com.mentra.call")).rejects.toMatchObject({
+      code: "NOT_IMPLEMENTED",
+    })
+    expect(mockShowAlert).not.toHaveBeenCalled()
+    expect(engine.miniapps.clearForeground).not.toHaveBeenCalled()
+    expect(routerPushSpy).not.toHaveBeenCalled()
+  })
+
+  it("declares the build's system miniapps", () => {
+    expect(miniappConfig.systemMiniappPackages).toContain("com.mentra.ai")
+    expect(miniappConfig.isMiniappAvailable).toBeUndefined()
+  })
+
+  it("starts miniapp updates after restoring sessions", async () => {
+    const instance = mantle as unknown as {restoreMiniapps: () => Promise<void>}
+    const start = jest.spyOn(miniappUpdateScheduler, "start").mockResolvedValue()
+    const sync = jest.spyOn(deploymentManagedMiniappSync, "sync").mockResolvedValue()
+    const autostart = miniappLauncher.autostartLocalMiniapps as jest.Mock
+    try {
+      await instance.restoreMiniapps()
+      expect(start).toHaveBeenCalledTimes(1)
+      expect(defaultMiniapps.sync).toHaveBeenCalledTimes(1)
+      expect(autostart.mock.invocationCallOrder.at(-1)).toBeLessThan(start.mock.invocationCallOrder.at(-1)!)
+    } finally {
+      start.mockRestore()
+      sync.mockRestore()
+    }
+  })
+
+  it("leaves the update check of the miniapps it restores to the launcher, which checks before every start", async () => {
+    const instance = mantle as unknown as {restoreMiniapps: () => Promise<void>}
+    const start = jest.spyOn(miniappUpdateScheduler, "start").mockResolvedValue()
+    const sync = jest.spyOn(deploymentManagedMiniappSync, "sync").mockResolvedValue()
+    const autostart = miniappLauncher.autostartLocalMiniapps as jest.Mock
+    try {
+      await instance.restoreMiniapps()
+      // No check of the host's own, and no limits of its own: the engine's are the only ones.
+      expect(autostart).toHaveBeenLastCalledWith()
+    } finally {
+      start.mockRestore()
+      sync.mockRestore()
+    }
+  })
+
+  it.each(["ios", "android"] as const)(
+    "installs LinkLingo only in Super Mode and stops it on opt-out on %s",
+    async (os) => {
+      jest.replaceProperty(Platform, "OS", os)
+      await engine.settings.set(SETTINGS.super_mode.key, false)
+      storage.remove("linklingo_last_enabled")
+      const instance = new (mantle.constructor as new () => {
+        setupSuperModeMiniappVisibility(): void
+        miniappVisibility: Map<string, {reconcile(): Promise<void>; dispose(): void}>
+      })()
+      const install = installDefaultMiniapp as jest.Mock
+      const stop = jest.spyOn(miniappLauncher, "stop").mockResolvedValue(undefined)
+      instance.setupSuperModeMiniappVisibility()
+      const visibility = instance.miniappVisibility.get(SETTINGS.super_mode.key)!
+      try {
+        await visibility.reconcile()
+        expect(install).not.toHaveBeenCalled()
+        expect(engine.miniapps.setHiddenStatus).toHaveBeenLastCalledWith(linkLingoPackageName, true)
+        await engine.settings.set(SETTINGS.super_mode.key, true)
+        await visibility.reconcile()
+        expect(install).toHaveBeenCalledWith(linkLingoPackageName)
+        expect(engine.miniapps.setHiddenStatus).toHaveBeenLastCalledWith(linkLingoPackageName, false)
+        useAppStatusStore.setState({foregroundedPackage: linkLingoPackageName})
+        await engine.settings.set(SETTINGS.super_mode.key, false)
+        await visibility.reconcile()
+        expect(engine.miniapps.setHiddenStatus).toHaveBeenLastCalledWith(linkLingoPackageName, true)
+        expect(engine.miniapps.clearForeground).toHaveBeenCalled()
+        expect(saveLocalAppRunningState).toHaveBeenCalledWith(linkLingoPackageName, false)
+        expect(stop).toHaveBeenLastCalledWith(linkLingoPackageName)
+      } finally {
+        visibility.dispose()
+        stop.mockRestore()
+        useAppStatusStore.setState({foregroundedPackage: null})
+        await engine.settings.set(SETTINGS.super_mode.key, false)
+      }
+    },
+  )
+
+  it.each(["ios", "android"])("installs the consumer defaults after workspace cleanup on %s", async (platform) => {
+    const originalPlatform = Platform.OS
+    Object.defineProperty(Platform, "OS", {configurable: true, value: platform})
+    const active = jest.spyOn(deploymentStore, "getActive").mockReturnValue(createConsumerDeployment())
+    let workspaceCopyPresent = true
+    const sync = jest.spyOn(deploymentManagedMiniappSync, "sync").mockImplementation(async () => {
+      workspaceCopyPresent = false
+    })
+    const instance = new (mantle.constructor as new () => {initMiniapps: () => Promise<void>})()
+    ;(defaultMiniapps.sync as jest.Mock).mockClear().mockImplementationOnce(async () => {
+      expect(workspaceCopyPresent).toBe(false)
+    })
+    try {
+      await instance.initMiniapps()
+      // Once by the restoration, then by the update scheduler's first pass.
+      expect(defaultMiniapps.sync).toHaveBeenCalled()
+    } finally {
+      active.mockRestore()
+      sync.mockRestore()
+      Object.defineProperty(Platform, "OS", {configurable: true, value: originalPlatform})
+    }
+  })
+
+  it("does not resume miniapp startup after cleanup cancels its managed synchronization", async () => {
+    const internal = require("@mentra/engine-host-internal") as {
+      phoneLocationService?: {stopPhoneLocation: () => void}
+    }
+    const previousLocationService = internal.phoneLocationService
+    internal.phoneLocationService = {stopPhoneLocation: jest.fn()}
+    const active = jest.spyOn(deploymentStore, "getActive").mockReturnValue(createConsumerDeployment())
+    let entered!: () => void
+    let finish!: () => void
+    const started = new Promise<void>((resolve) => {
+      entered = resolve
+    })
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve
+    })
+    const sync = jest.spyOn(deploymentManagedMiniappSync, "sync").mockImplementation(() => {
+      entered()
+      return pending
+    })
+    const cancel = jest.spyOn(deploymentManagedMiniappSync, "cancel")
+    const instance = new (mantle.constructor as new () => {
+      initMiniapps: () => Promise<void>
+      cleanup: () => Promise<void>
+    })()
+    try {
+      const initialization = instance.initMiniapps()
+      await started
+      await instance.cleanup()
+      finish()
+      await initialization
+      expect(cancel).toHaveBeenCalledTimes(1)
+      expect(defaultMiniapps.sync).not.toHaveBeenCalled()
+    } finally {
+      finish()
+      internal.phoneLocationService = previousLocationService
+      active.mockRestore()
+      sync.mockRestore()
+      cancel.mockRestore()
+    }
+  })
+
+  it.each([true, false])(
+    "publishes Enterprise Call after startup recovery (previously enabled=%s)",
+    async (previouslyEnabled) => {
+      const consumer = createConsumerDeployment()
+      const entry = {
+        packageName: mentraCallPackageName,
+        version: "2.1.29",
+        bundleUrl: "https://enterprise.example/miniapps/call.zip",
+        sha256: "a".repeat(64),
+      }
+      const workspace: WorkspaceDeployment = {
+        kind: "workspace",
+        source: "manual",
+        activatedAt: "2026-09-22T00:00:00Z",
+        workspaceOrigin: "https://enterprise.example",
+        manifestUrl: "https://enterprise.example/.well-known/mentra-deployment.json",
+        manifest: {
+          ...consumer.manifest,
+          deploymentId: "enterprise",
+          features: {...consumer.manifest.features, nativeMeetings: true},
+          systemMiniapps: {approvedPackageNamesOverride: ["com.mentra.settings"]},
+          miniapps: {defaults: [], configuration: {}, managed: [entry]},
+        },
+      }
+      const originalPlatform = Platform.OS
+      const originalIdentity = appRegistry.getReleaseIdentity
+      const originalVersions = appRegistry.getInstalledVersions
+      let verified = false
+      const active = jest.spyOn(deploymentStore, "getActive").mockReturnValue(workspace)
+      const sync = jest
+        .spyOn(deploymentManagedMiniappSync, "sync")
+        .mockResolvedValueOnce(undefined)
+        .mockImplementation(async () => {
+          verified = true
+        })
+      appRegistry.getInstalledVersions = jest.fn(() => [entry.version])
+      appRegistry.getReleaseIdentity = jest.fn(() =>
+        verified
+          ? {
+              source: "deployment_manifest",
+              deploymentId: "enterprise",
+              deploymentOrigin: workspace.workspaceOrigin,
+              bundleSha256: entry.sha256,
+            }
+          : null,
+      )
+      Object.defineProperty(Platform, "OS", {configurable: true, value: "ios"})
+      const instance = new (mantle.constructor as new () => {
+        setupIosMiniappVisibility: () => void
+        initMiniapps: () => Promise<void>
+        miniappVisibility: Map<string, {reconcile: () => Promise<void>; dispose: () => void}>
+      })()
+      try {
+        await engine.settings.set("show_mentra_call_ios", false)
+        storage.save("mentra_call_ios_last_enabled", previouslyEnabled)
+        instance.setupIosMiniappVisibility()
+        // A stale visible consumer entry is restricted before any async work.
+        expect(engine.miniapps.setHiddenStatus).toHaveBeenCalledWith(mentraCallPackageName, true)
+        await instance.initMiniapps()
+        expect(sync).toHaveBeenCalledTimes(1)
+        expect(shouldHideMiniapp(mentraCallPackageName, entry.version)).toBe(true)
+        expect(engine.miniapps.setHiddenStatus).not.toHaveBeenCalledWith(mentraCallPackageName, false)
+        expect(storage.load("mentra_call_ios_last_enabled")).toMatchObject({value: false})
+
+        // The next startup succeeds: the same lifecycle must clear the forced
+        // hidden flag before it finishes, without an independent second sync.
+        await instance.initMiniapps()
+        expect(sync).toHaveBeenCalledTimes(2)
+        expect(sync).toHaveBeenLastCalledWith(workspace)
+        expect(shouldHideMiniapp(mentraCallPackageName, entry.version)).toBe(false)
+        expect(engine.miniapps.setHiddenStatus).toHaveBeenCalledWith(mentraCallPackageName, false)
+        expect(storage.load("mentra_call_ios_last_enabled")).toMatchObject({value: true})
+        expect(engine.settings.descriptor("show_mentra_call_ios")).toBeUndefined()
+      } finally {
+        for (const visibility of instance.miniappVisibility.values()) visibility.dispose()
+        appRegistry.getReleaseIdentity = originalIdentity
+        appRegistry.getInstalledVersions = originalVersions
+        active.mockRestore()
+        sync.mockRestore()
+        Object.defineProperty(Platform, "OS", {configurable: true, value: originalPlatform})
+      }
+    },
+  )
+
+  it("installs Call by default and clears the legacy forced-hidden flag only once", async () => {
+    jest.replaceProperty(Platform, "OS", "ios")
+    const instance = new (mantle.constructor as new () => {
+      setupIosMiniappVisibility: () => void
+      prepareIosCall: () => Promise<void>
+      miniappVisibility: Map<string, {reconcile: () => Promise<void>; dispose: () => void}>
+    })()
+    const install = jest.fn(async () => {})
+    instance.prepareIosCall = install
+    storage.save("mentra_call_ios_last_enabled", false)
+    try {
+      instance.setupIosMiniappVisibility()
+      const availability = instance.miniappVisibility.get("call_availability")!
+      await availability.reconcile()
+      expect(install).toHaveBeenCalledTimes(1)
+      expect(engine.miniapps.setHiddenStatus).toHaveBeenCalledWith(mentraCallPackageName, false)
+      expect(storage.load("mentra_call_ios_last_enabled")).toMatchObject({value: true})
+      ;(engine.miniapps.setHiddenStatus as jest.Mock).mockClear()
+      await availability.reconcile()
+      expect(engine.miniapps.setHiddenStatus).not.toHaveBeenCalledWith(mentraCallPackageName, false)
+    } finally {
+      for (const visibility of instance.miniappVisibility.values()) visibility.dispose()
+      jest.restoreAllMocks()
+    }
+  })
+
+  it.each([[notifyPackageName, SETTINGS.show_notify_ios.key, "show_mentra_call_ios"]])(
+    "reconciles %s independently and replaces its setting listener cleanly",
+    async (packageName, key, otherKey) => {
+      const originalPlatform = Platform.OS
+      Object.defineProperty(Platform, "OS", {configurable: true, value: "ios"})
+      const instance = new (mantle.constructor as new () => {
+        setupIosMiniappVisibility: () => void
+        setupSubscriptions: () => Promise<void>
+        prepareIosCall: () => Promise<void>
+        subs: Array<{remove: () => void}>
+        miniappVisibility: Map<string, {dispose: () => void}>
+      })()
+      const installCall = jest.fn(async () => {})
+      instance.prepareIosCall = installCall
+      const installNotify = jest.spyOn(builtInMiniappCatalog, "installNotify").mockImplementation(() => {})
+      const install = packageName === mentraCallPackageName ? installCall : installNotify
+      const otherInstall = packageName === mentraCallPackageName ? installNotify : installCall
+      try {
+        await engine.settings.set(key, false)
+        await engine.settings.set(otherKey, false)
+        useAppStatusStore.setState({
+          apps: [
+            {
+              packageName: notifyPackageName,
+              name: "Notify",
+              type: "background",
+              running: true,
+              offline: true,
+              local: false,
+              hidden: false,
+              loading: false,
+              healthy: true,
+              permissions: [],
+              hardwareRequirements: [],
+              offlineRoute: "/miniapps/settings/notifications",
+              webviewUrl: "",
+              logoUrl: "",
+            },
+          ],
+        })
+        instance.setupIosMiniappVisibility()
+        expect(saveLocalAppRunningState).not.toHaveBeenCalledWith(mentraCallPackageName, false)
+        expect(saveLocalAppRunningState).toHaveBeenCalledWith(notifyPackageName, false)
+        expect(engine.miniapps.setHiddenStatus).not.toHaveBeenCalledWith(mentraCallPackageName, true)
+        expect(engine.miniapps.setHiddenStatus).toHaveBeenCalledWith(notifyPackageName, true)
+        await instance.setupSubscriptions()
+        await engine.settings.set(key, true)
+        await waitFor(() => expect(install).toHaveBeenCalledTimes(1))
+        await waitFor(() => expect(engine.miniapps.setHiddenStatus).toHaveBeenLastCalledWith(packageName, false))
+        expect(otherInstall).not.toHaveBeenCalled()
+        expect(engine.settings.get(otherKey)).toBeUndefined()
+        await instance.setupSubscriptions()
+        await engine.settings.set(key, false)
+        expect(engine.miniapps.setHiddenStatus).toHaveBeenLastCalledWith(packageName, true)
+        if (packageName === notifyPackageName) {
+          await waitFor(() => expect(engine.phoneNotifications.setPresentationActive).toHaveBeenLastCalledWith(false))
+          expect(localDisplayManager.dismiss).toHaveBeenCalledWith(notifyPackageName)
+          expect(audioPlaybackService.stopForApp).toHaveBeenCalledWith(notifyPackageName)
+          expect(engine.miniapps.stop).toHaveBeenCalledWith(notifyPackageName)
+        }
+        install.mockClear()
+        await engine.settings.set(key, true)
+        await waitFor(() => expect(install).toHaveBeenCalledTimes(1))
+        await waitFor(() => expect(engine.miniapps.setHiddenStatus).toHaveBeenLastCalledWith(packageName, false))
+        expect(otherInstall).not.toHaveBeenCalled()
+      } finally {
+        for (const visibility of instance.miniappVisibility.values()) visibility.dispose()
+        instance.subs.forEach((sub) => sub.remove())
+        installNotify.mockRestore()
+        Object.defineProperty(Platform, "OS", {configurable: true, value: originalPlatform})
+      }
+    },
+  )
+})
+
+describe("runtime recovery initialization", () => {
+  type Manager = {
+    init: typeof mantle.init
+    cleanup: typeof mantle.cleanup
+    waitForMiniapps: typeof mantle.waitForMiniapps
+    initialized: boolean
+    initialize(options: {background?: boolean}): Promise<void>
+    initServices(): Promise<void>
+    setupPeriodicTasks(): Promise<void>
+    setupSubscriptions(): Promise<void>
+  }
+  const internal = require("@mentra/engine-host-internal") as {
+    phoneLocationService?: {stopPhoneLocation(): void}
+  }
+  const originalLocationService = internal.phoneLocationService
+  const originalPlatform = Platform.OS
+  let manager: Manager
+
+  function deferred() {
+    let resolve!: () => void
+    let reject!: (error: Error) => void
+    const promise = new Promise<void>((yes, no) => {
+      resolve = yes
+      reject = no
+    })
+    return {promise, resolve, reject}
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    jest.useFakeTimers()
+    Object.defineProperty(Platform, "OS", {configurable: true, value: "android"})
+    internal.phoneLocationService = {stopPhoneLocation: jest.fn()}
+    jest.spyOn(deploymentStore, "getActive").mockReturnValue(createConsumerDeployment())
+    jest.spyOn(deploymentManagedMiniappSync, "sync").mockResolvedValue(undefined)
+    manager = new (mantle.constructor as new () => Manager)()
+    jest.spyOn(manager, "initServices").mockResolvedValue(undefined)
+    jest.spyOn(manager, "setupPeriodicTasks").mockResolvedValue(undefined)
+    jest.spyOn(manager, "setupSubscriptions").mockResolvedValue(undefined)
+  })
+
+  afterEach(async () => {
+    await manager.cleanup()
+    internal.phoneLocationService = originalLocationService
+    Object.defineProperty(Platform, "OS", {configurable: true, value: originalPlatform})
+    jest.restoreAllMocks()
+    jest.clearAllTimers()
+    jest.useRealTimers()
+  })
+
+  it.each([false, true])(
+    "runs deferred foreground synchronization once after recovery (still pending=%s)",
+    async (stillPending) => {
+      const start = deferred()
+      jest.spyOn(engine, "start").mockReturnValueOnce(start.promise)
+      const background = manager.init({background: true})
+      if (!stillPending) {
+        start.resolve()
+        await background
+        expect(deploymentManagedMiniappSync.sync).not.toHaveBeenCalled()
+      }
+      const activity = manager.init()
+      const secondActivity = manager.init()
+      if (stillPending) {
+        expect(manager.initServices).not.toHaveBeenCalled()
+        start.resolve()
+      }
+      await Promise.all([background, activity, secondActivity])
+      await manager.waitForMiniapps()
+      await manager.init()
+      expect(engine.start).toHaveBeenCalledTimes(1)
+      expect(localMiniappRuntime.initialize).toHaveBeenCalledTimes(1)
+      expect(manager.initServices).toHaveBeenCalledTimes(1)
+      expect(deploymentManagedMiniappSync.sync).toHaveBeenCalledTimes(1)
+      expect(manager.initialized).toBe(true)
+    },
+  )
+
+  it.each([false, true])("starts a fresh generation after cleanup (old startup rejects=%s)", async (rejectOld) => {
+    const start = deferred()
+    jest.spyOn(engine, "start").mockReturnValueOnce(start.promise).mockResolvedValue(undefined)
+    const background = manager.init({background: true})
+    const cancelled = expect(background).rejects.toThrow(rejectOld ? "old startup failed" : "cancelled by cleanup")
+    await manager.cleanup()
+    const activity = manager.init()
+    const secondActivity = manager.init()
+    expect(engine.start).toHaveBeenCalledTimes(1)
+    if (rejectOld) start.reject(new Error("old startup failed"))
+    else start.resolve()
+    await Promise.all([cancelled, activity, secondActivity])
+    await manager.waitForMiniapps()
+    expect(engine.start).toHaveBeenCalledTimes(2)
+    expect(manager.initServices).toHaveBeenCalledTimes(1)
+    expect(manager.initialized).toBe(true)
+  })
+
+  it("waits for teardown before starting the next session", async () => {
+    await manager.init({background: true})
+    const stopped = deferred()
+    jest.spyOn(audioPlaybackService, "stopForApp").mockReturnValueOnce(stopped.promise)
+    const cleanup = manager.cleanup()
+    const activity = manager.init()
+    await Promise.resolve()
+    expect(engine.start).toHaveBeenCalledTimes(1)
+    stopped.resolve()
+    await Promise.all([cleanup, activity])
+    await manager.waitForMiniapps()
+    expect(engine.start).toHaveBeenCalledTimes(2)
+    expect(manager.initialized).toBe(true)
+  })
+
+  it("restores miniapps only after engine.start() has resolved, so Fleet's collector hears their launches", async () => {
+    const start = deferred()
+    jest.spyOn(engine, "start").mockReturnValueOnce(start.promise)
+    const autostart = miniappLauncher.autostartLocalMiniapps as jest.Mock
+    const activity = manager.init()
+    await jest.advanceTimersByTimeAsync(10_000)
+    expect(autostart).not.toHaveBeenCalled()
+    start.resolve()
+    await activity
+    await manager.waitForMiniapps()
+    expect(autostart).toHaveBeenCalledTimes(1)
+  })
+
+  it("wires the workspace calls before the engine starts", async () => {
+    const install = jest.mocked(installCloudWorkspaceApi)
+    install.mockClear()
+    jest.spyOn(engine, "start").mockImplementationOnce(async () => {
+      expect(install).toHaveBeenCalledTimes(1)
+    })
+    await manager.init()
+    expect(engine.start).toHaveBeenCalledTimes(1)
+    expect(install).toHaveBeenCalledTimes(1)
+  })
+
+  it("retries failed foreground reconciliation without restarting the runtime", async () => {
+    await manager.init({background: true})
+    jest.mocked(deploymentManagedMiniappSync.sync).mockRejectedValueOnce(new Error("sync failed"))
+    await manager.init()
+    await expect(manager.waitForMiniapps()).rejects.toThrow("sync failed")
+    await manager.init()
+    await manager.waitForMiniapps()
+    expect(engine.start).toHaveBeenCalledTimes(1)
+    expect(localMiniappRuntime.initialize).toHaveBeenCalledTimes(1)
+    expect(deploymentManagedMiniappSync.sync).toHaveBeenCalledTimes(2)
+  })
+
+  it("does not perform deferred synchronization after cleanup", async () => {
+    await manager.init({background: true})
+    // Foreground reconciliation waits for local restoration on a microtask;
+    // cleanup must invalidate it before it can update the signed-out session.
+    const activity = manager.init()
+    await manager.cleanup()
+    await activity
+    await expect(manager.waitForMiniapps()).resolves.toBeUndefined()
+    expect(deploymentManagedMiniappSync.sync).not.toHaveBeenCalled()
+  })
+
+  it("failed background initialization does not permanently suppress startup", async () => {
+    const start = jest
+      .spyOn(engine, "start")
+      .mockRejectedValueOnce(new Error("startup failed"))
+      .mockResolvedValue(undefined)
+    await expect(manager.init({background: true})).rejects.toThrow("startup failed")
+    expect(manager.initialized).toBe(false)
+    await manager.init()
+    await manager.waitForMiniapps()
+    expect(start).toHaveBeenCalledTimes(2)
+    expect(manager.initialized).toBe(true)
   })
 })

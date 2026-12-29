@@ -1,13 +1,28 @@
+import {parsePhotoCompression} from "@mentra/cloud-protocol/photo-compression"
 import PrivateBluetoothSdkModule from "./_private/BluetoothSdkModule"
+import {publicGlassesStatus, wearSettingsFromNative} from "./BluetoothSdk.types"
 import type {
   BluetoothSdkEventListener,
   BluetoothSdkEventName,
   BluetoothSdkPublicModule,
+  HoldCameraWarmParams,
+  PhotoCaptureDefaults,
+  CapturePhotoParams,
+  PhotoCapture,
   PublicBluetoothStatus,
   PublicGlassesStatus,
   VideoRecordingDefaults,
+  WakeWordEngine,
 } from "./BluetoothSdk.types"
+import {holdCameraWarm} from "./camera-warm"
+import {holdCameraLight} from "./camera-light"
+import {delay} from "./glasses-wifi/native"
 import {getReleaseChangelogs} from "./changelogs"
+import {openCameraSession} from "./glasses-wifi/camera-session"
+import {createLink} from "./glasses-wifi/link"
+
+/** The app's own links to the glasses, and its hold on the fast link. */
+const link = createLink("app fast link")
 
 const PUBLIC_EVENT_NAMES = new Set<BluetoothSdkEventName>([
   "native_notification_status",
@@ -23,11 +38,15 @@ const PUBLIC_EVENT_NAMES = new Set<BluetoothSdkEventName>([
   "voice_activity_detection_status",
   "speaking_status",
   "battery_status",
+  "wear_state",
+  "wear_settings",
   "local_transcription",
+  "wake_word",
+  "speech_activity",
   "wifi_status_change",
   "wifi_scan_result",
-  "hotspot_status_change",
-  "hotspot_error",
+  "wifi_forget_result",
+  "saved_wifi_networks",
   "photo_response",
   "photo_status",
   "camera_status",
@@ -43,6 +62,9 @@ const PUBLIC_EVENT_NAMES = new Set<BluetoothSdkEventName>([
   "pair_failure",
   "pairing_info",
   "entering_pairing_mode",
+  "pairing_mode_ended",
+  "pairing_state_changed",
+  "audio_setup_changed",
   "owner_replaced",
   "audio_pairing_needed",
   "audio_connected",
@@ -56,6 +78,7 @@ const PUBLIC_EVENT_NAMES = new Set<BluetoothSdkEventName>([
   "ota_start_ack",
   "ota_status",
   "ar99_ota_status",
+  "bes_crash_detected",
   "version_info",
   "extraction_progress",
 ])
@@ -63,6 +86,13 @@ const PUBLIC_EVENT_NAMES = new Set<BluetoothSdkEventName>([
 const addListener: BluetoothSdkPublicModule["addListener"] = (eventName, listener) => {
   if (!PUBLIC_EVENT_NAMES.has(eventName)) {
     throw new Error(`Unsupported BluetoothSdk event "${eventName}". Use @mentra/bluetooth-sdk/react for status state.`)
+  }
+  if (eventName === "wear_settings") {
+    return PrivateBluetoothSdkModule.addListener("wear_settings", (event) =>
+      (listener as BluetoothSdkEventListener<"wear_settings">)(
+        wearSettingsFromNative(event as unknown as Record<string, unknown>),
+      ),
+    )
   }
   return PrivateBluetoothSdkModule.addListener(eventName, listener as BluetoothSdkEventListener<BluetoothSdkEventName>)
 }
@@ -90,15 +120,18 @@ export const BluetoothSdk: BluetoothSdkPublicModule = Object.freeze({
   configureNativeNotifications: bindPublicMethod("configureNativeNotifications"),
   getNativeNotificationStatus: bindPublicMethod("getNativeNotificationStatus"),
   addListener,
-  getGlassesStatus: bindPublicMethod("getGlassesStatus"),
+  getGlassesStatus: async () => {
+    const status = await PrivateBluetoothSdkModule.getGlassesStatus()
+    // A native build that predates the wear state leaves it out of the snapshot.
+    return publicGlassesStatus({...status, wearState: status.wearState ?? "unknown"})
+  },
   getBluetoothStatus: bindPublicMethod("getBluetoothStatus"),
   subscribeGlassesStatus: (listener: (changed: Partial<PublicGlassesStatus>) => void) =>
-    PrivateBluetoothSdkModule.onGlassesStatus(listener),
+    PrivateBluetoothSdkModule.onGlassesStatus((changed) => listener(publicGlassesStatus(changed))),
   subscribeBluetoothStatus: (listener: (changed: Partial<PublicBluetoothStatus>) => void) =>
     PrivateBluetoothSdkModule.onBluetoothStatus(listener),
   getDefaultDevice: bindPublicMethod("getDefaultDevice"),
   setDefaultDevice: bindPublicMethod("setDefaultDevice"),
-  clearDefaultDevice: bindPublicMethod("clearDefaultDevice"),
   startScan: bindPublicMethod("startScan"),
   stopScan: bindPublicMethod("stopScan"),
   scan: bindPublicMethod("scan") as BluetoothSdkPublicModule["scan"],
@@ -107,6 +140,7 @@ export const BluetoothSdk: BluetoothSdkPublicModule = Object.freeze({
   cancelConnectionAttempt: bindPublicMethod("cancelConnectionAttempt"),
   disconnect: bindPublicMethod("disconnect"),
   forget: bindPublicMethod("forget"),
+  unpair: bindPublicMethod("unpair"),
   displayText: bindPublicMethod("displayText"),
   clearDisplay: bindPublicMethod("clearDisplay"),
   setDashboardContent: bindPublicMethod("setDashboardContent"),
@@ -117,20 +151,32 @@ export const BluetoothSdk: BluetoothSdkPublicModule = Object.freeze({
   setScreenDisabled: bindPublicMethod("setScreenDisabled"),
   ping: bindPublicMethod("ping"),
   requestWifiScan: bindPublicMethod("requestWifiScan"),
+  getSavedWifiNetworks: bindPublicMethod("getSavedWifiNetworks"),
   sendWifiCredentials: bindPublicMethod("sendWifiCredentials"),
   forgetWifiNetwork: bindPublicMethod("forgetWifiNetwork"),
-  setHotspotState: bindPublicMethod("setHotspotState"),
   setSystemTime: bindPublicMethod("setSystemTime"),
   setWifiAdbState: bindPublicMethod("setWifiAdbState"),
+  setGalleryServerEnabled: bindPublicMethod("setGalleryServerEnabled"),
+  setTouchGestureDefaultBehaviorEnabled: bindPublicMethod("setTouchGestureDefaultBehaviorEnabled"),
   setGalleryModeEnabled: bindPublicMethod("setGalleryModeEnabled"),
   setVoiceActivityDetectionEnabled: bindPublicMethod("setVoiceActivityDetectionEnabled"),
+  setVoiceActivityDetectionStrictness: bindPublicMethod("setVoiceActivityDetectionStrictness"),
+  setMicPickupMode: bindPublicMethod("setMicPickupMode"),
   setLoudnessGateEnabled: bindPublicMethod("setLoudnessGateEnabled"),
+  setWearDetectionEnabled: bindPublicMethod("setWearDetectionEnabled"),
+  setUnwornPowerOffEnabled: bindPublicMethod("setUnwornPowerOffEnabled"),
+  setUnwornPowerOffTimeout: bindPublicMethod("setUnwornPowerOffTimeout"),
+  getWearStatus: bindPublicMethod("getWearStatus"),
+  getWearSettings: bindPublicMethod("getWearSettings"),
   /**
    * @deprecated Sticky action-button photo presets are deprecated. Prefer per-request
-   * `requestPhoto(...)` options (e.g. `mode: "text"` for text sensor size/crop, or explicit per-shot
+   * `uploadPhoto(...)` options (e.g. `mode: "text"` for text sensor size/crop, or explicit per-shot
    * fields). Still functional until removed in a future release.
    */
-  setPhotoCaptureDefaults: bindPublicMethod("setPhotoCaptureDefaults"),
+  setPhotoCaptureDefaults: (settings: PhotoCaptureDefaults) => {
+    if (settings.compress !== undefined) parsePhotoCompression(settings.compress)
+    return bindPublicMethod("setPhotoCaptureDefaults")(settings)
+  },
   setVideoRecordingDefaults: ({width, height, fps}: VideoRecordingDefaults) => {
     const method = (PrivateBluetoothSdkModule as unknown as Record<string, unknown>).setVideoRecordingDefaults
     if (typeof method !== "function") {
@@ -142,14 +188,46 @@ export const BluetoothSdk: BluetoothSdkPublicModule = Object.freeze({
   },
   setMaxVideoRecordingDuration: bindPublicMethod("setMaxVideoRecordingDuration"),
   setCameraFov: bindPublicMethod("setCameraFov"),
-  setLegacyCameraFov: bindPublicMethod("setLegacyCameraFov"),
   setCameraFovOverride: bindPublicMethod("setCameraFovOverride"),
   releaseCameraFovOverride: bindPublicMethod("releaseCameraFovOverride"),
   setCameraTuningConfig: bindPublicMethod("setCameraTuningConfig"),
   queryGalleryStatus: bindPublicMethod("queryGalleryStatus"),
-  requestPhoto: bindPublicMethod("requestPhoto"),
+  uploadPhoto: bindPublicMethod("uploadPhoto"),
+  capturePhoto: bindPublicMethod("capturePhoto"),
+  onButtonPhoto: bindPublicMethod("onButtonPhoto"),
+  takePhoto: bindPublicMethod("takePhoto"),
+  makePhotoThumbnail: bindPublicMethod("makePhotoThumbnail"),
+  link,
+  openCamera: ((options: CapturePhotoParams) =>
+    openCameraSession(
+      (params: CapturePhotoParams, released): PhotoCapture => {
+        const capture = PrivateBluetoothSdkModule.capturePhoto(params)
+        // The session counts the photos still on the glasses: this one stops counting once released.
+        return Object.create(capture, {
+          release: {value: () => capture.release().finally(released), enumerable: true},
+        }) as PhotoCapture
+      },
+      options,
+      "app camera session",
+      // Warm with the session's photo settings, so each photo is taken at once.
+      () =>
+        holdCameraWarm(
+          BluetoothSdk,
+          {
+            size: options.size ?? "auto",
+            mode: options.mode,
+            exposureTimeNs: options.exposureTimeNs,
+            ...(options.zsl != null ? {zsl: options.zsl} : {}),
+            ...(options.mfnr != null ? {mfnr: options.mfnr} : {}),
+          },
+          delay,
+        ),
+    )) as BluetoothSdkPublicModule["openCamera"],
   warmUpCamera: bindPublicMethod("warmUpCamera"),
   stopCameraWarmUp: bindPublicMethod("stopCameraWarmUp"),
+  // Renewals wait natively, so they keep running while Android has the app in the background.
+  holdCameraWarm: (params: HoldCameraWarmParams) => holdCameraWarm(BluetoothSdk, params, delay),
+  holdCameraLight: () => holdCameraLight(PrivateBluetoothSdkModule, delay),
   startVideoRecording: bindPublicMethod("startVideoRecording"),
   stopVideoRecording: bindPublicMethod("stopVideoRecording"),
   queryVideoRecordingStatus: bindPublicMethod("queryVideoRecordingStatus"),
@@ -177,7 +255,12 @@ export const BluetoothSdk: BluetoothSdkPublicModule = Object.freeze({
   checkSttModelAvailable: bindPublicMethod("checkSttModelAvailable"),
   validateSttModel: bindPublicMethod("validateSttModel"),
   extractTarBz2: bindPublicMethod("extractTarBz2"),
+  // Native takes all three arguments; older callers pass one or two.
+  setWakeWordDetection: (enabled: boolean, modelDir?: string | null, engine?: WakeWordEngine | null) =>
+    PrivateBluetoothSdkModule.setWakeWordDetection(enabled, modelDir ?? null, engine ?? null),
+  finishTranscription: bindPublicMethod("finishTranscription"),
   restartTranscriber: bindPublicMethod("restartTranscriber"),
+  setSpeechActivityDetection: bindPublicMethod("setSpeechActivityDetection"),
   setTtsModelDetails: bindPublicMethod("setTtsModelDetails"),
   getTtsModelPath: bindPublicMethod("getTtsModelPath"),
   getTtsModelLanguage: bindPublicMethod("getTtsModelLanguage"),
@@ -188,6 +271,9 @@ export const BluetoothSdk: BluetoothSdkPublicModule = Object.freeze({
 
 export default BluetoothSdk
 
+export type {GlassesLink, LinkState} from "./glasses-wifi/link"
+export type {CameraSession} from "./glasses-wifi/camera-session"
+
 export {
   CAMERA_FOV_DEFAULT,
   CAMERA_FOV_MAX,
@@ -196,8 +282,9 @@ export {
   isBusyGlassesConnectionStatus,
   isConnectedGlassesConnectionStatus,
   isConnectedWifiStatus,
-  isEnabledHotspotStatus,
   isReadyGlassesConnectionStatus,
+  UNWORN_POWER_OFF_TIMEOUT_MAX_MS,
+  UNWORN_POWER_OFF_TIMEOUT_MIN_MS,
 } from "./BluetoothSdk.types"
 
 export type {
@@ -207,6 +294,10 @@ export type {
   AudioDisconnectedEvent,
   AudioPairingNeededEvent,
   BatteryStatusEvent,
+  BesCrashDetectedEvent,
+  BesCrashEviction,
+  BesCrashIncidentState,
+  BesCrashSummary,
   BluetoothSdkEvent,
   BluetoothSdkEventListener,
   BluetoothSdkEventMap,
@@ -217,6 +308,9 @@ export type {
   PhotoCaptureDefaults,
   ButtonPressEvent,
   CameraFovPreset,
+  CameraWarmHold,
+  CameraLightHold,
+  HoldCameraWarmParams,
   CameraFovRequest,
   CameraFovResult,
   CameraRoiPosition,
@@ -226,23 +320,26 @@ export type {
   ConnectedWifiStatus,
   Device,
   DeviceModel,
-  EnabledHotspotStatus,
   GalleryStatusEvent,
   GlassesConnectionStatus,
+  GlassesHeat,
   GlassesMediaVolumeGetResult,
   GlassesMediaVolumeSetResult,
   GlassesNotReadyEvent,
   HeadUpEvent,
-  HotspotErrorEvent,
-  HotspotStatus,
-  HotspotStatusChangeEvent,
   GlassesSessionChangedEvent,
-  KeepAliveAckEvent,
   LocalTranscriptionEvent,
+  WakeWordEngine,
+  WakeWordEvent,
+  WearSettings,
+  WearState,
+  WearStatus,
+  SpeechActivityEvent,
   LogEvent,
   MicLc3Event,
   MicHealthEvent,
   MicMode,
+  MicPickupMode,
   MicPcmEvent,
   MicPreference,
   OtaStartAckEvent,
@@ -255,9 +352,16 @@ export type {
   OtaUpdateInfo,
   ReleaseChangelog,
   MtkUpdateCompleteEvent,
+  PairFailureCode,
   PairFailureEvent,
   PairingInfoEvent,
   EnteringPairingModeEvent,
+  MentraLivePairingState,
+  PairingModeEndedEvent,
+  PairingModeEndedReason,
+  PairingStateChangedEvent,
+  GlassesAudioSetupState,
+  AudioSetupChangedEvent,
   OwnerReplacedEvent,
   PhotoCaptureMetadata,
   PhotoResolvedConfig,
@@ -270,7 +374,14 @@ export type {
   PhotoTransferMethod,
   PhotoResponseEvent,
   PhotoRequestedCaptureConfig,
-  PhotoRequestParams,
+  CapturePhotoParams,
+  PhotoCapture,
+  PhotoCaptureParams,
+  PhotoCaptureWithPreview,
+  PhotoPreview,
+  PhotoTaken,
+  PhotoThumbnail,
+  PhotoUploadParams,
   PhotoSize,
   PhotoStatusEvent,
   PhotoStatusState,
@@ -290,9 +401,11 @@ export type {
   SettingsAckSuccessStatus,
   SettingsAckStatus,
   StreamAudioConfig,
+  StreamDegradationPreference,
   StreamResolvedConfig,
   StreamStartRequest,
   StreamStatusEvent,
+  MessageDeliveryFailedEvent,
   StreamStatusLifecycleState,
   StreamStatusReconnectState,
   StreamStatusState,
@@ -300,6 +413,7 @@ export type {
   SwipeVolumeStatusEvent,
   SwitchStatusEvent,
   TouchEvent,
+  TouchGesture,
   VideoRecordingDefaults,
   VideoRecordingStartedStatusEvent,
   VideoRecordingStatusEvent,
@@ -308,8 +422,17 @@ export type {
   VideoRecordingSuccessStatusEvent,
   VersionInfoEvent,
   VersionInfoResult,
+  SavedWifiNetworksEvent,
+  SavedWifiNetworksOutcome,
+  SavedWifiNetworksResult,
+  WifiForgetOutcome,
+  WifiForgetResult,
+  WifiForgetResultEvent,
+  LegacyWifiForgetResultEvent,
+  ModernWifiForgetResultEvent,
   WifiScanResultEvent,
   VoiceActivityDetectionStatusEvent,
+  VoiceActivityDetectionStrictness,
   WifiSearchResult,
   WifiStatus,
   WifiStatusChangeEvent,

@@ -364,3 +364,18 @@ describe("Runtime.handleReopen: subscription re-send on reconnect", () => {
     expect(subscriptionResends).toEqual(["sess-2"]);
   });
 });
+
+describe("Runtime.getSpeechGate", () => {
+  test("reads the live session's ack, and is null before it or when the ack doesn't say", async () => {
+    const connection = new StubConnection();
+    const { runtime } = makeRuntime(connection, async () => "t");
+    expect(runtime.getSpeechGate()).toBeNull();
+
+    connection.queue({ ok: true, ack: ACK });
+    await runtime.connect();
+    expect(runtime.getSpeechGate()).toBeNull();
+
+    connection.ack = { ...ACK, speechGate: { enabled: true, preRollMs: 1_000 } };
+    expect(runtime.getSpeechGate()).toEqual({ enabled: true, preRollMs: 1_000 });
+  });
+});

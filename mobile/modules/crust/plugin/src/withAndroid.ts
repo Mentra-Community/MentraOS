@@ -1,4 +1,10 @@
-import {withAppBuildGradle, withMainApplication, withProjectBuildGradle, type ConfigPlugin} from "expo/config-plugins"
+import {
+  withAppBuildGradle,
+  withGradleProperties,
+  withMainApplication,
+  withProjectBuildGradle,
+  type ConfigPlugin,
+} from "expo/config-plugins"
 
 // Marker comments double as idempotency checks: each injection looks for its
 // OWN unique marker (never a shared substring — a marker one block contains
@@ -18,6 +24,34 @@ const MAPBOX_REPO = [
   "      }",
   "    }",
 ].join("\n")
+
+// quickjs-kt 1.0.15 is compiled with Kotlin 2.4, and a Kotlin compiler reads
+// metadata one version ahead; React Native 0.88 defaults to Kotlin 2.2.0. Expo
+// SDK 58 pins the Kotlin plugin and its version catalog to android.kotlinVersion.
+const MIN_KOTLIN_VERSION = "2.3.0"
+
+function isOlderVersion(version: string, minimum: string) {
+  const actual = version.split(".").map(Number)
+  const required = minimum.split(".").map(Number)
+  for (let i = 0; i < required.length; i++) {
+    const have = actual[i] ?? 0
+    const need = required[i] ?? 0
+    if (have !== need) return have < need
+  }
+  return false
+}
+
+function withCrustKotlinVersion(config: Parameters<ConfigPlugin>[0]) {
+  return withGradleProperties(config, (cfg) => {
+    const property = cfg.modResults.find((item) => item.type === "property" && item.key === "android.kotlinVersion")
+    if (property?.type !== "property") {
+      cfg.modResults.push({type: "property", key: "android.kotlinVersion", value: MIN_KOTLIN_VERSION})
+    } else if (isOlderVersion(property.value, MIN_KOTLIN_VERSION)) {
+      property.value = MIN_KOTLIN_VERSION
+    }
+    return cfg
+  })
+}
 
 const PROTOBUF_EXCLUDE = "exclude group: 'com.google.protobuf', module: 'protobuf-javalite'"
 const NOTIFICATION_PROCESS_GUARD = "crust: skip React Native in notification process"
@@ -147,6 +181,7 @@ function withNotificationProcessGuard(config: Parameters<ConfigPlugin>[0]) {
 }
 
 export const withCrustAndroidBuildContract: ConfigPlugin = (config) => {
+  config = withCrustKotlinVersion(config)
   config = withCrustProjectGradle(config)
   config = withCrustAppGradle(config)
   return withNotificationProcessGuard(config)

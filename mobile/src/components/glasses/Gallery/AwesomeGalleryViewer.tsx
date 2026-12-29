@@ -3,7 +3,6 @@
  * Uses react-native-awesome-gallery for buttery-smooth 60fps swiping
  */
 
-import Slider from "@react-native-community/slider"
 import BottomSheet from "@gorhom/bottom-sheet"
 import {Image} from "expo-image"
 import {useState, useRef, useEffect, useCallback, useMemo, memo, type ElementRef} from "react"
@@ -12,16 +11,18 @@ import {View, TouchableOpacity, Modal, StatusBar, Text, useWindowDimensions} fro
 import Gallery, {GalleryRef} from "react-native-awesome-gallery"
 import {GestureHandlerRootView} from "react-native-gesture-handler"
 import {useSaferAreaInsets} from "@/contexts/SaferAreaContext"
-import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons"
 import Video from "react-native-video"
 
 import {Icon} from "@/components/ignite/Icon"
 import {useAppTheme} from "@/contexts/ThemeContext"
+import {translate} from "@/i18n"
 import {ThemedStyle} from "@/theme"
 import {PhotoInfo} from "@/types/asg"
 
 import {MediaMetadataSheet} from "./MediaMetadataSheet"
+import {VideoScrubber} from "./VideoScrubber"
 import {MediaDimensions} from "./mediaMetadata"
+import {getVideoSeekTime, isVideoAtEnd, isVideoAtSeekTarget} from "./videoSeek"
 
 // Screen dimensions are now obtained via useWindowDimensions() hook for rotation support
 
@@ -44,8 +45,13 @@ interface ImageItemProps {
   photo: PhotoInfo
   setImageDimensions: (dimensions: {width: number; height: number}) => void
   isActive: boolean // Whether this is the currently visible image
+  showFullResolution: boolean // Whether the user has zoomed this image past 1x
   onDimensions: (dimensions: MediaDimensions) => void
 }
+
+// The gallery reports every scale strictly inside this range, so a zoom past 1x
+// (pinch or double tap) requests the full-size image.
+const ZOOMED_SCALE_RANGE = {start: 1, end: Number.POSITIVE_INFINITY}
 
 /**
  * Video player component for gallery items
@@ -60,61 +66,82 @@ const VideoPlayerItem = memo(function VideoPlayerItem({
   const {width: screenWidth, height: screenHeight} = useWindowDimensions()
   const videoRef = useRef<ElementRef<typeof Video>>(null)
   const [isPlaying, setIsPlaying] = useState(false)
+  const [hasEnded, setHasEnded] = useState(false)
   const [showControls, setShowControls] = useState(true)
   const [currentTime, setCurrentTime] = useState(0)
+  const currentTimeRef = useRef(0)
+  const pendingSeekRef = useRef<{time: number} | null>(null)
+  const [isNativeSeeking, setIsNativeSeeking] = useState(false)
   const [duration, setDuration] = useState(0)
   const [isSeeking, setIsSeeking] = useState(false)
+  // Where the finger is on the scrubber, while it is down: the time beside the scrubber shows it.
+  const [scrubTime, setScrubTime] = useState<number | null>(null)
   const [hasError, setHasError] = useState(false)
   const [errorMessage, setErrorMessage] = useState("")
-  const [isBuffering, setIsBuffering] = useState(true)
   const [showThumbnail, setShowThumbnail] = useState(true)
   const [videoAspectRatio, setVideoAspectRatio] = useState(4 / 3)
   const wasInactiveRef = useRef(false)
-  const userPausedRef = useRef(false) // Track if user manually paused
 
-  // Auto-play when this video becomes active, restart from beginning if returning
-  useEffect(() => {
-    if (isActive) {
-      console.log("🎥 [VideoPlayerItem] Video became active:", photo.name)
+  const seekTo = useCallback((time: number) => {
+    const player = videoRef.current
+    if (!player) return
 
-      // If video was previously inactive (user swiped away and came back), restart from beginning
-      if (wasInactiveRef.current) {
-        console.log("🎥 [VideoPlayerItem] Returning to video - restarting from beginning")
-        videoRef.current?.seek(0)
-        setCurrentTime(0)
-        userPausedRef.current = false // Reset user pause flag when returning
-        setIsPlaying(true)
-        setShowControls(true)
-        wasInactiveRef.current = false
-      } else if (!userPausedRef.current) {
-        // Only auto-play if user hasn't manually paused
-        // First time activation - auto-play unless video is at the end
-        if (!(duration > 0 && currentTime >= duration - 0.5)) {
-          console.log("🎥 [VideoPlayerItem] Starting playback (video not finished)")
-          setIsPlaying(true)
-        } else {
-          console.log("🎥 [VideoPlayerItem] Video already finished, not auto-playing")
-          setShowControls(true)
+    const pendingSeek = {time}
+    pendingSeekRef.current = pendingSeek
+    setIsNativeSeeking(true)
+    currentTimeRef.current = time
+    setCurrentTime(time)
+    setHasEnded(false)
+    // These native commands run in order on the UI queue. Keep the clock
+    // stopped through the position read, including when seek is a no-op.
+    player.pause()
+    player.seek(time)
+
+    // An unchanged-position seek has no onSeek on iOS. Read the native
+    // position so that case can settle without waiting for another event.
+    void player.getCurrentPosition().then(
+      (position) => {
+        if (pendingSeekRef.current === pendingSeek && isVideoAtSeekTarget(position, time)) {
+          pendingSeekRef.current = null
+          setIsNativeSeeking(false)
         }
-      } else {
-        console.log("🎥 [VideoPlayerItem] User paused - respecting pause state")
-      }
-    } else {
-      console.log("🎥 [VideoPlayerItem] Video became inactive, pausing:", photo.name)
-      setIsPlaying(false)
-      userPausedRef.current = false // Reset user pause when leaving
-      wasInactiveRef.current = true // Mark that this video was deactivated
+      },
+      (error) => {
+        console.warn("[VideoPlayerItem] Could not read seek position:", error)
+        // A failed optional read must not leave callback-free seeks paused.
+        if (pendingSeekRef.current === pendingSeek) {
+          pendingSeekRef.current = null
+          setIsNativeSeeking(false)
+        }
+      },
+    )
+  }, [])
+
+  useEffect(
+    () => () => {
+      pendingSeekRef.current = null
+    },
+    [],
+  )
+
+  useEffect(() => {
+    setIsPlaying(isActive)
+    if (isActive && wasInactiveRef.current) {
+      seekTo(0)
+      setIsSeeking(false)
+      setShowControls(true)
     }
-  }, [isActive, photo.name, duration, currentTime])
+    wasInactiveRef.current = !isActive
+  }, [isActive, photo.name, seekTo])
 
   // Hide controls after 3 seconds
   useEffect(() => {
-    if (showControls && isPlaying && isActive) {
+    if (showControls && isPlaying && isActive && !isSeeking) {
       const timer = setTimeout(() => setShowControls(false), 3000)
       return () => clearTimeout(timer)
     }
     return undefined
-  }, [showControls, isPlaying, isActive])
+  }, [showControls, isPlaying, isActive, isSeeking])
 
   const videoUrl = photo.download || photo.url
 
@@ -152,7 +179,9 @@ const VideoPlayerItem = memo(function VideoPlayerItem({
         posterResizeMode="contain"
         style={{width: "100%", aspectRatio: videoAspectRatio, backgroundColor: theme.colors.background}}
         resizeMode="contain"
-        paused={!isPlaying}
+        // No black shutter before the first frame: the thumbnail, or the page behind, shows instead.
+        shutterColor="transparent"
+        paused={!isPlaying || !isActive || isSeeking || isNativeSeeking || hasError}
         controls={false}
         repeat={false}
         playInBackground={false}
@@ -166,26 +195,30 @@ const VideoPlayerItem = memo(function VideoPlayerItem({
           bufferForPlaybackAfterRebufferMs: 1000,
         }}
         onProgress={({currentTime: time}) => {
-          if (!isSeeking) {
+          const pendingSeek = pendingSeekRef.current
+          if (pendingSeek) {
+            // Discard queued progress (including the final progress preceding
+            // onEnd) until native playback has reached the requested position.
+            if (!isVideoAtSeekTarget(time, pendingSeek.time)) return
+            pendingSeekRef.current = null
+            setIsNativeSeeking(false)
+          }
+          if (!isSeeking && !hasEnded) {
+            currentTimeRef.current = time
             setCurrentTime(time)
           }
         }}
         onLoad={({duration: dur, naturalSize}) => {
           console.log("🎥 [VideoPlayerItem] Video loaded, duration:", dur, "naturalSize:", naturalSize)
-          setDuration(dur)
+          setDuration(Number.isFinite(dur) && dur > 0 ? dur : 0)
           setHasError(false)
           if (naturalSize?.width && naturalSize?.height && naturalSize.height > 0) {
             setVideoAspectRatio(naturalSize.width / naturalSize.height)
             onDimensions({width: naturalSize.width, height: naturalSize.height})
           }
         }}
-        onBuffer={({isBuffering: buffering}) => {
-          console.log("🎥 [VideoPlayerItem] Buffering state:", buffering)
-          setIsBuffering(buffering)
-        }}
         onReadyForDisplay={() => {
           console.log("🎥 [VideoPlayerItem] Video ready for display, hiding thumbnail:", photo.name)
-          setIsBuffering(false)
           setShowThumbnail(false)
         }}
         onError={(error) => {
@@ -197,25 +230,28 @@ const VideoPlayerItem = memo(function VideoPlayerItem({
           setHasError(true)
           setErrorMessage(isCorrupted ? "Video file corrupted or unsupported format" : "Failed to play video")
           setIsPlaying(false)
-          setIsBuffering(false)
+          setIsSeeking(false)
+          pendingSeekRef.current = null
+          setIsNativeSeeking(false)
+          if (isSeeking) onSeekingChange?.(false)
+        }}
+        onSeek={({seekTime}) => {
+          const pendingSeek = pendingSeekRef.current
+          if (pendingSeek && isVideoAtSeekTarget(seekTime, pendingSeek.time)) {
+            pendingSeekRef.current = null
+            setIsNativeSeeking(false)
+          }
         }}
         onEnd={() => {
+          if (isSeeking || pendingSeekRef.current || !isVideoAtEnd(currentTimeRef.current, duration)) return
           console.log("🎥 [VideoPlayerItem] Video playback ended:", photo.name)
           setIsPlaying(false)
           setShowControls(true)
-          // Keep video at end position (don't auto-restart)
+          setHasEnded(true)
+          currentTimeRef.current = duration
+          setCurrentTime(duration)
         }}
-        onSeek={() => setIsSeeking(false)}
       />
-
-      {/* Buffering indicator */}
-      {isBuffering && !hasError && (
-        <View style={themed($bufferingOverlay)} pointerEvents="none">
-          <View style={themed($bufferingSpinner)}>
-            <Text style={themed($bufferingText)}>Loading...</Text>
-          </View>
-        </View>
-      )}
 
       {/* Tap area to toggle controls */}
       <TouchableOpacity
@@ -227,9 +263,13 @@ const VideoPlayerItem = memo(function VideoPlayerItem({
         }}
       />
 
-      {/* Thumbnail placeholder while video loads - instant display */}
+      {/* The thumbnail stands in, at full brightness and no spinner, until the first frame
+          paints. Same top padding as the player so the swap to video doesn't shift it. */}
       {showThumbnail && posterUrl && !hasError && (
-        <View testID="video-thumbnail-overlay" style={themed($thumbnailOverlay)} pointerEvents="none">
+        <View
+          testID="video-thumbnail-overlay"
+          style={[themed($thumbnailOverlay), {paddingTop: screenHeight * 0.05}]}
+          pointerEvents="none">
           <Image
             source={{uri: posterUrl}}
             style={{width: "100%", aspectRatio: videoAspectRatio}}
@@ -242,7 +282,7 @@ const VideoPlayerItem = memo(function VideoPlayerItem({
       {hasError && (
         <View style={themed($errorContainer)} pointerEvents="none">
           <View style={themed($errorBadge)}>
-            <MaterialCommunityIcons name="alert-circle" size={60} color="#FF6B6B" />
+            <Icon name="alert-circle" size={60} color="#FF6B6B" />
             <Text style={themed($errorTitle)}>Playback Error</Text>
             <Text style={themed($errorMessage)}>{errorMessage}</Text>
             <Text style={themed($errorSubtext)}>This video may be corrupted or in an unsupported format.</Text>
@@ -274,18 +314,15 @@ const VideoPlayerItem = memo(function VideoPlayerItem({
               <TouchableOpacity
                 onPress={() => {
                   console.log("🎮 [VideoControls] Play/Pause button pressed, current state:", isPlaying)
-                  if (!isPlaying && duration > 0 && currentTime >= duration - 0.5) {
+                  if (hasEnded) {
                     // Replay from beginning
                     console.log("🎮 [VideoControls] Replaying video from start")
-                    videoRef.current?.seek(0)
-                    setCurrentTime(0)
-                    userPausedRef.current = false // User is resuming
+                    seekTo(0)
                     setIsPlaying(true)
                   } else {
                     // Toggle play/pause
                     const newPlayingState = !isPlaying
                     console.log("🎮 [VideoControls] Toggling playback to:", newPlayingState)
-                    userPausedRef.current = !newPlayingState // Set pause flag when pausing
                     setIsPlaying(newPlayingState)
                     // Keep controls visible when pausing so user can see the state
                     if (!newPlayingState) {
@@ -294,32 +331,42 @@ const VideoPlayerItem = memo(function VideoPlayerItem({
                   }
                 }}
                 style={themed($playButtonInline)}
+                accessibilityRole="button"
+                accessibilityLabel={translate(isPlaying ? "common:pause" : hasEnded ? "common:replay" : "common:play")}
                 hitSlop={{top: 10, bottom: 10, left: 10, right: 10}}>
-                <MaterialCommunityIcons
-                  name={isPlaying ? "pause" : duration > 0 && currentTime >= duration - 0.5 ? "replay" : "play"}
+                <Icon
+                  name={isPlaying ? "player-pause-filled" : hasEnded ? "rotate" : "player-play-filled"}
                   size={28}
                   color="white"
                 />
               </TouchableOpacity>
 
               {/* Time display */}
-              <Text style={themed($timeText)}>{formatTime(currentTime)}</Text>
+              <Text style={themed($timeText)}>{formatTime(scrubTime ?? currentTime)}</Text>
 
-              {/* Seek slider */}
-              <Slider
+              {/* The scrubber: dragged or tapped, it seeks when the finger lifts. */}
+              <VideoScrubber
+                disabled={duration <= 0}
                 style={themed($seekBar)}
                 value={currentTime}
                 minimumValue={0}
                 maximumValue={duration}
-                minimumTrackTintColor="#FFFFFF"
-                maximumTrackTintColor="rgba(255,255,255,0.3)"
-                thumbTintColor="#FFFFFF"
                 onSlidingStart={() => {
                   setIsSeeking(true)
                   onSeekingChange?.(true)
                 }}
+                onValueChange={setScrubTime}
                 onSlidingComplete={(value) => {
-                  videoRef.current?.seek(value)
+                  const seekTime = getVideoSeekTime(value, duration)
+                  seekTo(seekTime)
+                  setScrubTime(null)
+                  setIsSeeking(false)
+                  setShowControls(true)
+                  onSeekingChange?.(false)
+                }}
+                onSlidingCancel={() => {
+                  setScrubTime(null)
+                  setIsSeeking(false)
                   onSeekingChange?.(false)
                 }}
               />
@@ -337,7 +384,13 @@ const VideoPlayerItem = memo(function VideoPlayerItem({
 /**
  * Image component for gallery items
  */
-const ImageItem = memo(function ImageItem({photo, setImageDimensions, isActive, onDimensions}: ImageItemProps) {
+const ImageItem = memo(function ImageItem({
+  photo,
+  setImageDimensions,
+  isActive,
+  showFullResolution,
+  onDimensions,
+}: ImageItemProps) {
   const {width: screenWidth, height: screenHeight} = useWindowDimensions()
   const hasReportedDimensions = useRef(false)
 
@@ -349,6 +402,10 @@ const ImageItem = memo(function ImageItem({photo, setImageDimensions, isActive, 
 
   // Memoize styles to prevent expo-image from restarting loads on iOS
   const imageStyle = useMemo(() => ({width: screenWidth, height: screenHeight}), [screenWidth, screenHeight])
+  const fullResolutionStyle = useMemo(
+    () => ({position: "absolute" as const, top: 0, left: 0, width: screenWidth, height: screenHeight}),
+    [screenWidth, screenHeight],
+  )
 
   return (
     <View
@@ -359,26 +416,44 @@ const ImageItem = memo(function ImageItem({photo, setImageDimensions, isActive, 
         alignItems: "center",
         paddingTop: screenHeight * 0.05,
       }}>
-      <Image
-        source={{uri: imageUri}}
-        style={imageStyle}
-        contentFit="contain"
-        priority={isActive ? "high" : "normal"}
-        cachePolicy="memory-disk"
-        transition={0}
-        allowDownscaling
-        onLoad={(e) => {
-          // Report dimensions back to Gallery for proper scaling - only once
-          if (e.source?.width && e.source?.height && !hasReportedDimensions.current) {
-            hasReportedDimensions.current = true
-            setImageDimensions({
-              width: e.source.width,
-              height: e.source.height,
-            })
-            onDimensions({width: e.source.width, height: e.source.height})
-          }
-        }}
-      />
+      <View style={imageStyle}>
+        <Image
+          source={{uri: imageUri}}
+          style={imageStyle}
+          contentFit="contain"
+          priority={isActive ? "high" : "normal"}
+          cachePolicy="memory-disk"
+          transition={0}
+          allowDownscaling
+          onLoad={(e) => {
+            // Report dimensions back to Gallery for proper scaling - only once
+            if (e.source?.width && e.source?.height && !hasReportedDimensions.current) {
+              hasReportedDimensions.current = true
+              setImageDimensions({
+                width: e.source.width,
+                height: e.source.height,
+              })
+              onDimensions({width: e.source.width, height: e.source.height})
+            }
+          }}
+        />
+        {/* The preview is decoded at screen size, so zooming only magnifies those pixels.
+            While zoomed, layer the original over it, as the system galleries do. The preview
+            stays visible until the original paints, and memory-only caching keeps full-size
+            re-encodes out of the Android disk cache. */}
+        {showFullResolution && (
+          <Image
+            testID="gallery-full-resolution-image"
+            source={{uri: imageUri}}
+            style={fullResolutionStyle}
+            contentFit="contain"
+            priority="high"
+            cachePolicy="memory"
+            transition={0}
+            allowDownscaling={false}
+          />
+        )}
+      </View>
     </View>
   )
 })
@@ -392,14 +467,18 @@ interface CustomOverlayProps {
   total: number
   onDetails: () => void
   onShare?: () => void
+  onHeightChange?: (height: number) => void
 }
 
-export function CustomOverlay({onClose, currentIndex, total, onDetails, onShare}: CustomOverlayProps) {
+export function CustomOverlay({onClose, currentIndex, total, onDetails, onShare, onHeightChange}: CustomOverlayProps) {
   const insets = useSaferAreaInsets()
   const {theme, themed} = useAppTheme()
 
   return (
-    <View style={[themed($header), {paddingTop: insets.top}]}>
+    <View
+      testID="media-viewer-header"
+      style={[themed($header), {paddingTop: insets.top}]}
+      onLayout={onHeightChange ? (event) => onHeightChange(event.nativeEvent.layout.height) : undefined}>
       <TouchableOpacity
         accessibilityLabel="Close media viewer"
         accessibilityRole="button"
@@ -407,9 +486,12 @@ export function CustomOverlay({onClose, currentIndex, total, onDetails, onShare}
         style={themed($actionButton)}>
         <Icon name="chevron-left" size={28} color={theme.colors.foreground} />
       </TouchableOpacity>
-      <Text pointerEvents="none" style={themed($counterText)}>
-        {currentIndex + 1} / {total}
-      </Text>
+      {/* Android honors pointerEvents on View, not this full-width Text overlay. */}
+      <View pointerEvents="none" style={themed($counter)}>
+        <Text style={themed($counterText)}>
+          {currentIndex + 1} / {total}
+        </Text>
+      </View>
       <View style={themed($headerActions)}>
         <TouchableOpacity
           accessibilityLabel="Show media details"
@@ -424,7 +506,7 @@ export function CustomOverlay({onClose, currentIndex, total, onDetails, onShare}
             accessibilityRole="button"
             onPress={onShare}
             style={themed($actionButton)}>
-            <MaterialCommunityIcons name="share-variant" size={24} color={theme.colors.foreground} />
+            <Icon name="share" size={24} color={theme.colors.foreground} />
           </TouchableOpacity>
         )}
       </View>
@@ -441,6 +523,8 @@ export function AwesomeGalleryViewer({visible, photos, initialIndex, onClose, on
   const [isVideoSeeking, setIsVideoSeeking] = useState(false)
   const [isMetadataOpen, setIsMetadataOpen] = useState(false)
   const [mediaDimensions, setMediaDimensions] = useState<Record<string, MediaDimensions>>({})
+  const [fullResolutionPhotoName, setFullResolutionPhotoName] = useState<string | null>(null)
+  const [headerHeight, setHeaderHeight] = useState(0)
   const galleryRef = useRef<GalleryRef>(null)
   const metadataSheetRef = useRef<BottomSheet>(null)
 
@@ -449,6 +533,7 @@ export function AwesomeGalleryViewer({visible, photos, initialIndex, onClose, on
     if (visible) {
       setCurrentIndex(initialIndex)
       setIsMetadataOpen(false)
+      setFullResolutionPhotoName(null)
       metadataSheetRef.current?.close()
       // Reset gallery to initial position
       const resetTimer = setTimeout(() => {
@@ -458,6 +543,12 @@ export function AwesomeGalleryViewer({visible, photos, initialIndex, onClose, on
     }
     return undefined
   }, [visible, initialIndex])
+
+  // Release the full-size image once the viewer moves to another item. Unzoomed
+  // swiping must stay on screen-sized decodes to keep Android smooth.
+  useEffect(() => {
+    setFullResolutionPhotoName(null)
+  }, [currentIndex])
 
   const recordDimensions = useCallback((name: string, dimensions: MediaDimensions) => {
     setMediaDimensions((current) => {
@@ -500,11 +591,12 @@ export function AwesomeGalleryViewer({visible, photos, initialIndex, onClose, on
           photo={item}
           setImageDimensions={setImageDimensions}
           isActive={isActiveItem}
+          showFullResolution={isActiveItem && item.name === fullResolutionPhotoName}
           onDimensions={(dimensions) => recordDimensions(item.name, dimensions)}
         />
       )
     },
-    [currentIndex, recordDimensions],
+    [currentIndex, fullResolutionPhotoName, recordDimensions],
   )
 
   // Memoized keyExtractor
@@ -512,6 +604,10 @@ export function AwesomeGalleryViewer({visible, photos, initialIndex, onClose, on
   const handleIndexChange = useCallback((newIndex: number) => {
     setCurrentIndex((previousIndex) => (previousIndex === newIndex ? previousIndex : newIndex))
   }, [])
+  const handleZoom = useCallback(() => {
+    const photo = photos[currentIndex]
+    if (photo) setFullResolutionPhotoName(photo.name)
+  }, [currentIndex, photos])
   const handleSwipeToClose = useCallback(() => {
     onClose()
   }, [onClose])
@@ -546,6 +642,8 @@ export function AwesomeGalleryViewer({visible, photos, initialIndex, onClose, on
           emptySpaceWidth={16}
           maxScale={3}
           doubleTapScale={2}
+          onScaleChange={handleZoom}
+          onScaleChangeRange={ZOOMED_SCALE_RANGE}
           pinchEnabled
           swipeEnabled={!isVideoSeeking && !isMetadataOpen}
           doubleTapEnabled
@@ -561,12 +659,14 @@ export function AwesomeGalleryViewer({visible, photos, initialIndex, onClose, on
           total={photos.length}
           onDetails={handleDetails}
           onShare={onShare ? handleShare : undefined}
+          onHeightChange={setHeaderHeight}
         />
 
         <MediaMetadataSheet
           bottomSheetRef={metadataSheetRef}
           photo={photos[currentIndex]}
           dimensions={mediaDimensions[photos[currentIndex].name]}
+          topInset={headerHeight}
           onChange={handleMetadataChange}
         />
       </GestureHandlerRootView>
@@ -613,11 +713,14 @@ const $headerActions: ThemedStyle<any> = () => ({
   alignItems: "center",
 })
 
-const $counterText: ThemedStyle<any> = ({colors, spacing}) => ({
+const $counter: ThemedStyle<any> = ({spacing}) => ({
   position: "absolute",
   left: 0,
   right: 0,
   bottom: spacing.s6,
+})
+
+const $counterText: ThemedStyle<any> = ({colors}) => ({
   color: colors.foreground,
   fontSize: 16,
   fontWeight: "600",
@@ -718,29 +821,4 @@ const $thumbnailOverlay: ThemedStyle<any> = ({colors}) => ({
   justifyContent: "center",
   alignItems: "center",
   zIndex: 5,
-})
-
-const $bufferingOverlay: ThemedStyle<any> = () => ({
-  position: "absolute",
-  top: 0,
-  left: 0,
-  bottom: 0,
-  right: 0,
-  backgroundColor: "rgba(0,0,0,0.3)",
-  justifyContent: "center",
-  alignItems: "center",
-  zIndex: 10,
-})
-
-const $bufferingSpinner: ThemedStyle<any> = ({spacing}) => ({
-  backgroundColor: "rgba(0,0,0,0.7)",
-  borderRadius: 12,
-  paddingVertical: spacing.s4,
-  paddingHorizontal: spacing.s6,
-})
-
-const $bufferingText: ThemedStyle<any> = () => ({
-  color: "white",
-  fontSize: 14,
-  fontWeight: "500",
 })

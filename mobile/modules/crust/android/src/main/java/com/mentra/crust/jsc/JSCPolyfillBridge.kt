@@ -2,6 +2,8 @@ package com.mentra.crust.jsc
 
 import android.util.Log
 import java.io.IOException
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -12,6 +14,7 @@ import okhttp3.Callback
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString
+import okio.ByteString.Companion.decodeBase64
 import okio.ByteString.Companion.toByteString
 import org.json.JSONObject
 import org.json.JSONArray
@@ -37,7 +40,7 @@ import android.util.Base64
 object JSCPolyfillBridge {
     private const val TAG = "MentraJS.PolyfillBridge"
 
-    private val httpClient: OkHttpClient by lazy {
+    internal val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
@@ -45,39 +48,72 @@ object JSCPolyfillBridge {
             .build()
     }
 
-    data class HttpResult(
-        val status: Int,
-        val statusText: String,
-        val headers: Map<String, String>,
-        val body: String,
-    )
-
-    /** Shared OkHttp execution path for host cloud-client requests. */
-    fun executeHttp(method: String, url: String, headers: Map<String, String>, bodyString: String?): HttpResult {
+    /** Keep host HTTP and miniapp fetch body semantics identical, including empty POSTs. */
+    internal fun buildHttpRequest(
+        method: String,
+        url: String,
+        headers: Map<String, String>,
+        bodyString: String?,
+        bodyBytes: ByteString? = null,
+    ): Request {
         val builder = Request.Builder().url(url)
         for ((name, value) in headers) builder.header(name, value)
         val contentType = headers.entries
             .firstOrNull { (name, _) -> name.equals("content-type", ignoreCase = true) }
             ?.value
+        val mediaType = (contentType ?: "application/octet-stream").toMediaTypeOrNull()
         val upperMethod = method.uppercase()
         val requestBody = when {
-            bodyString != null -> bodyString.toRequestBody((contentType ?: "application/octet-stream").toMediaTypeOrNull())
+            bodyBytes != null -> bodyBytes.toRequestBody(mediaType)
+            bodyString != null -> bodyString.toRequestBody(mediaType)
             upperMethod == "POST" || upperMethod == "PUT" || upperMethod == "PATCH" -> "".toRequestBody(null)
             else -> null
         }
         builder.method(upperMethod, requestBody)
-        httpClient.newCall(builder.build()).execute().use { response ->
-            val responseHeaders = mutableMapOf<String, String>()
-            for (name in response.headers.names()) {
-                responseHeaders[name.lowercase()] = response.headers.values(name).joinToString(", ")
-            }
-            return HttpResult(
-                status = response.code,
-                statusText = response.message,
-                headers = responseHeaders,
-                body = response.body?.string() ?: "",
-            )
+        return builder.build()
+    }
+
+    /**
+     * The `result` of a `fetch.request` response envelope. The body is sent
+     * as the string `body` only when its bytes are exactly that string's
+     * UTF-8 encoding, and as `bodyBase64` otherwise, so binary bodies keep
+     * every byte. The JS polyfill decodes base64 bodies and applies UTF-8 rules.
+     */
+    internal fun fetchResult(response: Response): JSONObject {
+        val headerMap = mutableMapOf<String, String>()
+        for (name in response.headers.names()) {
+            headerMap[name.lowercase()] = response.headers.values(name).joinToString(", ")
         }
+        val body = try {
+            response.body?.bytes() ?: ByteArray(0)
+        } catch (e: Throwable) {
+            Log.w(TAG, "fetch read body threw: ${e.message}")
+            ByteArray(0)
+        }
+        val text = exactUtf8(body)
+        return JSONObject().apply {
+            put("status", response.code)
+            put("statusText", response.message)
+            put("headers", JSONObject(headerMap as Map<*, *>))
+            if (text != null) {
+                put("body", text)
+            } else {
+                put("bodyBase64", body.toByteString().base64())
+            }
+            put("ok", response.code in 200..299)
+        }
+    }
+
+    /** [bytes] as a String when they are exactly its UTF-8 encoding, else null. */
+    private fun exactUtf8(bytes: ByteArray): String? {
+        // A new decoder reports malformed input, so binary fails at its first invalid byte.
+        val text = try {
+            Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString()
+        } catch (_: CharacterCodingException) {
+            return null
+        }
+        // Re-encoding proves the round trip even if a decoder lets an unpaired surrogate through.
+        return text.takeIf { it.toByteArray(Charsets.UTF_8).contentEquals(bytes) }
     }
 
     /** Idempotent. Call once on host boot, after the dispatcher is created. */
@@ -102,21 +138,31 @@ object JSCPolyfillBridge {
                 ?: return@register JSCDispatchOutcome.Error("INVALID_ARGS", "ws.open: missing sid")
             val url = req["url"] as? String
                 ?: return@register JSCDispatchOutcome.Error("INVALID_ARGS", "ws.open: missing url")
+            if (!MiniappNetworkPolicy.allowsWebSocket(url)) {
+                return@register JSCDispatchOutcome.Error("UNSUPPORTED_SCHEME", MiniappNetworkPolicy.WEB_SOCKET_REFUSAL)
+            }
             val protocols = (req["protocols"] as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
-            val builder = Request.Builder().url(url)
+            val builder = try {
+                Request.Builder().url(url)
+            } catch (e: IllegalArgumentException) {
+                return@register JSCDispatchOutcome.Error("INVALID_ARGS", "ws.open: ${e.message}")
+            }
             if (protocols.isNotEmpty()) {
                 builder.header("Sec-WebSocket-Protocol", protocols.joinToString(", "))
             }
             val listener = object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: okhttp3.Response) {
+                    if (!sockets.containsKey(sid)) return
                     val proto = response.header("Sec-WebSocket-Protocol")
                     val payload = if (proto.isNullOrEmpty()) emptyMap<String, Any?>() else mapOf("protocol" to proto)
                     deliverEvent(runtime, packageName, sid, "open", payload)
                 }
                 override fun onMessage(webSocket: WebSocket, text: String) {
+                    if (!sockets.containsKey(sid)) return
                     deliverEvent(runtime, packageName, sid, "message", mapOf("kind" to "text", "data" to text))
                 }
                 override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                    if (!sockets.containsKey(sid)) return
                     val b64 = Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP)
                     deliverEvent(runtime, packageName, sid, "message", mapOf("kind" to "binary", "data" to b64))
                 }
@@ -131,8 +177,8 @@ object JSCPolyfillBridge {
                     }
                 }
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: okhttp3.Response?) {
-                    deliverEvent(runtime, packageName, sid, "error", mapOf("message" to (t.message ?: "ws error")))
                     val rec = sockets.remove(sid) ?: return
+                    deliverEvent(runtime, packageName, sid, "error", mapOf("message" to (t.message ?: "ws error")))
                     if (!rec.closedSent) {
                         rec.closedSent = true
                         deliverEvent(runtime, packageName, sid, "close", mapOf("code" to 1006, "reason" to (t.message ?: "")))
@@ -186,6 +232,26 @@ object JSCPolyfillBridge {
         }
     }
 
+    /**
+     * Closes every WebSocket [packageName] opened ([JSCRuntime.kill]): its context is gone, so nothing would ever
+     * close them, and the server would keep the connection (an ElevenLabs conversation, minutes billed) open. Their
+     * later events are dropped, not delivered to the package's next context.
+     */
+    fun closeSockets(packageName: String): Int {
+        var closed = 0
+        for ((sid, rec) in sockets) {
+            if (rec.packageName != packageName || !sockets.remove(sid, rec)) continue
+            rec.closedSent = true
+            if (!rec.socket.close(1001, "miniapp stopped")) rec.socket.cancel()
+            closed++
+        }
+        if (closed > 0) Log.i(TAG, "closed $closed WebSocket(s) of stopped $packageName")
+        return closed
+    }
+
+    /** WebSockets [packageName] has open (tests). */
+    internal fun openSocketCount(packageName: String): Int = sockets.values.count { it.packageName == packageName }
+
     private fun deliverEvent(
         runtime: JSCRuntime,
         packageName: String,
@@ -211,6 +277,9 @@ object JSCPolyfillBridge {
             if (reqId == null) {
                 return@register JSCDispatchOutcome.Error("INVALID_ARGS", "fetch.request requires reqId (use __mentraSendRequest)")
             }
+            if (!MiniappNetworkPolicy.allowsFetch(url)) {
+                return@register JSCDispatchOutcome.Error("UNSUPPORTED_SCHEME", MiniappNetworkPolicy.FETCH_REFUSAL)
+            }
 
             val method = (req["method"] as? String) ?: "GET"
             val headers = (req["headers"] as? Map<*, *>)?.mapNotNull { (k, v) ->
@@ -219,53 +288,31 @@ object JSCPolyfillBridge {
                 ks to vs
             }?.toMap() ?: emptyMap()
             val bodyString = req["body"] as? String
+            val bodyBytes = (req["bodyBase64"] as? String)?.let { encoded ->
+                encoded.decodeBase64()
+                    ?: return@register JSCDispatchOutcome.Error("INVALID_ARGS", "fetch.request: bodyBase64 is not base64")
+            }
 
-            val builder = Request.Builder().url(url)
-            for ((k, v) in headers) builder.header(k, v)
-            // HTTP header names are case-insensitive. The JS fetch caller will
-            // commonly provide `Content-Type`; a direct lowercase map lookup
-            // misses that value and causes OkHttp to emit application/octet-stream.
-            val contentType = headers.entries
-                .firstOrNull { (name, _) -> name.equals("content-type", ignoreCase = true) }
-                ?.value
-            val body = if (bodyString.isNullOrEmpty()) null else bodyString.toRequestBody(
-                (contentType ?: "application/octet-stream").toMediaTypeOrNull()
-            )
-            builder.method(method.uppercase(), body)
+            val request = try {
+                buildHttpRequest(method, url, headers, bodyString, bodyBytes)
+            } catch (e: IllegalArgumentException) {
+                return@register JSCDispatchOutcome.Error("INVALID_ARGS", "fetch.request: ${e.message}")
+            }
 
-            httpClient.newCall(builder.build()).enqueue(object : Callback {
+            httpClient.newCall(request).enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
                     deliverError(runtime, packageName, reqId, "fetch: ${e.message}")
                 }
 
                 override fun onResponse(call: Call, response: Response) {
-                    response.use { r ->
-                        val status = r.code
-                        val statusText = r.message
-                        val headerMap = mutableMapOf<String, String>()
-                        for (name in r.headers.names()) {
-                            headerMap[name.lowercase()] = r.headers.values(name).joinToString(", ")
-                        }
-                        val bodyStr = try {
-                            r.body?.string() ?: ""
-                        } catch (e: Throwable) {
-                            Log.w(TAG, "fetch read body threw: ${e.message}")
-                            ""
-                        }
-                        val envelope = JSONObject().apply {
-                            put("kind", "response")
-                            put("reqId", reqId)
-                            put("ok", true)
-                            put("result", JSONObject().apply {
-                                put("status", status)
-                                put("statusText", statusText)
-                                put("headers", JSONObject(headerMap as Map<*, *>))
-                                put("body", bodyStr)
-                                put("ok", status in 200..299)
-                            })
-                        }
-                        runtime.dispatchToJs(packageName, envelope.toString())
+                    val result = response.use { fetchResult(it) }
+                    val envelope = JSONObject().apply {
+                        put("kind", "response")
+                        put("reqId", reqId)
+                        put("ok", true)
+                        put("result", result)
                     }
+                    runtime.dispatchToJs(packageName, envelope.toString())
                 }
             })
             JSCDispatchOutcome.Async

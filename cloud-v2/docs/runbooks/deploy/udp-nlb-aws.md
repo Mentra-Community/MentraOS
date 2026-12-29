@@ -7,7 +7,7 @@ that UDP traffic reaches our EKS cluster on AWS.
 
 Porter's standard ingress is an **ALB** (Application Load Balancer, layer-7).
 ALB only speaks HTTP/HTTPS — no UDP. Porter's `additionalPorts:` in
-`porter.yaml` exposes the port on the container but does NOT create a
+`cloud-v2/deploy/porter.shared.yaml` exposes the port on the container but does NOT create a
 public-facing Service to receive UDP from the internet.
 
 So we need a separate, manually-managed **NLB** (Network Load Balancer,
@@ -31,33 +31,25 @@ a `Service` of `type: LoadBalancer` with the right annotations.
 Our audio path needs **NLB** (UDP, low latency). Our HTTP/WS path stays on
 the **ALB** (Porter manages it; it's the `*.onporter.run` hostname).
 
-## What's deployed (verified 2026-07-09)
+## What's deployed (verified 2026-10-29)
 
 Per-environment state:
 
 | Env | NLB Service | UDP path |
 | --- | --- | --- |
-| `cloud-isaiah` | `cloud-isaiah-audio-udp` (applied 2026-07-09) | WORKING: probe packets from the internet reach the pod; `AUDIO_UDP_ADVERTISED_HOST` is the raw NLB hostname |
-| `cloud-dev` / `cloud-debug` / `cloud-staging` / `cloud-prod` | none applied | WS fallback only; Doppler advertises `audio-udp.<env>` names that have no DNS record |
-| (legacy) | `cloud-v2-audio-udp` still exists in-cluster | DEAD: selects the retired `cloud-v2` app, zero endpoints, still billing ~$16/mo; candidate for `kubectl delete svc cloud-v2-audio-udp` |
+| `cloud-prod` | `cloud-prod-audio-udp` (applied 2026-10-29) | WORKING: Doppler `prod` advertises the raw NLB hostname |
+| staging | `runtime-udp` in namespace `cloud-staging`, from the Runtime's Helm chart (December 2026) | WORKING: Doppler `staging` advertises the raw NLB hostname |
+| dev | `runtime-udp` in namespace `cloud-dev`, from the Runtime's Helm chart (December 2026) | WORKING: Doppler `dev_aws` advertises the raw NLB hostname |
 
-- The apps are now per-environment (`cloud-dev`, `cloud-debug`,
-  `cloud-staging`, `cloud-prod`, plus personal envs like `cloud-isaiah`),
+- The apps are now per-environment (`cloud-dev`, `cloud-staging`,
+  `cloud-prod`),
   each with a `runtime` service. An NLB Service is also per-environment: its
   selector pins one app's runtime pods, so one NLB cannot serve two envs.
-- [`deploy/audio-udp-nlb-debug.yaml`](../../../deploy/audio-udp-nlb-debug.yaml)
-  is the per-env template (targets `cloud-debug`). Clone it and swap the
-  app name in `metadata` and `selector` for a new env
-  (`cloud-<env>-audio-udp`).
-- [`deploy/audio-udp-nlb.yaml`](../../../deploy/audio-udp-nlb.yaml) is the
-  LEGACY manifest from before the per-env split: it selects
-  `porter.run/app-name: cloud-v2`, an app name that no longer deploys.
-  Kept for reference; do not apply it.
-- The Doppler configs advertise per-env hostnames (for example `dev_debug`
-  sets `AUDIO_UDP_ADVERTISED_HOST=audio-udp.debug.us-west-2.mentraglass.com`),
-  but as of 2026-07-09 those names have NO Cloudflare record and do not
-  resolve. Clients try UDP, fail, and fall back to WS. If you provision an
-  NLB, fix the advertised host in the same change or the new NLB is unused.
+- [`deploy/audio-udp-nlb-prod.yaml`](../../../deploy/audio-udp-nlb-prod.yaml)
+  is prod's, by hand. Dev's and staging's come with the Runtime's Helm release.
+- If you provision an NLB, set `AUDIO_UDP_ADVERTISED_HOST` in the env's Doppler
+  config to its hostname in the same change. A name that doesn't resolve makes
+  clients try UDP, fail, and fall back to WS.
 
 The intended shape, once an env's NLB exists:
 
@@ -86,7 +78,7 @@ container :8000/udp → Bun.udpSocket → parse → Redis Stream
 apiVersion: v1
 kind: Service
 metadata:
-  name: cloud-<env>-audio-udp               # per-env: cloud-debug-audio-udp, ...
+  name: cloud-<env>-audio-udp               # per-env: cloud-prod-audio-udp, ...
   namespace: default
   labels:
     porter.run/app-name: cloud-<env>        # match Porter's app labeling
@@ -138,8 +130,8 @@ Selector breakdown:
 > first.)
 
 ```bash
-# 1. Make the env's manifest: clone deploy/audio-udp-nlb-debug.yaml and
-#    replace cloud-debug with cloud-<env> in metadata.name, metadata.labels,
+# 1. Make the env's manifest: clone deploy/audio-udp-nlb-prod.yaml and
+#    replace cloud-prod with cloud-<env> in metadata.name, metadata.labels,
 #    and spec.selector. Keep externalTrafficPolicy: Local (see Gotchas).
 
 # 2. Get kubectl write access via AWS CLI (one-time setup, see section below).
@@ -161,9 +153,9 @@ doppler secrets set "AUDIO_UDP_ADVERTISED_HOST=<nlb-hostname>" \
   --project cloud-v2 --config dev_<env>
 
 # 6. The Doppler→Porter integration auto-syncs the env group in ~5s, but
-#    pods do not restart on env changes. Redeploy the env:
-#    trigger its GitHub workflow (cloud-v2-<env>.yml) or
-#    `porter apply -f porter.<env>.yaml` from cloud-v2/.
+#    pods do not restart on env changes. The synced secret is updated in
+#    place, so a rolling restart keeps the image and picks up the new host:
+kubectl rollout restart deployment/cloud-<env>-runtime
 
 # 7. Verify UDP reachability from outside the cluster (UDP packet → NLB → pod).
 #    The test-client's smoke script is the easiest way. If packets vanish,
@@ -197,6 +189,22 @@ aws eks update-kubeconfig --region us-west-2 --name <cluster-name>
 kubectl get nodes
 kubectl auth can-i create svc
 # → "yes" if your IAM role has the right RBAC mapping
+```
+
+EKS access entries currently map the `GigaAdmin` SSO role and Porter's roles.
+An `aws login` as the account root has no entry; grant it a temporary
+namespace-scoped one and remove it afterwards:
+
+```bash
+aws eks create-access-entry --cluster-name aws-us-west-2 --region us-west-2 \
+  --principal-arn arn:aws:iam::<account>:root
+aws eks associate-access-policy --cluster-name aws-us-west-2 --region us-west-2 \
+  --principal-arn arn:aws:iam::<account>:root \
+  --policy-arn arn:aws:eks::aws:cluster-access-policy/AmazonEKSEditPolicy \
+  --access-scope type=namespace,namespaces=default
+# ... apply, restart ...
+aws eks delete-access-entry --cluster-name aws-us-west-2 --region us-west-2 \
+  --principal-arn arn:aws:iam::<account>:root
 ```
 
 **Alternative**: Porter dashboard → Settings → Cluster → "Raw Manifests"
@@ -341,3 +349,31 @@ differences were:
 
 We could follow the same pattern (CI applies the manifest after deploy) but
 it's a single artifact that rarely changes, so manual apply is fine for now.
+
+## Activate positioned audio frames
+
+`AUDIO_FRAME_TIMELINE_ENABLED` defaults to off. Keep it unset or `false` during
+installation of frame-timeline reader support: UDP can land on any runtime pod,
+so a WebSocket handshake with one upgraded pod cannot establish that every
+reader understands the new payload prefix.
+
+1. Deploy the updated runtime ingress and audio workers everywhere with the gate
+   off. Finish the rolling deployment and verify all UDP targets and worker pods
+   run the compatible image. Both old and new clients continue sending legacy
+   frames during this phase.
+2. Set `AUDIO_FRAME_TIMELINE_ENABLED=true` only after all readers are compatible.
+   This enables version 1 negotiation on new handshakes. Existing audio sessions
+   retain their negotiated format until reconnect; new clients paired with an
+   older server continue using legacy framing.
+3. Before rolling back to an image without frame-timeline readers, disable the
+   gate on every current pod. Close/drain positioned sessions and their queued
+   audio streams while compatible readers still run, and verify no positioned
+   session tags or in-flight streams remain. Only then install older readers.
+   Disabling the gate alone does not change an existing session's framing.
+
+Version 1 carries an eight-byte big-endian audio offset inside each encrypted
+UDP payload (or inside the TLS WebSocket binary frame). Probes keep their
+existing format. Each transcription result identifies whether its occurrence
+used positioned audio, so reconnecting to legacy framing retains delivery while
+late positioned finals still receive per-listener trimming. Missing word timing
+from a positioned occurrence is withheld instead of falling back to full text.

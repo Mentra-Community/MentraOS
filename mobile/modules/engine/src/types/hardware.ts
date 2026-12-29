@@ -4,28 +4,18 @@ import { evenRealitiesG1 } from "./capabilities/even-realities-g1";
 import { evenRealitiesG2 } from "./capabilities/even-realities-g2";
 import { mentraDisplay } from "./capabilities/mentra-display";
 import { mentraLive } from "./capabilities/mentra-live";
+import { mentraLive2 } from "./capabilities/mentra-live-2";
 import { nimo } from "./capabilities/nimo";
 import { simulatedGlasses } from "./capabilities/simulated-glasses";
 import { vuzixZ100 } from "./capabilities/vuzix-z100";
 import { none } from "./capabilities/none";
 import { DeviceTypes } from "./enums";
 
-export type { HardwareRequirement } from "@mentra/miniapp/hardware";
+import type { CameraCapabilities } from "@mentra/miniapp/hardware";
 
-/**
- * Camera capabilities
- */
-export interface CameraCapabilities {
-  resolution?: { width: number; height: number };
-  hasHDR?: boolean;
-  hasFocus?: boolean;
-  video: {
-    canRecord: boolean;
-    canStream: boolean;
-    supportedStreamTypes?: string[];
-    supportedResolutions?: { width: number; height: number }[];
-  };
-}
+export type { HardwareRequirement } from "@mentra/miniapp/hardware";
+/** The camera block miniapps read as `session.capabilities.camera`: one type, the SDK's. */
+export type { CameraCapabilities, CameraVideoMode } from "@mentra/miniapp/hardware";
 
 /**
  * Display capabilities
@@ -39,6 +29,11 @@ export interface DisplayCapabilities {
   fieldOfView?: { horizontal?: number; vertical?: number };
   maxTextLines?: number;
   adjustBrightness?: boolean;
+  /** Physical display adjustment, distinct from positioning scene elements. */
+  position?: {
+    depth: {min: number; max: number};
+    height: {min: number; max: number};
+  };
 
   // --- Scene display API (display.render()) — typed capabilities ---
   // Pure DATA the host scene pipeline acts on generically; a device without
@@ -78,6 +73,8 @@ export interface SpeakerCapabilities {
  * IMU (Inertial Measurement Unit) capabilities
  */
 export interface IMUCapabilities {
+  /** Adjustable wake threshold; IMU presence alone does not imply support. */
+  headUpAngle?: {min: number; max: number};
   axisCount?: number;
   hasAccelerometer?: boolean;
   hasCompass?: boolean;
@@ -181,6 +178,7 @@ export const HARDWARE_CAPABILITIES: Record<string, Capabilities> = {
   [evenRealitiesG2.modelName]: evenRealitiesG2,
   [mentraDisplay.modelName]: mentraDisplay,
   [mentraLive.modelName]: mentraLive,
+  [mentraLive2.modelName]: mentraLive2,
   [simulatedGlasses.modelName]: simulatedGlasses,
   [vuzixZ100.modelName]: vuzixZ100,
   [nimo.modelName]: nimo,
@@ -191,7 +189,9 @@ export const HARDWARE_CAPABILITIES: Record<string, Capabilities> = {
     display: {
       ...evenRealitiesG1.display,
       canDisplayBitmap: false,
+      position: undefined,
     },
+    imu: {...evenRealitiesG1.imu, headUpAngle: undefined},
     hasMicrophone: true,
     hasOta: true,
     microphone: {
@@ -202,8 +202,14 @@ export const HARDWARE_CAPABILITIES: Record<string, Capabilities> = {
   [none.modelName]: none,
 };
 
+export const isNimoModelName = (modelName: string | null | undefined): boolean =>
+  typeof modelName === "string" && /^nimo(?:$|[-\s])/i.test(modelName.trim())
+
 export const getModelCapabilities = (deviceType: DeviceTypes): Capabilities => {
   const modelName = deviceType as string;
+  // Native/device names include "Nimo-7188" while the saved model is "NIMO".
+  // Normalize only NIMO aliases; preserve every other device's lookup behavior.
+  if (isNimoModelName(modelName)) return nimo
   if (!HARDWARE_CAPABILITIES[modelName]) {
     return HARDWARE_CAPABILITIES[DeviceTypes.NONE];
   }
@@ -211,4 +217,4 @@ export const getModelCapabilities = (deviceType: DeviceTypes): Capabilities => {
 };
 
 // export * from "./capabilities"
-export { simulatedGlasses, evenRealitiesG1, evenRealitiesG2, mentraLive, nimo, vuzixZ100, mentraDisplay };
+export { simulatedGlasses, evenRealitiesG1, evenRealitiesG2, mentraLive, mentraLive2, nimo, vuzixZ100, mentraDisplay };

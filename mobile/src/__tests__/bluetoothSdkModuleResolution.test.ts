@@ -4,7 +4,7 @@ import * as path from "path"
 // Guards the invariant that `bun run compile` type-checks @mentra/bluetooth-sdk
 // against the same files Metro bundles (src/, via the "react-native" exports
 // condition), never against the gitignored build/ output. build/ is only
-// regenerated when expo-module prepare runs, so once it goes stale tsc would
+// regenerated when the module's prepare script runs, so once it goes stale tsc would
 // otherwise green-light calls that are undefined at runtime — we shipped
 // exactly that once (a method present in stale build/*.d.ts but absent from
 // the src public surface).

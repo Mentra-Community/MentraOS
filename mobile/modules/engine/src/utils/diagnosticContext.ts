@@ -1,20 +1,34 @@
 import NetInfo from "@react-native-community/netinfo"
 import Constants from "expo-constants"
-import * as Location from "expo-location"
 import {Platform} from "react-native"
 import type {ReportContext} from "@mentra/cloud-client"
 
 import appRegistry from "../services/AppRegistry"
+import {cloudClientService} from "../services/CloudClientService"
 import localMiniappRuntime from "../services/LocalMiniappRuntime"
 import {getLastOpenTime, useAppStatusStore} from "../stores/apps"
-import {useConnectionStore} from "../stores/connection"
 import {useCoreStore} from "../stores/core"
 import {useGlassesStore} from "../stores/glasses"
 import {SETTINGS, useSettingsStore} from "../stores/settings"
+import {getAppBuildInfo} from "./appBuildInfo"
 import {buildMiniappDiagnosticContext} from "./miniappDiagnostics"
+import {redactOtaDiagnosticError} from "./otaDiagnosticRedaction"
+import {reportLocation} from "./reportLocation"
 
+/**
+ * Account credentials. The native Bluetooth status snapshot mirrors these same
+ * keys from its settings store, so the policy applies to `runtime.core` too.
+ */
 const SENSITIVE_SETTINGS_KEYS = ["core_token", "auth_token", "auth_email"] as const
 const SENSITIVE_GLASSES_KEYS = ["hotspotPassword"] as const
+
+function omitSensitiveSettings(values: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(values).filter(
+      ([key]) => !SENSITIVE_SETTINGS_KEYS.includes(key as (typeof SENSITIVE_SETTINGS_KEYS)[number]),
+    ),
+  )
+}
 
 /**
  * The glasses store keeps hotspot credentials NESTED (`hotspot: {state, ssid,
@@ -22,6 +36,17 @@ const SENSITIVE_GLASSES_KEYS = ["hotspotPassword"] as const
  * strip the password before the state is attached to a report.
  */
 function redactNestedCredentials(glasses: Record<string, unknown>): Record<string, unknown> {
+  glasses = {...glasses}
+  for (const [key, errorKey] of [
+    ["otaStatus", "error"],
+    ["otaProgress", "errorMessage"],
+  ]) {
+    const status = glasses[key]
+    if (status && typeof status === "object" && errorKey in status) {
+      const values = status as Record<string, unknown>
+      glasses[key] = {...values, [errorKey]: redactOtaDiagnosticError(values[errorKey])}
+    }
+  }
   const hotspot = glasses.hotspot
   if (hotspot && typeof hotspot === "object" && "password" in hotspot) {
     const {password: _password, ...rest} = hotspot as Record<string, unknown>
@@ -34,15 +59,18 @@ export async function collectDiagnosticContext(extra?: Partial<ReportContext>): 
   const appletState = useAppStatusStore.getState()
   const settingsState = useSettingsStore.getState()
   const {setCoreInfo: _setCoreInfo, reset: _resetBluetooth, ...coreState} = useCoreStore.getState()
-  const {
-    setStatus: _setConnectionStatus,
-    setUrl: _setConnectionUrl,
-    setError: _setConnectionError,
-    incrementReconnectAttempts: _incrementReconnectAttempts,
-    resetReconnectAttempts: _resetReconnectAttempts,
-    reset: _resetConnection,
-    ...connectionState
-  } = useConnectionStore.getState()
+  const {status, audioTransport} = cloudClientService.getStatus()
+  const audioPosition = cloudClientService.getAudioPosition()
+  // Project only current Cloud V2 metadata. The old connection store lost its
+  // writer with Cloud V1; neither subscription intent nor this submitted-audio
+  // cursor proves that the cloud received or transcribed a frame.
+  const connectionState = {
+    status,
+    audioTransport,
+    handshakeComplete: cloudClientService.isConnected(),
+    hasDesiredAudioSubscriptions: cloudClientService.hasAudioSubscriptions(),
+    audioPosition: audioPosition ? {sessionTag: audioPosition.sessionTag, offsetMs: audioPosition.offsetMs} : null,
+  }
   const {
     setGlassesInfo: _setGlassesInfo,
     setBatteryInfo: _setBatteryInfo,
@@ -64,11 +92,8 @@ export async function collectDiagnosticContext(extra?: Partial<ReportContext>): 
       ),
     ),
   )
-  const filteredSettings = Object.fromEntries(
-    Object.entries(settingsState.settings || {}).filter(
-      ([key]) => !SENSITIVE_SETTINGS_KEYS.includes(key as (typeof SENSITIVE_SETTINGS_KEYS)[number]),
-    ),
-  )
+  const filteredSettings = omitSensitiveSettings(settingsState.settings || {})
+  const filteredCore = omitSensitiveSettings(coreState)
 
   let networkInfo: Record<string, unknown> = {type: "unknown", isConnected: false, isInternetReachable: false}
   try {
@@ -82,32 +107,7 @@ export async function collectDiagnosticContext(extra?: Partial<ReportContext>): 
     console.log("diagnosticContext: failed to get network info:", error)
   }
 
-  let locationInfo: Record<string, unknown> | undefined
-  try {
-    const {status} = await Location.getForegroundPermissionsAsync()
-    if (status === "granted") {
-      const location = await Location.getLastKnownPositionAsync()
-      if (location) {
-        locationInfo = {
-          latitude: Number(location.coords.latitude.toFixed(4)),
-          longitude: Number(location.coords.longitude.toFixed(4)),
-        }
-        try {
-          const [place] = await Location.reverseGeocodeAsync({
-            latitude: location.coords.latitude,
-            longitude: location.coords.longitude,
-          })
-          if (place) {
-            locationInfo.place = [place.city, place.region, place.country].filter(Boolean).join(", ")
-          }
-        } catch (error) {
-          console.log("diagnosticContext: failed to reverse geocode:", error)
-        }
-      }
-    }
-  } catch (error) {
-    console.log("diagnosticContext: failed to get location:", error)
-  }
+  const locationInfo = await reportLocation()
 
   const offlineMode = await useSettingsStore.getState().getSetting(SETTINGS.offline_mode.key)
   const defaultWearable = await useSettingsStore.getState().getSetting(SETTINGS.default_wearable.key)
@@ -124,13 +124,7 @@ export async function collectDiagnosticContext(extra?: Partial<ReportContext>): 
   })
 
   return {
-    app: {
-      appVersion: process.env.EXPO_PUBLIC_MENTRAOS_VERSION || "version",
-      buildCommit: process.env.EXPO_PUBLIC_BUILD_COMMIT || "commit",
-      buildBranch: process.env.EXPO_PUBLIC_BUILD_BRANCH || "branch",
-      buildTime: process.env.EXPO_PUBLIC_BUILD_TIME || "time",
-      buildUser: process.env.EXPO_PUBLIC_BUILD_USER || "user",
-    },
+    app: getAppBuildInfo(),
     phone: {
       deviceName: Constants.deviceName || "deviceName",
       osVersion: `${Platform.OS} ${Platform.Version}`,
@@ -140,7 +134,7 @@ export async function collectDiagnosticContext(extra?: Partial<ReportContext>): 
     },
     glasses: filteredGlasses,
     runtime: {
-      core: coreState,
+      core: filteredCore,
       connection: connectionState,
       miniapps: miniappRuntime,
     },

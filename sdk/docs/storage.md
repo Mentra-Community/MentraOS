@@ -108,9 +108,10 @@ miniapp error envelope.
 
 | Code | Where | Meaning |
 | --- | --- | --- |
-| `REQUEST_ABORTED` | any method (rejected promise) | Session torn down or the request timed out before the phone replied. |
+| `ACTION_TIMEOUT` | any method (rejected promise) | The phone took longer than 60 seconds. |
+| `REQUEST_ABORTED` | any method (rejected promise) | Session torn down before the phone replied. |
 | `INTERNAL` | any method (rejected promise) | Phone-side code path threw while servicing the storage operation. |
-| `NOT_CONNECTED` | any method (rejected promise) | Transport closed before the request was sent. |
+| `NOT_CONNECTED` | any method (rejected promise) | No connection to the Mentra App, or it was lost before the phone replied. |
 
 ---
 

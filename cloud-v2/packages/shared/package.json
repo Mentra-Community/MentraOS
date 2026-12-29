@@ -8,7 +8,9 @@
     ".": "./src/index.ts",
     "./logger": "./src/logger.ts",
     "./health": "./src/health.ts",
-    "./auth": "./src/auth.ts"
+    "./auth": "./src/auth.ts",
+    "./client-certificate": "./src/client-certificate.ts",
+    "./test-certificate": "./src/test-certificate.ts"
   },
   "scripts": {
     "test": "bun test"

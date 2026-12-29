@@ -1,16 +1,16 @@
 {
   "schemaVersion": 1,
   "deploymentId": "mentra-enterprise-reference",
-  "displayName": "Mentra Enterprise Demo",
+  "displayName": "Acme Industries",
   "branding": {
     "logoUrls": {
-      "light": "https://enterprisedev.mentraglass.com/branding/logo-light.png",
-      "dark": "https://enterprisedev.mentraglass.com/branding/logo-dark.png"
+      "light": "https://demo.acmeworkspace.com/branding/logo-light.png",
+      "dark": "https://demo.acmeworkspace.com/branding/logo-dark.png"
     }
   },
   "services": {
     "coreUrl": "https://ca-mentra-ent-ref-core.gentlehill-4ed63a4c.westus2.azurecontainerapps.io",
-    "runtimeUrl": "https://enterprisedev.mentraglass.com"
+    "runtimeUrl": "https://demo.acmeworkspace.com"
   },
   "auth": {
     "mode": "microsoft-entra",
@@ -29,24 +29,41 @@
   },
   "appUpdates": {
     "mode": "managed",
-    "storeUrls": {"android": null, "ios": null},
-    "reviewUrls": {"android": null, "ios": null}
+    "storeUrls": {
+      "android": null,
+      "ios": null
+    },
+    "reviewUrls": {
+      "android": null,
+      "ios": null
+    }
   },
-  "content": {"wallpaperUrls": []},
+  "content": {
+    "wallpaperUrls": []
+  },
   "links": {
-    "privacyPolicyUrl": "https://enterprisedev.mentraglass.com/legal/privacy",
-    "termsOfServiceUrl": "https://enterprisedev.mentraglass.com/legal/terms",
+    "privacyPolicyUrl": "https://demo.acmeworkspace.com/legal/privacy",
+    "termsOfServiceUrl": "https://demo.acmeworkspace.com/legal/terms",
     "documentationUrl": null,
     "supportUrl": null
   },
   "systemMiniapps": {
-    "approvedPackageNamesOverride": ["com.mentra.settings"]
+    "approvedPackageNamesOverride": ["com.mentra.settings", "com.mentra.feedback"]
   },
   "miniapps": {
-    "managed": [],
+    "managed": [
+      {
+        "packageName": "com.mentra.call",
+        "version": "2.1.62",
+        "bundleUrl": "https://demo.acmeworkspace.com/miniapps/com.mentra.call-2.1.62.zip",
+        "sha256": "f1f2ed2b7789623b663737139c3ef9bee6b3b13309158087386331094d4186d5"
+      }
+    ],
     "configuration": {}
   },
-  "glasses": {"allowedModelsOverride": ["mentra-live"]},
+  "glasses": {
+    "allowedModelsOverride": ["mentra-live"]
+  },
   "features": {
     "runtimeRealtimeSession": false,
     "managedStreams": false,

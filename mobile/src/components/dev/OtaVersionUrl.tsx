@@ -4,7 +4,15 @@ import {TextInput, View, ViewStyle, TextStyle, TouchableOpacity} from "react-nat
 import {Button, Text} from "@/components/ignite"
 import GlassView from "@/components/ui/GlassView"
 import {useAppTheme} from "@/contexts/ThemeContext"
-import {SETTINGS, useSetting} from "@mentra/engine"
+import {translate, type TxKeyPath} from "@/i18n"
+import {
+  getOtaManifestUrlBuildDefault,
+  OTA_MANIFEST_OVERRIDE_SETTING,
+  otaManifestOverrideModels,
+  SETTINGS,
+  useSetting,
+  type OtaManifestModel,
+} from "@mentra/engine"
 import {ThemedStyle} from "@/theme"
 import showAlert from "@/utils/AlertUtils"
 
@@ -13,12 +21,45 @@ interface SavedUrl {
   url: string
 }
 
+const MANIFEST_BASE = "https://artifactscdn.mentraglass.com/test-manifests"
+
+const MODEL_NAMES: Record<OtaManifestModel, string> = {mentra_live: "Mentra Live", mentra_live_2: "Mentra Live 2"}
+
+// Published Mentra Live manifests that put Mentra Live back on a factory set: they override Mentra Live only. Built in, so they are not
+// stored in saved_ota_version_urls and cannot be removed like bookmarks.
+export const OTA_MANIFEST_PRESETS: ReadonlyArray<{labelTx: TxKeyPath; detail: string; url: string}> = [
+  {
+    labelTx: "debug:otaPresetBatch3April",
+    detail: "ASG 36 · MTK MentraLive_20260418 · BES 17.26.4.18",
+    url: `${MANIFEST_BASE}/april-f9503e2c.json`,
+  },
+  {
+    labelTx: "debug:otaPresetDay1January",
+    detail: "ASG 27 · MTK MentraLive_20260113 · BES 17.26.1.13",
+    url: `${MANIFEST_BASE}/january-3f9a8de0.json`,
+  },
+]
+
 export default function OtaVersionUrl() {
   const {theme, themed} = useAppTheme()
   const [customUrlInput, setCustomUrlInput] = useState("")
   const [isSavingUrl, setIsSavingUrl] = useState(false)
-  const [otaVersionUrl, setOtaVersionUrl] = useSetting(SETTINGS.ota_version_url.key)
+  const [live1Override, setLive1Override] = useSetting<string | null>(OTA_MANIFEST_OVERRIDE_SETTING.mentra_live)
+  const [live2Override, setLive2Override] = useSetting<string | null>(OTA_MANIFEST_OVERRIDE_SETTING.mentra_live_2)
+  const overrides: Record<OtaManifestModel, {url: string | null; set: (url: string | null) => unknown}> = {
+    mentra_live: {
+      url: typeof live1Override === "string" && live1Override ? live1Override : null,
+      set: setLive1Override,
+    },
+    mentra_live_2: {
+      url: typeof live2Override === "string" && live2Override ? live2Override : null,
+      set: setLive2Override,
+    },
+  }
   const [savedUrls, setSavedUrls] = useSetting(SETTINGS.saved_ota_version_urls.key)
+  // What a model without an override gets: Mentra Dev's build-time default (an index for both models), or the pin.
+  const buildDefault = getOtaManifestUrlBuildDefault()
+  const fallback = buildDefault ? `${buildDefault} (this build's default)` : "this build's pinned manifest"
 
   // Ensure savedUrls is always an array
   const bookmarks: SavedUrl[] = Array.isArray(savedUrls) ? savedUrls : []
@@ -115,8 +156,11 @@ export default function OtaVersionUrl() {
           return
         }
 
-        await setOtaVersionUrl(urlToTest)
-        showAlert("Success", "Custom OTA manifest URL saved. Future OTA checks and installs will use it.", [
+        // An index overrides the models it names; a model's own manifest only that model.
+        const models = otaManifestOverrideModels(data)
+        for (const model of models) await overrides[model].set(urlToTest)
+        const named = models.map((model) => MODEL_NAMES[model]).join(" and ")
+        showAlert("Success", `Custom OTA manifest URL saved for ${named}. Its OTA checks and installs will use it.`, [
           {text: "OK"},
         ])
       } catch (fetchError: unknown) {
@@ -137,8 +181,14 @@ export default function OtaVersionUrl() {
     }
   }
 
+  const handleResetModel = async (model: OtaManifestModel) => {
+    await overrides[model].set(null)
+    showAlert("Success", `Reset ${MODEL_NAMES[model]}'s OTA manifest to default.`, [{text: "OK"}])
+  }
+
   const handleResetUrl = async () => {
-    await setOtaVersionUrl(null)
+    await overrides.mentra_live.set(null)
+    await overrides.mentra_live_2.set(null)
     setCustomUrlInput("")
     showAlert("Success", "Reset OTA manifest URL to default.", [{text: "OK"}])
   }
@@ -148,10 +198,25 @@ export default function OtaVersionUrl() {
       <View style={themed($textContainer)}>
         <Text style={themed($label)}>Custom OTA Manifest URL</Text>
         <Text style={themed($subtitle)}>
-          Override the OTA manifest URL this app drives (default: this build's pinned manifest). Leave blank to use
-          default.
-          {otaVersionUrl && `\nCurrently using: ${otaVersionUrl}`}
+          {
+            "Override the OTA manifest URL each glasses model updates from (default: this build's pinned manifest). An OTA index sets both models; a model's own manifest sets that model only."
+          }
         </Text>
+        {(Object.keys(MODEL_NAMES) as OtaManifestModel[]).map((model) => (
+          <View key={model} style={themed($modelRow)}>
+            <Text style={themed($modelText)}>{`${MODEL_NAMES[model]}: ${overrides[model].url ?? fallback}`}</Text>
+            {overrides[model].url && (
+              <Button
+                text="Reset"
+                accessibilityLabel={`Reset ${MODEL_NAMES[model]} OTA manifest`}
+                onPress={() => handleResetModel(model)}
+                disabled={isSavingUrl}
+                preset="alternate"
+                flexContainer={false}
+              />
+            )}
+          </View>
+        ))}
         <TextInput
           style={themed($urlInput)}
           placeholder="e.g., http://192.168.1.100:8000/live_version.json"
@@ -173,6 +238,8 @@ export default function OtaVersionUrl() {
           />
           <Button
             tx="common:reset"
+            // Distinct from the Cloud URL section's Reset on the same page.
+            accessibilityLabel={translate("debug:resetOtaManifestUrl")}
             onPress={handleResetUrl}
             disabled={isSavingUrl}
             preset="alternate"
@@ -185,6 +252,22 @@ export default function OtaVersionUrl() {
             preset="alternate"
             flexContainer={false}
           />
+        </View>
+
+        <View style={themed($savedSection)}>
+          <Text style={themed($sectionLabel)}>{translate("debug:otaFactorySets")}</Text>
+          <View style={themed($chipContainer)}>
+            {OTA_MANIFEST_PRESETS.map((preset) => (
+              <TouchableOpacity
+                key={preset.url}
+                style={themed($chip)}
+                onPress={() => setCustomUrlInput(preset.url)}
+                activeOpacity={0.7}>
+                <Text style={themed($chipText)} tx={preset.labelTx} />
+                <Text style={themed($chipHint)}>{preset.detail}</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
         </View>
 
         {/* Saved URL bookmarks */}
@@ -231,6 +314,20 @@ const $subtitle: ThemedStyle<TextStyle> = ({colors}) => ({
   fontSize: 12,
   marginTop: 5,
   color: colors.textDim,
+})
+
+const $modelRow: ThemedStyle<ViewStyle> = () => ({
+  flexDirection: "row",
+  alignItems: "center",
+  gap: 8,
+  marginTop: 8,
+})
+
+const $modelText: ThemedStyle<TextStyle> = ({colors}) => ({
+  flex: 1,
+  flexWrap: "wrap",
+  fontSize: 12,
+  color: colors.text,
 })
 
 const $urlInput: ThemedStyle<TextStyle> = ({colors, spacing}) => ({

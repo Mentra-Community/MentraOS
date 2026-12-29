@@ -21,6 +21,12 @@ const nameSuffix = argv.name ? String(argv.name).trim() : null
 if (nameSuffix) {
   process.env.MENTRAOS_BUILD_NAME = nameSuffix
 }
+// Optional --ota <channel> (dev or beta): pin the newest finalized release of
+// that channel's OTA manifest, e.g. `bun android-release --name local --ota dev`
+// (MENTRAOS_OTA_CHANNEL, read by set-build-env.mjs).
+if (argv.ota) {
+  process.env.MENTRAOS_OTA_CHANNEL = String(argv.ota).trim()
+}
 await setBuildEnv({syncAutolinking: false});
 
 console.log('Building Android release...');

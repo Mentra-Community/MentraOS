@@ -1,0 +1,26 @@
+{
+  "name": "mentra-elevenlabs-audio-repro",
+  "version": "0.1.0",
+  "private": true,
+  "main": "node_modules/expo/AppEntry.js",
+  "scripts": {
+    "start": "expo start --dev-client --port 8082",
+    "android": "expo run:android --port 8082",
+    "android:dev": "node ./scripts/android-dev.mjs",
+    "signing-server": "node ./scripts/signed-url-server.mjs",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@mentra/bluetooth-sdk": "workspace:*",
+    "expo": "~58.1.1",
+    "expo-build-properties": "~58.0.12",
+    "expo-dev-client": "~58.0.22",
+    "react": "19.3.0",
+    "react-native": "0.88.1",
+    "react-native-safe-area-context": "~5.11.1"
+  },
+  "devDependencies": {
+    "@types/react": "~19.3.0",
+    "typescript": "~6.0.3"
+  }
+}

@@ -1,9 +1,16 @@
 import AVFoundation
 import Foundation
+import GlassesMedia
+import MentraBluetoothSDK
 
-/// Phone-mic uplink for ACS virtual outgoing. Taps the hardware input at
-/// whatever rate the session is already using and never switches the session
-/// into voice-chat / speaker-default, so A2DP playback can stay on the glasses.
+/// Phone-mic uplink for ACS virtual outgoing. Taps the hardware input at whatever rate the
+/// session runs (the uplink resamples), and never sets the session itself: its category, mode and
+/// activation belong to the Bluetooth SDK's `AudioSessionOwner`, which the SDK's own phone mic
+/// (Mentra AI's wake word) shares. The call asks for the phone's own mic, the same
+/// `.playAndRecord` / `.default` that mic records in: A2DP allowed and no hands-free Bluetooth or
+/// voice-chat mode, so the call's audio stays on the glasses' A2DP. Either mic stopping leaves the
+/// other its input; when the call's stops and nothing else records, the owner deactivates the
+/// session and gives the app's playback its category back.
 final class PhoneMicCapturer {
   private let engine = AVAudioEngine()
   private var running = false
@@ -16,10 +23,7 @@ final class PhoneMicCapturer {
   private func start() {
     guard !running else { return }
     do {
-      let session = AVAudioSession.sharedInstance()
-      try session.setCategory(.playAndRecord, mode: .default, options: [.mixWithOthers, .allowBluetoothA2DP])
-      try session.setPreferredSampleRate(48_000)
-      try session.setActive(true, options: [])
+      try AudioSessionOwner.shared.startRecording(.phoneInternal, for: .call)
       let input = engine.inputNode
       let hwFormat = input.inputFormat(forBus: 0)
       input.removeTap(onBus: 0)
@@ -29,9 +33,9 @@ final class PhoneMicCapturer {
       }
       try engine.start()
       running = true
-      NSLog("ACS-SPIKE PhoneMicCapturer started")
+      MediaLog.log("ACS-SPIKE PhoneMicCapturer started")
     } catch {
-      NSLog("ACS-SPIKE PhoneMicCapturer start failed: \(error)")
+      MediaLog.log("ACS-SPIKE PhoneMicCapturer start failed: \(error)")
       stop()
     }
   }
@@ -39,8 +43,9 @@ final class PhoneMicCapturer {
   private func stop() {
     engine.inputNode.removeTap(onBus: 0)
     if engine.isRunning { engine.stop() }
+    AudioSessionOwner.shared.stopRecording(for: .call)
     running = false
-    NSLog("ACS-SPIKE PhoneMicCapturer stopped")
+    MediaLog.log("ACS-SPIKE PhoneMicCapturer stopped")
   }
 
   private static func pcm16(from buffer: AVAudioPCMBuffer) -> Data? {

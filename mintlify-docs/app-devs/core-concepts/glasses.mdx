@@ -1,6 +1,6 @@
 ---
 title: "Glasses"
-description: "Battery level and connection state of the glasses."
+description: "Battery level, connection state and whether the glasses are worn."
 icon: "glasses"
 ---
 
@@ -9,8 +9,8 @@ import BetaNote from '/snippets/beta-note.mdx'
 <BetaNote />
 
 `session.glasses` reports on the glasses hardware: battery level plus charging
-state, and whether the glasses are connected. Both are subscriptions, so you get
-a callback whenever the value changes.
+state, whether the glasses are connected, and whether they are worn. All are
+subscriptions, so you get a callback whenever the value changes.
 
 ```typescript src/background/index.ts
 session.glasses.onBattery(({ level, charging }) => {
@@ -69,9 +69,41 @@ session.glasses.onConnection(({ connected, modelName }) => {
 });
 ```
 
+## Wear state
+
+`onWearState` tells you whether the glasses are on the person's face, and how
+their wear settings are set. It fires with the current value as soon as you
+subscribe, then on every change.
+
+```typescript
+session.glasses.onWearState(({ state }) => {
+  if (state === "not_worn") {
+    // Pause what only makes sense while someone is looking at the display.
+  }
+});
+```
+
+Each `WearData` has:
+
+| Field | Type | Notes |
+|---|---|---|
+| `state` | `"worn" \| "not_worn" \| "unknown"` | Whether the glasses are worn. |
+| `wearDetectionEnabled` | `boolean` | Wear detection is on: a sound when put on, no taps or swipes while unworn, media paused when taken off. |
+| `unwornPowerOffEnabled` | `boolean` | The glasses power off after `unwornPowerOffTimeoutMs` unworn. |
+| `unwornPowerOffTimeoutMs` | `number \| null` | How long the glasses stay on unworn, as they last reported it. `null` until they do. |
+| `timestamp` | `number` | Unix ms when the Mentra App sent this. |
+
+`state` is `"unknown"` while the glasses are disconnected, on glasses without a
+wear sensor (Mentra Live and Mentra Live 2 have one), and until the sensor has a confirmed
+reading. Treat `"unknown"` as "don't know", not as "not worn".
+
+These values are read only: the person changes them in the Mentra App. No
+permission is needed. On a Mentra App older than this event, the subscription
+succeeds but never fires.
+
 ## Cleaning up
 
-Both methods return an unsubscribe function:
+Every method returns an unsubscribe function:
 
 ```typescript
 const off = session.glasses.onBattery(handler);

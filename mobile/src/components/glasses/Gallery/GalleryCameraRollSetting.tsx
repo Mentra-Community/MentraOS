@@ -2,11 +2,13 @@ import {useEffect, useState} from "react"
 import {Pressable, TextStyle, View, ViewStyle} from "react-native"
 
 import {Text} from "@/components/ignite"
-import ToggleSetting from "@/components/settings/ToggleSetting"
+import {SettingsSwitchRow} from "@/components/settings/SettingsList"
 import {useAppTheme} from "@/contexts/ThemeContext"
 import {translate} from "@/i18n"
+import {appDataProtection} from "@/services/dataProtection"
 import {ThemedStyle} from "@/theme"
 import showAlert from "@/utils/AlertUtils"
+import {logPermissionAlert} from "@/utils/permissionLog"
 import {SettingsNavigationUtils} from "@/utils/SettingsNavigationUtils"
 import {MediaLibraryPermissions} from "@mentra/engine"
 import {
@@ -22,6 +24,7 @@ const EMPTY_SUMMARY: CameraRollExportSummary = {
   pending: 0,
   failed: 0,
   blockedPermission: 0,
+  blockedPolicy: 0,
   fullAccessRequired: 0,
   missing: 0,
   bytesPending: 0,
@@ -64,6 +67,11 @@ export function GalleryCameraRollSetting() {
         const hasPermission = await MediaLibraryPermissions.checkPermission()
         const granted = hasPermission || (await MediaLibraryPermissions.requestPermission())
         if (!granted) {
+          logPermissionAlert(
+            "photo_library",
+            `media library checkPermission=${hasPermission} requestPermission=${granted}`,
+            "camera_roll_auto_save",
+          )
           showAlert(
             "Camera Roll Access Required",
             "Allow photo-library access in Settings before enabling automatic saving.",
@@ -120,39 +128,67 @@ export function GalleryCameraRollSetting() {
   }
 
   const status = getStatusText(summary, enabled)
-  const needsAction = summary.blockedPermission > 0 || summary.failed > 0 || summary.missing > 0
+  const action = getAction(summary)
 
   return (
     <View>
-      <ToggleSetting
+      <SettingsSwitchRow
         label={translate("glasses:saveToCameraRoll")}
-        subtitle={translate("glasses:saveToLibraryDescription")}
         value={enabled}
         disabled={busy}
         onValueChange={(value) => void handleToggle(value)}
       />
-      <View style={themed($statusRow)}>
-        <Text text={status} style={themed($statusText)} />
-        {needsAction && (
-          <Pressable
-            onPress={() => {
-              if (summary.blockedPermission > 0) void SettingsNavigationUtils.openAppSettings()
-              else {
-                void cameraRollExportCoordinator.retryNow().catch((error) => {
-                  console.warn("[GallerySettings] Failed to retry camera-roll exports:", error)
-                })
-              }
-            }}>
-            <Text text={summary.blockedPermission > 0 ? "Open Settings" : "Retry"} style={themed($actionText)} />
-          </Pressable>
-        )}
-      </View>
+      {(status !== null || action !== null) && (
+        <View style={themed($statusRow)}>
+          <Text text={status ?? ""} style={themed($statusText)} />
+          {action !== null && (
+            <Pressable
+              onPress={() => {
+                if (action === "policy") {
+                  // Microsoft's own explanation of the company's policy.
+                  void Promise.resolve(appDataProtection().showBlocked()).catch((error) => {
+                    console.warn("[GallerySettings] Failed to show the organization's policy:", error)
+                  })
+                } else if (action === "settings") void SettingsNavigationUtils.openAppSettings()
+                else {
+                  void cameraRollExportCoordinator.retryNow().catch((error) => {
+                    console.warn("[GallerySettings] Failed to retry camera-roll exports:", error)
+                  })
+                }
+              }}>
+              <Text text={actionLabel(action)} style={themed($actionText)} />
+            </Pressable>
+          )}
+        </View>
+      )}
     </View>
   )
 }
 
-function getStatusText(summary: CameraRollExportSummary, enabled: boolean): string {
-  if (!enabled) return "Automatic saving is off. Unsaved items will remain in the Mentra App."
+type StatusAction = "policy" | "settings" | "retry"
+
+function actionLabel(action: StatusAction): string {
+  if (action === "policy") return translate("glasses:saveToCameraRollPolicyLearnMore")
+  return action === "settings" ? "Open Settings" : "Retry"
+}
+
+/** What the person can do about the status: the company's policy comes first, as it decides before anything else. */
+function getAction(summary: CameraRollExportSummary): StatusAction | null {
+  if (summary.blockedPolicy > 0) return "policy"
+  if (summary.blockedPermission > 0) return "settings"
+  if (summary.failed > 0 || summary.missing > 0) return "retry"
+  return null
+}
+
+/**
+ * Saving that is under way or needs the person, in a sentence. There is nothing to say while automatic saving is off
+ * or has saved everything.
+ */
+function getStatusText(summary: CameraRollExportSummary, enabled: boolean): string | null {
+  if (!enabled) return null
+  if (summary.blockedPolicy > 0) {
+    return translate("glasses:saveToCameraRollBlockedByPolicy", {count: summary.blockedPolicy})
+  }
   if (summary.fullAccessRequired > 0) {
     return `${summary.fullAccessRequired} legacy ${
       summary.fullAccessRequired === 1 ? "item needs" : "items need"
@@ -174,8 +210,7 @@ function getStatusText(summary: CameraRollExportSummary, enabled: boolean): stri
   if (summary.missing > 0) {
     return `${summary.missing} ${summary.missing === 1 ? "item is" : "items are"} no longer available to save.`
   }
-  if (summary.total > 0) return `All ${summary.exported} items are saved to your camera roll.`
-  return "New photos and videos will also be saved to your camera roll."
+  return null
 }
 
 const $statusRow: ThemedStyle<ViewStyle> = ({spacing}) => ({
@@ -183,19 +218,18 @@ const $statusRow: ThemedStyle<ViewStyle> = ({spacing}) => ({
   alignItems: "center",
   justifyContent: "space-between",
   gap: spacing.s3,
-  marginTop: spacing.s2,
-  paddingHorizontal: spacing.s2,
+  marginTop: spacing.s1,
 })
 
 const $statusText: ThemedStyle<TextStyle> = ({colors}) => ({
-  color: colors.textDim,
+  color: colors.muted_foreground,
   flex: 1,
   fontSize: 12,
   lineHeight: 17,
 })
 
 const $actionText: ThemedStyle<TextStyle> = ({colors}) => ({
-  color: colors.tint,
+  color: colors.primary,
   fontSize: 12,
   fontWeight: "600",
 })

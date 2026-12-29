@@ -56,6 +56,13 @@ export type UdpLivenessAckPayload = z.infer<typeof udpLivenessAckPayloadSchema>;
 
 // --- Result types -----------------------------------------------------------
 
+/** Position on the phone's submitted audio stream, independent of provider latency. */
+export const audioPositionSchema = z.object({
+  sessionTag: z.number().int().nonnegative(),
+  offsetMs: z.number().nonnegative(),
+});
+export type AudioPosition = z.infer<typeof audioPositionSchema>;
+
 export const transcriptionTokenSchema = z.object({
   text: z.string(),
   startMs: z.number(),
@@ -65,8 +72,31 @@ export const transcriptionTokenSchema = z.object({
   speaker: z.string().optional(),
   // per-token; mid-sentence language switches are possible
   detectedLanguage: z.string().optional(),
+  audioPosition: audioPositionSchema.optional(),
 });
 export type TranscriptionToken = z.infer<typeof transcriptionTokenSchema>;
+
+/**
+ * How far a result trails the audio: the latest audio `sent` (its end, on the
+ * same stream) minus where the result's last positioned token ends. Measured on
+ * the cloud against the audio received, it is the recognizer's own delay; on the
+ * phone against the audio sent, it adds the network both ways. Undefined when the
+ * result has no position on that stream.
+ */
+export function transcriptBehindMs(
+  sent: AudioPosition | null | undefined,
+  tokens: readonly TranscriptionToken[],
+): number | undefined {
+  if (!sent) return undefined;
+  for (let i = tokens.length - 1; i >= 0; i--) {
+    const token = tokens[i]!;
+    const at = token.audioPosition;
+    if (!at) continue;
+    if (at.sessionTag !== sent.sessionTag) return undefined;
+    return Math.round(sent.offsetMs - (at.offsetMs + token.endMs - token.startMs));
+  }
+  return undefined;
+}
 
 export const transcriptionDataSchema = z.object({
   userId: z.string(),
@@ -88,6 +118,9 @@ export const transcriptionDataSchema = z.object({
 
   // Per-token detail for consumers that need it
   tokens: z.array(transcriptionTokenSchema),
+  // Internal result capability: missing timing on a positioned session must
+  // be withheld, while an older/unnegotiated session keeps legacy delivery.
+  frameTimelineVersion: z.literal(1).optional(),
 
   provider: z.string(),
   timestamp: z.number(),

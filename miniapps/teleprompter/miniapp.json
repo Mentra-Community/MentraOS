@@ -1,13 +1,11 @@
 {
   "$schema": "./node_modules/@mentra/miniapp-cli/schema/miniapp.schema.json",
   "packageName": "com.mentra.teleprompter",
-  "version": "1.0.6",
+  "version": "1.0.16",
   "name": "Teleprompter",
-  "description": "Your notes, floating in front of you while you speak. Paste a script, then read it from your glasses — scrolling follows your voice or runs at a speed you set.",
+  "description": "Any text you want, floating in front of you, scrolling automatically.",
   "icon": "icon.png",
   "type": "standard",
-  "sdkVersion": "0.3.0",
-  "minHostVersion": "1.42.0",
   "port": 3160,
   "entry": {
     "background": "background/index.js",
@@ -47,16 +45,76 @@
             "description": "Defaults to true — start scrolling from the top right away. Set false to load the script and show the opening lines without scrolling, so the user can start when ready."
           }
         },
-        "required": ["script"]
+        "required": [
+          "script"
+        ]
       },
       "outputSchema": {
         "type": "object",
         "properties": {
-          "words": {"type": "number"},
-          "lines": {"type": "number"},
-          "started": {"type": "boolean"}
+          "words": {
+            "type": "number"
+          },
+          "lines": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "Wrapped line count for the current glasses, or null when display layout is unavailable."
+          },
+          "started": {
+            "type": "boolean"
+          }
         },
-        "required": ["words", "lines", "started"]
+        "required": [
+          "words",
+          "lines",
+          "started"
+        ]
+      }
+    },
+    {
+      "id": "ui_navigate",
+      "description": "Show one page of Teleprompter's phone screen, by route. Use when the user asks to see, go to, or change something on a Teleprompter page, e.g. its settings. Open Teleprompter first; the page shows once its screen is up. Routes: / script (main, home, my script, edit script, script editor, teleprompter, playback, controls); /settings settings (teleprompter settings, preferences, options, speed, words per minute, display settings).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "route": {
+            "type": "string",
+            "enum": [
+              "/",
+              "/settings"
+            ],
+            "description": "The page's route, from this app's pages."
+          }
+        },
+        "required": [
+          "route"
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "page": {
+            "type": "string"
+          },
+          "route": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "shown",
+              "queued"
+            ],
+            "description": "shown: on screen now; queued: shows when the app's screen opens."
+          }
+        },
+        "required": [
+          "page",
+          "route",
+          "status"
+        ]
       }
     }
   ]

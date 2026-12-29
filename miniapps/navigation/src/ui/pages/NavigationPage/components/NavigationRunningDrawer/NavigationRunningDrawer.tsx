@@ -1,5 +1,6 @@
 import {AnimatePresence, motion} from "motion/react"
-import {useLayoutEffect, useRef, useState} from "react"
+import {Fragment, useLayoutEffect, useRef, useState} from "react"
+import {useSafeArea} from "@mentra/miniapp/ui"
 
 import {useDrawerOffset} from "@/ui/components/Drawer/DrawerOffsetContext"
 import {useNavStore} from "@/ui/store/navStore"
@@ -38,6 +39,8 @@ export function NavigationRunningDrawer({
   onStop,
 }: Props) {
   const unitSystem = useNavStore((s) => s.unitSystem)
+  // The bar keeps out of a status column at the side of the screen, which the map runs under.
+  const {insets} = useSafeArea()
   // Distance precedence (most → least accurate), matching the glasses HUD so the
   // two screens agree:
   //   1. SDK's mode-correct remaining distance (routeDistanceMeters)
@@ -92,8 +95,11 @@ export function NavigationRunningDrawer({
           animate={{y: 0}}
           exit={{y: "100%"}}
           transition={{type: "spring", stiffness: 320, damping: 42}}
-          className="fixed left-0 right-0 bottom-0 z-40 pointer-events-none">
-          <div ref={measureRef} className="[font-synthesis:none] pointer-events-auto mx-auto max-w-md flex items-center pt-4 pb-8.5 gap-2 bg-[#FFFFFFA6] dark:bg-[#161619CC] border-t border-t-solid border-t-[#FFFFFF80] dark:border-t-[#FFFFFF1A] [backdrop-filter:blur(40px)_saturate(180%)] antialiased px-4 rounded-t-[28px]">
+          className="fixed bottom-0 z-40 pointer-events-none"
+          style={{left: insets.left, right: insets.right}}>
+          <div
+            ref={measureRef}
+            className="[font-synthesis:none] pointer-events-auto mx-auto max-w-md flex items-center pt-4 pb-8.5 gap-2 bg-[#FFFFFFA6] dark:bg-[#161619CC] border-t border-t-solid border-t-[#FFFFFF80] dark:border-t-[#FFFFFF1A] [backdrop-filter:blur(40px)_saturate(180%)] antialiased px-4 rounded-t-[28px]">
             <StatRow
               items={[
                 {label: arrivalLabel, sub: "Arrival"},
@@ -113,9 +119,7 @@ export function NavigationRunningDrawer({
               type="button"
               onClick={onStop}
               className="h-11 flex items-center justify-center rounded-[14px] px-3.5 bg-[#C84A3D] shrink-0">
-              <div className="tracking-[0.04em] uppercase text-white font-sans font-semibold text-sm/4.5">
-                End
-              </div>
+              <div className="tracking-[0.04em] uppercase text-white font-sans font-semibold text-sm/4.5">End</div>
             </button>
           </div>
         </motion.div>
@@ -169,11 +173,9 @@ function StatRow({items}: {items: {label: string; sub: string}[]}) {
   return (
     <>
       {items.map((it, i) => (
-        <>
-          {i > 0 ? <div key={`sep-${i}`} className="w-px h-7 bg-[#0000001A] dark:bg-[#FFFFFF26] shrink-0" /> : null}
-          <div
-            key={`stat-${i}`}
-            className="grow shrink basis-[0%] min-w-0 flex flex-col items-center gap-0.5">
+        <Fragment key={it.sub}>
+          {i > 0 ? <div className="w-px h-7 bg-[#0000001A] dark:bg-[#FFFFFF26] shrink-0" /> : null}
+          <div className="grow shrink basis-[0%] min-w-0 flex flex-col items-center gap-0.5">
             <div
               ref={(el) => {
                 labelRefs.current[i] = el
@@ -182,9 +184,11 @@ function StatRow({items}: {items: {label: string; sub: string}[]}) {
               className="tracking-[-0.01em] text-[#000000E6] dark:text-zinc-50 font-sans font-bold whitespace-nowrap self-stretch text-center overflow-hidden">
               {it.label}
             </div>
-            <div className="text-[#0000008C] dark:text-zinc-400 font-sans text-[13px]/4 whitespace-nowrap">{it.sub}</div>
+            <div className="text-[#0000008C] dark:text-zinc-400 font-sans text-[13px]/4 whitespace-nowrap">
+              {it.sub}
+            </div>
           </div>
-        </>
+        </Fragment>
       ))}
     </>
   )

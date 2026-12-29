@@ -26,11 +26,18 @@
       "dependencies": ["@mentra/jspolyfill"]
     },
     {
+      "name": "@mentra/glasses-media",
+      "manifest": "mobile/modules/glasses-media/package.json",
+      "kind": "package",
+      "publishTargets": ["npm"],
+      "dependencies": ["@mentra/bluetooth-sdk"]
+    },
+    {
       "name": "@mentra/acs-meeting",
       "manifest": "mobile/modules/acs-meeting/package.json",
       "kind": "package",
       "publishTargets": ["npm"],
-      "dependencies": []
+      "dependencies": ["@mentra/bluetooth-sdk", "@mentra/glasses-media"]
     },
     {
       "name": "@mentra/cloud-client",
@@ -44,7 +51,7 @@
       "manifest": "mobile/modules/bluetooth-sdk/package.json",
       "kind": "product",
       "publishTargets": ["npm", "maven-central", "swift-package-manager"],
-      "dependencies": []
+      "dependencies": ["@mentra/cloud-protocol"]
     },
     {
       "name": "@mentra/miniapp",
@@ -60,6 +67,7 @@
       "publishTargets": ["npm"],
       "dependencies": [
         "@mentra/acs-meeting",
+        "@mentra/glasses-media",
         "@mentra/bluetooth-sdk",
         "@mentra/crust",
         "@mentra/cloud-client",
@@ -81,7 +89,7 @@
         "@mentra/jspolyfill",
         "@mentra/miniapp"
       ],
-      "privateWorkspaceDependencies": ["@mentra/engine-host-internal", "@mentra/entra-auth"]
+      "privateWorkspaceDependencies": ["@mentra/engine-host-internal", "@mentra/entra-auth", "@mentra/frame-preview"]
     }
   ]
 }

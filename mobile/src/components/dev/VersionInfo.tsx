@@ -9,12 +9,15 @@ import {useAuth} from "@/contexts/AuthContext"
 import {useEngineSnapshot} from "@/hooks/useEngineSnapshot"
 import {translate} from "@/i18n"
 import {resolvedEndpoints} from "@/services/cloudClient"
-import {engine, SETTINGS, useSetting} from "@mentra/engine"
+import {engine, SETTINGS, useSetting, getAppBuildInfo} from "@mentra/engine"
 import {ThemedStyle} from "@/theme"
 import showAlert from "@/utils/AlertUtils"
 
+const SUPER_MODE_PRESS_DURATION_MS = 10000
+
 export const VersionInfo = () => {
   const {themed} = useAppTheme()
+  const buildInfo = getAppBuildInfo()
   const {user} = useAuth()
   const [debugMode, setDebugMode] = useSetting(SETTINGS.debug_mode.key)
   const [_superMode, setSuperMode] = useSetting(SETTINGS.super_mode.key)
@@ -28,6 +31,8 @@ export const VersionInfo = () => {
   const lastPressTime = useRef(0)
   const pressTimeout = useRef<ReturnType<typeof setTimeout> | null>(null)
   const longPressTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const pressSequence = useRef(0)
+  const longPress = useRef<{id: number; startedAt: number} | null>(null)
 
   const handleQuickPress = () => {
     const currentTime = Date.now()
@@ -68,10 +73,10 @@ export const VersionInfo = () => {
 
   const copyVersionInfo = async () => {
     const info = [
-      `version: ${process.env.EXPO_PUBLIC_MENTRAOS_VERSION}`,
-      `branch: ${process.env.EXPO_PUBLIC_BUILD_BRANCH}`,
-      `time: ${process.env.EXPO_PUBLIC_BUILD_TIME}`,
-      `commit: ${process.env.EXPO_PUBLIC_BUILD_COMMIT}`,
+      `version: ${buildInfo.appVersion}`,
+      `branch: ${buildInfo.buildBranch}`,
+      `time: ${buildInfo.buildTime}`,
+      `commit: ${buildInfo.buildCommit}`,
       `cloud_core_url: ${resolvedEndpoints().core}`,
       `cloud_runtime_url: ${resolvedEndpoints().runtime}`,
       `audio: ${audioTransport}`,
@@ -95,7 +100,25 @@ export const VersionInfo = () => {
   }
 
   const handlePressIn = () => {
+    const press = {id: ++pressSequence.current, startedAt: performance.now()}
+    longPress.current = press
+    console.info("[SUPER_MODE_PRESS]", {
+      phase: "press_in",
+      pressId: press.id,
+      atMs: Date.now(),
+      timerPending: longPressTimer.current !== null,
+    })
+    const timerRequestedAt = performance.now()
     longPressTimer.current = setTimeout(() => {
+      const elapsedMs = Math.round(performance.now() - timerRequestedAt)
+      console.info("[SUPER_MODE_PRESS]", {
+        phase: "timer_fired",
+        pressId: press.id,
+        atMs: Date.now(),
+        elapsedMs,
+        requestedDurationMs: SUPER_MODE_PRESS_DURATION_MS,
+        timerDelayMs: elapsedMs - SUPER_MODE_PRESS_DURATION_MS,
+      })
       setSuperMode(true)
       // showAlert(translate("debug:superMode"), translate("debug:superModeActivated"), [{text: translate("common:ok")}])
       Toast.show({
@@ -106,13 +129,35 @@ export const VersionInfo = () => {
         visibilityTime: 2000,
       })
       longPressTimer.current = null
-    }, 10000)
+    }, SUPER_MODE_PRESS_DURATION_MS)
+    console.info("[SUPER_MODE_PRESS]", {
+      phase: "timer_requested",
+      pressId: press.id,
+      atMs: Date.now(),
+      requestedDurationMs: SUPER_MODE_PRESS_DURATION_MS,
+    })
   }
 
   const handlePressOut = () => {
+    const press = longPress.current
+    const elapsedMs = press ? Math.round(performance.now() - press.startedAt) : null
+    console.info("[SUPER_MODE_PRESS]", {
+      phase: "press_out",
+      pressId: press?.id ?? null,
+      atMs: Date.now(),
+      elapsedMs,
+      timerPending: longPressTimer.current !== null,
+    })
     if (longPressTimer.current) {
       clearTimeout(longPressTimer.current)
       longPressTimer.current = null
+      console.info("[SUPER_MODE_PRESS]", {
+        phase: "timer_cancelled",
+        pressId: press?.id ?? null,
+        atMs: Date.now(),
+        elapsedMs,
+        reason: "press_out",
+      })
       copyVersionInfo()
     }
   }
@@ -122,15 +167,12 @@ export const VersionInfo = () => {
       <TouchableOpacity onPressIn={handlePressIn} onPressOut={handlePressOut}>
         <View className="items-center bottom-2 w-full py-2 rounded-xl mt-16">
           <View className="flex-row gap-2">
-            <Text
-              style={themed($buildInfo)}
-              text={translate("common:version", {number: process.env.EXPO_PUBLIC_MENTRAOS_VERSION})}
-            />
-            <Text style={themed($buildInfo)} text={`${process.env.EXPO_PUBLIC_BUILD_BRANCH}`} />
+            <Text style={themed($buildInfo)} text={translate("common:version", {number: buildInfo.appVersion})} />
+            <Text style={themed($buildInfo)} text={`${buildInfo.buildBranch}`} />
           </View>
           <View className="flex-row gap-2">
-            <Text style={themed($buildInfo)} text={`${process.env.EXPO_PUBLIC_BUILD_TIME}`} />
-            <Text style={themed($buildInfo)} text={`${process.env.EXPO_PUBLIC_BUILD_COMMIT}`} />
+            <Text style={themed($buildInfo)} text={`${buildInfo.buildTime}`} />
+            <Text style={themed($buildInfo)} text={`${buildInfo.buildCommit}`} />
           </View>
           <View className="flex-row gap-2">
             <Text style={themed($buildInfo)} text={`${coreUrl || "(default cloud)"}`} />
@@ -149,10 +191,7 @@ export const VersionInfo = () => {
     <TouchableOpacity onPress={handleQuickPress}>
       <View className="items-center bottom-2 w-full py-2 rounded-xl mt-16">
         <View className="flex-row gap-2">
-          <Text
-            style={themed($buildInfo)}
-            text={translate("common:version", {number: process.env.EXPO_PUBLIC_MENTRAOS_VERSION})}
-          />
+          <Text style={themed($buildInfo)} text={translate("common:version", {number: buildInfo.appVersion})} />
         </View>
         {isChina && (
           <TouchableOpacity onPress={() => Linking.openURL("https://beian.miit.gov.cn/")}>

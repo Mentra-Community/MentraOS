@@ -4,11 +4,12 @@
  */
 
 import {Image} from "expo-image"
-import LinearGradient from "expo-linear-gradient"
+import {LinearGradient} from "expo-linear-gradient"
 import {memo, useEffect, useState} from "react"
 import {View, ViewStyle, ImageStyle, TextStyle} from "react-native"
 import {createShimmerPlaceholder} from "react-native-shimmer-placeholder"
 
+import {useVideoStill} from "@/components/glasses/Gallery/videoStills"
 import {Text} from "@/components/ignite"
 import {useAppTheme} from "@/contexts/ThemeContext"
 import {ThemedStyle} from "@/theme"
@@ -21,9 +22,22 @@ interface PhotoImageProps {
   photo: PhotoInfo
   style?: ImageStyle
   showPlaceholder?: boolean
+  /** Called with the loaded picture's own pixel size, which the media's records do not carry. */
+  onDimensions?: (photo: PhotoInfo, width: number, height: number) => void
+  /**
+   * For a tile much larger than a thumbnail: draw a photo from its full file, which the image view scales down to
+   * the tile's size as it decodes, and draw anything that cannot be shown yet as a plain surface with no marks.
+   */
+  large?: boolean
 }
 
-export const PhotoImage = memo(function PhotoImage({photo, style, showPlaceholder = true}: PhotoImageProps) {
+export const PhotoImage = memo(function PhotoImage({
+  photo,
+  style,
+  showPlaceholder = true,
+  onDimensions,
+  large = false,
+}: PhotoImageProps) {
   const {theme, themed} = useAppTheme()
   const [isLoading, setIsLoading] = useState(true)
   const [hasError, setHasError] = useState(false)
@@ -47,6 +61,8 @@ export const PhotoImage = memo(function PhotoImage({photo, style, showPlaceholde
       // No thumbnail available - return null to show video placeholder
       return null
     }
+    // A large tile shows the photo's own file once it is on the phone: a thumbnail is soft at that size.
+    if (large && photo.filePath) return photo.url
     // For photos: prefer thumbnail_data (small base64 from sync), then thumbnailPath
     // (local file saved during sync), then full URL as last resort
     if (photo.thumbnail_data) {
@@ -62,6 +78,9 @@ export const PhotoImage = memo(function PhotoImage({photo, style, showPlaceholde
 
   // Check if this is a video without a thumbnail
   const isVideoWithoutThumbnail = photo.is_video && !imageUrl
+  // A large tile shows a video by a frame taken from its own file, once that is on the phone: the thumbnail the
+  // glasses send is soft at that size. The thumbnail shows until the frame is ready, and stays if none can be made.
+  const videoStill = useVideoStill(photo.name, large && photo.is_video && photo.filePath ? photo.url : null)
 
   // Check if URL is a relative path (from server during sync)
   const isRelativeUrl = imageUrl?.startsWith("/") ?? false
@@ -154,6 +173,22 @@ export const PhotoImage = memo(function PhotoImage({photo, style, showPlaceholde
   }
 
   // NOW conditional returns can happen after all hooks are called
+  // A large tile has one look for anything it cannot show yet: the tile's own surface. Its marks (a video's, the
+  // glasses', the progress ring) are the tile's to draw, so none of them collide.
+  if (large && videoStill && (!imageUrl || isRelativeUrl || hasError)) {
+    return (
+      <Image
+        testID="photoImage.videoStill"
+        source={videoStill as never}
+        style={style}
+        contentFit="cover"
+        transition={0}
+      />
+    )
+  }
+  if (large && (isVideoWithoutThumbnail || isRelativeUrl || isAvif || hasError || !imageUrl)) {
+    return <View style={[themed($loadingOverlay), {position: "relative"}, style as ViewStyle]} />
+  }
   // Show video placeholder for videos without thumbnails
   if (isVideoWithoutThumbnail && showPlaceholder) {
     return (
@@ -175,7 +210,7 @@ export const PhotoImage = memo(function PhotoImage({photo, style, showPlaceholde
     const imageStyle = style as ViewStyle
     return (
       <ShimmerPlaceholder
-        shimmerColors={[theme.colors.border, theme.colors.background, theme.colors.border]}
+        shimmerColors={[theme.colors.primary_foreground, theme.colors.border, theme.colors.primary_foreground]}
         shimmerStyle={{
           width: imageStyle?.width || "100%",
           height: imageStyle?.height || imageStyle?.width || 100,
@@ -206,7 +241,7 @@ export const PhotoImage = memo(function PhotoImage({photo, style, showPlaceholde
     const imageStyle = style as ViewStyle
     return (
       <ShimmerPlaceholder
-        shimmerColors={[theme.colors.border, theme.colors.background, theme.colors.border]}
+        shimmerColors={[theme.colors.primary_foreground, theme.colors.border, theme.colors.primary_foreground]}
         shimmerStyle={{
           width: imageStyle?.width || "100%",
           height: imageStyle?.height || imageStyle?.width || 100,
@@ -223,7 +258,7 @@ export const PhotoImage = memo(function PhotoImage({photo, style, showPlaceholde
     const imageStyle = style as ViewStyle
     return (
       <ShimmerPlaceholder
-        shimmerColors={[theme.colors.border, theme.colors.background, theme.colors.border]}
+        shimmerColors={[theme.colors.primary_foreground, theme.colors.border, theme.colors.primary_foreground]}
         shimmerStyle={{
           width: imageStyle?.width || "100%",
           height: imageStyle?.height || imageStyle?.width || 100,
@@ -240,6 +275,7 @@ export const PhotoImage = memo(function PhotoImage({photo, style, showPlaceholde
       <Image
         source={{uri: imageUrl || ""}}
         style={[style, isLoading && {opacity: 0}]}
+        onLoad={onDimensions ? (event) => onDimensions(photo, event.source.width, event.source.height) : undefined}
         onLoadEnd={handleLoadEnd}
         onError={handleError}
         contentFit="cover"
@@ -248,12 +284,21 @@ export const PhotoImage = memo(function PhotoImage({photo, style, showPlaceholde
         transition={0}
         allowDownscaling
       />
+      {videoStill && (
+        <Image
+          testID="photoImage.videoStill"
+          source={videoStill as never}
+          style={[style, $videoStill]}
+          contentFit="cover"
+          transition={0}
+        />
+      )}
     </View>
   )
 })
 
 const $placeholderContainer: ThemedStyle<ViewStyle> = ({colors, spacing}) => ({
-  backgroundColor: colors.palette.neutral200,
+  backgroundColor: colors.primary_foreground,
   justifyContent: "center",
   alignItems: "center",
   padding: spacing.s3,
@@ -310,6 +355,8 @@ const $loadingOverlay: ThemedStyle<ViewStyle> = ({colors}) => ({
   left: 0,
   right: 0,
   bottom: 0,
-  backgroundColor: colors.border, // Match shimmer placeholder grey
+  backgroundColor: colors.primary_foreground, // The shimmer placeholder's tone
   zIndex: 1,
 })
+
+const $videoStill = {position: "absolute", top: 0, left: 0} as const

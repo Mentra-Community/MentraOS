@@ -19,7 +19,7 @@ import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [28], manifest = Config.NONE, shadows = [RebindRecorder::class])
+@Config(sdk = [29], manifest = Config.NONE, shadows = [RebindRecorder::class])
 class NotificationListenerConfigTest {
   private lateinit var context: Application
 

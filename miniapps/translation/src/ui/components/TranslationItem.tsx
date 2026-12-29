@@ -40,36 +40,36 @@ export function TranslationItem({translation, isFirst, isLast, showOriginalText 
           className="w-5 h-5 rounded-full flex items-center justify-center flex-shrink-0"
           style={{backgroundColor: colors.bg, minWidth: "20px"}}>
           <span
-            className="text-[10px] font-bold font-['Red_Hat_Display'] leading-none"
+            className="text-[10px] font-bold font-['Inter'] leading-none"
             style={{color: readableTextColor(colors.bg)}}>
             {speakerNumber}
           </span>
         </div>
 
-        <span className="text-sm font-bold font-['Red_Hat_Display'] leading-5" style={{color: colors.text}}>
+        <span className="text-sm font-bold font-['Inter'] leading-5" style={{color: colors.text}}>
           {translation.speaker}
         </span>
 
-        <span className="text-gray-500 dark:text-zinc-400 text-xs font-medium font-['Red_Hat_Display'] leading-4">
+        <span className="text-gray-500 dark:text-zinc-400 text-xs font-medium font-['Inter'] leading-4">
           {sourceLanguage && sourceLanguage !== "auto"
             ? `${getFlagEmoji(sourceLanguage)} ${getLanguageName(sourceLanguage)} -> `
             : ""}
           {getFlagEmoji(translation.targetLanguage)} {getLanguageName(translation.targetLanguage)}
         </span>
 
-        <span className="text-gray-600 dark:text-zinc-300 text-xs font-normal font-['Red_Hat_Display'] leading-4 ml-auto">
+        <span className="text-gray-600 dark:text-zinc-300 text-xs font-normal font-['Inter'] leading-4 ml-auto">
           {translation.timestamp ? formatTimestamp(translation.timestamp) : translation.isFinal ? "" : "Now"}
         </span>
       </div>
 
       {showOriginalText && translation.originalText && (
-        <p className="selectable-text self-stretch text-gray-500 dark:text-zinc-400 text-sm font-normal font-['Red_Hat_Display'] leading-5">
+        <p className="selectable-text self-stretch text-gray-500 dark:text-zinc-400 text-sm font-normal font-['Inter'] leading-5">
           {translation.originalText}
         </p>
       )}
 
       <p
-        className={`selectable-text self-stretch text-gray-900 dark:text-zinc-50 text-base font-normal font-['Red_Hat_Display'] leading-6 ${
+        className={`selectable-text self-stretch text-gray-900 dark:text-zinc-50 text-base font-normal font-['Inter'] leading-6 ${
           translation.isFinal ? "" : "italic"
         }`}>
         {translation.text}

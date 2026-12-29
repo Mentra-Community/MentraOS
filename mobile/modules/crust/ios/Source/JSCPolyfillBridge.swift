@@ -37,6 +37,22 @@ public enum JSCPolyfillBridge {
     fileprivate final class WebSocketSessionDelegate: NSObject, URLSessionWebSocketDelegate {
         static let shared = WebSocketSessionDelegate()
 
+        /// A redirect is followed only to another network URL, never to a local scheme.
+        /// Completion-handler data tasks still ask the delegate about redirects.
+        func urlSession(
+            _ session: URLSession,
+            task: URLSessionTask,
+            willPerformHTTPRedirection response: HTTPURLResponse,
+            newRequest request: URLRequest,
+            completionHandler: @escaping (URLRequest?) -> Void,
+        ) {
+            guard let url = request.url, MiniappNetworkPolicy.allowsFetch(url) else {
+                completionHandler(nil)
+                return
+            }
+            completionHandler(request)
+        }
+
         func urlSession(
             _ session: URLSession,
             webSocketTask: URLSessionWebSocketTask,
@@ -98,16 +114,32 @@ public enum JSCPolyfillBridge {
             guard let reqId else {
                 return .error(code: "INVALID_ARGS", message: "fetch.request requires reqId (use __mentraSendRequest)")
             }
+            // URLSession reads file: URLs. Miniapp code can call this route without the
+            // polyfill's own check, so the scheme is checked here (MiniappNetworkPolicy).
+            guard MiniappNetworkPolicy.allowsFetch(url) else {
+                return .error(code: "UNSUPPORTED_SCHEME", message: MiniappNetworkPolicy.fetchRefusal)
+            }
 
             var urlRequest = URLRequest(url: url)
-            urlRequest.httpMethod = (req["method"] as? String) ?? "GET"
+            let method = (req["method"] as? String) ?? "GET"
+            urlRequest.httpMethod = method
             if let headers = req["headers"] as? [String: Any] {
                 for (k, v) in headers {
                     urlRequest.setValue(String(describing: v), forHTTPHeaderField: k)
                 }
             }
-            if let body = req["body"] as? String, !body.isEmpty {
-                urlRequest.httpBody = body.data(using: .utf8)
+            // ArrayBuffer and typed-array bodies arrive as base64 of their bytes.
+            // As on Android, an empty body is still sent, and POST, PUT and PATCH
+            // always carry one, so the server sees Content-Length: 0.
+            if let encoded = req["bodyBase64"] as? String {
+                guard let data = Data(base64Encoded: encoded) else {
+                    return .error(code: "INVALID_ARGS", message: "fetch.request: bodyBase64 is not base64")
+                }
+                urlRequest.httpBody = data
+            } else if let body = req["body"] as? String {
+                urlRequest.httpBody = Data(body.utf8)
+            } else if ["POST", "PUT", "PATCH"].contains(method.uppercased()) {
+                urlRequest.httpBody = Data()
             }
 
             // Reasonable defaults — caller can override later by passing
@@ -141,21 +173,27 @@ public enum JSCPolyfillBridge {
                     }
                     return out
                 }()
-                let bodyStr: String = {
-                    guard let data else { return "" }
-                    return String(data: data, encoding: .utf8) ?? ""
-                }()
+                var result: [String: Any] = [
+                    "status": status,
+                    "statusText": HTTPURLResponse.localizedString(forStatusCode: status),
+                    "headers": headersDict,
+                    "ok": (200..<300).contains(status),
+                ]
+                // The string `body` only when the bytes are exactly its UTF-8
+                // encoding; otherwise every byte as base64. The decode fails
+                // on invalid UTF-8, and the round trip also catches a dropped
+                // byte order mark.
+                let body = data ?? Data()
+                if let text = String(data: body, encoding: .utf8), Data(text.utf8) == body {
+                    result["body"] = text
+                } else {
+                    result["bodyBase64"] = body.base64EncodedString()
+                }
                 let payload: [String: Any] = [
                     "kind": "response",
                     "reqId": reqId,
                     "ok": true,
-                    "result": [
-                        "status": status,
-                        "statusText": HTTPURLResponse.localizedString(forStatusCode: status),
-                        "headers": headersDict,
-                        "body": bodyStr,
-                        "ok": (200..<300).contains(status),
-                    ] as [String: Any],
+                    "result": result,
                 ]
                 JSCRuntime.shared.dispatchToJs(packageName: packageName, envelope: payload)
             }
@@ -176,6 +214,8 @@ public enum JSCPolyfillBridge {
         let packageName: String
         let task: URLSessionWebSocketTask
         var closedSent = false
+        /// Closed because its miniapp was stopped (`closeSockets`): nothing more is delivered.
+        var stopped = false
 
         init(sid: String, packageName: String, request: URLRequest, session: URLSession) {
             self.sid = sid
@@ -203,7 +243,7 @@ public enum JSCPolyfillBridge {
 
         private func readNext() {
             task.receive { [weak self] result in
-                guard let self else { return }
+                guard let self, !self.stopped else { return }
                 switch result {
                 case .success(let msg):
                     switch msg {
@@ -255,6 +295,10 @@ public enum JSCPolyfillBridge {
                   let urlString = req["url"] as? String,
                   let url = URL(string: urlString) else {
                 return .error(code: "INVALID_ARGS", message: "ws.open expects {sid, url, protocols?}")
+            }
+            // A WebSocket task also needs a network scheme; any other raises an exception.
+            guard MiniappNetworkPolicy.allowsWebSocket(url) else {
+                return .error(code: "UNSUPPORTED_SCHEME", message: MiniappNetworkPolicy.webSocketRefusal)
             }
             var urlRequest = URLRequest(url: url)
             if let protocols = req["protocols"] as? [String], !protocols.isEmpty {
@@ -368,6 +412,25 @@ public enum JSCPolyfillBridge {
             "payload": payload,
         ]
         JSCRuntime.shared.dispatchToJs(packageName: packageName, envelope: envelope)
+    }
+
+    /// Closes every WebSocket `packageName` opened (`JSCRuntime.kill`): its context is gone, so nothing would ever
+    /// close them, and the server would keep the connection (an ElevenLabs conversation, minutes billed) open. Their
+    /// later events are dropped, not delivered to the package's next context.
+    @discardableResult
+    static func closeSockets(packageName: String) -> Int {
+        socketsLock.lock()
+        let closing = sockets.values.filter { $0.packageName == packageName }
+        for wrapper in closing {
+            sockets[wrapper.sid] = nil
+        }
+        socketsLock.unlock()
+        for wrapper in closing {
+            wrapper.stopped = true
+            wrapper.closedSent = true
+            wrapper.close(code: .goingAway, reason: "miniapp stopped")
+        }
+        return closing.count
     }
 
     fileprivate static func dropSocket(sid: String) {

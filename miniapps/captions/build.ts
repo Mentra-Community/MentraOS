@@ -15,7 +15,7 @@
  * bundles via `define`.
  */
 
-import {rm} from "fs/promises"
+import {cp, rm} from "fs/promises"
 import {reactSingletonPlugin} from "@mentra/miniapp-cli/build-helpers"
 
 const distDir = "./dist"
@@ -48,6 +48,8 @@ const tailwind = (await import("bun-plugin-tailwind")).default
 const uiResult = await Bun.build({
   entrypoints: ["./src/ui/index.html"],
   outdir: `${distDir}/ui`,
+  // index.html preloads and declares ./fonts/*.woff2 itself; they are copied as they are, below.
+  external: ["*.woff2"],
   target: "browser",
   plugins: [tailwind, reactSingletonPlugin(import.meta.url)],
   minify: true,
@@ -58,5 +60,8 @@ if (!uiResult.success) {
   for (const log of uiResult.logs) console.error(log)
   process.exit(1)
 }
+
+// The bundled Inter (see index.html), beside the UI.
+await cp("./src/ui/fonts", `${distDir}/ui/fonts`, {recursive: true})
 
 console.log("built local-captions -> dist/background/index.js + dist/ui")

@@ -20,3 +20,10 @@ describe("camera settings BLE writes", () => {
     expect(cameraSource).not.toContain("button_video_fps")
   })
 })
+
+describe("camera settings while the glasses are disconnected", () => {
+  test("saves every change regardless of connection — the settings sync sends it when they next connect", () => {
+    expect(cameraSource).not.toContain("glassesConnected")
+    expect(cameraSource).not.toContain("glasses.status")
+  })
+})

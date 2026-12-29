@@ -6,6 +6,7 @@ process.env.EXPO_PUBLIC_ASG_OTA_VERSION_URL ??=
 
 // Mock react-native-permissions
 jest.mock("react-native-permissions", () => require("react-native-permissions/mock"))
+jest.mock("@react-native-community/netinfo", () => require("@react-native-community/netinfo/jest/netinfo-mock"))
 // Requires its native module at import time (island gallery sync uses it for the
 // bluetooth-adapter pre-flight check).
 jest.mock("react-native-ble-manager", () => ({
@@ -13,6 +14,7 @@ jest.mock("react-native-ble-manager", () => ({
   default: {
     start: jest.fn().mockResolvedValue(undefined),
     checkState: jest.fn().mockResolvedValue("on"),
+    onDidUpdateState: jest.fn(() => ({remove: jest.fn()})),
   },
 }))
 
@@ -35,11 +37,12 @@ jest.mock("@mentra/bluetooth-sdk-internal", () => {
 })
 
 jest.mock("@mentra/bluetooth-sdk/internal", () => {
-  const {bluetoothSdkMock, mentraLocalNetworkMock} = require("./src/test-utils/mockBluetoothSdk")
+  const {bluetoothSdkMock, glassesWifiMock, mentraLocalNetworkMock} = require("./src/test-utils/mockBluetoothSdk")
   return {
     __esModule: true,
     default: bluetoothSdkMock,
     ...bluetoothSdkMock,
+    ...glassesWifiMock,
     MentraLocalNetwork: mentraLocalNetworkMock,
     BLUETOOTH_SDK_VERSION: "0.0.0-test",
     sdkPinnedOtaManifestUrl: () =>
@@ -47,18 +50,36 @@ jest.mock("@mentra/bluetooth-sdk/internal", () => {
   }
 })
 
+jest.mock("@mentra/bluetooth-sdk/glasses-wifi", () => {
+  const {glassesWifiMock} = require("./src/test-utils/mockBluetoothSdk")
+  return {__esModule: true, ...glassesWifiMock}
+})
+
+jest.mock("@mentra/bluetooth-sdk/transport", () => {
+  class GlassesError extends Error {
+    constructor(code, message) {
+      super(message)
+      this.code = code
+    }
+  }
+  const unreachable = () => Promise.reject(new GlassesError("unreachable", "No route"))
+  const transport = {
+    send: jest.fn(unreachable),
+    request: jest.fn(unreachable),
+    on: jest.fn(() => () => {}),
+    onSession: jest.fn(() => () => {}),
+    sendFile: jest.fn(unreachable),
+    routes: jest.fn(() => ({messages: [], files: []})),
+  }
+  return {__esModule: true, GlassesError, REQUEST_TIMEOUT_MS: 10000, glassesTransport: () => transport}
+})
+
 jest.mock("@mentra/bluetooth-sdk/ota-transport", () => {
   const {mentraLocalNetworkMock} = require("./src/test-utils/mockBluetoothSdk")
   return {
     otaLocalNetwork: {
       isAvailable: () => true,
-      connect: mentraLocalNetworkMock.connect,
-      request: mentraLocalNetworkMock.request,
-      download: mentraLocalNetworkMock.download,
-      cancel: mentraLocalNetworkMock.cancel,
-      disconnect: mentraLocalNetworkMock.disconnect,
-      onDownloadProgress: (listener) => mentraLocalNetworkMock.addListener("downloadProgress", listener),
-      onNetworkLost: (listener) => mentraLocalNetworkMock.addListener("networkLost", listener),
+      getNetworkDiagnostics: mentraLocalNetworkMock.getNetworkDiagnostics,
     },
     otaServer: {
       start: jest.fn(() =>
@@ -70,7 +91,6 @@ jest.mock("@mentra/bluetooth-sdk/ota-transport", () => {
         }),
       ),
       stop: jest.fn(() => Promise.resolve()),
-      waitForWifiAddress: jest.fn(() => Promise.resolve("127.0.0.1")),
       downloadArtifact: jest.fn(() => Promise.resolve({statusCode: 200, bytesWritten: 0})),
       onArtifactDownloadProgress: jest.fn(() => ({remove: jest.fn()})),
     },
@@ -106,7 +126,24 @@ jest.mock("react-native-mmkv", () => {
       }),
       clearAll: jest.fn(() => mockStorage.clear()),
       getAllKeys: jest.fn(() => Array.from(mockStorage.keys())),
+      trim: jest.fn(),
     })),
+  }
+})
+
+// Mock expo-secure-store (the Keychain / Keystore-backed store of Core
+// credentials) with an in-memory store. Plain functions, so mock resets keep it.
+jest.mock("expo-secure-store", () => {
+  const mockItems = new Map()
+  return {
+    AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY: 1,
+    getItemAsync: async (key) => mockItems.get(key) ?? null,
+    setItemAsync: async (key, value) => {
+      mockItems.set(key, value)
+    },
+    deleteItemAsync: async (key) => {
+      mockItems.delete(key)
+    },
   }
 })
 
@@ -173,6 +210,8 @@ jest.mock("react-native-keyboard-controller", () => {
     __esModule: true,
     KeyboardAwareScrollView,
     KeyboardProvider: ({children}) => React.createElement(React.Fragment, null, children),
+    // The keyboard is closed in Jest.
+    useReanimatedKeyboardAnimation: () => ({height: {value: 0}, progress: {value: 0}}),
   }
 })
 
@@ -199,8 +238,11 @@ jest.mock("react-native-reanimated", () => {
     default: Animated,
     runOnJS: (fn) => fn,
     useAnimatedStyle: (updater) => (typeof updater === "function" ? updater() : updater),
+    useAnimatedProps: (updater) => (typeof updater === "function" ? updater() : updater),
     useDerivedValue: (updater) => ({value: typeof updater === "function" ? updater() : updater}),
     useSharedValue: (value) => ({value}),
+    makeMutable: (value) => ({value}),
+    ReduceMotion: {System: "system", Always: "always", Never: "never"},
     withDelay: (_delay, animation) => animation,
     withRepeat: (animation) => animation,
     withSequence: (...animations) => animations[animations.length - 1],
@@ -208,6 +250,7 @@ jest.mock("react-native-reanimated", () => {
     withTiming: passthroughAnimation,
     cancelAnimation: jest.fn(),
     interpolate: jest.fn((value) => value),
+    interpolateColor: jest.fn((_value, _input, output) => output[0]),
     Extrapolation: {
       CLAMP: "clamp",
       EXTEND: "extend",
@@ -219,6 +262,7 @@ jest.mock("react-native-reanimated", () => {
       out: jest.fn(() => (value) => value),
       inOut: jest.fn(() => (value) => value),
       exp: jest.fn((value) => value),
+      bezier: jest.fn(() => (value) => value),
     },
     configureReanimatedLogger: jest.fn(),
     ReanimatedLogLevel: {
@@ -232,6 +276,7 @@ jest.mock("react-native-worklets", () => ({
   __esModule: true,
   runOnJS: (fn) => fn,
   scheduleOnRN: (fn, ...args) => fn(...args),
+  scheduleOnUI: (fn, ...args) => fn(...args),
 }))
 
 // Mock expo-audio
@@ -243,6 +288,12 @@ jest.mock("expo-audio", () => ({
     stop: jest.fn(),
     remove: jest.fn(),
   })),
+}))
+
+// AppRegistry uses Expo's native stream-capable fetch in production. Jest has
+// no ExpoFetchModule native base class, so delegate test calls to Node's fetch.
+jest.mock("expo/fetch", () => ({
+  fetch: jest.fn((input, init) => globalThis.fetch(input, init)),
 }))
 
 // Mock react-native-nitro-bg-timer for non-native Jest runs
@@ -292,7 +343,7 @@ jest.mock("@dr.pogodin/react-native-fs", () => ({
 // only need its forwardEvent side-effect, so stub it light here.
 jest.mock("./modules/engine/src/services/LocalMiniappRuntime", () => ({
   __esModule: true,
-  default: {forwardEvent: jest.fn()},
+  default: {forwardEvent: jest.fn(), handleButtonPress: jest.fn()},
 }))
 
 // Mock the three @mentra/engine entry points (main, /internal, /devtools) —
@@ -396,16 +447,31 @@ const mockIslandEntries = () => {
   const main = {
     __esModule: true,
     ...realEngineTypes,
+    getAppBuildInfo: jest.requireActual("./modules/engine/src/utils/appBuildInfo").getAppBuildInfo,
     // OTA install policy (timings + failure copy) + deriveDisplayState — real (pure)
     // implementations, consumed by the host otaProgressTimeouts shim + OTA tests.
     ...realOtaInstallPolicy,
     ...realOtaAutoChain,
     ...realOtaErrorMapping,
     deriveDisplayState: realOtaDisplayState.deriveDisplayState,
+    // Each glasses model's OTA manifest override (Debug settings) — real (pure).
+    OTA_MANIFEST_OVERRIDE_SETTING: jest.requireActual("./modules/engine/src/services/otaManifestUrl")
+      .OTA_MANIFEST_OVERRIDE_SETTING,
+    otaManifestOverrideModels: jest.requireActual("./modules/engine/src/services/otaManifestUrl")
+      .otaManifestOverrideModels,
     // Settings contract on the public entry (real store-backed): SETTINGS registry,
     // per-key hook, and the pure device-model key helpers.
     SETTINGS: realSettings.SETTINGS,
+    DEBUG_SETTING_KEYS: realSettings.DEBUG_SETTING_KEYS,
+    PHONE_WIDE_SETTING_KEYS: realSettings.PHONE_WIDE_SETTING_KEYS,
+    SIGN_OUT_ERASED_SETTING_KEYS: realSettings.SIGN_OUT_ERASED_SETTING_KEYS,
     useSetting: realSettings.useSetting,
+    // Mentra Dev's build-time OTA manifest default (Debug Settings): real.
+    getOtaManifestUrlBuildDefault: realOtaManifestUrl.getOtaManifestUrlBuildDefault,
+    // Which miniapp keys signing out keeps, and the deletion of an account's miniapp data: real.
+    ...jest.requireActual("./modules/engine/src/services/miniappAccountData"),
+    // A miniapp's app id (`<pkg>@dev`) and its package: real.
+    ...jest.requireActual("./modules/engine/src/services/miniappAppId"),
     MENTRA_LIVE_SETTING_KEYS: realBtSettingKeys.MENTRA_LIVE_SETTING_KEYS,
     getBluetoothSettingKeysForDevice: realBtSettingKeys.getBluetoothSettingKeysForDevice,
     // The namespaced (A) host API. Mirrors the real `engine` object; members are
@@ -432,9 +498,12 @@ const mockIslandEntries = () => {
       }),
       glasses: {
         connectDefault: jest.fn(() => Promise.resolve()),
+        connectInPairingMode: jest.fn(() => Promise.resolve()),
         hasDefaultDevice: jest.fn(() => Promise.resolve(true)),
         disconnect: jest.fn(() => Promise.resolve()),
+        userDisconnected: jest.fn(() => false),
         forget: jest.fn(() => Promise.resolve()),
+        unpair: jest.fn(() => Promise.resolve()),
         connect: jest.fn(() => Promise.resolve()),
         connectSimulated: jest.fn(() => Promise.resolve()),
         setDefault: jest.fn(() => Promise.resolve()),
@@ -442,6 +511,8 @@ const mockIslandEntries = () => {
         isFirstPairing: jest.fn(() => false),
         controller: {
           connectDefault: jest.fn(() => Promise.resolve()),
+          status: jest.fn(() => ({connected: false, fullyBooted: false})),
+          onStatus: jest.fn(() => () => {}),
           disconnect: jest.fn(() => Promise.resolve()),
           forget: jest.fn(() => Promise.resolve()),
         },
@@ -537,6 +608,8 @@ const mockIslandEntries = () => {
         requestListenerPermission: jest.fn(() => Promise.resolve()),
       },
       pairing: {
+        scanningController: jest.fn(() => false),
+        onScanningController: jest.fn(() => () => {}),
         readiness: jest.fn(() => {
           const glassesState = realGlasses.useGlassesStore.getState()
           return {
@@ -544,6 +617,9 @@ const mockIslandEntries = () => {
             connected: realGlasses.isGlassesConnected(glassesState.connection),
             fullyBooted: realGlasses.isGlassesReady(glassesState.connection),
             bluetoothClassicConnected: glassesState.bluetoothClassicConnected,
+            bluetoothClassicProfilesConnected: glassesState.bluetoothClassicProfilesConnected,
+            bluetoothAudioRouted: glassesState.bluetoothAudioRouted,
+            audioSetup: glassesState.audioSetup ?? {state: "idle"},
             nativeLinkBusy: realGlasses.isGlassesLinkLayerBusy(glassesState.connection),
           }
         }),
@@ -555,6 +631,9 @@ const mockIslandEntries = () => {
               connected: realGlasses.isGlassesConnected(glassesState.connection),
               fullyBooted: realGlasses.isGlassesReady(glassesState.connection),
               bluetoothClassicConnected: glassesState.bluetoothClassicConnected,
+              bluetoothClassicProfilesConnected: glassesState.bluetoothClassicProfilesConnected,
+              bluetoothAudioRouted: glassesState.bluetoothAudioRouted,
+              audioSetup: glassesState.audioSetup ?? {state: "idle"},
               nativeLinkBusy: realGlasses.isGlassesLinkLayerBusy(glassesState.connection),
             }
           }
@@ -578,6 +657,7 @@ const mockIslandEntries = () => {
         markPendingSelection: jest.fn((model) => realPairingIdentity.markPendingSelection(model)),
         scan: jest.fn(),
         diagnoseEmptyScan: jest.fn(() => Promise.resolve(null)),
+        bondedGlasses: jest.fn(() => Promise.resolve(null)),
         scanning: jest.fn(() => false),
         searchResults: jest.fn(() => []),
         onFound: jest.fn(() => () => {}),
@@ -627,6 +707,13 @@ const mockIslandEntries = () => {
         uninstall: jest.fn(() => Promise.resolve({is_ok: () => true})),
         saveScreenshot: jest.fn((...a) => appStatusState.saveScreenshot(...a) ?? Promise.resolve()),
         setHiddenStatus: jest.fn((...a) => appStatusState.setHiddenStatus(...a)),
+        invokeAction: jest.fn(() => Promise.resolve(null)),
+        onUpdatePrompt: jest.fn(() => () => {}),
+        onUpdateFailed: jest.fn(() => () => {}),
+        onDeferredUpdateReady: jest.fn(() => () => {}),
+        checkForUpdates: jest.fn(() => Promise.resolve()),
+        checkOpenedForUpdate: jest.fn(() => Promise.resolve()),
+        onOpened: jest.fn(() => () => {}),
       },
       session: {
         status: jest.fn(() => ({status: "disconnected", audioTransport: "none"})),
@@ -657,6 +744,7 @@ const mockIslandEntries = () => {
         keys: jest.fn(() => Object.keys(realSettings.SETTINGS)),
         resetAllLocal: jest.fn(() => realSettings.useSettingsStore.getState().resetAllSettingsLocally()),
         loadAll: jest.fn(() => realSettings.useSettingsStore.getState().loadAllSettings()),
+        reloadLocal: jest.fn(() => realSettings.useSettingsStore.getState().reloadAllSettings()),
         getAll: jest.fn(() => ({...realSettings.useSettingsStore.getState().settings})),
         setManyLocal: jest.fn((values) => realSettings.useSettingsStore.getState().setManyLocally(values)),
       },
@@ -778,8 +866,6 @@ const mockIslandEntries = () => {
     useStart: jest.fn(() => appStatusState.start),
     useStop: jest.fn(() => appStatusState.stop),
     sortAppsByLastOpenTime: jest.fn((apps) => apps),
-    decideDevLaunchRoute: jest.fn(),
-    decideDevOpenRoute: jest.fn(),
     HardwareCompatibility: {
       checkCompatibility: jest.fn(() => ({
         isCompatible: true,
@@ -809,6 +895,32 @@ const mockIslandEntries = () => {
 
   // --- "@mentra/engine-host-internal": raw stores + service singletons ---
   const internal = {
+    installMiniappFromJsonUrl: jest.fn(() => Promise.resolve({is_ok: () => true, is_error: () => false})),
+    // Fleet's managed/unmanaged answer: a pure module, so tests drive the real one (`setFleetManagementState`).
+    ...jest.requireActual("./modules/engine/src/services/fleet/fleetManagementState"),
+    // The miniapps a leave takes off the phone: none, unless a test says which.
+    fleetMiniappsLeavingWith: jest.fn(() => []),
+    // Credential vaults (real), over the in-memory expo-secure-store and MMKV mocks above.
+    ...jest.requireActual("./modules/engine/src/utils/credentials/platform"),
+    // The host's copy of miniapp screens' localStorage (real, over the MMKV mock); one data partition.
+    ...jest.requireActual("./modules/engine/src/services/miniappWebStorage"),
+    resolveMiniappDataPartition: jest.fn(() => ({id: "test-partition", personalUserId: "test-user"})),
+    // Which side of the screen has a status column, and that column's measurements: pure, so screens get the real ones.
+    ...(({
+      sideColumnEdge,
+      SIDE_COLUMN_AXIS,
+      SIDE_COLUMN_CAPSULE_TOP,
+      SIDE_COLUMN_CONTROL,
+      SIDE_COLUMN_GAP,
+      SIDE_COLUMN_RAIL_BOTTOM,
+    }) => ({
+      sideColumnEdge,
+      SIDE_COLUMN_AXIS,
+      SIDE_COLUMN_CAPSULE_TOP,
+      SIDE_COLUMN_CONTROL,
+      SIDE_COLUMN_GAP,
+      SIDE_COLUMN_RAIL_BOTTOM,
+    }))(jest.requireActual("./modules/engine/src/utils/miniappGlobalsScript")),
     __esModule: true,
     // Real glasses store + its selectors/helpers (useGlassesStore, selectors,
     // waitForGlassesState, getGlasesInfoPartial, getGlassesSystemTimeMs, predicates)
@@ -866,12 +978,6 @@ const mockIslandEntries = () => {
       getSyncState: jest.fn(() => Promise.resolve({total_downloaded: 0, total_size: 0})),
       updateSyncState: jest.fn(() => Promise.resolve()),
     },
-    asgCameraApi: {
-      setServer: jest.fn(),
-      syncWithServer: jest.fn(() => Promise.resolve()),
-      downloadCapture: jest.fn(() => Promise.resolve()),
-      deleteFilesFromServer: jest.fn(() => Promise.resolve()),
-    },
     gallerySettingsService: {
       getSettings: jest.fn(() => Promise.resolve({})),
       getAutoSaveToCameraRoll: jest.fn(() => Promise.resolve(false)),
@@ -888,14 +994,13 @@ const mockIslandEntries = () => {
     cloudClientService: {
       init: jest.fn(),
       reconnect: jest.fn(),
-      startManagedPhoto: jest.fn(() => Promise.resolve({})),
-      awaitManagedPhotoReady: jest.fn(() => Promise.resolve({})),
       startManagedStream: jest.fn(() => Promise.resolve({})),
       getManagedStreamStatus: jest.fn(() => Promise.resolve({})),
       stopManagedStream: jest.fn(() => Promise.resolve()),
       isConnected: jest.fn(() => false),
       onConnectionChange: jest.fn(() => () => {}),
-      getPreinstalledMiniappRegistry: jest.fn(() => Promise.resolve({entries: []})),
+      resolveMentraUserId: jest.fn(() => Promise.resolve("test-user")),
+      onSignInEnded: jest.fn(() => () => {}),
     },
     // Bluetooth SDK passthrough — the same mock singleton @mentra/bluetooth-sdk
     // is mocked with, so emitBluetoothSdkEvent/resetBluetoothSdkMock still drive
@@ -905,6 +1010,7 @@ const mockIslandEntries = () => {
     installAppStoreHooks: jest.fn(),
     buildMiniappGlobalsScript: jest.fn(() => ""),
     appRegistry: {
+      assertCanInstallVersion: jest.fn(),
       subscribe: jest.fn(() => () => {}),
       getApps: jest.fn(() => []),
       getInstalledMiniapps: jest.fn(() => Promise.resolve([])),
@@ -943,7 +1049,6 @@ const mockIslandEntries = () => {
     phoneStreamCoordinator: {
       owns: jest.fn(() => false),
       handleGlassesStatus: jest.fn(),
-      handleKeepAliveAck: jest.fn(),
       startUnmanaged: jest.fn(() => Promise.resolve({streamId: "x", status: "streaming"})),
       startManaged: jest.fn(() => Promise.resolve({streamId: "x", status: "streaming"})),
       stop: jest.fn(() => Promise.resolve()),
@@ -953,6 +1058,7 @@ const mockIslandEntries = () => {
       cleanup: jest.fn(),
       forwardEvent: jest.fn(),
       getAppStatus: jest.fn(() => null),
+      handleButtonPress: jest.fn(),
       handleRawMessage: jest.fn(),
       initialize: jest.fn(),
       wireStreamingStatusFanout: jest.fn(),
@@ -971,7 +1077,10 @@ const mockIslandEntries = () => {
     },
     configureRuntime: jest.fn(),
     configureLauncher: jest.fn(),
+    sha256Hex: jest.fn(() => Promise.resolve("0".repeat(64))),
     miniappLauncher: {
+      isRunning: jest.fn(() => false),
+      isProjectedRunning: jest.fn(() => false),
       ensureConnected: jest.fn(() => Promise.resolve(true)),
       ensureRunning: jest.fn(() => Promise.resolve(true)),
       resolveBundle: jest.fn(() => Promise.resolve(null)),
@@ -999,7 +1108,6 @@ const mockIslandEntries = () => {
     miniappRunningRegistry: {
       isRunning: jest.fn(() => false),
     },
-    devServerBridge: {},
   }
 
   mockIslandEntriesCache = {main, internal, devtools}
@@ -1022,6 +1130,7 @@ jest.mock("@mentra/crust", () => ({
     refreshNotificationListener: jest.fn(() => Promise.resolve(false)),
     openNotificationListenerSettings: jest.fn(() => Promise.resolve(false)),
     isBetaBuild: jest.fn(() => Promise.resolve(false)),
+    isScreenCaptured: jest.fn(() => Promise.resolve(false)),
     processGalleryImage: jest.fn(() => Promise.resolve({success: true})),
     mergeHdrBrackets: jest.fn(() => Promise.resolve({success: true})),
     stabilizeVideo: jest.fn(() => Promise.resolve({success: true})),

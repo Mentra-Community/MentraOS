@@ -5,7 +5,7 @@ instance on this laptop. **RTMP is the primary path** (one TCP port, no
 ICE/NAT). **SRT** and **WHIP/WHEP (WebRTC)** are also available.
 
 ```
-Phone (Mentra App / Livestreamer)  --BLE start_stream-->  Mentra Live glasses
+Mentra Live glasses  --WHIP-->  Phone (Mentra App / Livestreamer)
                                                               |
                                                               | RTMP / SRT / WHIP
                                                               v
@@ -16,9 +16,10 @@ Phone (Mentra App / Livestreamer)  --BLE start_stream-->  Mentra Live glasses
                                                        Browser / VLC viewer
 ```
 
-Glasses route by URL scheme (`StreamCommandHandler`): `rtmp://` / `rtmps://`
-→ RTMP, `srt://` → SRT, `http://` / `https://` → WHIP. Livestreamer Custom +
-**Local network** sends that URL as an unmanaged / direct stream.
+The glasses publish only WHIP, to the phone; the phone sends the stream on by
+the URL's scheme: `rtmp://` / `rtmps://` → RTMP, `srt://` → SRT, `http://` /
+`https://` → WHIP. Livestreamer Custom + **Local network** sends that URL as an
+unmanaged / direct stream.
 
 ## Quick start (RTMP — recommended)
 
@@ -64,13 +65,9 @@ Glasses route by URL scheme (`StreamCommandHandler`): `rtmp://` / `rtmps://`
    Allow Docker/MediaMTX inbound **TCP 1935** (and **TCP 8888** if you watch
    HLS from another device). For SRT, also allow **UDP 8890**.
 
-4. Confirm the glasses path **without** Livestreamer (recommended first):
-
-   ```bash
-   ./asg_client/scripts/test-rtmp-streaming.sh start rtmp://<LAN_IP>:1935/live/stream
-   ./asg_client/scripts/test-rtmp-streaming.sh logs
-   ./asg_client/scripts/test-rtmp-streaming.sh stop
-   ```
+4. The glasses publish only WHIP, to the phone, which sends the stream on as
+   RTMP or SRT. To check the glasses on their own, publish WHIP straight to
+   MediaMTX (see "WHIP fallback" below).
 
 5. In Livestreamer:
 
@@ -151,7 +148,6 @@ available on Docker Desktop for macOS.
 
 | Symptom | Likely cause |
 |---------|----------------|
-| Stream won't start / `no_wifi_connection` | Glasses not on Wi‑Fi |
 | RTMP connection refused | MediaMTX not running, wrong LAN IP, or TCP 1935 blocked |
 | SRT connection refused / timeout | MediaMTX not running, wrong LAN IP, or UDP 8890 blocked; confirm `streamid=publish:live/stream` |
 | HLS page loads, black / no stream | Publisher never connected — check glasses logcat / ADB smoke test |
@@ -163,5 +159,5 @@ available on Docker Desktop for macOS.
 Useful glasses log filters:
 
 ```bash
-adb logcat | grep -E "StreamCommandHandler|RtmpStreamingService|SrtStreamingService|WhipStreamingService"
+adb logcat | grep -E "StreamCommandHandler|WhipStreamingService"
 ```

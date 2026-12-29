@@ -1,7 +1,7 @@
 import {requireNativeView} from "expo"
 import * as React from "react"
 
-import {CrustViewProps} from "./Crust.types"
+import {type CrustViewProps} from "./Crust.types"
 
 const NativeView: React.ComponentType<CrustViewProps> = requireNativeView("Crust")
 

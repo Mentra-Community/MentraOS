@@ -43,6 +43,9 @@ export const getGlassesImage = (glasses: string | null) => {
       return require("../../assets/glasses/vuzix_z100.png")
     case "Mentra Live":
     case "mentra_live":
+    // No Mentra Live 2 picture yet: it shows the Mentra Live one.
+    case "Mentra Live 2":
+    case "mentra_live_2":
       return require("../../assets/glasses/mentra_live/mentra_live.png")
     case "inmo_air":
       return require("../../assets/glasses/inmo_air.png")

@@ -14,7 +14,11 @@
  * "cloud-rest" so a miniapp sees exactly where and on which leg it broke.
  */
 
+import {withinLimit} from "../utils/withinLimit"
 import {cloudClientService as cloudClient} from "./CloudClientService"
+
+/** How long one call waits for the cloud: neither the client nor React Native's fetch has a limit of its own. */
+export const CLOUD_REQUEST_TIMEOUT_MS = 30_000
 
 /**
  * Restream destination. The full stream key is part of the URL — Cloudflare
@@ -61,6 +65,8 @@ export class StreamApiError extends Error {
   }
 }
 
+const noAnswer = () => new Error(`Mentra Cloud didn't answer within ${CLOUD_REQUEST_TIMEOUT_MS / 1000} seconds`)
+
 /** The cloud-v2 runtime's ManagedStream wire shape (open records, see protocol). */
 interface ManagedStreamWire {
   streamId: string
@@ -87,9 +93,18 @@ export async function provisionManagedStream(
 ): Promise<ProvisionResult> {
   let wire: ManagedStreamWire
   try {
-    wire = (await cloudClient.startManagedStream(
-      restreamDestinations && restreamDestinations.length > 0 ? {restreamDestinations} : {},
-    )) as ManagedStreamWire
+    wire = await withinLimit(
+      cloudClient.startManagedStream(
+        restreamDestinations && restreamDestinations.length > 0 ? {restreamDestinations} : {},
+      ) as Promise<ManagedStreamWire>,
+      CLOUD_REQUEST_TIMEOUT_MS,
+      noAnswer(),
+      // Nobody is waiting for this stream any more.
+      (late) =>
+        void teardownManagedStream(late.streamId).catch((err) =>
+          console.warn("[STREAM] teardown of a late stream failed:", err),
+        ),
+    )
   } catch (err) {
     throw new StreamApiError(
       "STREAM_PROVISION_FAILED",
@@ -123,7 +138,7 @@ export async function provisionManagedStream(
 /** The provider's view of the ingest: is the device's push arriving? */
 export async function getManagedStreamStatus(liveInputId: string): Promise<CloudflareStatus> {
   try {
-    const s = await cloudClient.getManagedStreamStatus(liveInputId)
+    const s = await withinLimit(cloudClient.getManagedStreamStatus(liveInputId), CLOUD_REQUEST_TIMEOUT_MS, noAnswer())
     return {
       isConnected: s.isConnected,
       state: s.state,
@@ -143,7 +158,7 @@ export async function getManagedStreamStatus(liveInputId: string): Promise<Cloud
 /** Tear down the provider stream. */
 export async function teardownManagedStream(liveInputId: string): Promise<void> {
   try {
-    await cloudClient.stopManagedStream(liveInputId)
+    await withinLimit(cloudClient.stopManagedStream(liveInputId), CLOUD_REQUEST_TIMEOUT_MS, noAnswer())
   } catch (err) {
     throw new StreamApiError(
       "STREAM_TEARDOWN_FAILED",

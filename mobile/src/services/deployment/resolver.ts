@@ -9,6 +9,13 @@ const REQUIRED_ACS_TEAMS_SCOPES = new Set([
   "https://auth.msft.communication.azure.com/Teams.ManageCalls",
   "https://auth.msft.communication.azure.com/Teams.ManageChats",
 ])
+/** The Graph scopes a work directory may be searched with: people, their job titles, colleagues, and presence. */
+export const DIRECTORY_SCOPES = new Set([
+  "https://graph.microsoft.com/User.Read",
+  "https://graph.microsoft.com/User.Read.All",
+  "https://graph.microsoft.com/People.Read",
+  "https://graph.microsoft.com/Presence.Read.All",
+])
 
 export class DeploymentResolutionError extends Error {
   constructor(
@@ -84,16 +91,16 @@ export async function resolveDeploymentCandidate(
       signal: controller.signal,
     })
     if (response.status >= 300 && response.status < 400) {
-      throw new DeploymentResolutionError("Workspace manifest redirects are not allowed.", "redirect")
+      throw new DeploymentResolutionError("Organization manifest redirects are not allowed.", "redirect")
     }
     if (response.status === 404 || response.status === 410) {
-      throw new DeploymentResolutionError("No workspace manifest exists at this address.", "not-found")
+      throw new DeploymentResolutionError("No organization manifest exists at this address.", "not-found")
     }
     if (!response.ok) {
       throw new DeploymentResolutionError(`Workspace manifest returned HTTP ${response.status}.`, "network")
     }
     if (new URL(response.url || manifestUrl).origin !== workspaceOrigin) {
-      throw new DeploymentResolutionError("Workspace manifest changed origin.", "redirect")
+      throw new DeploymentResolutionError("Organization manifest changed origin.", "redirect")
     }
 
     body = await readResponseBody(response, options.maxBytes ?? DEFAULT_MAX_BYTES)
@@ -109,12 +116,15 @@ export async function resolveDeploymentCandidate(
   try {
     raw = JSON.parse(body)
   } catch {
-    throw new DeploymentResolutionError("Workspace manifest is not valid JSON.", "invalid-manifest")
+    throw new DeploymentResolutionError("Organization manifest is not valid JSON.", "invalid-manifest")
   }
 
   const parsed = deploymentManifestSchema.safeParse(raw)
   if (!parsed.success) {
-    throw new DeploymentResolutionError("Workspace manifest does not match the supported schema.", "invalid-manifest")
+    throw new DeploymentResolutionError(
+      "Organization manifest does not match the supported schema.",
+      "invalid-manifest",
+    )
   }
 
   validateDeploymentManifest(parsed.data, workspaceOrigin, options.allowInsecureLocalhost)
@@ -127,16 +137,16 @@ export function validateDeploymentManifest(
   allowInsecureLocalhost = false,
 ): void {
   if (!manifest.services.coreUrl) {
-    throw new DeploymentResolutionError("This workspace does not configure Core.", "invalid-manifest")
+    throw new DeploymentResolutionError("This organization does not configure Core.", "invalid-manifest")
   }
   if (!manifest.services.runtimeUrl) {
-    throw new DeploymentResolutionError("This workspace does not configure Runtime.", "invalid-manifest")
+    throw new DeploymentResolutionError("This organization does not configure Runtime.", "invalid-manifest")
   }
   secureServiceBaseUrl(manifest.services.coreUrl, allowInsecureLocalhost)
   const runtimeOrigin = secureServiceBaseUrl(manifest.services.runtimeUrl, allowInsecureLocalhost)
   if (runtimeOrigin !== workspaceOrigin) {
     throw new DeploymentResolutionError(
-      "Runtime must use the workspace origin in deployment schema v1.",
+      "Runtime must use the organization origin in deployment schema v1.",
       "origin-mismatch",
     )
   }
@@ -146,7 +156,7 @@ export function validateDeploymentManifest(
     )
     if (logoOrigins.some((origin) => origin !== workspaceOrigin)) {
       throw new DeploymentResolutionError(
-        "Workspace logos must use the workspace origin in deployment schema v1.",
+        "Organization logos must use the organization origin in deployment schema v1.",
         "origin-mismatch",
       )
     }
@@ -164,7 +174,7 @@ export function validateDeploymentManifest(
     const bundleUrl = new URL(entry.bundleUrl)
     if (secureUrlOrigin(entry.bundleUrl, allowInsecureLocalhost) !== workspaceOrigin) {
       throw new DeploymentResolutionError(
-        "Managed miniapp bundles must use the workspace origin in deployment schema v1.",
+        "Managed miniapp bundles must use the organization origin in deployment schema v1.",
         "origin-mismatch",
       )
     }
@@ -208,45 +218,55 @@ export function validateDeploymentManifest(
   for (const url of allConfiguredUrls(manifest)) {
     secureUrlOrigin(url, allowInsecureLocalhost)
   }
-  if (manifest.auth.mode !== "microsoft-entra") {
+  // Schema v1 qualifies one sign-in for a workspace: its own Microsoft Entra tenant.
+  const [auth] = manifest.auth
+  if (manifest.auth.length !== 1 || auth?.mode !== "microsoft-entra") {
     throw new DeploymentResolutionError(
-      "This Mentra App release does not support the workspace authentication mode.",
+      "This Mentra App release does not support the organization authentication mode.",
       "invalid-manifest",
     )
   }
-  if (manifest.auth.mode === "microsoft-entra") {
-    const authority = new URL(manifest.auth.authorityUrl)
-    const authoritySegments = authority.pathname.split("/").filter(Boolean)
-    const tenant = authoritySegments[0]
-    if (
-      authority.origin !== "https://login.microsoftonline.com" ||
-      authoritySegments.length !== 1 ||
-      !tenant ||
-      tenant === "common" ||
-      tenant === "organizations" ||
-      tenant === "consumers"
-    ) {
-      throw new DeploymentResolutionError("Microsoft Entra authority must name an exact tenant.", "invalid-manifest")
-    }
-    if (!manifest.auth.sessionScopes.every((scope) => /^api:\/\/[0-9a-f-]{36}\/[a-zA-Z0-9._-]+$/i.test(scope))) {
-      throw new DeploymentResolutionError("Session scopes must target an application API scope.", "invalid-manifest")
-    }
-    const teamsScopes = new Set(manifest.auth.teamsScopes)
-    const validTeamsScopes =
-      teamsScopes.size === manifest.auth.teamsScopes.length &&
-      [...teamsScopes].every((scope) => REQUIRED_ACS_TEAMS_SCOPES.has(scope))
-    if (!validTeamsScopes) {
-      throw new DeploymentResolutionError(
-        "Microsoft Teams scopes are not supported by deployment schema v1.",
-        "invalid-manifest",
-      )
-    }
-    if (manifest.features.nativeMeetings && [...REQUIRED_ACS_TEAMS_SCOPES].some((scope) => !teamsScopes.has(scope))) {
-      throw new DeploymentResolutionError(
-        "Native Teams meetings require the Teams calling and chat delegated scopes.",
-        "invalid-manifest",
-      )
-    }
+  const authority = new URL(auth.authorityUrl)
+  const authoritySegments = authority.pathname.split("/").filter(Boolean)
+  const tenant = authoritySegments[0]
+  if (
+    authority.origin !== "https://login.microsoftonline.com" ||
+    authoritySegments.length !== 1 ||
+    !tenant ||
+    tenant === "common" ||
+    tenant === "organizations" ||
+    tenant === "consumers"
+  ) {
+    throw new DeploymentResolutionError("Microsoft Entra authority must name an exact tenant.", "invalid-manifest")
+  }
+  if (!auth.sessionScopes.every((scope) => /^api:\/\/[0-9a-f-]{36}\/[a-zA-Z0-9._-]+$/i.test(scope))) {
+    throw new DeploymentResolutionError("Session scopes must target an application API scope.", "invalid-manifest")
+  }
+  const teamsScopes = new Set(auth.teamsScopes)
+  const validTeamsScopes =
+    teamsScopes.size === auth.teamsScopes.length &&
+    [...teamsScopes].every((scope) => REQUIRED_ACS_TEAMS_SCOPES.has(scope))
+  if (!validTeamsScopes) {
+    throw new DeploymentResolutionError(
+      "Microsoft Teams scopes are not supported by deployment schema v1.",
+      "invalid-manifest",
+    )
+  }
+  const directoryScopes = auth.directoryScopes ?? []
+  if (
+    new Set(directoryScopes).size !== directoryScopes.length ||
+    directoryScopes.some((scope) => !DIRECTORY_SCOPES.has(scope))
+  ) {
+    throw new DeploymentResolutionError(
+      "Directory scopes must be Microsoft Graph's directory scopes.",
+      "invalid-manifest",
+    )
+  }
+  if (manifest.features.nativeMeetings && [...REQUIRED_ACS_TEAMS_SCOPES].some((scope) => !teamsScopes.has(scope))) {
+    throw new DeploymentResolutionError(
+      "Native Teams meetings require the Teams calling and chat delegated scopes.",
+      "invalid-manifest",
+    )
   }
 }
 
@@ -281,7 +301,7 @@ function isLoopbackHostname(hostname: string): boolean {
 async function readResponseBody(response: Response, maxBytes: number): Promise<string> {
   const contentLength = Number(response.headers.get("content-length"))
   if (Number.isFinite(contentLength) && contentLength > maxBytes) {
-    throw new DeploymentResolutionError("Workspace manifest is too large.", "response-too-large")
+    throw new DeploymentResolutionError("Organization manifest is too large.", "response-too-large")
   }
 
   const reader = response.body?.getReader()
@@ -290,7 +310,7 @@ async function readResponseBody(response: Response, maxBytes: number): Promise<s
     // response before the caller can enforce maxBytes and replacement-decodes
     // malformed UTF-8. The production Expo fetch path always streams; custom
     // fetch implementations must provide the same bounded contract.
-    throw new DeploymentResolutionError("Workspace manifest response cannot be read safely.", "invalid-manifest")
+    throw new DeploymentResolutionError("Organization manifest response cannot be read safely.", "invalid-manifest")
   }
 
   const decoder = new TextDecoder("utf-8", {fatal: true})
@@ -303,7 +323,7 @@ async function readResponseBody(response: Response, maxBytes: number): Promise<s
       byteLength += chunk.value.byteLength
       if (byteLength > maxBytes) {
         await reader.cancel()
-        throw new DeploymentResolutionError("Workspace manifest is too large.", "response-too-large")
+        throw new DeploymentResolutionError("Organization manifest is too large.", "response-too-large")
       }
       value += decoder.decode(chunk.value, {stream: true})
     }
@@ -311,7 +331,7 @@ async function readResponseBody(response: Response, maxBytes: number): Promise<s
     return value
   } catch (error) {
     if (error instanceof DeploymentResolutionError) throw error
-    throw new DeploymentResolutionError("Workspace manifest body is not valid UTF-8.", "invalid-manifest")
+    throw new DeploymentResolutionError("Organization manifest body is not valid UTF-8.", "invalid-manifest")
   }
 }
 
@@ -331,6 +351,8 @@ function allConfiguredUrls(manifest: DeploymentManifest): string[] {
     manifest.artifacts.mentraLiveOtaManifestUrl,
     manifest.artifacts.sttModelBaseUrl,
     manifest.artifacts.ttsModelBaseUrl,
+    manifest.artifacts.firstPartyMiniappsUrl ?? null,
+    manifest.artifacts.directoryUrl ?? null,
     manifest.appUpdates.storeUrls.android,
     manifest.appUpdates.storeUrls.ios,
     manifest.appUpdates.reviewUrls.android,

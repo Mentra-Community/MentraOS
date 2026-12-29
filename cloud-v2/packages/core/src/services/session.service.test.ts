@@ -4,7 +4,13 @@ import * as jose from "jose"
 
 import {RefreshTokenModel} from "../models/refresh-token.model"
 import {RevokedJtiModel} from "../models/revoked-jti.model"
-import {getPublicJwks, issueRuntimeToken, resetSigningKeyCache, revokeSession} from "./session.service"
+import {
+  getPublicJwks,
+  issueMiniappToken,
+  issueRuntimeToken,
+  resetSigningKeyCache,
+  revokeSession,
+} from "./session.service"
 
 const savedEnv = {
   MENTRA_JWT_PRIVATE_KEY: process.env.MENTRA_JWT_PRIVATE_KEY,
@@ -75,6 +81,98 @@ describe("Core JWKS", () => {
         directory_tenant_id: "tenant",
       },
     })
+  })
+})
+
+describe("issueMiniappToken issuer", () => {
+  const issuer = async () => {
+    setSigningEnv()
+    const {token} = await issueMiniappToken({mentraUserId: "mu_01TEST", tenantId: "mentra", packageName: "com.mentra.notes"})
+    return jose.decodeJwt(token).iss
+  }
+
+  test("names this Core by CLOUD_CORE_ISSUER, cloud-core by default", async () => {
+    delete process.env.CLOUD_CORE_ISSUER
+    expect(await issuer()).toBe("cloud-core")
+    process.env.CLOUD_CORE_ISSUER = "https://core.workspace.example"
+    expect(await issuer()).toBe("https://core.workspace.example")
+  })
+})
+
+describe("issueMiniappToken features", () => {
+  const issue = async (features?: string[]) => {
+    setSigningEnv()
+    const {token} = await issueMiniappToken({
+      mentraUserId: "mu_01TEST",
+      tenantId: "mentra",
+      packageName: "com.mentra.call",
+      ...(features ? {features} : {}),
+    })
+    return jose.decodeJwt(token)
+  }
+
+  test("sets the features claim to the given keys, in order", async () => {
+    expect((await issue(["call.recording", "call.unlimited"])).features).toEqual(["call.recording", "call.unlimited"])
+  })
+
+  test("leaves the claim out when there are no features, given as nothing or as an empty list", async () => {
+    for (const features of [undefined, []]) {
+      const claims = await issue(features)
+      expect("features" in claims).toBe(false)
+      expect(claims).toMatchObject({sub: "mu_01TEST", aud: "com.mentra.call", tenantId: "mentra"})
+    }
+  })
+})
+
+describe("issueMiniappToken workspace and local-build claims", () => {
+  const issue = async (extra: {
+    workspaceId?: string | null
+    workspaceRole?: string | null
+    workspaceName?: string | null
+    localBuild?: boolean
+  }) => {
+    setSigningEnv()
+    const {token} = await issueMiniappToken({
+      mentraUserId: "mu_01TEST",
+      tenantId: "mentra",
+      packageName: "com.acme.tools",
+      ...extra,
+    })
+    return jose.decodeJwt(token)
+  }
+
+  test("names the workspace it is given", async () => {
+    const claims = await issue({workspaceId: "ws_acme"})
+    expect(claims).toMatchObject({sub: "mu_01TEST", aud: "com.acme.tools", tenantId: "mentra", workspaceId: "ws_acme"})
+    expect("localBuild" in claims).toBe(false)
+  })
+
+  test("names the role beside the workspace, and never without one", async () => {
+    expect(await issue({workspaceId: "ws_acme", workspaceRole: "owner"})).toMatchObject({workspaceId: "ws_acme", workspaceRole: "owner"})
+    expect("workspaceRole" in (await issue({workspaceId: "ws_acme"}))).toBe(false)
+    expect("workspaceRole" in (await issue({workspaceRole: "owner"}))).toBe(false)
+    expect("workspaceRole" in (await issue({workspaceId: "ws_acme", workspaceRole: "owner", localBuild: true}))).toBe(false)
+  })
+
+  test("names the workspace's name beside the workspace, and never without one", async () => {
+    expect(await issue({workspaceId: "ws_acme", workspaceName: "Acme Fleet"})).toMatchObject({workspaceId: "ws_acme", workspaceName: "Acme Fleet"})
+    expect("workspaceName" in (await issue({workspaceId: "ws_acme"}))).toBe(false)
+    expect("workspaceName" in (await issue({workspaceName: "Acme Fleet"}))).toBe(false)
+    expect("workspaceName" in (await issue({workspaceId: "ws_acme", workspaceName: "Acme Fleet", localBuild: true}))).toBe(false)
+  })
+
+  test("marks a local build, and never names a workspace in its token", async () => {
+    const claims = await issue({workspaceId: "ws_acme", localBuild: true})
+    expect(claims.localBuild).toBe(true)
+    expect("workspaceId" in claims).toBe(false)
+  })
+
+  test("leaves both claims out otherwise", async () => {
+    for (const extra of [{}, {workspaceId: null, localBuild: false}, {workspaceId: ""}]) {
+      const claims = await issue(extra)
+      expect("workspaceId" in claims).toBe(false)
+      expect("localBuild" in claims).toBe(false)
+    }
   })
 })
 

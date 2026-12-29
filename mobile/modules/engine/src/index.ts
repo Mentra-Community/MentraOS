@@ -12,6 +12,12 @@
 
 // The namespaced OEM-facing engine API (the "(A) host API"). See ./engine.
 export {engine} from "./engine"
+export {
+  IncidentReportError,
+  submitIncidentReport,
+  type IncidentReportResult,
+} from "./services/SubmitIncidentReportService"
+export {ReportCollectionError} from "./facades/reports"
 export type {
   ReportAttachmentInput,
   ReportContext,
@@ -19,20 +25,53 @@ export type {
   ReportStatus,
   ReportTrigger,
   ReportSubmitResult,
+  ReportCollectionResult,
+  ReportLogCollection,
+  ReportLogSource,
   EngineSubmitReportInput,
 } from "./facades/reports"
 export type {IslandNotification, IslandNotificationKind} from "./facades/notifications"
 export type {WifiSearchResult} from "./facades/glassesWifi"
 export type {IdentitySnapshot} from "./services/PairingIdentity"
+export type {PendingRunningUpdatePrompt, RunningUpdateFailure} from "./services/runningUpdatePrompt"
+export type {MiniappStartWait} from "./services/MiniappLauncher"
+// engine.miniapps.install: its options, its result and its error codes.
+export {
+  InstallMiniappError,
+  type InstallMiniappErrorCode,
+  type InstallMiniappOptions,
+  type InstallMiniappResult,
+  type InstallMiniappSource,
+  type MiniappInstallPreview,
+  type MiniappListing,
+  prepareMiniappLink,
+} from "./services/installMiniapp"
+// engine.miniapps.installFromLink: its options and the codes of a link that names nothing to install. The link
+// reader itself is `@mentra/engine/miniapp-links`, which needs no engine runtime.
+export {
+  MiniappLinkError,
+  type InstallMiniappFromLinkOptions,
+  type MiniappLinkErrorCode,
+} from "./services/installMiniappFromLink"
+export type {MiniappLink, MiniappLinkOptions} from "./miniapp-links"
+export {DirectoryNotApprovedError, SignInEndedError} from "./runtime/bootstrap"
 export type {DisplayMirrorEvent} from "./facades/displayMirror"
 export type {
+  AgeRestrictionNotice,
   IslandConfigureOptions,
   IslandAuth,
+  DirectoryAccess,
   IslandConfigValues,
+  OtaSource,
   IslandAnalytics,
   IslandUiSeams,
-  ScanQrOptions,
-  ScanQrResult,
+  IslandDataProtection,
+  DataOpenLocation,
+  CodeType,
+  PhonePhotoOptions,
+  PhonePhotoResult,
+  ScanCodeOptions,
+  ScanCodeResult,
   SubjectTokenType,
   LocalMiniappPolicy,
   ManagedMiniappPolicyEntry,
@@ -43,7 +82,13 @@ export type {
 // (the hook layer, same precedent as the apps hooks below), and the pure
 // device-model key helpers. The raw useSettingsStore stays internal;
 // imperative access goes through engine.settings.
-export {SETTINGS, useSetting} from "./stores/settings"
+export {
+  DEBUG_SETTING_KEYS,
+  PHONE_WIDE_SETTING_KEYS,
+  SETTINGS,
+  SIGN_OUT_ERASED_SETTING_KEYS,
+  useSetting,
+} from "./stores/settings"
 export {MENTRA_LIVE_SETTING_KEYS, getBluetoothSettingKeysForDevice} from "./stores/bluetoothSettingKeys"
 
 // Runtime-shared constants and contract DTOs.
@@ -95,6 +140,9 @@ export {
   OtaProgressMessages,
 } from "./services/otaInstallPolicy"
 export {deriveDisplayState} from "./services/otaDisplayState"
+export {OTA_MANIFEST_OVERRIDE_SETTING, otaManifestOverrideModels} from "./services/otaManifestUrl"
+export type {OtaManifestModel} from "./services/otaManifestUrl"
+export type {OtaArtifactPlanEntry} from "./services/OtaArtifactDownloader"
 export type {DisplayState} from "./services/otaDisplayState"
 export type {
   OtaProgress,
@@ -103,6 +151,7 @@ export type {
   OtaUpdateInfo,
   ReleaseChangelog,
   OtaSnapshot,
+  OtaInstallPart,
   OtaInstallSnapshot,
 } from "./facades/ota"
 export {
@@ -119,7 +168,13 @@ export {
 export type {OtaAutoChainAdvanceResult} from "./services/OtaAutoChain"
 export {
   BES_INSTALL_RESTART_MESSAGE,
+  OTA_ERROR_BES_RESTART_REQUIRED_COPY_KEY,
+  OTA_ERROR_ENGLISH_COPY,
+  OTA_ERROR_GENERIC_COPY_KEY,
+  OTA_ERROR_UNKNOWN_GLASSES_COPY_KEY,
+  OTA_GLASSES_ERROR_COPY_KEYS,
   getOtaErrorMessage,
+  otaErrorCopyKey,
   shouldRequireGlassesRebootForBesFailure,
   shouldShowChangeWifiForOtaDownloadFailure,
 } from "./services/OtaErrorMapping"
@@ -129,16 +184,9 @@ export {
 // glasses-camera DTO types (re-exported through the host @/types/asg shim).
 export type {GalleryNotice, GalleryNoticeCode} from "./services/asg/galleryNotices"
 export {MediaLibraryPermissions} from "./utils/permissions/MediaLibraryPermissions"
+export type {AppPermissionReceipt, AppPermissionSnapshot, AppPermissionStatus} from "@mentra/crust"
 export {deriveGalleryDisplayName} from "./utils/permissions/galleryDisplayName"
-export type {
-  PhotoInfo,
-  CaptureFile,
-  CaptureGroup,
-  GalleryResponse,
-  ServerStatus,
-  HealthResponse,
-  GalleryEvent,
-} from "./types/asg"
+export type {PhotoInfo, CaptureFile, CaptureGroup, GalleryEvent} from "./types/asg"
 
 // Bluetooth SDK event types host UI subscribes to via engine facades (the
 // BluetoothSdk singleton passthrough itself is internal).
@@ -177,19 +225,30 @@ export {
   type OrderMap,
 } from "./stores/apps"
 
-// Pure dev-miniapp launch-route decision (registration itself is internal).
-export {
-  decideDevLaunchRoute,
-  type DecideDevLaunchOptions,
-  type DevLaunchResult,
-  type DevManifest,
-} from "./utils/devMiniappLaunch"
-export {
-  decideDevOpenRoute,
-  type DevOpenDecision,
-} from "./utils/devMiniappSnapshot"
 export {HardwareCompatibility, type CompatibilityResult} from "./utils/hardware"
+export {getAppBuildInfo} from "./utils/appBuildInfo"
+export {deleteMiniappDataOfAccount, isMiniappKeyKeptAtSignOut} from "./services/miniappAccountData"
+export {
+  isDevelopmentApp,
+  miniappAppId,
+  miniappAppOrigin,
+  packageNameOfApp,
+  type MiniappAppOrigin,
+} from "./services/miniappAppId"
+export {systemMiniappDevelopmentAvailable} from "./services/systemMiniappDevelopment"
+export {getOtaManifestUrlBuildDefault} from "./services/otaManifestUrl"
 export {BgTimer, throttle, debounce} from "./utils/timers"
+export {default as glassesMicProbe, parseMicProbeParams} from "./services/GlassesMicProbe"
+export type {MicProbeA2dpMode, MicProbeOptions, MicProbeSample} from "./services/GlassesMicProbe"
+
+export {
+  CAMERA_FOV_MAX,
+  CAMERA_FOV_MIN,
+  savedButtonPhotoSize,
+  savedButtonVideo,
+  savedCameraFov,
+  savedRecordingMinutes,
+} from "./services/cameraSettings"
 
 // Hardware types and capability profiles.
 export {
@@ -197,12 +256,15 @@ export {
   HardwareRequirementLevel,
   DeviceTypes,
   ControllerTypes,
+  isMentraLive,
+  mentraLiveModelForName,
   HARDWARE_CAPABILITIES,
   getModelCapabilities,
   simulatedGlasses,
   evenRealitiesG1,
   evenRealitiesG2,
   mentraLive,
+  mentraLive2,
   nimo,
   vuzixZ100,
   mentraDisplay,

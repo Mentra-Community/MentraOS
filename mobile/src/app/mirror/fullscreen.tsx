@@ -1,4 +1,4 @@
-import {DeviceTypes} from "@mentra/engine"
+import {DeviceTypes, SETTINGS, useSetting} from "@mentra/engine"
 import {CameraType, CameraView, useCameraPermissions} from "expo-camera"
 import {useFocusEffect} from "expo-router"
 import {useCallback, useEffect, useRef, useState} from "react"
@@ -14,17 +14,17 @@ import {
 } from "react-native"
 import * as RNFS from "@dr.pogodin/react-native-fs"
 import {useSaferAreaInsets} from "@/contexts/SaferAreaContext"
-import Icon from "react-native-vector-icons/MaterialIcons"
 
-import {Text} from "@/components/ignite"
+import {Icon, Text} from "@/components/ignite"
 import GlassesDisplayMirror from "@/components/mirror/GlassesDisplayMirror"
 import {SimulatedGlassesControls} from "@/components/mirror/SimulatedGlassesControls"
 import {useAppTheme} from "@/contexts/ThemeContext"
+import {translate} from "@/i18n"
 import {useNavigationStore} from "@/stores/navigation"
-import {SETTINGS, useSetting} from "@mentra/engine"
 import {ThemedStyle} from "@/theme"
 import showAlert from "@/utils/AlertUtils"
-import {PermissionFeatures, requestFeaturePermissions} from "@/utils/PermissionsUtils"
+import {logPermissionAlert} from "@/utils/permissionLog"
+import {checkFeaturePermissions, PermissionFeatures, requestFeaturePermissions} from "@/utils/PermissionsUtils"
 
 // Request microphone permission for recording
 const requestMicrophonePermission = async () => {
@@ -50,7 +50,7 @@ export default function GlassesMirrorFullscreen() {
 
   // Check permissions and setup on component mount
   useEffect(() => {
-    checkMicrophonePermission()
+    void checkFeaturePermissions(PermissionFeatures.MICROPHONE).then(setHasMicrophonePermission)
     // Hide status bar in fullscreen mode
     StatusBar.setHidden(true)
     // Check for existing recordings
@@ -192,7 +192,7 @@ export default function GlassesMirrorFullscreen() {
   const _startRecording = async () => {
     if (!isCameraOn) {
       showAlert("Camera Off", "Turn on the camera to start recording", undefined, {
-        iconName: "videocam-off",
+        iconName: "video-off",
         iconColor: "#FF3B30",
       })
       return
@@ -201,8 +201,13 @@ export default function GlassesMirrorFullscreen() {
     if (!permission?.granted) {
       const permissionResult = await requestPermission()
       if (!permissionResult.granted) {
+        logPermissionAlert(
+          "camera",
+          {status: permissionResult.status, canAskAgain: permissionResult.canAskAgain},
+          "mirror_camera_permission",
+        )
         showAlert("Permission Required", "Camera permission is needed for recording", undefined, {
-          iconName: "videocam-off",
+          iconName: "video-off",
           iconColor: "#FF3B30",
         })
         return
@@ -212,8 +217,9 @@ export default function GlassesMirrorFullscreen() {
     if (!hasMicrophonePermission) {
       const hasPermission = await checkMicrophonePermission()
       if (!hasPermission) {
+        logPermissionAlert("microphone", "requestMicrophonePermission=false", "mirror_microphone_permission")
         showAlert("Permission Required", "Microphone permission is needed for recording", undefined, {
-          iconName: "mic-off",
+          iconName: "microphone-off",
           iconColor: "#FF3B30",
         })
         return
@@ -277,7 +283,7 @@ export default function GlassesMirrorFullscreen() {
                 {text: "Continue Recording"},
               ],
               {
-                iconName: "check-circle",
+                iconName: "circle-check",
                 iconColor: "#4CAF50",
               },
             )
@@ -286,7 +292,7 @@ export default function GlassesMirrorFullscreen() {
       } catch (error) {
         console.error("Error recording video:", error)
         showAlert("Recording Error", "Failed to record video", undefined, {
-          iconName: "error",
+          iconName: "alert-circle",
           iconColor: "#FF3B30",
         })
       } finally {
@@ -329,14 +335,22 @@ export default function GlassesMirrorFullscreen() {
         </TouchableOpacity>
 
         {/* Camera toggle on/off button */}
-        <TouchableOpacity style={[themed($cameraToggleButton), {top: insets.top + 20}]} onPress={toggleCameraOnOff}>
-          <Icon name={isCameraOn ? "videocam" : "videocam-off"} size={28} color={theme.colors.icon} />
+        <TouchableOpacity
+          style={[themed($cameraToggleButton), {top: insets.top + 20}]}
+          accessibilityRole="button"
+          accessibilityLabel={translate(isCameraOn ? "mirror:cameraOff" : "mirror:cameraOn")}
+          onPress={toggleCameraOnOff}>
+          <Icon name={isCameraOn ? "video" : "video-off"} size={28} color={theme.colors.icon} />
         </TouchableOpacity>
 
         {/* Camera flip button - only show when camera is on */}
         {isCameraOn && (
-          <TouchableOpacity style={[themed($flipCameraButton), {top: insets.top + 20}]} onPress={toggleCamera}>
-            <Icon name="flip-camera-ios" size={28} color={theme.colors.icon} />
+          <TouchableOpacity
+            style={[themed($flipCameraButton), {top: insets.top + 20}]}
+            accessibilityRole="button"
+            accessibilityLabel={translate("mirror:switchCamera")}
+            onPress={toggleCamera}>
+            <Icon name="camera-rotate" size={28} color={theme.colors.icon} />
           </TouchableOpacity>
         )}
 
@@ -352,7 +366,7 @@ export default function GlassesMirrorFullscreen() {
               onPress={toggleRecording}
             >
               {isRecording ? (
-                <Icon name="stop" size={36} color="white" />
+                <Icon name="player-stop-filled" size={36} color="white" />
               ) : (
                 <View style={$recordButtonInner} />
               )}
@@ -368,8 +382,12 @@ export default function GlassesMirrorFullscreen() {
 
         {/* Gallery button - goes back to main screen to view gallery */}
         {!isRecording && (
-          <TouchableOpacity style={[themed($videosButton), {bottom: insets.bottom + 40}]} onPress={() => goBack()}>
-            <Icon name="photo-library" size={24} color={theme.colors.icon} />
+          <TouchableOpacity
+            style={[themed($videosButton), {bottom: insets.bottom + 40}]}
+            accessibilityRole="button"
+            accessibilityLabel={translate("mirror:gallery")}
+            onPress={() => goBack()}>
+            <Icon name="photo" size={24} color={theme.colors.icon} />
             {recordingCount > 0 && (
               <View style={themed($badgeContainer)}>
                 <Text style={themed($badgeText)}>{recordingCount}</Text>
@@ -442,7 +460,7 @@ const $exitFullscreenButton: ThemedStyle<ViewStyle> = ({colors}) => ({
 const $exitFullscreenText: ThemedStyle<TextStyle> = ({colors}) => ({
   color: colors.icon,
   fontSize: 16,
-  fontFamily: "Montserrat-Bold",
+  fontWeight: "700",
 })
 
 const $cameraToggleButton: ThemedStyle<ViewStyle> = ({colors}) => ({
@@ -489,6 +507,5 @@ const $badgeContainer: ThemedStyle<ViewStyle> = ({colors}) => ({
 const $badgeText: ThemedStyle<TextStyle> = ({colors}) => ({
   color: colors.icon,
   fontSize: 12,
-  fontFamily: "Montserrat-Bold",
   fontWeight: "bold",
 })

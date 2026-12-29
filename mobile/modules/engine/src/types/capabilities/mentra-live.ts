@@ -22,12 +22,20 @@ export const mentraLive: Capabilities = {
     video: {
       canRecord: true,
       canStream: true,
-      supportedStreamTypes: ["rtmp"],
-      supportedResolutions: [
-        { width: 1920, height: 1080 },
-        { width: 1280, height: 720 },
-        { width: 640, height: 480 },
+      // The ASG client's RtmpStreamingService, SrtStreamingService and WhipStreamingService.
+      supportedStreamTypes: ["rtmp", "srt", "whip"],
+      // 720p holds 15 fps only: its MT6761 peaked at 79.9 °C streaming 720p24 against 73.1 °C at
+      // 720p15, and 78.2 °C at 1080p15 (design_docs/hardware/live/streaming/whip-characterization).
+      // 540p and 480p at up to 30 fps are what Mentra Call has offered on it; their heat is not
+      // characterized there.
+      modes: [
+        { width: 1280, height: 720, fps: [15] },
+        { width: 960, height: 540, fps: [15, 24, 30] },
+        { width: 854, height: 480, fps: [15, 24, 30] },
       ],
+      // No maxBitrateBps: those runs streamed at a 2.5 Mbps maximum (3.5 Mbps at 1080p), not above
+      // it, so they show no limit, and the Mentra App has never lowered what a stream asks of
+      // Mentra Live.
     },
   },
 

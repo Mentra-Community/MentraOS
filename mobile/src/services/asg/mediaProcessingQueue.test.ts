@@ -4,7 +4,7 @@ import * as RNFS from "@dr.pogodin/react-native-fs"
 import {localStorageService} from "../../../modules/engine/src/services/asg/localStorageService"
 import {reportInvalidGalleryMedia} from "../../../modules/engine/src/services/asg/GalleryMediaIntegrityReportService"
 import {useGallerySyncStore} from "../../../modules/engine/src/stores/gallerySync"
-import {asgCameraApi} from "../../../modules/engine/src/services/asg/asgCameraApi"
+import * as glassesGallery from "../../../modules/engine/src/services/asg/glassesGallery"
 // The durable ledger is engine-internal; this host test exercises restart recovery directly.
 import {galleryTransferLedger} from "../../../modules/engine/src/services/asg/galleryTransferLedger"
 import {cameraRollExportCoordinator} from "../../../modules/engine/src/services/asg/cameraRollExportCoordinator"
@@ -25,12 +25,9 @@ jest.mock("@mentra/crust", () => ({
   default: {},
 }))
 
-jest.mock("../../../modules/engine/src/services/asg/asgCameraApi", () => ({
-  asgCameraApi: {
-    deleteFilesFromServer: jest.fn((files: string[]) => Promise.resolve({deleted: files, failed: []})),
-    acknowledgeCapture: jest.fn(() => Promise.resolve()),
-    restoreCapture: jest.fn(() => Promise.resolve()),
-  },
+jest.mock("../../../modules/engine/src/services/asg/glassesGallery", () => ({
+  acknowledgeCapture: jest.fn(() => Promise.resolve()),
+  restoreCapture: jest.fn(() => Promise.resolve()),
 }))
 
 jest.mock("../../../modules/engine/src/services/asg/localStorageService", () => ({
@@ -145,13 +142,11 @@ describe("mediaProcessingQueue", () => {
       shouldProcess: false,
       shouldAutoSave: true,
       deleteFromGlasses: ["IMG_export_failure"],
-      protocolVersion: 3,
     })
 
     await expect(mediaProcessingQueue.waitUntilDrained(5000)).resolves.toBeUndefined()
 
-    expect(asgCameraApi.acknowledgeCapture).not.toHaveBeenCalled()
-    expect(asgCameraApi.deleteFilesFromServer).not.toHaveBeenCalled()
+    expect(glassesGallery.acknowledgeCapture).not.toHaveBeenCalled()
     expect(useGallerySyncStore.getState().failedFiles).toContain("IMG_export_failure")
     expect(galleryTransferLedger.get("IMG_export_failure")).toMatchObject({
       state: "EXPORT_PENDING",
@@ -176,7 +171,6 @@ describe("mediaProcessingQueue", () => {
       shouldProcess: false,
       shouldAutoSave: true,
       deleteFromGlasses: ["IMG_disabled_during_sync"],
-      protocolVersion: 3,
     })
 
     await expect(mediaProcessingQueue.waitUntilDrained(5000)).resolves.toBeUndefined()
@@ -188,7 +182,7 @@ describe("mediaProcessingQueue", () => {
       "HISTORICAL_BACKFILL",
       "IMG_disabled_during_sync",
     )
-    expect(asgCameraApi.acknowledgeCapture).toHaveBeenCalled()
+    expect(glassesGallery.acknowledgeCapture).toHaveBeenCalled()
     expect(galleryTransferLedger.get("IMG_disabled_during_sync")).toMatchObject({
       state: "TRASHED",
       shouldAutoSave: false,
@@ -212,13 +206,11 @@ describe("mediaProcessingQueue", () => {
       shouldProcess: false,
       shouldAutoSave: false,
       deleteFromGlasses: ["IMG_metadata_failure"],
-      protocolVersion: 3,
     })
 
     await expect(mediaProcessingQueue.waitUntilDrained(5000)).resolves.toBeUndefined()
 
-    expect(asgCameraApi.acknowledgeCapture).not.toHaveBeenCalled()
-    expect(asgCameraApi.deleteFilesFromServer).not.toHaveBeenCalled()
+    expect(glassesGallery.acknowledgeCapture).not.toHaveBeenCalled()
     expect(useGallerySyncStore.getState().failedFiles).toContain("IMG_metadata_failure")
   })
 
@@ -232,7 +224,7 @@ describe("mediaProcessingQueue", () => {
       total_size: 100,
       files: [{name: "IMG_exported_before_restart/base.jpg", size: 100, role: "primary" as const}],
     }
-    galleryTransferLedger.ensureCapture(capture, 3)
+    galleryTransferLedger.ensureCapture(capture)
     const entry = galleryTransferLedger.transition(capture.capture_id, "EXPORTED", {
       finalPath: "/tmp/IMG_exported_before_restart/base.jpg",
       shouldAutoSave: true,
@@ -243,7 +235,7 @@ describe("mediaProcessingQueue", () => {
     await expect(mediaProcessingQueue.retryPending()).resolves.toEqual({retried: 1, failed: 0})
 
     expect(cameraRollExportCoordinator.exportForSource).not.toHaveBeenCalled()
-    expect(asgCameraApi.acknowledgeCapture).toHaveBeenCalledWith(capture.capture_id, entry.ackId)
+    expect(glassesGallery.acknowledgeCapture).toHaveBeenCalledWith(capture.capture_id, entry.ackId)
     expect(galleryTransferLedger.get(capture.capture_id)?.state).toBe("TRASHED")
     recoverySpy.mockRestore()
   })
@@ -260,7 +252,7 @@ describe("mediaProcessingQueue", () => {
       total_size: 100,
       files: [{name: "IMG_recover_index/base.jpg", size: 100, role: "primary" as const}],
     }
-    galleryTransferLedger.ensureCapture(capture, 3)
+    galleryTransferLedger.ensureCapture(capture)
     const entry = galleryTransferLedger.transition(capture.capture_id, "EXPORT_PENDING", {
       finalPath: "/tmp/IMG_recover_index/base.jpg",
       thumbnailPath: "/tmp/IMG_recover_index/thumb.jpg",
@@ -305,7 +297,7 @@ describe("mediaProcessingQueue", () => {
       total_size: 100,
       files: [{name: "IMG_recover_stale_index/base.jpg", size: 100, role: "primary" as const}],
     }
-    galleryTransferLedger.ensureCapture(capture, 3)
+    galleryTransferLedger.ensureCapture(capture)
     const entry = galleryTransferLedger.transition(capture.capture_id, "EXPORT_PENDING", {
       finalPath: "/tmp/current-generation/base.jpg",
       thumbnailPath: "/tmp/current-generation/thumb.jpg",
@@ -345,7 +337,7 @@ describe("mediaProcessingQueue", () => {
       total_size: 100,
       files: [{name: "IMG_recover_disabled/base.jpg", size: 100, role: "primary" as const}],
     }
-    galleryTransferLedger.ensureCapture(capture, 3)
+    galleryTransferLedger.ensureCapture(capture)
     const entry = galleryTransferLedger.transition(capture.capture_id, "EXPORT_PENDING", {
       finalPath: "/tmp/IMG_recover_disabled/base.jpg",
       shouldAutoSave: true,
@@ -355,7 +347,7 @@ describe("mediaProcessingQueue", () => {
     await expect(mediaProcessingQueue.retryPending()).resolves.toEqual({retried: 1, failed: 0})
 
     expect(cameraRollExportCoordinator.exportForSource).not.toHaveBeenCalled()
-    expect(asgCameraApi.acknowledgeCapture).toHaveBeenCalledWith(capture.capture_id, entry.ackId)
+    expect(glassesGallery.acknowledgeCapture).toHaveBeenCalledWith(capture.capture_id, entry.ackId)
     expect(galleryTransferLedger.get(capture.capture_id)).toMatchObject({state: "TRASHED", shouldAutoSave: false})
     recoverySpy.mockRestore()
   })
@@ -370,7 +362,7 @@ describe("mediaProcessingQueue", () => {
     }
     // A transient v3 capability probe failure can negotiate v2 against new glasses firmware.
     // Recovery must still try the additive restore endpoint instead of silently losing the source.
-    galleryTransferLedger.ensureCapture(capture, 2)
+    galleryTransferLedger.ensureCapture(capture)
     galleryTransferLedger.transition(capture.capture_id, "TRASHED", {
       finalPath: "/tmp/IMG_restore_missing/base.jpg",
     })
@@ -380,8 +372,8 @@ describe("mediaProcessingQueue", () => {
 
     await expect(mediaProcessingQueue.retryPending()).resolves.toEqual({retried: 1, failed: 0})
 
-    expect(asgCameraApi.restoreCapture).toHaveBeenCalledWith(capture.capture_id)
-    expect(asgCameraApi.acknowledgeCapture).not.toHaveBeenCalled()
+    expect(glassesGallery.restoreCapture).toHaveBeenCalledWith(capture.capture_id)
+    expect(glassesGallery.acknowledgeCapture).not.toHaveBeenCalled()
     expect(galleryTransferLedger.get(capture.capture_id)?.state).toBe("DISCOVERED")
     recoverySpy.mockRestore()
   })

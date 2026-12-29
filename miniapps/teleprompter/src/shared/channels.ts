@@ -8,6 +8,8 @@
  * `session.ui.send`); the teleprompter UI never needs request/response RPC.
  */
 
+import type {Rpc} from "@mentra/miniapp/ui"
+
 import type {LineWidth, PlaybackStatus, TeleprompterSettings, TeleprompterSnapshot} from "./types"
 
 export interface Channels {
@@ -19,6 +21,8 @@ export interface Channels {
   "tp:status": PlaybackStatus
   /** Settings update echo (after a persisted change). */
   "tp:settings-update": TeleprompterSettings
+  /** Show this route (the `ui_navigate` action; see background/uiNavigate.ts). */
+  "ui:navigate": {route: string}
 
   // ── UI → background ────────────────────────────────────────────────────
 
@@ -42,6 +46,8 @@ export interface Channels {
 
   /** Explicit hydration request after the WebView has registered listeners. */
   "tp:request-snapshot": Record<string, never>
+  /** On load: the route `ui_navigate` queued before this screen was up, once; null when none. */
+  "ui:take-navigate": Rpc<void, {route: string} | null>
 }
 
 declare global {

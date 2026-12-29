@@ -39,4 +39,67 @@ class StreamRequestCaptureAudioTest {
     val full = StreamRequest.fromMap(mapOf("streamUrl" to "https://example.com/whip", "captureAudio" to false))
     assertThat(full.captureAudio).isFalse()
   }
+
+  @Test
+  fun hostOnlyIceSurvivesBridgeAndWireSerialization() {
+    val request = StreamRequest.fromMap(mapOf(
+      "streamUrl" to "http://192.168.43.79:8080/whip",
+      "ice" to mapOf("stun" to ""),
+    ))
+    assertThat(request.ice?.stun).isEqualTo("")
+
+    // The empty string is the host-only request. Replacing it with the default STUN server would
+    // leave the glasses gathering against it on an internet-less hotspot.
+    @Suppress("UNCHECKED_CAST")
+    val ice = request.toMap()["ice"] as Map<String, Any>
+    assertThat(ice).containsEntry("stun", "")
+  }
+
+  @Test
+  fun whipWithoutIceSendsTheDefaultStunServer() {
+    val request = StreamRequest.fromMap(mapOf("streamUrl" to "https://example.com/whip"))
+    assertThat(request.ice).isNull()
+    @Suppress("UNCHECKED_CAST")
+    val ice = request.toMap()["ice"] as Map<String, Any>
+    assertThat(ice).containsEntry("stun", "stun:stun.cloudflare.com:3478")
+  }
+
+  @Test
+  fun whipKeepsTheStunServerItsCallerNamed() {
+    val request = StreamRequest.fromMap(mapOf(
+      "streamUrl" to "https://example.com/whip",
+      "ice" to mapOf("stun" to "stun:stun.example.com:3478"),
+    ))
+    @Suppress("UNCHECKED_CAST")
+    val ice = request.toMap()["ice"] as Map<String, Any>
+    assertThat(ice).containsEntry("stun", "stun:stun.example.com:3478")
+  }
+
+  @Test
+  fun rtmpAndSrtSendNoIce() {
+    assertThat(StreamRequest(streamUrl = "rtmp://example.com/live").toMap()).doesNotContainKey("ice")
+    assertThat(StreamRequest(streamUrl = "srt://example.com:9000").toMap()).doesNotContainKey("ice")
+  }
+
+  @Test
+  fun compactIceKeysParse() {
+    val request = StreamRequest.fromMap(mapOf(
+      "streamUrl" to "http://192.168.43.79:8080/whip",
+      "i" to mapOf("s" to "stun:stun.example.com:3478"),
+    ))
+    assertThat(request.ice?.stun).isEqualTo("stun:stun.example.com:3478")
+  }
+
+  @Test
+  fun traceIdSurvivesBridgeAndWireSerialization() {
+    val request = StreamRequest.fromMap(mapOf(
+      "streamUrl" to "http://192.168.43.79:8080/whip",
+      "traceId" to "d34eeb11",
+    ))
+    assertThat(request.traceId).isEqualTo("d34eeb11")
+    assertThat(request.toMap()).containsEntry("traceId", "d34eeb11")
+
+    assertThat(StreamRequest(streamUrl = "https://example.com/whip").toMap())
+      .doesNotContainKey("traceId")
+  }
 }

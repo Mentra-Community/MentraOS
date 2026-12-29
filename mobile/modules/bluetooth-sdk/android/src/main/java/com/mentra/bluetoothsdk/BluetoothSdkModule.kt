@@ -7,6 +7,7 @@ import androidx.lifecycle.LifecycleOwner
 import com.mentra.bluetoothsdk.debug.BleTraceLogger
 import com.mentra.bluetoothsdk.utils.DeviceTypes
 import com.mentra.bluetoothsdk.utils.audio.PcmStreamManager
+import com.mentra.bluetoothsdk.transport.GlassesTransport
 import expo.modules.kotlin.exception.CodedException
 import expo.modules.kotlin.functions.Coroutine
 import expo.modules.kotlin.modules.Module
@@ -131,8 +132,18 @@ private inline fun <
 }
 
 class BluetoothSdkModule : Module() {
+    private val photoCaptures = java.util.concurrent.ConcurrentHashMap<String, PhotoCapture>()
+
     private var sdk: MentraBluetoothSdk? = null
+
+    /** The SDK this module created, for the glasses Wi-Fi bridge (MentraLocalNetworkModule). */
+    internal val sdkInstance: MentraBluetoothSdk?
+        get() = sdk
     private var deviceManager: DeviceManager? = null
+    /** adb's way to give the glasses a Wi-Fi network (GlassesWifiReceiver). */
+    private val glassesWifi = GlassesWifiReceiver { sdk }
+    private var transportListeners: List<() -> Unit> = emptyList()
+    private val logForwarding = LogForwardingBudget()
     private val sdkListener =
             object : MentraBluetoothSdkListener {
                 override fun onGlassesChanged(glasses: GlassesRuntimeState) {
@@ -184,13 +195,16 @@ class BluetoothSdkModule : Module() {
                 }
 
                 override fun onButtonPress(event: ButtonPressEvent) {
+                    event.photo?.let { id -> sdk?.photoCapture(id)?.let { photoCaptures[id] = it } }
                     sendEvent(
                             "button_press",
-                            mapOf(
-                                    "buttonId" to event.buttonId,
-                                    "pressType" to event.pressType,
-                                    "timestamp" to (event.timestamp ?: System.currentTimeMillis())
-                            )
+                            buildMap {
+                                put("buttonId", event.buttonId)
+                                put("pressType", event.pressType)
+                                put("timestamp", event.timestamp ?: System.currentTimeMillis())
+                                event.photo?.let { put("photo", it) }
+                                if (event.local) put("local", true)
+                            }
                     )
                 }
 
@@ -200,6 +214,14 @@ class BluetoothSdkModule : Module() {
 
                 override fun onHeadUpChanged(headUp: Boolean) {
                     sendEvent("head_up", mapOf("up" to headUp))
+                }
+
+                override fun onWearStateChanged(status: WearStatus) {
+                    sendEvent("wear_state", status.toMap())
+                }
+
+                override fun onWearSettingsChanged(settings: WearSettings) {
+                    sendEvent("wear_settings", settings.toMap())
                 }
 
                 override fun onVoiceActivityDetectionStatus(event: VoiceActivityDetectionStatusEvent) {
@@ -258,8 +280,8 @@ class BluetoothSdkModule : Module() {
                     sendEvent("stream_status", event.values)
                 }
 
-                override fun onKeepAliveAck(event: KeepAliveAckEvent) {
-                    sendEvent("keep_alive_ack", event.values)
+                override fun onMessageDeliveryFailed(event: MessageDeliveryFailedEvent) {
+                    sendEvent("message_delivery_failed", event.values)
                 }
 
                 override fun onOtaStartAck(event: OtaStartAckEvent) {
@@ -268,6 +290,10 @@ class BluetoothSdkModule : Module() {
 
                 override fun onOtaStatus(event: OtaStatusEvent) {
                     sendEvent("ota_status", event.values)
+                }
+
+                override fun onBesCrashDetected(event: BesCrashDetectedEvent) {
+                    sendEvent("bes_crash_detected", event.toEventMap())
                 }
 
                 override fun onSettingsAck(event: SettingsAckEvent) {
@@ -295,11 +321,23 @@ class BluetoothSdkModule : Module() {
                 }
 
                 override fun onLog(message: String) {
+                    // Each event pins a JNI global reference until JavaScript drains it. The
+                    // log stream is the one source whose rate is unbounded, so it is budgeted.
+                    val withheld = logForwarding.admit() ?: return
+                    if (withheld > 0) {
+                        val notice =
+                                "[W/BluetoothSdkModule] withheld $withheld native log line(s) from " +
+                                        "JavaScript to stay under ${logForwarding.maxPerWindow}/s; " +
+                                        "logcat has them all"
+                        sendEvent("log", mapOf("message" to notice))
+                    }
                     sendEvent("log", mapOf("message" to message))
                 }
 
                 override fun onError(error: BluetoothError) {
-                    sendEvent("pair_failure", mapOf("error" to error.message))
+                    val body = mutableMapOf<String, Any>("error" to error.message)
+                    error.failureCode?.let { body["code"] = it }
+                    sendEvent("pair_failure", body)
                 }
 
                 override fun onRawEvent(eventName: String, values: Map<String, Any>) {
@@ -320,9 +358,14 @@ class BluetoothSdkModule : Module() {
 
         // Define events that can be sent to JavaScript
         Events(
+            "transport_event",
+            "transport_session",
+            "transport_file_progress",
+            "transport_file",
             "glasses_status",
             "bluetooth_status",
             "log",
+            "sdk_update_notice",
             "device_discovered",
             "default_device_changed",
             // Individual event handlers
@@ -337,8 +380,12 @@ class BluetoothSdkModule : Module() {
             "speaking_status",
             "battery_status",
             "local_transcription",
+            "wake_word",
+            "speech_activity",
             "wifi_status_change",
             "wifi_scan_result",
+            "wifi_forget_result",
+            "saved_wifi_networks",
             "hotspot_status_change",
             "hotspot_error",
             "photo_response",
@@ -355,12 +402,21 @@ class BluetoothSdkModule : Module() {
             "receive_command_from_ble",
             "swipe_volume_status",
             "switch_status",
+            "mic_tuning_state",
+            "mic_rms",
+            "wear_state",
+            "wear_settings",
+            "wear_diagnostics",
+            "wear_tuning",
             "rgb_led_control_response",
             "settings_ack",
             "version_info",
             "pair_failure",
             "pairing_info",
             "entering_pairing_mode",
+            "pairing_mode_ended",
+            "pairing_state_changed",
+            "audio_setup_changed",
             "owner_replaced",
             "audio_pairing_needed",
             "audio_connected",
@@ -376,18 +432,18 @@ class BluetoothSdkModule : Module() {
             "mic_lc3",
             "mic_health",
             "stream_status",
-            "keep_alive_ack",
+            "message_delivery_failed",
             "mtk_update_complete",
             "glasses_session_changed",
             "ota_progress",
             "ota_start_ack",
             "ota_status",
             "ar99_ota_status",
+            "bes_crash_detected",
             // Nex / BLE debug (NexEventUtils —Bridge.sendTypedMessage)
             "send_command_to_ble",
             "receive_command_from_ble",
             "miniapp_selected",
-            "captions_tester_incident",
             "extraction_progress",
         )
 
@@ -406,6 +462,29 @@ class BluetoothSdkModule : Module() {
                             sdkListener,
                     )
             deviceManager = DeviceManager.getInstance()
+            glassesWifi.register(context.applicationContext)
+            val transport = GlassesTransport.shared
+            transportListeners =
+                    listOf(
+                            transport.messages.addEventListener { event ->
+                                sendEvent("transport_event", mapOf("from" to event.from, "type" to event.type, "body" to event.body.toString()))
+                            },
+                            transport.messages.addSessionListener { node -> sendEvent("transport_session", mapOf("node" to node)) },
+                            { transport.appFiles = null },
+                    )
+            // Gallery media and recordings from the glasses: progress, then the whole file, which JavaScript moves.
+            transport.appFiles = { file ->
+                sendEvent(
+                    "transport_file",
+                    mapOf(
+                        "name" to file.name,
+                        "received" to file.received.toDouble(),
+                        "size" to file.size.toDouble(),
+                        "path" to file.path,
+                        "sha256" to file.sha256,
+                    ),
+                )
+            }
             val activity = appContext.currentActivity
             val activityIsResumed =
                     (activity as? LifecycleOwner)
@@ -429,6 +508,9 @@ class BluetoothSdkModule : Module() {
                     "BluetoothSdkModule",
                     "module_destroy"
             )
+            transportListeners.forEach { it() }
+            transportListeners = emptyList()
+            (appContext.reactContext ?: appContext.currentActivity)?.applicationContext?.let { glassesWifi.unregister(it) }
             sdk?.close()
             PcmStreamManager.abortAll()
             sdk = null
@@ -517,8 +599,6 @@ class BluetoothSdkModule : Module() {
             sdk?.setDefaultDevice(device.toMentraDevice())
         }
 
-        SdkAsyncFunction("clearDefaultDevice") { -> sdk?.clearDefaultDevice() }
-
         SdkAsyncFunction("connectWithOptions") { device: Map<String, Any>, options: Map<String, Any> ->
             sdk?.connect(
                     device.toMentraDevice()
@@ -533,6 +613,8 @@ class BluetoothSdkModule : Module() {
 
         SdkAsyncFunction("forget") { -> sdk?.forget() }
 
+        SdkCoroutineFunction("unpair") { removeBond: Boolean? -> sdk?.unpair(removeBond == true) }
+
         AsyncFunction("connectDefaultController") { deviceManager?.connectDefaultController() }
 
         AsyncFunction("disconnectController") { deviceManager?.disconnectController() }
@@ -540,7 +622,13 @@ class BluetoothSdkModule : Module() {
         AsyncFunction("forgetController") { deviceManager?.forgetController() }
 
         SdkAsyncFunction("startScan") { model: String ->
-            sdk?.startScan(DeviceModel.fromDeviceType(model))
+            sdk?.startScan(model)
+        }
+
+        SdkAsyncFunction("getBondedGlasses") { ->
+            com.mentra.bluetoothsdk.sgcs.MentraLiveBase.soleBondedMentraLive(Bridge.getContext())?.let {
+                mapOf("name" to (it.name ?: ""), "address" to it.address)
+            }
         }
 
         SdkAsyncFunction("getScanDiagnostic") { model: String ->
@@ -557,6 +645,75 @@ class BluetoothSdkModule : Module() {
 
         AsyncFunction("ping") { deviceManager?.ping() }
 
+        // The glasses messages: an event to a node on the glasses, resolved with the link that
+        // carried it once the node acknowledged it.
+        AsyncFunction("transportSend") Coroutine { to: String, type: String, body: String, options: String ->
+            val result = GlassesTransport.shared.send(to, type, org.json.JSONObject(body), messageOptions(options))
+            if (!result.acked) throw CodedException(result.code!!, "No route to $to: ${result.reason}", null)
+            mapOf("link" to (result.link ?: ""))
+        }
+
+        // A request to a node on the glasses, resolved with its ok's body (JSON text); rejected
+        // with the error's code. Progress comes as `transport_event` with `progressOf` set.
+        AsyncFunction("transportRequest") Coroutine {
+            to: String, type: String, body: String, options: String, timeoutMs: Double, progressTag: String ->
+            val answer =
+                GlassesTransport.shared.request(
+                    to,
+                    type,
+                    org.json.JSONObject(body),
+                    messageOptions(options),
+                    timeoutMs.toLong(),
+                    onProgress = { progress: org.json.JSONObject ->
+                        sendEvent("transport_event", mapOf("from" to to, "type" to type, "body" to progress.toString(), "progressOf" to progressTag))
+                    },
+                )
+            if (!answer.ok) throw CodedException(answer.code!!, answer.message ?: answer.code!!, null)
+            (answer.body ?: org.json.JSONObject()).toString()
+        }
+
+        // A file to an endpoint on the glasses, or its `length` bytes from `offset`, resolved with
+        // the link that carried it once the glasses have it all (for the BES updater: once the BES
+        // applied it). Progress comes as `transport_file_progress`, at most once a percent.
+        AsyncFunction("transportSendFile") Coroutine {
+            endpoint: String, path: String, name: String, size: Double, sha256: String, needsFastLink: Boolean, offset: Double, length: Double ->
+            val file =
+                GlassesTransport.OutgoingFile(
+                    path.removePrefix("file://"),
+                    name,
+                    size.toLong(),
+                    sha256,
+                    needsFastLink,
+                    offset.toLong(),
+                    length.toLong(),
+                )
+            var lastPercent = -1L
+            val result =
+                GlassesTransport.shared.sendFile(endpoint, file) { sent, total ->
+                    val percent = if (total > 0) sent * 100 / total else 0
+                    if (percent != lastPercent) {
+                        lastPercent = percent
+                        sendEvent(
+                            "transport_file_progress",
+                            mapOf("endpoint" to endpoint, "name" to name, "sent" to sent.toDouble(), "total" to total.toDouble()),
+                        )
+                    }
+                }
+            if (!result.acked) throw CodedException(result.code!!, "No route to $endpoint: ${result.reason}", null)
+            mapOf("link" to (result.link ?: ""))
+        }
+
+        // The links up now to an endpoint, for status, as JSON: {"messages": [...], "files": [...]}.
+        // A List return made the app build register Expo's return type through an unresolved
+        // reified marker, which crashed the app at launch (#2968); a String needs no such type.
+        Function("transportRoutes") { endpoint: String ->
+            val transport = GlassesTransport.shared
+            org.json.JSONObject()
+                .put("messages", org.json.JSONArray(transport.routes(endpoint)))
+                .put("files", org.json.JSONArray(transport.fileRoutes(endpoint)))
+                .toString()
+        }
+
         AsyncFunction("dbg1") {
             deviceManager?.dbg1()
             deviceManager?.sgc?.dbg1()
@@ -569,10 +726,41 @@ class BluetoothSdkModule : Module() {
         // Stub on Android — iOS uses this for the jetsam stress test.
         Function("getMemoryMB") { -> 0.0 }
 
+        // MARK: - Mic tuning (internal SDK surface only)
+
+        AsyncFunction("setMicRmsTelemetry") { enabled: Boolean ->
+            deviceManager?.sgc?.setMicRmsTelemetry(enabled)
+        }
+
+        // Fire-and-forget: the answer arrives as a mic_tuning_state event, which
+        // the screen is subscribed to anyway.
+        AsyncFunction("requestMicTuningState") { deviceManager?.sgc?.requestMicTuningState() }
+
+        // MARK: - Wear detection (internal SDK surface only)
+
+        // All fire-and-forget; answers arrive as wear_diagnostics / wear_tuning events.
+        AsyncFunction("queryWearState") { deviceManager?.queryWearState() }
+
+        AsyncFunction("setWearReporting") { enabled: Boolean ->
+            deviceManager?.setWearReporting(enabled)
+        }
+
+        AsyncFunction("setWearTuning") { intervalMs: Int, count: Int, majority: Int ->
+            deviceManager?.setWearTuning(intervalMs, count, majority)
+        }
+
+        AsyncFunction("requestWearTuning") { deviceManager?.requestWearTuning() }
+
+        AsyncFunction("resetWearTuning") { deviceManager?.resetWearTuning() }
+
         // MARK: - Incident Reporting
 
-        SdkAsyncFunction("sendIncidentId") { incidentId: String, apiBaseUrl: String? ->
-            sdk?.sendIncidentId(incidentId, apiBaseUrl)
+        SdkCoroutineFunction("sendIncidentId") { incidentId: String, apiBaseUrl: String? ->
+            requireSdk().sendIncidentId(incidentId, apiBaseUrl)
+        }
+
+        SdkCoroutineFunction("sendBesCrashReported") { incidentKey: String, reportId: String ->
+            requireSdk().sendBesCrashReported(incidentKey, reportId)
         }
 
         // MARK: - Native Notification Centre
@@ -592,27 +780,38 @@ class BluetoothSdkModule : Module() {
 
         SdkCoroutineFunction("requestWifiScan") { -> requireSdk().requestWifiScan().map { it.toMap() } }
 
+        SdkCoroutineFunction("getSavedWifiNetworks") { -> requireSdk().getSavedWifiNetworks().toMap() }
+
         SdkCoroutineFunction("sendWifiCredentials") { ssid: String, password: String ->
             requireSdk().sendWifiCredentials(ssid, password).values
         }
 
         SdkCoroutineFunction("forgetWifiNetwork") { ssid: String ->
-            requireSdk().forgetWifiNetwork(ssid).values
+            requireSdk().forgetWifiNetwork(ssid).toMap()
         }
 
         SdkCoroutineFunction("setHotspotState") { enabled: Boolean ->
             requireSdk().setHotspotState(enabled).values
         }
 
-        SdkAsyncFunction("setWifiAdbState") { enabled: Boolean ->
-            sdk?.setWifiAdbState(enabled)
+        SdkCoroutineFunction("setWifiAdbState") { enabled: Boolean, expectedBluetoothMac: String? ->
+            val current = sdk ?: throw BluetoothSdkException("glasses_not_connected", "Bluetooth SDK is unavailable.")
+            current.setWifiAdbState(enabled, expectedBluetoothMac)
         }
 
-        SdkAsyncFunction("setSystemTime") { timestampMs: Double ->
+        SdkCoroutineFunction("setSystemTime") { timestampMs: Double ->
             sdk?.setSystemTime(timestampMs.toLong())
         }
 
         // MARK: - Gallery Commands
+
+        SdkCoroutineFunction("setGalleryServerEnabled") { enabled: Boolean ->
+            requireSdk().setGalleryServerEnabled(enabled).values
+        }
+
+        SdkCoroutineFunction("setTouchGestureDefaultBehaviorEnabled") { gesture: String, enabled: Boolean ->
+            requireSdk().setTouchGestureDefaultBehaviorEnabled(TouchGesture.fromWireName(gesture), enabled).values
+        }
 
         SdkCoroutineFunction("setGalleryModeEnabled") { enabled: Boolean ->
             requireSdk().setGalleryModeEnabled(enabled).values
@@ -622,13 +821,43 @@ class BluetoothSdkModule : Module() {
             sdk?.setVoiceActivityDetectionEnabled(enabled)
         }
 
+        SdkAsyncFunction("setVoiceActivityDetectionStrictness") { strictness: String ->
+            requireSdk().setVoiceActivityDetectionStrictness(
+                VoiceActivityDetectionStrictness.fromValue(strictness)
+                    ?: throw BluetoothSdkException("invalid_argument", "Unknown strictness: $strictness"),
+            )
+        }
+
+        SdkCoroutineFunction("setMicPickupMode") { mode: String ->
+            requireSdk().setMicPickupMode(
+                MicPickupMode.fromValue(mode)
+                    ?: throw BluetoothSdkException("invalid_argument", "Unknown mic pickup mode: $mode"),
+            ).value
+        }
+
         SdkAsyncFunction("setLoudnessGateEnabled") { enabled: Boolean ->
             sdk?.setLoudnessGateEnabled(enabled)
         }
 
+        SdkAsyncFunction("setWearDetectionEnabled") { enabled: Boolean ->
+            sdk?.setWearDetectionEnabled(enabled)
+        }
+
+        SdkAsyncFunction("setUnwornPowerOffEnabled") { enabled: Boolean ->
+            sdk?.setUnwornPowerOffEnabled(enabled)
+        }
+
+        SdkCoroutineFunction("setUnwornPowerOffTimeout") { ms: Int ->
+            requireSdk().setUnwornPowerOffTimeout(ms)
+        }
+
+        Function("getWearStatus") { (sdk?.getWearStatus() ?: WearStore.status()).toMap() }
+
+        Function("getWearSettings") { (sdk?.getWearSettings() ?: WearStore.settings()).toMap() }
+
         @Suppress("DEPRECATION")
         SdkCoroutineFunction("setPhotoCaptureDefaults") { params: Map<String, Any?> ->
-            requireSdk().setPhotoCaptureDefaults(params.toPhotoCaptureDefaults()).values
+            requireSdk().setPhotoCaptureDefaults(PhotoCaptureDefaults.fromMap(params)).values
         }
 
         SdkCoroutineFunction("setVideoRecordingDefaults") { width: Int, height: Int, fps: Int ->
@@ -646,19 +875,6 @@ class BluetoothSdkModule : Module() {
                     ?: (fov["roi_position"] as? Number)?.toInt(),
             )
             requireSdk().setCameraFov(CameraFov(value, roiPosition)).values
-        }
-
-        SdkCoroutineFunction("setLegacyCameraFov") { fov: Map<String, Any> ->
-            val value = (fov["fov"] as? Number)?.toInt() ?: CameraFov.DEFAULT_FOV
-            val roiPosition = CameraRoiPosition.fromValue(
-                (fov["roiPosition"] as? Number)?.toInt()
-                    ?: (fov["roi_position"] as? Number)?.toInt(),
-            )
-            requireSdk().setLegacyCameraFov(CameraFov(value, roiPosition)).values
-        }
-
-        SdkCoroutineFunction("restoreLegacyCameraFov") { ->
-            requireSdk().restoreLegacyCameraFov()
         }
 
         SdkCoroutineFunction("setCameraFovOverride") { params: Map<String, Any> ->
@@ -682,17 +898,12 @@ class BluetoothSdkModule : Module() {
 
         SdkCoroutineFunction("queryGalleryStatus") { -> requireSdk().queryGalleryStatus().values }
 
-        SdkCoroutineFunction("requestPhoto") { params: Map<String, Any?> ->
-            // JS may pass null for optional fields; Map<String, Any> rejects null values at the bridge.
-            val sanitized =
-                    params.mapNotNull { (key, value) ->
-                        if (value == null) null else key to value
-                    }.toMap()
-            val req = PhotoRequest.fromMap(sanitized)
+        SdkCoroutineFunction("uploadPhoto") { params: Map<String, Any?> ->
+            val req = PhotoRequest.fromMap(params)
             Bridge.log(
-                    "NATIVE: PHOTO PIPELINE [3/6] BluetoothSdk.requestPhoto requestId=${req.requestId} size=${req.size} mode=${req.mode.value} compress=${req.compress} sound=${req.sound} exposureTimeNs=${req.exposureTimeNs} iso=${req.iso}"
+                    "NATIVE: PHOTO PIPELINE [3/6] BluetoothSdk.uploadPhoto requestId=${req.requestId} size=${req.size} mode=${req.mode.value} compress=${req.compress} sound=${req.sound} exposureTimeNs=${req.exposureTimeNs} iso=${req.iso}"
             )
-            requireSdk().requestPhoto(req).values
+            requireSdk().uploadPhoto(req).values
         }
 
         SdkCoroutineFunction("warmUpCamera") { params: Map<String, Any?> ->
@@ -700,17 +911,55 @@ class BluetoothSdkModule : Module() {
             val size = PhotoSize.fromValue(params["size"] as? String)
             val mode = PhotoMode.fromValue(params["mode"] as? String)
             val exposureRaw = (params["exposureTimeNs"] as? Number)?.toDouble()
-            val exposureTimeNs =
-                if (exposureRaw != null && exposureRaw.isFinite() && exposureRaw > 0) exposureRaw.toLong() else null
-            val durationRaw = (params["durationMs"] as? Number)?.toInt() ?: 0
-            val durationMs = if (durationRaw > 0) durationRaw else 15000
+            val exposureTimeNs = exposureRaw?.takeIf { it.isFinite() }?.toLong()
+            val durationMs = (params["durationMs"] as? Number)?.toInt() ?: 15000
             val zsl = params["zsl"] as? Boolean
             val mfnr = params["mfnr"] as? Boolean
             requireSdk().warmUpCamera(requestId, size, mode, exposureTimeNs, durationMs, zsl, mfnr).values
         }
 
-        SdkAsyncFunction("stopCameraWarmUp") { requestId: String ->
+        SdkCoroutineFunction("stopCameraWarmUp") { requestId: String ->
             requireSdk().stopCameraWarmUp(requestId)
+        }
+
+        SdkCoroutineFunction("holdCameraLightLease") { requestId: String, durationMs: Int ->
+            requireSdk().holdCameraLightLease(requestId, durationMs)
+        }
+
+        SdkCoroutineFunction("releaseCameraLight") { requestId: String ->
+            requireSdk().releaseCameraLight(requestId)
+        }
+
+        // A capture's stages, by its request ID: the JS PhotoCapture awaits each one.
+        SdkCoroutineFunction("capturePhoto") { params: Map<String, Any?> ->
+            val capture = requireSdk().capturePhoto(PhotoRequest.fromMap(params))
+            val cutoff = System.currentTimeMillis() - 30 * 60_000L
+            photoCaptures.values.removeIf { it.createdAtMs < cutoff }
+            photoCaptures[capture.requestId] = capture
+            capture.requestId
+        }
+
+        SdkAsyncFunction("subscribeButtonPhotos") { params: Map<String, Any?>? ->
+            requireSdk().subscribeButtonPhotos(params?.let { PhotoRequest.fromMap(it) })
+        }
+
+        SdkCoroutineFunction("photoCaptureStage") { requestId: String, stage: String ->
+            val capture = photoCaptures[requestId]
+                ?: throw BluetoothSdkException("photo_released", "No photo capture $requestId.")
+            when (stage) {
+                "captured" -> capture.captured().let { null }
+                "preview" -> capture.preview().values
+                else -> capture.photo().values
+            }
+        }
+
+        SdkAsyncFunction("releasePhotoCapture") { requestId: String ->
+            photoCaptures.remove(requestId)?.release()
+        }
+
+        // A photo file on the phone (from the glasses Wi-Fi link, or a stream frame): its thumbnail beside it.
+        SdkCoroutineFunction("makePhotoThumbnail") { fileUri: String ->
+            withContext(Dispatchers.IO) { PhotoThumbnails.make(fileUri)?.values }
         }
 
         // MARK: - OTA Commands
@@ -756,9 +1005,9 @@ class BluetoothSdkModule : Module() {
 
         // MARK: - Power Control Commands
 
-        SdkAsyncFunction("sendShutdown") { -> sdk?.sendShutdown() }
+        SdkCoroutineFunction("sendShutdown") { -> sdk?.sendShutdown() }
 
-        SdkAsyncFunction("sendReboot") { -> sdk?.sendReboot() }
+        SdkCoroutineFunction("sendReboot") { -> sdk?.sendReboot() }
 
         // MARK: - Video Recording Commands
 
@@ -767,10 +1016,8 @@ class BluetoothSdkModule : Module() {
                 save: Boolean,
                 sound: Boolean,
                 settings: Map<String, Any?>? ->
-            // Optional per-recording {width,height,fps}. Absent fields stay 0, which
-            // the glasses treat as "use the saved button-video default". JS numbers
-            // arrive as Double across the bridge, so coerce to Int.
-            fun dim(key: String): Int = (settings?.get(key) as? Number)?.toInt() ?: 0
+            // JS numbers arrive as Double across the bridge, so coerce to Int.
+            fun dim(key: String): Int? = (settings?.get(key) as? Number)?.toInt()
             requireSdk().startVideoRecording(
                     VideoRecordingRequest(
                             requestId,
@@ -779,7 +1026,7 @@ class BluetoothSdkModule : Module() {
                             dim("width"),
                             dim("height"),
                             dim("fps"),
-                            dim("maxRecordingTimeMinutes"),
+                            dim("maxRecordingTimeMinutes") ?: 0,
                     )
             ).values
         }
@@ -789,8 +1036,9 @@ class BluetoothSdkModule : Module() {
         SdkCoroutineFunction("stopVideoRecording") {
                 requestId: String,
                 webhookUrl: String?,
-                authToken: String? ->
-            requireSdk().stopVideoRecording(requestId, webhookUrl, authToken).values
+                authToken: String?,
+                sendToPhone: Boolean? ->
+            requireSdk().stopVideoRecording(requestId, webhookUrl, authToken, sendToPhone == true).values
         }
 
         SdkCoroutineFunction("queryVideoRecordingStatus") { requestId: String ->
@@ -803,15 +1051,7 @@ class BluetoothSdkModule : Module() {
             requireSdk().startStream(StreamRequest.fromMap(params)).values
         }
 
-        SdkCoroutineFunction("startExternallyManagedStream") { params: Map<String, Any> ->
-            requireSdk().startExternallyManagedStream(StreamRequest.fromMap(params)).values
-        }
-
         SdkCoroutineFunction("stopStream") { -> requireSdk().stopStream().values }
-
-        SdkAsyncFunction("sendExternallyManagedStreamKeepAlive") { params: Map<String, Any> ->
-            sdk?.sendExternallyManagedStreamKeepAlive(StreamKeepAliveRequest.fromMap(params))
-        }
 
         // MARK: - Microphone Commands
 
@@ -828,11 +1068,57 @@ class BluetoothSdkModule : Module() {
             )
         }
 
-        // Runs on Dispatchers.IO, not the shared Expo AsyncFunctionQueue: restart()
-        // does a synchronous JNI model reload that would otherwise block every other
-        // native call in the app until it completes.
+        SdkAsyncFunction("setMicSourcePin") { source: String? ->
+            sdk?.setMicSourcePin(source)
+        }
+
+        // MARK: - On-device voice
+        //
+        // Everything that can wait on a model load or a worker runs on Dispatchers.IO,
+        // never on the shared Expo AsyncFunctionQueue, which every other native call
+        // (and every miniapp) waits behind.
+
+        AsyncFunction("setWakeWordDetection") Coroutine { enabled: Boolean, modelDir: String?, engine: String? ->
+            withContext(Dispatchers.IO) {
+                com.mentra.bluetoothsdk.stt.WakeWordDetector.configure(enabled, modelDir, engine)
+            }
+        }
+
+        // The intent model (stt/TextEmbedder.kt): the Engine loads it while a miniapp has an intent.
+        AsyncFunction("loadTextEmbedder") Coroutine { path: String ->
+            withContext(Dispatchers.IO) { com.mentra.bluetoothsdk.stt.TextEmbedder.load(path) }
+        }
+
+        AsyncFunction("unloadTextEmbedder") Coroutine { ->
+            withContext(Dispatchers.IO) { com.mentra.bluetoothsdk.stt.TextEmbedder.unload() }
+        }
+
+        AsyncFunction("textHiddenState") Coroutine { ids: List<Int> ->
+            withContext(Dispatchers.Default) { com.mentra.bluetoothsdk.stt.TextEmbedder.hiddenState(ids).toList() }
+        }
+
+        // Lock-free: never waits on a model load.
+        AsyncFunction("isSttModelLoaded") { path: String ->
+            deviceManager?.isSttModelLoaded(path) ?: false
+        }
+
+        // Resolves with the final text, "" when nothing was pending, or null when no
+        // streaming model is active, the model can't finalize early, or after 3 s.
+        AsyncFunction("finishTranscription") Coroutine { ->
+            withContext(Dispatchers.IO) { deviceManager?.finishTranscription() }
+        }
+
         AsyncFunction("restartTranscriber") Coroutine { ->
             withContext(Dispatchers.IO) { deviceManager?.restartTranscriber() }
+        }
+
+        AsyncFunction("setSpeechActivityDetection") Coroutine { enabled: Boolean, options: Map<String, Any?>? ->
+            val minSilenceMs =
+                    (options?.get("minSilenceMs") as? Number)?.toInt()
+                            ?: com.mentra.bluetoothsdk.stt.SpeechActivityEngine.DEFAULT_MIN_SILENCE_MS
+            withContext(Dispatchers.IO) {
+                com.mentra.bluetoothsdk.stt.SpeechActivityDetector.configure(enabled, minSilenceMs)
+            }
         }
 
         // MARK: - Audio Playback Monitoring
@@ -840,6 +1126,10 @@ class BluetoothSdkModule : Module() {
         SdkAsyncFunction("setOwnAppAudioPlaying") { playing: Boolean ->
             sdk?.setOwnAppAudioPlaying(playing)
         }
+
+        // iOS's shared audio session category (AudioSessionOwner.swift). Android has none: the mic
+        // records in MODE_NORMAL whatever plays, so there is nothing to set or hold back.
+        AsyncFunction("configureAudioSessionForPlayback") { -> false }
 
         // MARK: - Live PCM output stream (miniapp speaker.createStream)
         //
@@ -850,8 +1140,14 @@ class BluetoothSdkModule : Module() {
         // close blocks until the backlog drains — either would otherwise stall
         // every other native call queued behind them.
 
-        AsyncFunction("pcmStreamOpen") { streamId: String, sampleRate: Int, channels: Int, volume: Double ->
-            PcmStreamManager.open(streamId, sampleRate, channels, volume.toFloat())
+        AsyncFunction("pcmStreamOpen") {
+            streamId: String,
+            sampleRate: Int,
+            channels: Int,
+            volume: Double,
+            jitterMs: Int?,
+            ->
+            PcmStreamManager.open(streamId, sampleRate, channels, volume.toFloat(), jitterMs)
         }
 
         AsyncFunction("pcmStreamWrite") Coroutine { streamId: String, base64: String ->
@@ -868,6 +1164,35 @@ class BluetoothSdkModule : Module() {
 
         AsyncFunction("pcmStreamAbort") { streamId: String ->
             PcmStreamManager.abort(streamId)
+        }
+
+        // Native HTTP GET of raw s16le mono PCM, played as it arrives. Blocks a
+        // Dispatchers.IO thread (never the shared queue) until the body has played.
+        AsyncFunction("pcmStreamPlayUrl") Coroutine {
+            streamId: String,
+            url: String,
+            sampleRate: Int,
+            volume: Double,
+            jitterMs: Int?,
+            headers: Map<String, String>?,
+            ->
+            withContext(Dispatchers.IO) {
+                try {
+                    mapOf(
+                            "durationMs" to
+                                    PcmStreamManager.playUrl(
+                                            streamId,
+                                            url,
+                                            sampleRate,
+                                            volume.toFloat(),
+                                            jitterMs,
+                                            headers.orEmpty(),
+                                    )
+                    )
+                } catch (error: com.mentra.bluetoothsdk.utils.audio.PcmUrlPlaybackException) {
+                    throw CodedException(error.code, error.message ?: error.code, error)
+                }
+            }
         }
 
         // *Blocking on Dispatchers.IO, not the shared AsyncFunctionQueue: these wait on
@@ -1009,44 +1334,24 @@ class BluetoothSdkModule : Module() {
     }
 }
 
-private fun Map<String, Any>?.toMentraDevice(): Device? {
-    val values = this ?: return null
-    val model = values["model"] as? String ?: return null
-    val name = values["name"] as? String ?: return null
-    val address = values["address"] as? String
-    val projectName = values["projectName"] as? String
-    val rssi = (values["rssi"] as? Number)?.toInt()
-    val id = values["id"] as? String
-    return Device(
-            model = DeviceModel.fromDeviceType(model),
-            name = name,
-            address = address?.takeIf { it.isNotBlank() },
-            projectName = projectName?.takeIf { it.isNotBlank() },
-            rssi = rssi,
-            id = id?.takeIf { it.isNotBlank() } ?: address?.takeIf { it.isNotBlank() } ?: "$model:$name",
-    )
-}
-
-private fun Map<String, Any?>.toPhotoCaptureDefaults(): PhotoCaptureDefaults =
-        PhotoCaptureDefaults(
-                size = (this["size"] as? String)?.let { PhotoSize.fromValue(it) },
-                mfnr = this["mfnr"] as? Boolean,
-                zsl = this["zsl"] as? Boolean,
-                noiseReduction = this["noiseReduction"] as? Boolean,
-                edgeEnhancement = this["edgeEnhancement"] as? Boolean,
-                ispDigitalGain = (this["ispDigitalGain"] as? Number)?.toInt(),
-                ispAnalogGain = this["ispAnalogGain"] as? String,
-                aeExposureDivisor = (this["aeExposureDivisor"] as? Number)?.toInt(),
-                isoCap = (this["isoCap"] as? Number)?.toInt(),
-                compress = this["compress"] as? String,
-                sound = this["sound"] as? Boolean,
-                resetCaptureTuning = this["resetCaptureTuning"] as? Boolean == true,
-        )
+// Every field the scan reported, securePairingCapable included: the pairing flow reads it to tell a declined secure
+// pair from a failed legacy one before the glasses send pairing_info.
+private fun Map<String, Any>?.toMentraDevice(): Device? = this?.let(Device::fromMap)
 
 private fun Map<String, Any>?.toMentraConnectOptions(): ConnectOptions {
     val values = this ?: return ConnectOptions()
     return ConnectOptions(
             saveAsDefault = values["saveAsDefault"] as? Boolean ?: true,
             cancelExistingConnectionAttempt = values["cancelExistingConnectionAttempt"] as? Boolean ?: true,
+    )
+}
+
+/** A message's options from the bridge: `{pri, key, ttl}`, each optional. */
+private fun messageOptions(json: String): com.mentra.glasses.messages.MessageNode.Options {
+    val o = org.json.JSONObject(json)
+    return com.mentra.glasses.messages.MessageNode.Options(
+        pri = if (o.has("pri")) o.getInt("pri") else null,
+        key = o.optString("key").ifEmpty { null },
+        ttl = if (o.has("ttl")) o.getLong("ttl") else null,
     )
 }

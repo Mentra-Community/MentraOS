@@ -1,11 +1,10 @@
 import {useLocalSearchParams} from "expo-router"
 import {useState, useEffect} from "react"
-import {View, TextInput, TouchableOpacity} from "react-native"
+import {View, TextInput} from "react-native"
 
-import {EyeIcon} from "@/components/icons/EyeIcon"
-import {EyeOffIcon} from "@/components/icons/EyeOffIcon"
 import {WifiIcon} from "@/components/icons/WifiIcon"
 import {Screen, Header, Checkbox, Button, Text} from "@/components/ignite"
+import {PasswordToggle} from "@/components/ui/PasswordToggle"
 import {useAppTheme} from "@/contexts/ThemeContext"
 import {useNavigationStore} from "@/stores/navigation"
 import {translate} from "@/i18n"
@@ -113,15 +112,13 @@ export default function WifiPasswordScreen() {
                 autoCapitalize="none"
                 autoCorrect={false}
               />
-              <TouchableOpacity
-                onPress={() => setShowPassword(!showPassword)}
-                className="absolute right-3 h-[50px] w-10 justify-center items-center">
-                {showPassword ? (
-                  <EyeIcon size={24} color={theme.colors.textDim} />
-                ) : (
-                  <EyeOffIcon size={24} color={theme.colors.textDim} />
-                )}
-              </TouchableOpacity>
+              <PasswordToggle
+                shown={showPassword}
+                onToggle={() => setShowPassword(!showPassword)}
+                color={theme.colors.textDim}
+                size={24}
+                className="absolute right-3 h-[50px] w-10 justify-center items-center"
+              />
             </View>
             {hasSavedPassword && (
               <Text className="text-xs text-tint mt-2 italic" tx="wifi:passwordLoadedFromSavedCredentials" />

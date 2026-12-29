@@ -1,4 +1,4 @@
-import { DisplayProfile } from "./types";
+import { type DisplayProfile } from "./types";
 
 /**
  * Mentra Nex glyph widths

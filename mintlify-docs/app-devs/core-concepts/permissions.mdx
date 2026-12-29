@@ -71,11 +71,13 @@ from the UPPER_CASE manifest `type` values.
 | `location` | `LOCATION`, `BACKGROUND_LOCATION` |
 | `notifications` | `READ_NOTIFICATIONS`, `POST_NOTIFICATIONS` |
 | `calendar` | `CALENDAR` |
+| `contacts` | `CONTACTS` |
+| `profile` | `PROFILE` |
 
 `location` is true if you declared either `LOCATION` or `BACKGROUND_LOCATION`, and
 `notifications` is true if you declared either notification permission.
 `PermissionRecord` is `Record<PermissionType, boolean>`, so `getAll()` always
-returns all five keys with a boolean each.
+returns all seven keys with a boolean each.
 
 ## Permission errors
 

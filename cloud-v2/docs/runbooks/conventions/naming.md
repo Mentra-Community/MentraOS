@@ -68,9 +68,6 @@ Examples:
 
 - `core.dev.us-west-2.mentraglass.com` → dev Core HTTP/REST ALB
 - `runtime.dev.us-west-2.mentraglass.com` → dev Runtime HTTP/WS ALB
-- `core.debug.us-west-2.mentraglass.com` → debug Core HTTP/REST ALB
-- `runtime.debug.us-west-2.mentraglass.com` → debug Runtime HTTP/WS ALB
-- `audio-udp.debug.us-west-2.mentraglass.com` → debug Runtime UDP NLB
 - `runtime.staging.us-west-2.mentraglass.com` → future staging Runtime HTTP/WS ALB
 
 Service first keeps the mobile/debug UI readable, and `<env>.<region>` makes

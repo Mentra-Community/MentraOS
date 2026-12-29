@@ -38,7 +38,7 @@ That gives you a button-to-display path and a UI-to-background path to edit from
 
 ## The in-repo reference miniapp
 
-If you've cloned the monorepo, `miniapps/example-miniapp` is the reference app
+If you've cloned the monorepo, `examples/miniapp` is the reference app
 that consumes the SDK. Its manifest names it "Mentra Example", and it exercises
 more of the surface than the starter does: transcription, text-wall display, TTS,
 button events, and an "SDK Tester" UI that drives each session module
@@ -47,20 +47,20 @@ button events, and an "SDK Tester" UI that drives each session module
 Run it from the repo to see the SDK working against your phone:
 
 ```bash
-cd miniapps/example-miniapp
-bun install
-bun dev
+bun install          # at the repository root
+cd examples/miniapp
+bunx @mentra/cli dev --env prod
 ```
 
-`bun dev` validates the manifest, builds both layers, serves them over your LAN,
-and prints a QR code. In the Mentra App, scan it from **Settings → Miniapp
-Developer Settings → Scan Miniapp QR Code** (phone and laptop on the same Wi-Fi,
-or `bun dev --usb` on Android to go over the cable instead).
+`dev` validates the manifest, builds both layers, serves them from your
+computer, and prints a link that opens it in the Mentra App from any network
+(and a QR code for a phone on the same Wi-Fi). `--env prod` is the Mentra App
+from the stores; see the [Quickstart](/app-devs/getting-started/quickstart#step-3-start-the-dev-server).
 
 ## First-party miniapps in this repo
 
 These are apps Mentra ships, all under `miniapps/`. Read them when you want a
-real feature rather than a demo. Each builds with `bun dev` the same way the
+real feature rather than a demo. Each runs with `dev` the same way the
 example does.
 
 <CardGroup cols={2}>

@@ -23,13 +23,15 @@ const workspace: DeploymentCandidate = {
     deploymentId: "enterprise-demo",
     displayName: "Mentra Enterprise Demo",
     services: {coreUrl: "https://core.organization.example", runtimeUrl: "https://organization.example"},
-    auth: {
-      mode: "microsoft-entra",
-      authorityUrl: "https://login.microsoftonline.com/2e7662c0-e826-4928-95b2-60bdd48d5d95",
-      clientId: "c84a504c-6caa-4a00-a6a3-9206cad41218",
-      sessionScopes: ["api://11111111-2222-4333-8444-555555555555/mentra.session"],
-      teamsScopes: [],
-    },
+    auth: [
+      {
+        mode: "microsoft-entra",
+        authorityUrl: "https://login.microsoftonline.com/2e7662c0-e826-4928-95b2-60bdd48d5d95",
+        clientId: "c84a504c-6caa-4a00-a6a3-9206cad41218",
+        sessionScopes: ["api://11111111-2222-4333-8444-555555555555/mentra.session"],
+        teamsScopes: [],
+      },
+    ],
     features: {
       runtimeRealtimeSession: false,
       managedStreams: true,
@@ -67,7 +69,25 @@ it("embeds a complete schema-v1 official manifest and respects build environment
     coreUrl: "https://core.build.example",
     runtimeUrl: "https://runtime.build.example",
   })
-  expect(manifest.auth).toEqual({mode: "mentra-account"})
+  expect(manifest.auth).toEqual([
+    {mode: "mentra-account"},
+    {
+      mode: "microsoft-entra",
+      authorityUrl: "https://login.microsoftonline.com/organizations",
+      clientId: "384eabaa-1140-4c74-88da-a19c687b152e",
+      sessionScopes: ["api://384eabaa-1140-4c74-88da-a19c687b152e/mentra.session"],
+      teamsScopes: [
+        "https://auth.msft.communication.azure.com/Teams.ManageCalls",
+        "https://auth.msft.communication.azure.com/Teams.ManageChats",
+      ],
+      directoryScopes: [
+        "https://graph.microsoft.com/User.Read",
+        "https://graph.microsoft.com/User.Read.All",
+        "https://graph.microsoft.com/People.Read",
+        "https://graph.microsoft.com/Presence.Read.All",
+      ],
+    },
+  ])
   expect(manifest.glasses.allowedModelsOverride).toBeNull()
   expect(manifest.features.runtimeRealtimeSession).toBe(true)
   expect(manifest.telemetry).toBe(true)
@@ -79,6 +99,72 @@ it("uses shared dev defaults for missing or blank environment values", () => {
   expect(createOfficialManifest().services).toEqual({
     coreUrl: "https://core.dev.us-west-2.mentraglass.com",
     runtimeUrl: "https://runtime.dev.us-west-2.mentraglass.com",
+  })
+})
+
+describe("the build's directory", () => {
+  const original = process.env.EXPO_PUBLIC_DIRECTORY_URL
+  afterEach(() => {
+    if (original === undefined) delete process.env.EXPO_PUBLIC_DIRECTORY_URL
+    else process.env.EXPO_PUBLIC_DIRECTORY_URL = original
+  })
+
+  it("takes the build lane's directory", () => {
+    process.env.EXPO_PUBLIC_DIRECTORY_URL = " https://api.apps.staging.mentraglass.com/ "
+    const manifest = createOfficialManifest()
+    expect(deploymentManifestSchema.parse(manifest)).toEqual(manifest)
+    expect(manifest.artifacts.directoryUrl).toBe("https://api.apps.staging.mentraglass.com/")
+  })
+
+  it.each([undefined, "", "   "])("uses the dev directory when the build sets none (%p)", (value) => {
+    if (value === undefined) delete process.env.EXPO_PUBLIC_DIRECTORY_URL
+    else process.env.EXPO_PUBLIC_DIRECTORY_URL = value
+    expect(createOfficialManifest().artifacts.directoryUrl).toBe("https://api.apps.dev.mentraglass.com/")
+  })
+
+  it("lets a workspace manifest name no directory", () => {
+    const manifest = createOfficialManifest()
+    const {directoryUrl: _omitted, ...artifacts} = manifest.artifacts
+    expect(deploymentManifestSchema.parse({...manifest, artifacts}).artifacts.directoryUrl).toBeUndefined()
+    const unset = deploymentManifestSchema.parse({...manifest, artifacts: {...artifacts, directoryUrl: null}})
+    expect(unset.artifacts.directoryUrl).toBeNull()
+  })
+})
+
+describe("the build's first-party miniapps host", () => {
+  const original = process.env.EXPO_PUBLIC_MINIAPPS_URL
+  afterEach(() => {
+    if (original === undefined) delete process.env.EXPO_PUBLIC_MINIAPPS_URL
+    else process.env.EXPO_PUBLIC_MINIAPPS_URL = original
+  })
+
+  it("hands the build's first-party host to the engine", () => {
+    process.env.EXPO_PUBLIC_MINIAPPS_URL = " https://miniapps.staging.mentraglass.com/ "
+    const manifest = createOfficialManifest()
+    expect(deploymentManifestSchema.parse(manifest)).toEqual(manifest)
+    expect(manifest.artifacts.firstPartyMiniappsUrl).toBe("https://miniapps.staging.mentraglass.com/")
+    expect(manifest.miniapps.configuration).toEqual({})
+    expect(deploymentCloudConfigValues(createConsumerDeployment()).firstPartyMiniappsUrl).toBe(
+      "https://miniapps.staging.mentraglass.com/",
+    )
+  })
+
+  it.each([undefined, "", "   "])("uses the dev host when the build sets none (%p)", (value) => {
+    if (value === undefined) delete process.env.EXPO_PUBLIC_MINIAPPS_URL
+    else process.env.EXPO_PUBLIC_MINIAPPS_URL = value
+    expect(createOfficialManifest().artifacts.firstPartyMiniappsUrl).toBe("https://miniapps.dev.mentraglass.com/")
+  })
+
+  it("keeps the build's first-party host under Core and Runtime debug overrides", async () => {
+    process.env.EXPO_PUBLIC_MINIAPPS_URL = "https://miniapps.mentraglass.com/"
+    await deploymentStore.returnToMentra()
+    const deployment = deploymentStore.getActive()
+    await saveDeploymentCloudOverrides(deployment, {core: "http://localhost:3000", runtime: "http://localhost:3001"})
+    try {
+      expect(deploymentCloudConfigValues(deployment).firstPartyMiniappsUrl).toBe("https://miniapps.mentraglass.com/")
+    } finally {
+      await saveDeploymentCloudOverrides(deployment, {core: "", runtime: ""})
+    }
   })
 })
 
@@ -133,12 +219,16 @@ it.each(["activate", "returnToMentra", "beginWorkspaceSelection", "clearSelectio
       core: "https://debug.example",
       runtime: "https://debug.example",
     })
-    engine.settings.setManyLocal({ota_version_url: "https://debug.example/ota.json"})
+    engine.settings.setManyLocal({
+      ota_manifest_override_mentra_live: "https://debug.example/ota.json",
+      ota_manifest_override_mentra_live_2: "https://debug.example/ota.json",
+    })
     if (action === "activate") await deploymentStore.activate(workspace)
     else await deploymentStore[action as "returnToMentra" | "beginWorkspaceSelection" | "clearSelection"]()
     expect(engine.settings.get(SETTINGS.cloud_core_url.key)).toBe("")
     expect(engine.settings.get(SETTINGS.cloud_runtime_url.key)).toBe("")
-    expect(engine.settings.get(SETTINGS.ota_version_url.key)).toBe("")
+    expect(engine.settings.get(SETTINGS.ota_manifest_override_mentra_live.key)).toBe("")
+    expect(engine.settings.get(SETTINGS.ota_manifest_override_mentra_live_2.key)).toBe("")
     expect(deploymentDebugOverrides(deploymentStore.getActive()).core).toBeUndefined()
   },
 )
@@ -249,14 +339,14 @@ it.each(["activate", "returnToMentra", "beginWorkspaceSelection", "clearSelectio
       runtime: "https://debug-runtime.example",
     })
     await engine.settings.setManyLocal({
-      ota_version_url: "https://debug-ota.example/version.json",
+      ota_manifest_override_mentra_live: "https://debug-ota.example/version.json",
       cached_required_version: "runtime:99.0.0",
     })
     const keys = [
       "cloud_core_url",
       "cloud_runtime_url",
       "cloud_url_deployment",
-      "ota_version_url",
+      "ota_manifest_override_mentra_live",
       "cached_required_version",
     ]
     const oldValues = Object.fromEntries(keys.map((key) => [key, engine.settings.get(key)]))

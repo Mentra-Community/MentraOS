@@ -33,7 +33,6 @@ import {
 import { forwardToUserSessions } from "../../net/ws";
 import { PROTOCOL_MAJOR } from "@mentra/cloud-protocol/envelope";
 import type {
-  PhotoOptions,
   StreamOptions,
   ManagedStream,
   StreamStatusResult,
@@ -74,10 +73,8 @@ export interface PhotoRequestResult {
  */
 export async function requestPhoto(
   mentraUserId: string,
-  opts: PhotoOptions,
   origin: string,
 ): Promise<PhotoRequestResult> {
-  void opts; // size/compress/etc. are passed to a real provider later
   const provider = getStorageProvider();
   const requestId = `photo_${ulid()}`;
   const key = photoKey(requestId);
@@ -102,6 +99,12 @@ export async function requestPhoto(
   // Completion arrives via the local upload handler (local provider) or the
   // storage-events webhook (r2/s3); both call `completeUpload`.
   return { requestId, uploadUrl: upload.url, readUrl };
+}
+
+/** Whether an upload to this key was requested, and hasn't arrived or expired. */
+export async function isUploadExpected(key: string): Promise<boolean> {
+  const requestId = requestIdFromKey(key);
+  return requestId !== null && (await getRedis().exists(pendingRedisKey(requestId))) === 1;
 }
 
 /**

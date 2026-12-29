@@ -8,6 +8,14 @@ import android.content.Context
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
+import com.mentra.bluetoothsdk.glasseswifi.GlassesWifi
+import com.mentra.bluetoothsdk.sgcs.MentraLiveBase
+import com.mentra.bluetoothsdk.sgcs.MentraLive2
+import com.mentra.glasses.messages.MessageType
+import org.json.JSONObject
+import com.mentra.bluetoothsdk.streaming.StreamSessionState
+import com.mentra.bluetoothsdk.transport.GlassesTransport
 import com.mentra.bluetoothsdk.utils.ControllerTypes
 import com.mentra.bluetoothsdk.utils.PhoneAudioMonitor
 import java.util.Collections
@@ -18,6 +26,9 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 
 class MentraBluetoothSdk private constructor(
@@ -31,8 +42,25 @@ class MentraBluetoothSdk private constructor(
     private val listeners =
         Collections.synchronizedSet(mutableSetOf<MentraBluetoothSdkListener>())
     private val analytics = BluetoothSdkAnalytics(appContext, config.analytics)
+    private val updateCheck =
+        BluetoothSdkUpdateCheck(appContext, config.analytics.surface) { banner, result ->
+            Log.w(UPDATE_LOG_TAG, banner)
+            dispatchToListeners {
+                it.onRawEvent(
+                    "sdk_update_notice",
+                    buildMap {
+                        put("message", banner)
+                        put("status", result.status)
+                        put("installedVersion", BuildConfig.SDK_VERSION)
+                        result.latestVersion?.let { latest -> put("latestVersion", latest) }
+                    },
+                )
+            }
+        }
     private val discoveredDeviceNames = mutableSetOf<String>()
     private val bridgeEventSinkId: String
+    private val photoCaptures = ConcurrentHashMap<String, PhotoCapture>()
+    private val resumeCaptures = { photoCaptures.values.forEach { it.resume() } }
     private val storeListenerId: String
     private val activityLifecycleCallbacks =
         object : Application.ActivityLifecycleCallbacks {
@@ -52,8 +80,7 @@ class MentraBluetoothSdk private constructor(
         }
     private var activityLifecycleCallbacksRegistered = false
     private var suppressDefaultDeviceEvents = false
-    private val streamKeepAliveLock = Any()
-    private var activeStreamKeepAlive: ActiveStreamKeepAlive? = null
+    private val streamSession = StreamSessionState()
     private val pendingPhotoRequests = ConcurrentHashMap<String, PendingResponse<PhotoResponseEvent>>()
     private val pendingCameraStatusRequests = ConcurrentHashMap<String, PendingResponse<CameraStatusEvent>>()
     private val pendingVideoRecordingRequests =
@@ -69,9 +96,22 @@ class MentraBluetoothSdk private constructor(
     private var pendingOtaStart: PendingResponse<OtaStartAckEvent>? = null
     private var pendingStreamStop: PendingStreamStop? = null
     private var pendingWifiScan: PendingWifiScan? = null
+    private var pendingSavedWifiNetworks: PendingSavedWifiNetworks? = null
     private var pendingWifiStatus: PendingWifiStatusRequest? = null
+    private var pendingWifiForget: PendingWifiForgetRequest? = null
     private var pendingHotspotStatus: PendingHotspotStatusRequest? = null
-    private var pendingVersionInfo: PendingResponse<VersionInfoResult>? = null
+    private val hotspotMutex = Mutex()
+    private var pendingVersionInfo: PendingVersionInfoRequest? = null
+    @Volatile private var pendingUnwornPowerOffTimeout: PendingResponse<Map<String, Any>>? = null
+    @Volatile private var pendingUnwornPowerOffTimeoutMs = 0
+    private val unwornPowerOffTimeoutMutex = Mutex()
+    private val micPickupModeMutex = Mutex()
+    // The last wear status and settings told to listeners, to tell them only of changes.
+    private var lastWearStatus: WearStatus? = null
+    private var lastWearSettings: WearSettings? = null
+    private val wearDispatchLock = Any()
+    private val besCrashReports = BesCrashReportWaiters()
+    private val wifiSessionCapabilities = WifiSessionCapabilities()
     @Volatile private var configuredOtaVersionUrl: String? = null
 
     init {
@@ -82,14 +122,21 @@ class MentraBluetoothSdk private constructor(
             application.registerActivityLifecycleCallbacks(activityLifecycleCallbacks)
             activityLifecycleCallbacksRegistered = true
         }
+        deviceManager.asgSessionListeners += resumeCaptures
         bridgeEventSinkId = Bridge.addEventSink { eventName, data -> dispatchBridgeEvent(eventName, data) }
+        // DeviceManager/MentraLive outlive Expo module remounts. glasses_ready already
+        // ran on this BLE session; replay it so startStream does not claim old firmware.
+        deviceManager.sgc?.replayStreamControlReady()
         // Baseline the analytics connection state before subscribing to the store:
         // store updates invoke listeners synchronously on the updating thread, so a
         // connected status observed before the baseline would be reported as a fresh
         // bluetooth_sdk_glasses_connected transition.
         analytics.initializeGlassesStatus(getRawGlassesStatus())
+        lastWearStatus = WearStore.status()
+        lastWearSettings = WearStore.settings()
         storeListenerId = DeviceStore.store.addListener { category, changes -> dispatchStoreUpdate(category, changes) }
         analytics.captureStarted()
+        updateCheck.start()
     }
 
     companion object {
@@ -97,6 +144,22 @@ class MentraBluetoothSdk private constructor(
         private val SCAN_STATE_KEYS = setOf("searching", "searchingController", "searchResults")
         private const val DEFAULT_SCAN_TIMEOUT_MS = 15_000L
         private const val DEFAULT_REQUEST_TIMEOUT_MS = 15_000L
+        // A request's timeout runs from when it leaves the BLE send queue; this bounds the wait
+        // for a queue that never drains.
+        private const val SEND_STALL_GUARD_MS = 30_000L
+        // The transport settles every delivery: ACK, no ACK after its retries, or disconnect.
+        // This only bounds the wait for a send queue that never drains.
+        private const val DELIVERY_STALL_GUARD_MS = 40_000L
+        // The service app answers glasses_ready's request_version within a second or two.
+        private const val CAPABILITIES_WAIT_MS = 10_000L
+        private const val UPDATE_LOG_TAG = "MentraBluetoothSDK"
+        private val MIC_STATE_KEYS = setOf("currentMic", "should_send_transcript", "local_stt_fallback_active")
+        // Mirrors AsgConstants: one active + one coalesced pending FOV update, plus BLE margin.
+        // Keep in sync with ios/Source/MentraBluetoothSDK.swift and the ASG readiness budget.
+        private const val CAMERA_FOV_READY_TIMEOUT_MS = 20_000L
+        private const val CAMERA_FOV_DELIVERY_MARGIN_MS = 5_000L
+        private const val CAMERA_FOV_REQUEST_TIMEOUT_MS =
+            2 * CAMERA_FOV_READY_TIMEOUT_MS + CAMERA_FOV_DELIVERY_MARGIN_MS
         // A photo response is terminal only after capture, encoding, transport, and upload.
         // Max-quality BLE fallback can legitimately exceed the generic command deadline.
         private const val PHOTO_REQUEST_TIMEOUT_MS = 30_000L
@@ -104,11 +167,10 @@ class MentraBluetoothSdk private constructor(
         private const val VIDEO_UPLOAD_STOP_TIMEOUT_MS = 10 * 60 * 1000L
         private const val STREAM_START_TIMEOUT_MS = 30_000L
         private const val STREAM_STOP_TIMEOUT_MS = 15_000L
+        private const val BES_CRASH_REPORTED_TIMEOUT_MS = 10_000L
         private const val OTA_BES_VERSION_WAIT_MS = 5_000L
         private const val OTA_MTK_VERSION_WAIT_MS = 2_000L
         private const val OTA_VERSION_POLL_MS = 100L
-        private const val DEFAULT_STREAM_KEEP_ALIVE_INTERVAL_SECONDS = 5
-        private const val MAX_MISSED_STREAM_KEEP_ALIVE_ACKS = 3
 
         // Stream states the glasses only reach after start_stream has run past
         // stopAllServices() — the point where every older start is actually
@@ -135,18 +197,6 @@ class MentraBluetoothSdk private constructor(
             listener: MentraBluetoothSdkListener,
         ): MentraBluetoothSdk = MentraBluetoothSdk(context, config, listener)
     }
-
-    private data class ActiveStreamKeepAlive(
-        val streamId: String,
-        val intervalMs: Long,
-        var pendingAckId: String? = null,
-        var missedAckCount: Int = 0,
-        var nextTick: Runnable? = null,
-        // Missed-ACK counting only begins once the stream is confirmed live/coming up, so a
-        // slow startup (glasses can't ACK until they reach starting/streaming) can't trip a
-        // false keep-alive timeout before the stream is ever up.
-        var armed: Boolean = false,
-    )
 
     // seq records send order (assigned and handed to the BLE queue under
     // streamStartOrderLock) so that an id-carrying status for a newer start can
@@ -178,6 +228,13 @@ class MentraBluetoothSdk private constructor(
         var uploadSucceeded: Boolean = false,
     )
 
+    private class PendingVersionInfoRequest(
+        val pending: PendingResponse<VersionInfoResult>,
+        val requestId: String,
+    ) {
+        var accumulator = VersionInfoResponseAccumulator(requestId)
+    }
+
     private data class PendingWifiScan(
         val pending: PendingResponse<List<WifiScanResult>>,
         val scanId: String,
@@ -189,15 +246,28 @@ class MentraBluetoothSdk private constructor(
     )
 
     private data class PendingWifiStatusRequest(
-        val operation: WifiStatusOperation,
         val ssid: String,
         val pending: PendingResponse<WifiStatusEvent>,
     )
 
-    private enum class WifiStatusOperation {
-        CONNECT,
-        FORGET,
-    }
+    private data class PendingWifiForgetRequest(
+        val ssid: String,
+        val requestId: String,
+        var sid: String,
+        val epoch: Long,
+        val pending: PendingResponse<WifiForgetResult>,
+        var mode: WifiRequestMode,
+        var commandSent: Boolean = false,
+    )
+
+    private data class PendingSavedWifiNetworks(
+        val requestId: String,
+        var sid: String,
+        val epoch: Long,
+        val pending: PendingResponse<SavedWifiNetworksResult>,
+        var mode: WifiRequestMode,
+        var commandSent: Boolean = false,
+    )
 
     private data class PendingHotspotStatusRequest(
         val enabled: Boolean,
@@ -210,10 +280,15 @@ class MentraBluetoothSdk private constructor(
     // (expo.modules.AsyncFunctionQueue), so a blocked await here froze all
     // miniapp event delivery (Crust.mentraJsDispatchToJs) until the glasses
     // responded. resolve()/reject() stay callable from any thread.
-    private class PendingResponse<T>(
+    private inner class PendingResponse<T>(
         private val operation: String,
+        // The operation without per-request ids, so timeouts group in analytics.
+        private val telemetryOperation: String = operation,
     ) {
         private val deferred = CompletableDeferred<T>()
+
+        // When the request was last asked anew; every waiter's timeout runs from then.
+        @Volatile private var restartedAtMs = Long.MIN_VALUE
 
         fun resolve(value: T) {
             deferred.complete(value)
@@ -223,17 +298,64 @@ class MentraBluetoothSdk private constructor(
             deferred.completeExceptionally(error)
         }
 
-        suspend fun await(timeoutMs: Long = DEFAULT_REQUEST_TIMEOUT_MS): T {
-            // All response types are non-null, so a null from withTimeoutOrNull
-            // can only mean the deadline elapsed. A rejected deferred rethrows
-            // its error from await() and propagates out unchanged.
-            return withTimeoutOrNull(timeoutMs) { deferred.await() }
-                ?: throw BluetoothSdkException(
-                    "request_timeout",
-                    "$operation timed out waiting for glasses response.",
-                )
+        /** Give every waiter its whole timeout again from now, for a request asked anew. */
+        fun restartTimeout() {
+            restartedAtMs = monotonicMs()
         }
+
+        // Monotonic, so a clock change during a request can't move its deadline.
+        private fun monotonicMs() = System.nanoTime() / 1_000_000
+
+        /**
+         * Waits for the glasses' reply. The timeout runs from when the request has left the BLE
+         * send queue, not from now: right after connect a request can wait seconds behind other
+         * paced writes. If the queue never drains, [SEND_STALL_GUARD_MS] more ends the wait.
+         */
+        suspend fun await(timeoutMs: Long = DEFAULT_REQUEST_TIMEOUT_MS): T {
+            val calledAtMs = monotonicMs()
+            val sentAtMs = CompletableDeferred<Long>()
+            val sgc = deviceManager.sgc
+            if (sgc == null) sentAtMs.complete(calledAtMs)
+            else sgc.afterQueuedWritesSent { sentAtMs.complete(monotonicMs()) }
+            while (true) {
+                val sent = sentAtMs.isCompleted
+                val deadlineMs =
+                    if (sent) maxOf(sentAtMs.await(), restartedAtMs) + timeoutMs
+                    else calledAtMs + timeoutMs + SEND_STALL_GUARD_MS
+                val remainingMs = deadlineMs - monotonicMs()
+                if (remainingMs <= 0) break
+                // All response types are non-null, so a null means the deadline elapsed or the
+                // request just left the queue; the loop then recomputes the deadline. A rejected
+                // deferred rethrows its error from await() and propagates out unchanged.
+                withTimeoutOrNull(remainingMs) {
+                    select<T?> {
+                        deferred.onAwait { it }
+                        if (!sent) sentAtMs.onAwait { null }
+                    }
+                }?.let { return it }
+            }
+            analytics.recordUsage { requestTimedOut(telemetryOperation) }
+            throw BluetoothSdkException(
+                "request_timeout",
+                "$operation timed out waiting for glasses response.",
+            )
+        }
+
     }
+
+    /**
+     * The glasses' gallery: list the captures on the glasses, fetch their files over the glasses
+     * transport, and acknowledge them so the glasses move them to their trash. See [GlassesGallery].
+     */
+    val gallery: GlassesGallery by lazy { GlassesGallery(GlassesTransport.shared) }
+
+    /**
+     * The phone's Wi-Fi link to the glasses: hold it for photos, files and updates that need more
+     * than Bluetooth carries, and make requests to the glasses over it. See [GlassesWifi].
+     */
+    val glassesWifi: GlassesWifi
+        get() = glassesWifiInstance.value
+    private val glassesWifiInstance = lazy { GlassesWifi(appContext, this) }
 
     fun addListener(listener: MentraBluetoothSdkListener) {
         listeners.add(listener)
@@ -279,7 +401,7 @@ class MentraBluetoothSdk private constructor(
         }
         suppressDefaultDeviceEvents = true
         try {
-            DeviceStore.apply(ObservableStore.BLUETOOTH_CATEGORY, "default_wearable", device.model.deviceType)
+            DeviceStore.apply(ObservableStore.BLUETOOTH_CATEGORY, "default_wearable", device.productName)
             DeviceStore.apply(ObservableStore.BLUETOOTH_CATEGORY, "device_name", device.name)
             DeviceStore.apply(ObservableStore.BLUETOOTH_CATEGORY, "device_address", device.address ?: "")
             DeviceStore.apply(ObservableStore.BLUETOOTH_CATEGORY, "project_name", device.projectName ?: "")
@@ -292,7 +414,7 @@ class MentraBluetoothSdk private constructor(
         dispatchDefaultDeviceChanged()
     }
 
-    fun clearDefaultDevice() {
+    private fun clearDefaultDevice() {
         suppressDefaultDeviceEvents = true
         try {
             DeviceStore.apply(ObservableStore.BLUETOOTH_CATEGORY, "default_wearable", "")
@@ -309,12 +431,25 @@ class MentraBluetoothSdk private constructor(
     }
 
     fun startScan(model: DeviceModel) {
+        startScan(model.deviceType)
+    }
+
+    /**
+     * [productModel] is the product the person picked, including Mentra Live 2. The Bluetooth
+     * implementation is still Mentra Live; collapsing the string here would store Live 1.
+     */
+    fun startScan(productModel: String) {
+        if (productModel == com.mentra.bluetoothsdk.utils.DeviceTypes.UNSUPPORTED) {
+            Bridge.log("SDK: not scanning for an unsupported Mentra product")
+            return
+        }
+        val model = DeviceModel.fromDeviceType(productModel)
         if (model != DeviceModel.SIMULATED) {
             requireBluetoothReady("scan for glasses")
         }
         discoveredDeviceNames.clear()
         DeviceStore.apply(ObservableStore.BLUETOOTH_CATEGORY, "searching", true)
-        deviceManager.findCompatibleDevices(model.deviceType)
+        deviceManager.findCompatibleDevices(productModel)
     }
 
     fun stopScan() {
@@ -401,7 +536,12 @@ class MentraBluetoothSdk private constructor(
         try {
             emitResults(emptyList())
             startScan(model)
-            emitResults(getRawBluetoothStatus().searchResults.filter { it.model == model })
+            emitResults(
+                    getRawBluetoothStatus().searchResults.filter {
+                        it.model == model ||
+                                (it.model == DeviceModel.UNSUPPORTED && model == DeviceModel.MENTRA_LIVE)
+                    }
+            )
             mainHandler.postDelayed(timeoutRunnable, normalizedTimeoutMs)
             return session
         } catch (error: Throwable) {
@@ -415,6 +555,12 @@ class MentraBluetoothSdk private constructor(
 
     @JvmOverloads
     fun connect(device: Device, options: ConnectOptions = ConnectOptions()) {
+        if (device.model == DeviceModel.UNSUPPORTED) {
+            throw BluetoothSdkException(
+                    "unsupported_mentra_product",
+                    "This Mentra product needs a newer app.",
+            )
+        }
         if (device.model != DeviceModel.SIMULATED) {
             requireBluetoothReady("connect to glasses")
         }
@@ -450,7 +596,7 @@ class MentraBluetoothSdk private constructor(
                 )
             }
         }
-        DeviceStore.apply(ObservableStore.BLUETOOTH_CATEGORY, "pending_wearable", device.model.deviceType)
+        DeviceStore.apply(ObservableStore.BLUETOOTH_CATEGORY, "pending_wearable", device.productName)
         deviceManager.connectByName(device.name)
     }
 
@@ -472,6 +618,7 @@ class MentraBluetoothSdk private constructor(
     }
 
     fun cancelConnectionAttempt() {
+        analytics.noteDisconnectRequested(BluetoothSdkAnalyticsTracker.DISCONNECT_CANCEL)
         DeviceStore.apply(ObservableStore.BLUETOOTH_CATEGORY, "pending_device_name", "")
         DeviceStore.apply(ObservableStore.BLUETOOTH_CATEGORY, "pending_device_address", "")
         DeviceStore.apply(ObservableStore.BLUETOOTH_CATEGORY, "pending_device_secure_pairing_capable", "")
@@ -483,6 +630,7 @@ class MentraBluetoothSdk private constructor(
     }
 
     fun disconnect() {
+        analytics.noteDisconnectRequested(BluetoothSdkAnalyticsTracker.DISCONNECT_USER)
         DeviceStore.apply(ObservableStore.BLUETOOTH_CATEGORY, "pending_device_name", "")
         DeviceStore.apply(ObservableStore.BLUETOOTH_CATEGORY, "pending_device_address", "")
         DeviceStore.apply(ObservableStore.BLUETOOTH_CATEGORY, "pending_device_secure_pairing_capable", "")
@@ -490,7 +638,14 @@ class MentraBluetoothSdk private constructor(
     }
 
     fun forget() {
+        analytics.noteDisconnectRequested(BluetoothSdkAnalyticsTracker.DISCONNECT_FORGET)
         deviceManager.forget()
+    }
+
+    /** Unpair the glasses: disconnect, forget the default device and, on Mentra Live, remove the phone's Bluetooth bond. */
+    suspend fun unpair(removeBond: Boolean = false) {
+        analytics.noteDisconnectRequested(BluetoothSdkAnalyticsTracker.DISCONNECT_FORGET)
+        deviceManager.unpair(removeBond)
     }
 
     @JvmOverloads
@@ -570,6 +725,29 @@ class MentraBluetoothSdk private constructor(
         DeviceStore.apply(ObservableStore.BLUETOOTH_CATEGORY, "screen_disabled", disabled)
     }
 
+    /**
+     * Enable or disable persistent, unauthenticated HTTP gallery access on the glasses' Wi-Fi.
+     * Defaults off and survives glasses restarts. Only enable on a trusted network.
+     * The ack reports saved enabled state and current listening/url separately.
+     *
+     * Undocumented on purpose: kept only for the factory clients that already pull their photos
+     * over the site Wi-Fi. Use [gallery] instead.
+     */
+    suspend fun setGalleryServerEnabled(enabled: Boolean): SettingsAckEvent =
+        performSettingsCommand(
+            setting = "gallery_server",
+            updateStore = {},
+            send = { requestId -> deviceManager.sendGalleryServerEnabled(requestId, enabled) },
+        )
+
+    /** Disable a stock action while retaining touch events. Reset by BES on BLE disconnect. */
+    suspend fun setTouchGestureDefaultBehaviorEnabled(gesture: TouchGesture, enabled: Boolean): SettingsAckEvent =
+        performSettingsCommand(
+            setting = "touch_gesture_default",
+            updateStore = {},
+            send = { requestId -> deviceManager.sendTouchGestureDefaultBehaviorEnabled(requestId, gesture, enabled) },
+        )
+
     suspend fun setGalleryModeEnabled(enabled: Boolean): SettingsAckEvent =
         performSettingsCommand(
             setting = "gallery_mode",
@@ -587,7 +765,12 @@ class MentraBluetoothSdk private constructor(
         pendingSettingsRequests[requestId] = pending
         try {
             send(requestId)
-            val ack = pending.await()
+            val timeoutMs = if (setting == "camera_fov" || setting == "camera_fov_override") {
+                CAMERA_FOV_REQUEST_TIMEOUT_MS
+            } else {
+                DEFAULT_REQUEST_TIMEOUT_MS
+            }
+            val ack = pending.await(timeoutMs)
             updateStore(ack)
             return ack
         } finally {
@@ -599,14 +782,152 @@ class MentraBluetoothSdk private constructor(
         DeviceStore.apply(ObservableStore.BLUETOOTH_CATEGORY, "voice_activity_detection_enabled", enabled)
     }
 
+    /**
+     * Mentra Live 2 only. How sure Voice Activity Detection must be that someone is speaking before
+     * the glasses send audio. It matters only while [setVoiceActivityDetectionEnabled] is on.
+     * [VoiceActivityDetectionStrictness.MEDIUM] by default; the SDK resends its value on every
+     * connection and forgets it when the app restarts. Returns once queued, without waiting for the
+     * glasses to confirm.
+     *
+     * Throws [BluetoothSdkException] `unsupported` when other glasses are connected. With none
+     * connected the value waits for the next connection, and glasses without the setting ignore it.
+     */
+    fun setVoiceActivityDetectionStrictness(strictness: VoiceActivityDetectionStrictness) {
+        val sgc = deviceManager.sgc
+        if (sgc != null && getRawGlassesStatus().connected && !sgc.voiceActivityDetectionStrictnessSupported) {
+            throw BluetoothSdkException(
+                "unsupported",
+                "The connected glasses don't have a Voice Activity Detection strictness.",
+            )
+        }
+        DeviceStore.apply(
+            ObservableStore.BLUETOOTH_CATEGORY,
+            "voice_activity_detection_strictness",
+            strictness.value,
+        )
+    }
+
+    /**
+     * Mentra Live 2 with firmware that has the modes. What the microphones pick up: the wearer's
+     * voice ([MicPickupMode.VOICE_ISOLATION], the glasses' default) or everything around them
+     * ([MicPickupMode.EVERYWHERE], the three microphones added together). Returns the mode the
+     * glasses confirm. Once confirmed, the SDK resends it on every connection and forgets it when
+     * the app restarts.
+     *
+     * Throws [BluetoothSdkException] `unsupported` when the connected glasses or their firmware
+     * don't have the modes (or none are connected), `request_timeout` without a reply.
+     */
+    suspend fun setMicPickupMode(mode: MicPickupMode): MicPickupMode {
+        val sgc = deviceManager.sgc
+        if (sgc == null || !getRawGlassesStatus().connected) {
+            throw BluetoothSdkException("unsupported", "No glasses are connected to set the mic pickup mode on.")
+        }
+        return micPickupModeMutex.withLock {
+            val pending = PendingResponse<MicPickupMode>("set the mic pickup mode")
+            sgc.sendMicPickupMode(mode.value) { confirmed, code ->
+                if (confirmed == mode.value) {
+                    pending.resolve(mode)
+                } else {
+                    pending.reject(
+                        BluetoothSdkException(
+                            if (code == "timeout") "request_timeout" else code ?: "failed",
+                            "The glasses didn't set the mic pickup mode to ${mode.value} (${code ?: "they kept $confirmed"}).",
+                        ),
+                    )
+                }
+            }
+            pending.await().also {
+                DeviceStore.set(ObservableStore.BLUETOOTH_CATEGORY, "mic_pickup_mode", it.value)
+            }
+        }
+    }
+
     fun setLoudnessGateEnabled(enabled: Boolean) {
         DeviceStore.apply(ObservableStore.BLUETOOTH_CATEGORY, "loudness_gate_enabled", enabled)
+    }
+
+    /**
+     * Mentra Live only. Wear detection: a sound on put-on, no taps or swipes while unworn, media
+     * paused on removal and resumed on put-on, calls moved to the phone. On by default; the SDK
+     * resends its value on every connection and forgets it when the app restarts.
+     */
+    fun setWearDetectionEnabled(enabled: Boolean) {
+        DeviceStore.apply(ObservableStore.BLUETOOTH_CATEGORY, "wear_detection_enabled", enabled)
+    }
+
+    /**
+     * Mentra Live only. Power the glasses off once they've been unworn for the unworn power-off
+     * timeout (20 minutes unless [setUnwornPowerOffTimeout] changed it). Off by default; the SDK
+     * resends its value on every connection and forgets it when the app restarts.
+     */
+    fun setUnwornPowerOffEnabled(enabled: Boolean) {
+        DeviceStore.apply(ObservableStore.BLUETOOTH_CATEGORY, "unworn_power_off_enabled", enabled)
+    }
+
+    /** Whether the glasses are worn, and when that last changed. */
+    fun getWearStatus(): WearStatus = WearStore.status()
+
+    /** The wear settings the SDK holds, the timeout the glasses reported, and what they support. */
+    fun getWearSettings(): WearSettings = WearStore.settings()
+
+    /**
+     * Mentra Live and Mentra Live 2 with newer firmware ([WearSupport.unwornPowerOffTimeout]). How
+     * long the glasses stay on unworn before the unworn power-off, in milliseconds, from one minute
+     * (60_000) to one day (86_400_000). The glasses keep it, through reboots and other phones: it is
+     * sent once and not again on connect. Returns the value the glasses confirm.
+     *
+     * Throws [BluetoothSdkException] `out_of_range` outside that range or when the glasses refuse
+     * the value, `unsupported` when the connected glasses can't take it, `request_timeout` without a
+     * reply.
+     */
+    suspend fun setUnwornPowerOffTimeout(ms: Int): Int {
+        if (ms < WearStore.TIMEOUT_MIN_MS || ms > WearStore.TIMEOUT_MAX_MS) {
+            throw BluetoothSdkException(
+                "out_of_range",
+                "The unworn power-off timeout must be ${WearStore.TIMEOUT_MIN_MS}..${WearStore.TIMEOUT_MAX_MS} ms, not $ms.",
+            )
+        }
+        val sgc = deviceManager.sgc
+        if (sgc == null || !getRawGlassesStatus().connected || !sgc.unwornPowerOffTimeoutSupported) {
+            throw BluetoothSdkException(
+                "unsupported",
+                "The connected glasses can't set the unworn power-off timeout (none connected, or older firmware).",
+            )
+        }
+        return unwornPowerOffTimeoutMutex.withLock {
+            val pending = PendingResponse<Map<String, Any>>("set the unworn power-off timeout")
+            pendingUnwornPowerOffTimeoutMs = ms
+            pendingUnwornPowerOffTimeout = pending
+            try {
+                sgc.sendUnwornPowerOffTimeout(ms)
+                val reply = pending.await()
+                val confirmed = (reply["ms"] as? Number)?.toInt() ?: 0
+                val code = reply["code"] as? String
+                if (code != null) {
+                    // No value came back: an older Mentra Live 2 BES that doesn't know the type,
+                    // or no answer.
+                    throw BluetoothSdkException(
+                        if (code == "unknown_type") "unsupported" else code,
+                        "The glasses didn't set the unworn power-off timeout ($code).",
+                    )
+                }
+                if (reply["ok"] != true) {
+                    throw BluetoothSdkException(
+                        "out_of_range",
+                        "The glasses refused an unworn power-off timeout of $ms ms; they keep $confirmed ms.",
+                    )
+                }
+                confirmed
+            } finally {
+                if (pendingUnwornPowerOffTimeout === pending) pendingUnwornPowerOffTimeout = null
+            }
+        }
     }
 
     @Deprecated(
         message =
             "Sticky action-button photo presets are deprecated. Prefer per-request " +
-                "requestPhoto(...) options (e.g. mode=TEXT for text sensor size/crop, or explicit per-shot fields). " +
+                "uploadPhoto(...) options (e.g. mode=TEXT for text sensor size/crop, or explicit per-shot fields). " +
                 "This method still works but will be removed in a future release.",
     )
     suspend fun setPhotoCaptureDefaults(settings: PhotoCaptureDefaults): SettingsAckEvent =
@@ -654,7 +975,7 @@ class MentraBluetoothSdk private constructor(
                     DeviceStore.set(ObservableStore.BLUETOOTH_CATEGORY, "button_photo_iso_cap", it)
                 }
                 settings.compress?.let {
-                    DeviceStore.set(ObservableStore.BLUETOOTH_CATEGORY, "button_photo_compress", it)
+                    DeviceStore.set(ObservableStore.BLUETOOTH_CATEGORY, "button_photo_compress", it.value)
                 }
                 settings.sound?.let {
                     DeviceStore.set(ObservableStore.BLUETOOTH_CATEGORY, "button_photo_sound", it)
@@ -704,20 +1025,6 @@ class MentraBluetoothSdk private constructor(
             mapOf("fov" to result.fov, "roi_position" to result.roiPosition.value),
         )
         return result
-    }
-
-    /**
-     * Compatibility path for ASG clients that support only the older one-way FOV command.
-     * It resolves once the setting is queued to BLE because those clients never acknowledge it.
-     */
-    fun setLegacyCameraFov(fov: CameraFov): CameraFovResult {
-        deviceManager.sendLegacyCameraFovSetting(fov.fov, fov.roiPosition.value)
-        return CameraFovResult("legacy", fov.fov, fov.roiPosition, System.currentTimeMillis())
-    }
-
-    /** Restores the persistent base FOV through the acknowledgement-free compatibility path. */
-    fun restoreLegacyCameraFov() {
-        deviceManager.restoreLegacyCameraFovSetting()
     }
 
     suspend fun setCameraFovOverride(leaseId: String, fov: CameraFov, ttlMs: Int): CameraFovResult {
@@ -796,6 +1103,18 @@ class MentraBluetoothSdk private constructor(
         DeviceStore.apply(ObservableStore.BLUETOOTH_CATEGORY, "preferred_mic", preferredMic.value)
     }
 
+    /**
+     * Lock microphone selection to one source until it is released with `null`.
+     *
+     * Distinct from [setPreferredMic]: a preference is a ranking the SDK may fall through, while a
+     * pin forbids the fallback. It exists for consumers that told a remote party which microphone
+     * they are hearing — an ACS call — where quietly substituting the phone microphone is worse
+     * than no audio at all. Only `"glasses"` is supported.
+     */
+    fun setMicSourcePin(source: String?) {
+        deviceManager.setMicSourcePin(source)
+    }
+
     fun setOwnAppAudioPlaying(playing: Boolean) {
         PhoneAudioMonitor.getInstance(appContext).setOwnAppAudioPlaying(playing)
     }
@@ -808,7 +1127,17 @@ class MentraBluetoothSdk private constructor(
         return GlassesMediaVolumeSetResult.fromMap(deviceManager.setGlassesMediaVolumeBlocking(level))
     }
 
+    private val live2Requests: Live2Requests?
+        get() = if (deviceManager.sgc is MentraLive2) Live2Requests(GlassesTransport.shared) else null
+
     suspend fun requestWifiScan(): List<WifiScanResult> {
+        live2Requests?.let { requests ->
+            val id = UUID.randomUUID().toString()
+            Bridge.claimWifiScanResults(id)
+            val results = requests.scan()
+            Bridge.updateWifiScanResults(results.map { it.toMap() }, true, id)
+            return results
+        }
         val pending = PendingResponse<List<WifiScanResult>>("WiFi scan request")
         val request = PendingWifiScan(pending, scanId = "scan-${UUID.randomUUID()}", waiters = 1)
         val existing =
@@ -872,19 +1201,32 @@ class MentraBluetoothSdk private constructor(
     }
 
     suspend fun sendWifiCredentials(ssid: String, password: String): WifiStatusEvent {
+        (deviceManager.sgc as? MentraLive2)?.let { live ->
+            return withUsageOutcome(
+                { latencyMs, errorCode, _ -> analytics.recordUsage { wifiSetupSettled(latencyMs, errorCode) } },
+            ) {
+                val body = Live2Requests(GlassesTransport.shared).ask(MessageType.CONNECT_WIFI,
+                    JSONObject().put("ssid", ssid).put("password", password), timeoutMs = 30_000)
+                live.applyWifiAnswer(body)
+            }
+        }
         val pending = PendingResponse<WifiStatusEvent>("WiFi connect request")
         synchronized(oneShotLock) {
-            if (pendingWifiStatus != null) {
+            if (pendingWifiStatus != null || pendingWifiForget != null) {
                 throw BluetoothSdkException(
                     "request_in_flight",
                     "A WiFi status command is already waiting for a glasses response.",
                 )
             }
-            pendingWifiStatus = PendingWifiStatusRequest(WifiStatusOperation.CONNECT, ssid, pending)
+            pendingWifiStatus = PendingWifiStatusRequest(ssid, pending)
         }
         try {
-            deviceManager.sendWifiCredentials(ssid, password)
-            return pending.await()
+            return withUsageOutcome(
+                { latencyMs, errorCode, _ -> analytics.recordUsage { wifiSetupSettled(latencyMs, errorCode) } },
+            ) {
+                deviceManager.sendWifiCredentials(ssid, password)
+                pending.await()
+            }
         } finally {
             synchronized(oneShotLock) {
                 if (pendingWifiStatus?.pending === pending) {
@@ -894,73 +1236,210 @@ class MentraBluetoothSdk private constructor(
         }
     }
 
-    suspend fun forgetWifiNetwork(ssid: String): WifiStatusEvent {
-        val pending = PendingResponse<WifiStatusEvent>("WiFi forget request")
+    suspend fun forgetWifiNetwork(ssid: String): WifiForgetResult {
+        if (!wifiSsidIsValid(ssid)) {
+            throw BluetoothSdkException("invalid_ssid", "WiFi SSID cannot be empty.")
+        }
+        live2Requests?.let { return it.forget(ssid) }
+        val pending = PendingResponse<WifiForgetResult>("WiFi forget request")
+        val requestId = "forget-${UUID.randomUUID()}"
+        lateinit var request: PendingWifiForgetRequest
         synchronized(oneShotLock) {
-            if (pendingWifiStatus != null) {
+            if (pendingWifiStatus != null || pendingWifiForget != null) {
                 throw BluetoothSdkException(
                     "request_in_flight",
                     "A WiFi status command is already waiting for a glasses response.",
                 )
             }
-            pendingWifiStatus = PendingWifiStatusRequest(WifiStatusOperation.FORGET, ssid, pending)
+            request =
+                PendingWifiForgetRequest(
+                    ssid = ssid,
+                    requestId = requestId,
+                    sid = wifiSessionCapabilities.sessionId,
+                    epoch = wifiSessionCapabilities.epoch,
+                    pending = pending,
+                    mode = wifiSessionCapabilities.forgetMode(),
+                )
+            pendingWifiForget = request
         }
         try {
-            deviceManager.forgetWifiNetwork(ssid)
+            dispatchWifiForgetIfReady(request)
             return pending.await()
+        } catch (error: BluetoothSdkException) {
+            if (error.code == "request_timeout" && synchronized(oneShotLock) { request.mode == WifiRequestMode.DISCOVERING }) {
+                throw BluetoothSdkException(WIFI_CAPABILITY_NEGOTIATION_TIMEOUT_CODE, "WiFi capability negotiation timed out.")
+            }
+            throw error
         } finally {
             synchronized(oneShotLock) {
-                if (pendingWifiStatus?.pending === pending) {
-                    pendingWifiStatus = null
+                if (pendingWifiForget === request) {
+                    pendingWifiForget = null
                 }
             }
         }
     }
 
-    suspend fun setHotspotState(enabled: Boolean): HotspotStatusEvent {
-        val pending = PendingResponse<HotspotStatusEvent>("hotspot ${if (enabled) "enable" else "disable"} request")
+    suspend fun getSavedWifiNetworks(): SavedWifiNetworksResult {
+        live2Requests?.let { return it.saved() }
+        val requestId = "saved-${UUID.randomUUID()}"
+        val pending = PendingResponse<SavedWifiNetworksResult>("Saved WiFi networks request")
+        var request: PendingSavedWifiNetworks? = null
+        var unsupported: SavedWifiNetworksResult? = null
         synchronized(oneShotLock) {
-            if (pendingHotspotStatus != null) {
+            if (pendingSavedWifiNetworks != null) {
                 throw BluetoothSdkException(
                     "request_in_flight",
-                    "A hotspot command is already waiting for a glasses response.",
+                    "A saved WiFi networks request is already waiting for a glasses response.",
                 )
             }
-            pendingHotspotStatus = PendingHotspotStatusRequest(enabled, pending)
+            val snapshot = wifiSessionCapabilities.savedNetworksRequestSnapshot()
+            if (snapshot.mode == WifiRequestMode.LEGACY || snapshot.mode == WifiRequestMode.UNSUPPORTED) {
+                unsupported =
+                    SavedWifiNetworksResult(
+                        outcome = SavedWifiNetworksOutcome.UNSUPPORTED,
+                        networks = emptyList(),
+                        error = "saved_wifi_networks_unsupported",
+                    )
+                return@synchronized
+            }
+            request =
+                PendingSavedWifiNetworks(
+                    requestId = requestId,
+                    sid = snapshot.sessionId,
+                    epoch = snapshot.epoch,
+                    pending = pending,
+                    mode = snapshot.mode,
+                )
+            pendingSavedWifiNetworks = request
         }
+        unsupported?.let { return it }
+        val activeRequest = checkNotNull(request)
         try {
-            deviceManager.setHotspotState(enabled)
+            dispatchSavedWifiNetworksIfReady(activeRequest)
             return pending.await()
+        } catch (error: BluetoothSdkException) {
+            if (error.code == "request_timeout" && synchronized(oneShotLock) { activeRequest.mode == WifiRequestMode.DISCOVERING }) {
+                throw BluetoothSdkException(WIFI_CAPABILITY_NEGOTIATION_TIMEOUT_CODE, "WiFi capability negotiation timed out.")
+            }
+            throw error
         } finally {
             synchronized(oneShotLock) {
-                if (pendingHotspotStatus?.pending === pending) {
-                    pendingHotspotStatus = null
+                if (pendingSavedWifiNetworks === activeRequest) {
+                    pendingSavedWifiNetworks = null
                 }
             }
         }
     }
 
-    fun setWifiAdbState(enabled: Boolean) {
-        deviceManager.setWifiAdbState(enabled)
+    suspend fun setHotspotState(enabled: Boolean): HotspotStatusEvent = setHotspotState(enabled, false)
+
+    internal suspend fun setHotspotState(enabled: Boolean, updateBootstrap: Boolean): HotspotStatusEvent {
+        // SoftAP teardown disables from the transport and again from the host
+        // barrier. Throwing request_in_flight on the second disable recorded a
+        // cleanup error that refused the next join. Queue instead: same-state
+        // and opposite-state both wait their turn, then send.
+        return hotspotMutex.withLock {
+            val live = deviceManager.sgc as? MentraLive2
+            if (live != null && !updateBootstrap) {
+                return@withLock withUsageOutcome(
+                    { latencyMs, errorCode, _ ->
+                        if (enabled) analytics.recordUsage { hotspotStartSettled(latencyMs, errorCode) }
+                    },
+                ) {
+                    val body = Live2Requests(GlassesTransport.shared).ask(MessageType.SET_HOTSPOT, JSONObject().put("enabled", enabled))
+                    live.applyHotspotAnswer(body)
+                }
+            }
+            val pending = PendingResponse<HotspotStatusEvent>("hotspot ${if (enabled) "enable" else "disable"} request")
+            synchronized(oneShotLock) {
+                pendingHotspotStatus = PendingHotspotStatusRequest(enabled, pending)
+            }
+            try {
+                withUsageOutcome(
+                    { latencyMs, errorCode, _ ->
+                        if (enabled) analytics.recordUsage { hotspotStartSettled(latencyMs, errorCode) }
+                    },
+                ) {
+                    deviceManager.setHotspotState(enabled)
+                    pending.await()
+                }
+            } finally {
+                synchronized(oneShotLock) {
+                    if (pendingHotspotStatus?.pending === pending) {
+                        pendingHotspotStatus = null
+                    }
+                }
+            }
+        }
     }
 
-    fun setSystemTime(timestampMs: Long) {
-        deviceManager.setSystemTime(timestampMs)
+    /** Returns once the glasses received it; they send no other answer. */
+    suspend fun setWifiAdbState(enabled: Boolean, expectedBluetoothMac: String? = null) =
+        sendDelivered("set Wi-Fi debugging") { deviceManager.setWifiAdbState(enabled, expectedBluetoothMac) }
+
+    /** Returns once the glasses received it; they send no other answer. */
+    suspend fun setSystemTime(timestampMs: Long) =
+        sendDelivered("set the glasses' clock") { deviceManager.setSystemTime(timestampMs) }
+
+    /**
+     * For a command the glasses never answer: returns once they acknowledged receiving it
+     * (`msg_ack`), not when it was queued, and throws if it was never delivered.
+     */
+    /** A command refusal ends the wait immediately. The normal status/file completes an accepted operation. */
+    private fun sendCommand(rejected: (Throwable) -> Unit, send: () -> Unit) {
+        val live = deviceManager.sgc as? MentraLiveBase
+        if (live != null) live.sendCommand(rejected, send) else send()
     }
 
-    suspend fun requestPhoto(request: PhotoRequest): PhotoResponseEvent {
+    private suspend fun sendDelivered(operation: String, send: () -> Unit) {
+        val delivered = CompletableDeferred<Boolean>()
+        val sgc = deviceManager.sgc
+        if (sgc == null) {
+            send()
+            delivered.complete(true)
+        } else {
+            sgc.sendForDelivery(send) { delivered.complete(it) }
+        }
+        if (withTimeoutOrNull(DELIVERY_STALL_GUARD_MS) { delivered.await() } != true) {
+            throw BluetoothSdkException("not_delivered", "Could not $operation: the glasses didn't receive it.")
+        }
+    }
+
+    /**
+     * A photo sent to [PhotoRequest.webhookUrl]: uploaded by the glasses over their own Wi-Fi, or
+     * relayed by the phone over Bluetooth. A photo kept on the phone is [takePhoto].
+     */
+    suspend fun uploadPhoto(request: PhotoRequest): PhotoResponseEvent {
         val routedRequest =
             nonBlankRequestId(request.requestId)
                 ?.let { if (it == request.requestId) request else request.copy(requestId = it) }
                 ?: request.copy(requestId = generatedCameraRequestId("photo"))
         Bridge.log(
-            "NATIVE: PHOTO PIPELINE [3b/6] MentraBluetoothSdk.requestPhoto requestId=${routedRequest.requestId}"
+            "NATIVE: PHOTO PIPELINE [3b/6] MentraBluetoothSdk.uploadPhoto requestId=${routedRequest.requestId}"
         )
-        val pending = PendingResponse<PhotoResponseEvent>("photo request ${routedRequest.requestId}")
+        val pending = PendingResponse<PhotoResponseEvent>("photo request ${routedRequest.requestId}", "photo request")
         pendingPhotoRequests[routedRequest.requestId] = pending
         try {
-            deviceManager.requestPhoto(routedRequest)
-            return pending.await(PHOTO_REQUEST_TIMEOUT_MS)
+            return withUsageOutcome(
+                { latencyMs, errorCode, event ->
+                    val fileSizeBytes = (event?.response as? PhotoResponse.Success)?.fileSizeBytes
+                    analytics.recordUsage {
+                        photoSettled(
+                            size = routedRequest.size.value,
+                            mode = routedRequest.mode.value,
+                            compress = routedRequest.compress.value,
+                            save = routedRequest.save,
+                            transferMethod = routedRequest.transferMethod,
+                            latencyMs = latencyMs,
+                            fileSizeBytes = fileSizeBytes,
+                            errorCode = errorCode,
+                        )
+                    }
+                },
+            ) {
+                sendCommand(pending::reject) { deviceManager.uploadPhoto(routedRequest) }
+                pending.await(PHOTO_REQUEST_TIMEOUT_MS)
+            }
         } finally {
             pendingPhotoRequests.remove(routedRequest.requestId, pending)
         }
@@ -976,7 +1455,7 @@ class MentraBluetoothSdk private constructor(
         mfnr: Boolean? = null,
     ): CameraStatusEvent {
         val effectiveRequestId = nonBlankRequestId(requestId) ?: generatedCameraRequestId("warm")
-        val pending = PendingResponse<CameraStatusEvent>("camera warm up $effectiveRequestId")
+        val pending = PendingResponse<CameraStatusEvent>("camera warm up $effectiveRequestId", "camera warm up")
         // Guard against a concurrent warm-up reusing the same requestId: a blind put would overwrite
         // (and strand) the first caller's continuation until it times out. Reject the duplicate.
         if (pendingCameraStatusRequests.putIfAbsent(effectiveRequestId, pending) != null) {
@@ -986,20 +1465,178 @@ class MentraBluetoothSdk private constructor(
             )
         }
         try {
-            deviceManager.warmUpCamera(effectiveRequestId, size, mode, exposureTimeNs, durationMs, zsl, mfnr)
+            sendCommand(pending::reject) { deviceManager.warmUpCamera(effectiveRequestId, size, mode, exposureTimeNs, durationMs, zsl, mfnr) }
             return pending.await()
         } finally {
             pendingCameraStatusRequests.remove(effectiveRequestId, pending)
         }
     }
 
-    fun stopCameraWarmUp(requestId: String) {
+    private val captureGlasses =
+        object : PhotoCapture.Glasses {
+            override fun fetch(request: PhotoRequest, preview: Boolean) {
+                val capture = photoCaptures[request.requestId] ?: return
+                sendCommand(capture::onFetchRejected) { deviceManager.fetchPhoto(request, preview) }
+            }
+
+            override fun release(requestId: String) = deviceManager.releasePhotos(listOf(requestId))
+
+            override fun forget(requestId: String) {
+                photoCaptures.remove(requestId)
+            }
+        }
+
+    /** A photo kept on the phone, whole, with no preview: [capturePhoto], its [PhotoCapture.photo], then its release. */
+    suspend fun takePhoto(request: PhotoRequest): PhotoResponseEvent {
+        val capture = capturePhoto(request.copy(preview = false))
+        try {
+            return capture.photo()
+        } finally {
+            capture.release()
+        }
+    }
+
+    /**
+     * Take a photo that is kept on the phone, in stages: see [PhotoCapture]. Any number can be in
+     * flight: the glasses refuse a capture only while another one is being taken (`CAMERA_BUSY`),
+     * unless it asks to wait ([PhotoRequest.queue]).
+     */
+    suspend fun capturePhoto(request: PhotoRequest): PhotoCapture {
+        val routed =
+            nonBlankRequestId(request.requestId)
+                ?.let { if (it == request.requestId) request else request.copy(requestId = it) }
+                ?: request.copy(requestId = generatedCameraRequestId("photo"))
+        return startCapture(routed, deferredPhotosVersion() >= PhotoCapture.DEFERRED_PHOTOS_VERSION)
+    }
+
+    private fun startCapture(request: PhotoRequest, deferred: Boolean): PhotoCapture {
+        val capture = register(PhotoCapture(request, deferred, captureGlasses))
+        try {
+            sendCommand(capture::onCaptureRejected) { deviceManager.capturePhoto(request, deferred) }
+        } catch (e: Exception) {
+            photoCaptures.remove(request.requestId)
+            throw e
+        }
+        return capture
+    }
+
+    private fun register(capture: PhotoCapture): PhotoCapture {
+        // The glasses keep a photo 30 minutes; nothing arrives for an older capture.
+        val cutoff = System.currentTimeMillis() - 30 * 60_000L
+        photoCaptures.values.removeIf { it.done || it.createdAtMs < cutoff }
+        photoCaptures[capture.requestId] = capture
+        return capture
+    }
+
+    private class ButtonPhotos(val request: PhotoRequest, val handler: ((PhotoCapture) -> Unit)?)
+
+    @Volatile private var buttonPhotos: ButtonPhotos? = null
+
+    /**
+     * A photo for every short press of the camera button, taken by the glasses as they are pressed,
+     * with [request]'s settings: [handler] gets each one as [capturePhoto] would give it, until the
+     * returned subscription is closed. Presses while the camera is busy wait their turn. When the
+     * glasses could not take it themselves, the phone asks for it as the press arrives. One
+     * subscription at a time: a new one replaces the last. Long presses stay videos, and
+     * `onButtonPress` still hears every press.
+     */
+    fun onButtonPhoto(request: PhotoRequest, handler: (PhotoCapture) -> Unit): AutoCloseable {
+        val subscription = ButtonPhotos(request, handler)
+        setButtonPhotos(subscription)
+        return AutoCloseable { if (buttonPhotos === subscription) setButtonPhotos(null) }
+    }
+
+    /** The React Native module's subscription: its JavaScript handles the presses, with [photoCapture]. */
+    internal fun subscribeButtonPhotos(request: PhotoRequest?) = setButtonPhotos(request?.let { ButtonPhotos(it, null) })
+
+    internal fun photoCapture(requestId: String): PhotoCapture? = photoCaptures[requestId]
+
+    private fun setButtonPhotos(subscription: ButtonPhotos?) {
+        buttonPhotos = subscription
+        sendButtonPhotos()
+    }
+
+    /** Glasses that are away get it once they are ready. */
+    private fun sendButtonPhotos() {
+        if (!getRawGlassesStatus().connected) return
+        try {
+            deviceManager.subscribeButtonPhotos(buttonPhotos?.request)
+        } catch (e: BluetoothSdkException) {
+            Bridge.log("Button photos: ${e.message}")
+        }
+    }
+
+    /** The press's photo, registered before anyone hears of the press; the handler to give it to. */
+    private fun onPress(event: ButtonPressEvent): (() -> Unit)? {
+        val subscription = buttonPhotos
+        val requestId = event.photo
+        val capture =
+            when {
+                // Pressed before the glasses heard that nobody wants it any more.
+                requestId != null && subscription == null -> return null.also { captureGlasses.release(requestId) }
+                requestId != null ->
+                    register(
+                        PhotoCapture(
+                            subscription!!.request.copy(requestId = requestId),
+                            deferred = true,
+                            captureGlasses,
+                            answered = true,
+                        ),
+                    )
+                // The glasses took none: the phone asks for it, queued behind the last press's as the glasses queue their own.
+                subscription?.handler != null && event.pressType == "short" && !event.local ->
+                    startCapture(
+                        subscription.request.copy(requestId = generatedCameraRequestId("photo"), queue = true),
+                        (getRawGlassesStatus().deferredPhotosVersion ?: 0) >= PhotoCapture.DEFERRED_PHOTOS_VERSION,
+                    )
+                else -> return null
+            }
+        return subscription?.handler?.let { handler -> { handler(capture) } }
+    }
+
+    /**
+     * The glasses' deferred-photos version, which decides how a photo comes back. It is unknown from
+     * connection until the service app's version_info arrives: wait for it, since reading "unknown"
+     * as "none" sends the photo the wrong way.
+     */
+    private suspend fun deferredPhotosVersion(): Int {
+        getRawGlassesStatus().deferredPhotosVersion?.let { return it }
+        val known = CompletableDeferred<Unit>()
+        val listener = DeviceStore.store.addListener { category, changes ->
+            if (category == "glasses" && changes.containsKey("deferredPhotosVersion")) known.complete(Unit)
+        }
+        try {
+            if (getRawGlassesStatus().deferredPhotosVersion == null) withTimeoutOrNull(CAPABILITIES_WAIT_MS) { known.await() }
+        } finally {
+            DeviceStore.store.removeListener(listener)
+        }
+        return getRawGlassesStatus().deferredPhotosVersion
+            ?: throw BluetoothSdkException("glasses_not_ready", "The glasses haven't said what they support yet: check they're connected and try again.")
+    }
+
+    /** Returns once the glasses received it. */
+    suspend fun stopCameraWarmUp(requestId: String) {
         val effectiveRequestId = nonBlankRequestId(requestId)
             ?: throw BluetoothSdkException("invalid_request", "A warm-up request ID is required.")
-        deviceManager.stopCameraWarmUp(effectiveRequestId)
+        sendDelivered("stop the camera warm-up") { deviceManager.stopCameraWarmUp(effectiveRequestId) }
+    }
+
+    /** Holds or renews [requestId]'s camera-light lease on the glasses. Returns once the glasses received it. */
+    suspend fun holdCameraLightLease(requestId: String, durationMs: Int) {
+        val effectiveRequestId = nonBlankRequestId(requestId)
+            ?: throw BluetoothSdkException("invalid_request", "A camera-light request ID is required.")
+        sendDelivered("hold the camera light") { deviceManager.holdCameraLight(effectiveRequestId, durationMs) }
+    }
+
+    /** Ends [requestId]'s camera-light lease. Returns once the glasses received it. */
+    suspend fun releaseCameraLight(requestId: String) {
+        val effectiveRequestId = nonBlankRequestId(requestId)
+            ?: throw BluetoothSdkException("invalid_request", "A camera-light request ID is required.")
+        sendDelivered("release the camera light") { deviceManager.releaseCameraLight(effectiveRequestId) }
     }
 
     suspend fun queryGalleryStatus(): GalleryStatusEvent {
+        live2Requests?.let { return it.gallery() }
         val pending = PendingResponse<GalleryStatusEvent>("gallery status query")
         synchronized(oneShotLock) {
             if (pendingGalleryStatus != null) {
@@ -1022,49 +1659,56 @@ class MentraBluetoothSdk private constructor(
         }
     }
 
-    suspend fun startStream(request: StreamRequest): StreamStatusEvent =
-        startStream(request, startSdkKeepAlive = true)
-
-    internal suspend fun startExternallyManagedStream(request: StreamRequest): StreamStatusEvent =
-        startStream(request, startSdkKeepAlive = false)
-
-    private suspend fun startStream(
-        request: StreamRequest,
-        startSdkKeepAlive: Boolean,
-    ): StreamStatusEvent {
+    suspend fun startStream(request: StreamRequest): StreamStatusEvent {
         val message = request.toMap().toMutableMap()
         val streamId = (message["streamId"] as? String)?.takeIf { it.isNotBlank() }
                 ?: "sdk-${UUID.randomUUID()}"
         message["streamId"] = streamId
-        val pending = PendingResponse<StreamStatusEvent>("start stream $streamId")
-        var start: PendingStreamStart? = null
-        try {
-            // seq assignment and the BLE hand-off must be one critical section:
-            // rejectPreemptedStreamStarts only works if seq order equals the
-            // order the commands reach the glasses' FIFO.
-            synchronized(streamStartOrderLock) {
-                val registered = PendingStreamStart(streamStartSeq.incrementAndGet(), pending)
-                pendingStreamStarts[streamId] = registered
-                start = registered
-                stopStreamKeepAliveMonitor()
-                deviceManager.startStream(message)
+        return withUsageOutcome(
+            { latencyMs, errorCode, _ ->
+                val glassesNetwork = glassesNetwork()
+                analytics.recordUsage {
+                    streamStartSettled(
+                        streamUrl = request.streamUrl,
+                        width = request.video?.width,
+                        height = request.video?.height,
+                        fps = request.video?.fps,
+                        bitrate = request.video?.bitrate,
+                        captureAudio = request.captureAudio,
+                        glassesNetwork = glassesNetwork,
+                        latencyMs = latencyMs,
+                        errorCode = errorCode,
+                    )
+                }
+            },
+        ) {
+            requireGlassesConnected("start stream")
+            if (!streamSession.supported) {
+                throw BluetoothSdkException("stream_control_unsupported", "Update the glasses software before starting a stream.")
             }
-            val event = pending.await(STREAM_START_TIMEOUT_MS)
-            if (startSdkKeepAlive) {
-                startStreamKeepAliveMonitor(streamId, DEFAULT_STREAM_KEEP_ALIVE_INTERVAL_SECONDS)
+            val pending = PendingResponse<StreamStatusEvent>("start stream $streamId", "start stream")
+            val requestedAt = System.currentTimeMillis()
+            analytics.recordUsage { streamRequested(streamId, request.streamUrl, requestedAt) }
+            var start: PendingStreamStart? = null
+            try {
+                // seq assignment and the BLE hand-off must be one critical section:
+                // rejectPreemptedStreamStarts only works if seq order equals the
+                // order the commands reach the glasses' FIFO.
+                synchronized(streamStartOrderLock) {
+                    val registered = PendingStreamStart(streamStartSeq.incrementAndGet(), pending)
+                    pendingStreamStarts[streamId] = registered
+                    start = registered
+                    sendCommand(pending::reject) { deviceManager.startStream(message) }
+                }
+                pending.await(STREAM_START_TIMEOUT_MS)
+            } finally {
+                start?.let { pendingStreamStarts.remove(streamId, it) }
             }
-            return event
-        } finally {
-            start?.let { pendingStreamStarts.remove(streamId, it) }
         }
     }
 
-    internal fun sendExternallyManagedStreamKeepAlive(request: StreamKeepAliveRequest) {
-        deviceManager.keepStreamAlive(request.toMap().toMutableMap())
-    }
-
     suspend fun rgbLedControl(request: RgbLedRequest): RgbLedControlResponseEvent {
-        val pending = PendingResponse<RgbLedControlResponseEvent>("RGB LED command ${request.requestId}")
+        val pending = PendingResponse<RgbLedControlResponseEvent>("RGB LED command ${request.requestId}", "RGB LED command")
         pendingRgbLedRequests[request.requestId] = pending
         try {
             deviceManager.rgbLedControl(
@@ -1083,10 +1727,9 @@ class MentraBluetoothSdk private constructor(
     }
 
     suspend fun stopStream(): StreamStatusEvent {
+        analytics.updateUsage { streamStopRequested() }
         val pending = PendingResponse<StreamStatusEvent>("stop stream")
-        val targetStreamId = synchronized(streamKeepAliveLock) {
-            activeStreamKeepAlive?.streamId
-        }
+        val targetStreamId = streamSession.currentStreamId
         try {
             // The seq draw and the BLE hand-off share startStream's ordering
             // critical section: the stop takes its own slot in the send order,
@@ -1103,8 +1746,7 @@ class MentraBluetoothSdk private constructor(
                     pendingStreamStop =
                         PendingStreamStop(targetStreamId, streamStartSeq.incrementAndGet(), pending)
                 }
-                stopStreamKeepAliveMonitor()
-                deviceManager.stopStream()
+                sendCommand(pending::reject) { deviceManager.stopStream() }
             }
             return pending.await(STREAM_STOP_TIMEOUT_MS)
         } finally {
@@ -1127,8 +1769,19 @@ class MentraBluetoothSdk private constructor(
                 "A video recording command is already waiting for requestId ${request.requestId}.",
             )
         }
+        analytics.updateUsage {
+            videoRequested(
+                request.requestId,
+                request.width,
+                request.height,
+                request.fps,
+                request.save,
+                request.maxRecordingTimeMinutes,
+            )
+        }
         try {
-            deviceManager.startVideoRecording(
+            sendCommand(pending::reject) {
+                deviceManager.startVideoRecording(
                     request.requestId,
                     request.save,
                     request.sound,
@@ -1136,7 +1789,8 @@ class MentraBluetoothSdk private constructor(
                     request.height,
                     request.fps,
                     request.maxRecordingTimeMinutes,
-            )
+                )
+            }
             return pending.await()
         } finally {
             pendingVideoRecordingRequests.remove(request.requestId, pendingRequest)
@@ -1148,6 +1802,13 @@ class MentraBluetoothSdk private constructor(
             requestId: String,
             webhookUrl: String? = null,
             authToken: String? = null,
+    ): VideoRecordingStatusEvent = stopVideoRecording(requestId, webhookUrl, authToken, false)
+
+    internal suspend fun stopVideoRecording(
+            requestId: String,
+            webhookUrl: String?,
+            authToken: String?,
+            sendToPhone: Boolean,
     ): VideoRecordingStatusEvent {
         require(requestId.isNotBlank()) { "requestId is required to stop video recording." }
         requireGlassesConnected("stop video recording")
@@ -1165,8 +1826,9 @@ class MentraBluetoothSdk private constructor(
                 "A video recording command is already waiting for requestId $requestId.",
             )
         }
+        analytics.updateUsage { videoStopRequested(requestId) }
         try {
-            deviceManager.stopVideoRecording(requestId, webhookUrl, authToken)
+            sendCommand(pending::reject) { deviceManager.stopVideoRecording(requestId, webhookUrl, authToken, sendToPhone) }
             val timeoutMs =
                 if (waitForUpload) VIDEO_UPLOAD_STOP_TIMEOUT_MS else DEFAULT_REQUEST_TIMEOUT_MS
             return pending.await(timeoutMs)
@@ -1178,6 +1840,16 @@ class MentraBluetoothSdk private constructor(
     suspend fun queryVideoRecordingStatus(requestId: String): VideoRecordingStatusEvent {
         require(requestId.isNotBlank()) { "requestId is required to query video recording status." }
         requireGlassesConnected("query video recording status")
+        (deviceManager.sgc as? MentraLive2)?.let { live ->
+            val body = Live2Requests(GlassesTransport.shared).ask(MessageType.GET_VIDEO_RECORDING_STATUS)
+            val data = live.jsonObjectToMap(body)
+            val status = data.remove("status") ?: "recording_status"
+            return VideoRecordingStatusEvent(mapOf(
+                "requestId" to requestId, "type" to "video_recording_status",
+                "success" to true, "status" to status, "data" to data,
+                "timestamp" to System.currentTimeMillis(),
+            ))
+        }
         val pending = PendingResponse<VideoRecordingStatusEvent>("query video recording status")
         val pendingRequest = PendingVideoRecordingRequest("recording_status", pending)
         if (pendingVideoRecordingRequests.putIfAbsent(requestId, pendingRequest) != null) {
@@ -1195,37 +1867,46 @@ class MentraBluetoothSdk private constructor(
     }
 
     suspend fun requestVersionInfo(): VersionInfoResult {
-        val pending = PendingResponse<VersionInfoResult>("version info request")
-        synchronized(oneShotLock) {
-            if (pendingVersionInfo != null) {
-                throw BluetoothSdkException(
-                    "request_in_flight",
-                    "A version info request is already waiting for a glasses response.",
-                )
+        (deviceManager.sgc as? MentraLive2)?.let { return it.readVersion() }
+        // The glasses answer one version request at a time, and every caller wants the same
+        // fresh report: join the request in flight rather than refuse it.
+        val joined: Boolean
+        val request =
+            synchronized(oneShotLock) {
+                val inFlight = pendingVersionInfo
+                joined = inFlight != null
+                inFlight
+                    ?: PendingVersionInfoRequest(
+                        pending = PendingResponse("version info request"),
+                        requestId = UUID.randomUUID().toString(),
+                    ).also { pendingVersionInfo = it }
             }
-            pendingVersionInfo = pending
-        }
+        if (joined) return request.pending.await()
         try {
-            deviceManager.requestVersionInfo()
-            return pending.await()
+            deviceManager.requestVersionInfo(request.requestId)
+            return request.pending.await()
+        } catch (error: BluetoothSdkException) {
+            // Joined callers share the outcome.
+            request.pending.reject(error)
+            throw error
         } finally {
             synchronized(oneShotLock) {
-                if (pendingVersionInfo === pending) {
+                if (pendingVersionInfo === request) {
                     pendingVersionInfo = null
                 }
             }
         }
     }
 
-    /** Select the HTTP(S) manifest used by subsequent OTA checks and installs. */
+    /** Select the HTTP(S) OTA index (or Mentra Live manifest) used by subsequent OTA checks and installs. */
     fun setOtaVersionUrl(otaVersionUrl: String) {
         configuredOtaVersionUrl = OtaManifestChecker.normalizeHttpUrl(otaVersionUrl)
     }
 
-    /** Return the configured OTA manifest, or this SDK release's default manifest. */
+    /** Return the configured OTA index or manifest, or this SDK release's default OTA index. */
     fun getOtaVersionUrl(): String = configuredOtaVersionUrl ?: OtaManifestDefaults.defaultOtaVersionUrl()
 
-    /** Fetch the configured OTA manifest and return whether any ASG/BES/MTK update is available. */
+    /** Resolve the configured OTA index to Mentra Live's manifest and return whether any ASG/BES/MTK update is available. */
     suspend fun checkForOtaUpdate(): Boolean {
         val status = getFreshGlassesStatus()
         if (!status.connected) {
@@ -1252,8 +1933,7 @@ class MentraBluetoothSdk private constructor(
             )
         }
 
-        val manifestUrl = resolveOtaVersionUrl(status)
-        val manifest = OtaManifestChecker.fetch(manifestUrl)
+        val manifest = OtaManifestChecker.resolve(resolveOtaVersionUrl(status))?.manifest ?: return false
         val otaStatus = waitForOtaManifestStatus(status, manifest)
         return OtaManifestChecker.hasUpdate(
             otaStatus.buildNumber,
@@ -1303,8 +1983,11 @@ class MentraBluetoothSdk private constructor(
 
     /** Start the OTA flow after your app has presented the available update to the user. */
     suspend fun startOtaUpdate(): OtaStartAckEvent {
-        val otaVersionUrl = resolveOtaVersionUrl(getFreshGlassesStatus())
-        return startOtaUpdate(otaVersionUrl)
+        val pin = resolveOtaVersionUrl(getFreshGlassesStatus())
+        val resolved =
+            OtaManifestChecker.resolve(pin)
+                ?: throw BluetoothSdkException("no_ota_manifest", "OTA manifest $pin has no Mentra Live firmware.")
+        return startOtaUpdate(resolved.url)
     }
 
     private suspend fun startOtaCommand(otaVersionUrl: String): OtaStartAckEvent {
@@ -1432,7 +2115,7 @@ class MentraBluetoothSdk private constructor(
         if (isLegacyAsgOtaStartBuild(status.buildNumber)) {
             return OtaManifestDefaults.LEGACY_PROD_OTA_VERSION_URL
         }
-        // SDK consumers are pinned to the manifest built for their SDK version.
+        // SDK consumers are pinned to the OTA index built for their SDK version.
         // A future glasses-advertised URL should not silently change that pairing.
         return configuredOtaVersionUrl ?: OtaManifestDefaults.defaultOtaVersionUrl()
     }
@@ -1442,43 +2125,66 @@ class MentraBluetoothSdk private constructor(
         return parsed != null && parsed < 39
     }
 
-    internal fun sendShutdown() {
-        deviceManager.sendShutdown()
-    }
+    internal suspend fun sendShutdown() = sendDelivered("shut down the glasses") { deviceManager.sendShutdown() }
 
-    internal fun sendReboot() {
-        deviceManager.sendReboot()
-    }
+    internal suspend fun sendReboot() = sendDelivered("restart the glasses") { deviceManager.sendReboot() }
 
-    internal fun sendIncidentId(incidentId: String, apiBaseUrl: String? = null) {
-        deviceManager.sendIncidentId(incidentId, apiBaseUrl)
+    internal suspend fun sendIncidentId(incidentId: String, apiBaseUrl: String? = null) =
+        sendDelivered("ask the glasses for their logs") { deviceManager.sendIncidentId(incidentId, apiBaseUrl) }
+
+    /** Resolves on the glasses' matching `ok:true` ack; throws on `ok:false`, disconnect or timeout. */
+    internal suspend fun sendBesCrashReported(incidentKey: String, reportId: String) {
+        requireGlassesConnected("report the BES crash")
+        besCrashReports.await(incidentKey, reportId, BES_CRASH_REPORTED_TIMEOUT_MS) {
+            deviceManager.sendBesCrashReported(incidentKey, reportId)
+        }
     }
 
     override fun close() {
-        stopStreamKeepAliveMonitor()
+        resetWifiProtocolSession("", "sdk_closed")
         if (activityLifecycleCallbacksRegistered) {
             (appContext as? Application)?.unregisterActivityLifecycleCallbacks(
                 activityLifecycleCallbacks,
             )
             activityLifecycleCallbacksRegistered = false
         }
+        deviceManager.asgSessionListeners -= resumeCaptures
         Bridge.removeEventSink(bridgeEventSinkId)
         DeviceStore.store.removeListener(storeListenerId)
         analytics.shutdown()
+        updateCheck.stop()
+        if (glassesWifiInstance.isInitialized()) glassesWifiInstance.value.close()
         listeners.clear()
     }
 
     private fun dispatchStoreUpdate(category: String, changes: Map<String, Any>) {
+        dispatchWearChanges()
         when (ObservableStore.normalizeCategory(category)) {
             "glasses" -> {
-                analytics.observeGlassesStatus(getRawGlassesStatus())
+                if (changes["connected"] == false) {
+                    resetWifiProtocolSession("", "wifi_session_disconnected")
+                    besCrashReports.rejectAll(
+                        BluetoothSdkException(
+                            "glasses_not_connected",
+                            "Glasses disconnected before acknowledging bes_crash_reported.",
+                        )
+                    )
+                }
+                analytics.observeGlassesStatus(getRawGlassesStatus(), ::isPhoneBluetoothOff)
                 val state = getState()
                 dispatchToListeners {
                     it.onStateChanged(state)
                     it.onGlassesChanged(state.glasses)
                 }
             }
+
             ObservableStore.BLUETOOTH_CATEGORY -> {
+                if (analytics.isEnabled && changes.keys.any { it in MIC_STATE_KEYS }) {
+                    val bluetooth = getRawBluetoothStatus()
+                    val transcribing = bluetooth.shouldSendTranscript || bluetooth.localSttFallbackActive
+                    val now = System.currentTimeMillis()
+                    analytics.recordUsage { observeMic(bluetooth.currentMic, transcribing, now) }
+                }
                 val state = getState()
                 val scanChanged = changes.keys.any { it in SCAN_STATE_KEYS }
                 dispatchToListeners {
@@ -1494,6 +2200,22 @@ class MentraBluetoothSdk private constructor(
                 dispatchDiscoveredDevices(changes["searchResults"])
             }
         }
+    }
+
+    /** Tell listeners of a change of the wear status or settings, once per change. */
+    private fun dispatchWearChanges() {
+        val status = WearStore.status()
+        val settings = WearStore.settings()
+        val (statusChanged, settingsChanged) =
+            synchronized(wearDispatchLock) {
+                val statusChanged = WearStore.isNewState(lastWearStatus, status)
+                val settingsChanged = lastWearSettings != null && lastWearSettings != settings
+                lastWearStatus = status
+                lastWearSettings = settings
+                statusChanged to settingsChanged
+            }
+        if (statusChanged) dispatchToListeners { it.onWearStateChanged(status) }
+        if (settingsChanged) dispatchToListeners { it.onWearSettingsChanged(settings) }
     }
 
     private fun dispatchDefaultDeviceChanged() {
@@ -1513,6 +2235,7 @@ class MentraBluetoothSdk private constructor(
             name = name,
             address = address,
             projectName = projectName,
+            productName = model,
         )
     }
 
@@ -1607,19 +2330,69 @@ class MentraBluetoothSdk private constructor(
         }
     }
 
+    /**
+     * A glasses process that restarted never saw the pending version request, so its answer
+     * can never come. Ask the new process under the same id, and give it the whole timeout:
+     * the old process may have used most of it before restarting.
+     */
+    private fun askRestartedGlassesForPendingVersionInfo() {
+        val requestId =
+            synchronized(oneShotLock) {
+                val request = pendingVersionInfo ?: return
+                request.accumulator = VersionInfoResponseAccumulator(request.requestId)
+                request.pending.restartTimeout()
+                request.requestId
+            }
+        deviceManager.requestVersionInfo(requestId)
+    }
+
+    /** The glasses refused the pending version request: its waiters fail now. */
+    private fun handleVersionInfoFailed(data: Map<String, Any>) {
+        synchronized(oneShotLock) {
+            val request = pendingVersionInfo ?: return
+            if (data["request_id"] != request.requestId) return
+            pendingVersionInfo = null
+            request.pending.reject(
+                BluetoothSdkException(
+                    "version_info_failed",
+                    "The glasses refused the version request: ${data["code"]} ${data["message"] ?: ""}".trim(),
+                ),
+            )
+        }
+    }
+
+    private fun handleVersionInfoForRequest(data: Map<String, Any>) {
+        synchronized(oneShotLock) {
+            val request = pendingVersionInfo ?: return
+            when (val outcome = request.accumulator.accept(data)) {
+                VersionInfoAccumulatorOutcome.Ignored -> Unit
+                VersionInfoAccumulatorOutcome.Waiting -> Unit
+                is VersionInfoAccumulatorOutcome.Complete -> {
+                    if (pendingVersionInfo === request) {
+                        pendingVersionInfo = null
+                        request.pending.resolve(outcome.result)
+                    }
+                }
+            }
+        }
+    }
+
     private fun dispatchBridgeEvent(eventName: String, data: Map<String, Any>) {
         when (eventName) {
             "log" -> dispatchToListeners { it.onLog(data["message"] as? String ?: data.toString()) }
-            "button_press" ->
-                dispatchToListeners {
-                    it.onButtonPress(
-                        ButtonPressEvent(
-                            buttonId = data["buttonId"] as? String ?: "",
-                            pressType = data["pressType"] as? String ?: "",
-                            timestamp = (data["timestamp"] as? Number)?.toLong(),
-                        )
+            "button_press" -> {
+                val event =
+                    ButtonPressEvent(
+                        buttonId = data["buttonId"] as? String ?: "",
+                        pressType = data["pressType"] as? String ?: "",
+                        timestamp = (data["timestamp"] as? Number)?.toLong(),
+                        photo = data["photo"] as? String,
+                        local = data["local"] == true,
                     )
-                }
+                val givePhoto = onPress(event)
+                dispatchToListeners { it.onButtonPress(event) }
+                givePhoto?.let { deliver(it) }
+            }
             "touch_event" -> {
                 val event = TouchEvent(data)
                 dispatchToListeners { it.onTouch(event) }
@@ -1662,6 +2435,28 @@ class MentraBluetoothSdk private constructor(
                 val event = WifiStatusEvent(data)
                 handleWifiStatusForRequests(event)
                 dispatchToListeners { it.onWifiStatusChanged(event) }
+            }
+            "wifi_forget_result" -> {
+                handleWifiForgetResultForRequests(data)
+                dispatchToListeners { it.onRawEvent(eventName, data) }
+            }
+            "saved_wifi_networks" -> {
+                handleSavedWifiNetworksForRequests(data)
+                dispatchToListeners { it.onRawEvent(eventName, data) }
+            }
+            "wifi_protocol_session_ready" -> {
+                resetWifiProtocolSession(
+                    data["sid"] as? String ?: "",
+                    "wifi_session_restarted",
+                )
+            }
+            "glasses_session_changed" -> {
+                resetWifiProtocolSession(
+                    data["sid"] as? String ?: "",
+                    "wifi_session_changed",
+                )
+                askRestartedGlassesForPendingVersionInfo()
+                dispatchToListeners { it.onRawEvent(eventName, data) }
             }
             "wifi_scan_result" -> {
                 val networks =
@@ -1708,9 +2503,29 @@ class MentraBluetoothSdk private constructor(
             "photo_response" -> {
                 val event = PhotoResponseEvent(data)
                 handlePhotoResponseForRequests(event)
+                photoCaptures[event.requestId]?.onResponse(event)
+                val response = event.response
+                if (response is PhotoResponse.Error && event.requestId == BluetoothSdkUsageTracker.LOCAL_PHOTO_REQUEST_ID) {
+                    analytics.recordUsage { buttonPhotoFailed(response.errorCode) }
+                }
                 dispatchToListeners { it.onPhotoResponse(event) }
             }
-            "photo_status" -> dispatchToListeners { it.onPhotoStatus(PhotoStatusEvent(data)) }
+            "photo_status" -> {
+                val event = PhotoStatusEvent(data)
+                photoCaptures[event.requestId]?.onStatus(event)
+                dispatchToListeners { it.onPhotoStatus(event) }
+            }
+            "photo_preview" -> {
+                val requestId = data["requestId"] as? String ?: ""
+                val url = data["url"] as? String ?: ""
+                photoCaptures[requestId]?.onPreview(
+                    PhotoPreview(url, (data["width"] as? Number)?.toInt(), (data["height"] as? Number)?.toInt()),
+                )
+            }
+            "glasses_ready" -> {
+                if (buttonPhotos != null) sendButtonPhotos()
+                resumeCaptures()
+            }
             "camera_status" -> {
                 val event = CameraStatusEvent(data)
                 handleCameraStatusForRequests(event)
@@ -1719,7 +2534,13 @@ class MentraBluetoothSdk private constructor(
             "video_recording_status" -> {
                 val event = VideoRecordingStatusEvent(data)
                 handleVideoRecordingStatusForRequests(event)
+                val now = System.currentTimeMillis()
+                analytics.recordUsage { videoStatus(event.requestId, event.status, event.success, now, discarded = event.data?.get("discarded") == true) }
                 dispatchToListeners { it.onVideoRecordingStatus(event) }
+            }
+            "message_delivery_failed" -> {
+                val event = MessageDeliveryFailedEvent(data)
+                dispatchToListeners { it.onMessageDeliveryFailed(event) }
             }
             "media_success", "media_error" -> {
                 val event = MediaUploadEvent(data)
@@ -1731,17 +2552,15 @@ class MentraBluetoothSdk private constructor(
                 handleRgbLedResponseForRequests(event)
                 dispatchToListeners { it.onRgbLedControlResponse(event) }
             }
+            "stream_control_ready" -> {
+                streamSession.ready(data["sid"] as? String, (data["streamControlVersion"] as? Number)?.toInt())
+            }
             "stream_status" -> {
+                if (data.containsKey("revision") && !streamSession.accept(data)) return
                 val event = StreamStatusEvent(data)
                 handleStreamStatusForRequests(event)
-                handleStreamStatusForKeepAlive(event.status)
+                recordStreamStatus(event)
                 dispatchToListeners { it.onStreamStatus(event) }
-            }
-            "keep_alive_ack" -> {
-                val event = KeepAliveAckEvent(data)
-                if (!handleStreamKeepAliveAck(event)) {
-                    dispatchToListeners { it.onKeepAliveAck(event) }
-                }
             }
             "ota_start_ack" -> {
                 val event = OtaStartAckEvent.fromMap(data + mapOf("type" to "ota_start_ack"))
@@ -1761,7 +2580,39 @@ class MentraBluetoothSdk private constructor(
                         )
                     }
                 }
+                if (analytics.isEnabled) {
+                    val glasses = getRawGlassesStatus()
+                    val now = System.currentTimeMillis()
+                    analytics.recordUsage {
+                        otaStatus(
+                            sessionId = event.sessionId,
+                            status = event.status,
+                            stepType = event.stepType,
+                            totalSteps = event.totalSteps,
+                            errorMessage = event.errorMessage,
+                            fromBuildNumber = glasses.buildNumber,
+                            fromBesFirmwareVersion = glasses.besFirmwareVersion,
+                            fromMtkFirmwareVersion = glasses.mtkFirmwareVersion,
+                            nowMs = now,
+                        )
+                    }
+                }
                 dispatchToListeners { it.onOtaStatus(event) }
+            }
+            "bes_crash_detected" -> {
+                val event = BesCrashDetectedEvent(data + mapOf("type" to "bes_crash_detected"))
+                dispatchToListeners { it.onBesCrashDetected(event) }
+            }
+            // Request-scoped: consumed by the waiting sendBesCrashReported call, never a listener event.
+            "bes_crash_reported_ack" -> besCrashReports.onAck(data)
+            // Request-scoped: consumed by the waiting setUnwornPowerOffTimeout call; the value
+            // itself reaches listeners as wear settings.
+            // A read (`cs_upto {}` on connect) answers ok with the value held, which can differ
+            // from the one being set: only an answer to the set settles it.
+            "unworn_power_off_timeout_result" -> {
+                if (WearStore.answersTimeoutSet(data, pendingUnwornPowerOffTimeoutMs)) {
+                    pendingUnwornPowerOffTimeout?.resolve(data)
+                }
             }
             "mic_health" -> {
                 dispatchToListeners { it.onMicHealth(MicHealthEvent.fromMap(data)) }
@@ -1771,11 +2622,13 @@ class MentraBluetoothSdk private constructor(
                 handleSettingsAckForRequests(event)
                 dispatchToListeners { it.onSettingsAck(event) }
             }
+            "version_info_failed" -> handleVersionInfoFailed(data)
             "version_info" -> {
-                val event = VersionInfoResult.fromMap(data)
-                synchronized(oneShotLock) {
-                    pendingVersionInfo?.resolve(event)
+                if (data["versionInfoType"] == "version_info_1" || data["versionInfoType"] == "version_info") {
+                    applyWifiProtocolCapabilities(data)
                 }
+                val event = VersionInfoResult.fromMap(data)
+                handleVersionInfoForRequest(data)
                 dispatchToListeners { it.onVersionInfo(event) }
             }
             "mic_pcm" -> {
@@ -1808,6 +2661,7 @@ class MentraBluetoothSdk private constructor(
                         BluetoothError(
                             code = "pair_failure",
                             message = data["error"] as? String ?: data.toString(),
+                            failureCode = data["code"] as? String,
                         )
                     )
                 }
@@ -1815,45 +2669,88 @@ class MentraBluetoothSdk private constructor(
         }
     }
 
+    private fun recordStreamStatus(event: StreamStatusEvent) {
+        if (!analytics.isEnabled) return
+        val status = event.status
+        val attempt =
+            when (status) {
+                is StreamStatus.Reconnecting -> status.attempt
+                is StreamStatus.Reconnected -> status.attempt
+                else -> null
+            }
+        val errorDetails = event.errorDetails ?: (status as? StreamStatus.Error)?.errorDetails
+        val now = System.currentTimeMillis()
+        analytics.recordUsage {
+            streamStatus(
+                streamId = event.streamId,
+                state = event.state.value,
+                terminal = event.terminal,
+                reconnectAttempt = attempt,
+                bitrate = event.stats?.bitrate,
+                fps = event.stats?.fps,
+                droppedFrames = event.stats?.droppedFrames,
+                temperatureC = event.stats?.temperatureC,
+                errorDetails = errorDetails,
+                nowMs = now,
+            )
+        }
+    }
+
+    private fun glassesNetwork(): String {
+        val glasses = getRawGlassesStatus()
+        return when {
+            glasses.hotspot is HotspotStatus.Enabled -> "hotspot"
+            glasses.wifi is WifiStatus.Connected -> "wifi"
+            else -> "none"
+        }
+    }
+
+    private fun isPhoneBluetoothOff(): Boolean =
+        try {
+            (appContext.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter?.isEnabled == false
+        } catch (_: Exception) {
+            false
+        }
+
+    /**
+     * Runs a glasses command and reports its latency and outcome to usage
+     * analytics. Cancellation is the caller giving up, not a command outcome, so
+     * it is not reported.
+     */
+    private inline fun <T> withUsageOutcome(
+        record: (latencyMs: Long, errorCode: String?, result: T?) -> Unit,
+        block: () -> T,
+    ): T {
+        val startedAt = System.currentTimeMillis()
+        val result =
+            try {
+                block()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (analytics.isEnabled) {
+                    val errorCode = (error as? BluetoothSdkException)?.code ?: error.javaClass.simpleName
+                    record(System.currentTimeMillis() - startedAt, errorCode, null)
+                }
+                throw error
+            }
+        if (analytics.isEnabled) record(System.currentTimeMillis() - startedAt, null, result)
+        return result
+    }
+
     private fun dispatchToListeners(callback: (MentraBluetoothSdkListener) -> Unit) {
         val snapshot = synchronized(listeners) { listeners.toList() }
-        val deliver = {
-            snapshot.forEach { listener ->
-                try {
-                    callback(listener)
-                } catch (error: Throwable) {
-                    // Listener exceptions should not crash Bluetooth event delivery.
-                }
-            }
-        }
+        deliver { snapshot.forEach { listener -> runCatching { callback(listener) } } }
+    }
+
+    /** Runs the app's code where it asked for its callbacks. Its exceptions should not crash Bluetooth event delivery. */
+    private fun deliver(callback: () -> Unit) {
+        val deliver = { runCatching(callback); Unit }
         if (config.deliverCallbacksOnMainThread && Looper.myLooper() != Looper.getMainLooper()) {
             mainHandler.post(deliver)
         } else {
             deliver()
         }
-    }
-
-    private fun startStreamKeepAliveMonitor(streamId: String, requestedIntervalSeconds: Int) {
-        val intervalSeconds =
-                requestedIntervalSeconds.takeIf { it > 0 } ?: DEFAULT_STREAM_KEEP_ALIVE_INTERVAL_SECONDS
-        val tracker = ActiveStreamKeepAlive(
-                streamId = streamId,
-                intervalMs = intervalSeconds * 1_000L,
-        )
-        synchronized(streamKeepAliveLock) {
-            activeStreamKeepAlive = tracker
-        }
-        sendNextStreamKeepAlive(tracker)
-    }
-
-    private fun stopStreamKeepAliveMonitor() {
-        val tracker =
-                synchronized(streamKeepAliveLock) {
-                    val current = activeStreamKeepAlive
-                    activeStreamKeepAlive = null
-                    current
-                }
-        tracker?.nextTick?.let { mainHandler.removeCallbacks(it) }
     }
 
     private fun handleStreamStatusForRequests(event: StreamStatusEvent) {
@@ -2076,7 +2973,9 @@ class MentraBluetoothSdk private constructor(
         val request = pendingVideoRecordingRequests[event.requestId] ?: return
         if (event.success) {
             if (event.status == request.expectedStatus) {
-                if (request.waitForUpload) {
+                if (request.waitForUpload && event.data?.get("discarded") == true) {
+                    request.pending.reject(BluetoothSdkException("video_discarded", "Pairing discarded this recording before upload."))
+                } else if (request.waitForUpload) {
                     request.stoppedEvent = event
                     if (request.uploadSucceeded) {
                         request.pending.resolve(event)
@@ -2124,7 +3023,7 @@ class MentraBluetoothSdk private constructor(
             pending.reject(
                 BluetoothSdkException(
                     event.errorCode ?: "rgb_led_control_failed",
-                    event.errorCode ?: "RGB LED command failed.",
+                    event.errorMessage ?: event.errorCode ?: "RGB LED command failed.",
                 )
             )
         }
@@ -2194,43 +3093,200 @@ class MentraBluetoothSdk private constructor(
     }
 
     private fun handleWifiStatusForRequests(event: WifiStatusEvent) {
-        val request = synchronized(oneShotLock) { pendingWifiStatus } ?: return
+        val connectRequest = synchronized(oneShotLock) { pendingWifiStatus }
         // A wifi_status carrying the explicit error field is the glasses' failure
         // verdict for the in-flight connect: reject now instead of running out the
         // request timeout. Only the error field counts as failure — the glasses'
         // connect sequence emits a debounced bare connected=false ~1-2s after
         // credentials while association is still in progress, and rejecting on that
         // would kill every connect attempt early.
-        if (request.operation == WifiStatusOperation.CONNECT && event.error != null) {
+        if (connectRequest != null && event.error != null) {
             synchronized(oneShotLock) {
-                if (pendingWifiStatus === request) {
+                if (pendingWifiStatus === connectRequest) {
                     pendingWifiStatus = null
                 }
             }
-            request.pending.reject(
+            connectRequest.pending.reject(
                 BluetoothSdkException(
                     event.error,
-                    "Glasses failed to join \"${request.ssid}\": ${event.error}",
+                    "Glasses failed to join \"${connectRequest.ssid}\": ${event.error}",
                 )
             )
             return
         }
-        if (!wifiStatusMatches(event.status, request)) return
-        synchronized(oneShotLock) {
-            if (pendingWifiStatus === request) {
-                pendingWifiStatus = null
+        if (connectRequest != null && wifiStatusMatchesConnect(event.status, connectRequest.ssid)) {
+            synchronized(oneShotLock) {
+                if (pendingWifiStatus === connectRequest) {
+                    pendingWifiStatus = null
+                }
             }
+            connectRequest.pending.resolve(event)
+            return
         }
-        request.pending.resolve(event)
+
+        // Forget never settles from link state: modern requests require a correlated result,
+        // while legacy requests resolve as unverified at accepted dispatch.
     }
 
-    private fun wifiStatusMatches(status: WifiStatus, request: PendingWifiStatusRequest): Boolean =
-        when (request.operation) {
-            WifiStatusOperation.CONNECT ->
-                status is WifiStatus.Connected && status.ssid == request.ssid
-            WifiStatusOperation.FORGET ->
-                status == WifiStatus.Disconnected || (status is WifiStatus.Connected && status.ssid != request.ssid)
+    private fun handleWifiForgetResultForRequests(data: Map<String, Any>) {
+        val request = synchronized(oneShotLock) { pendingWifiForget } ?: return
+        if (request.mode != WifiRequestMode.MODERN) return
+        val version =
+            synchronized(oneShotLock) {
+                if (request.epoch != wifiSessionCapabilities.epoch) return
+                (wifiSessionCapabilities.forgetResult as? WifiProtocolCapability.Supported)?.version
+            } ?: return
+        val result =
+            parseWifiForgetResult(
+                request.requestId,
+                request.sid,
+                request.ssid,
+                version,
+                data,
+            ) ?: return
+
+        synchronized(oneShotLock) {
+            if (pendingWifiForget !== request || request.epoch != wifiSessionCapabilities.epoch) {
+                return
+            }
+            pendingWifiForget = null
         }
+        request.pending.resolve(result)
+    }
+
+    private fun handleSavedWifiNetworksForRequests(data: Map<String, Any>) {
+        val request = synchronized(oneShotLock) { pendingSavedWifiNetworks } ?: return
+        if (request.mode != WifiRequestMode.MODERN) return
+        val version =
+            synchronized(oneShotLock) {
+                if (request.epoch != wifiSessionCapabilities.epoch) return
+                (wifiSessionCapabilities.savedNetworks as? WifiProtocolCapability.Supported)?.version
+            } ?: return
+        val result =
+            parseSavedWifiNetworks(
+                request.requestId,
+                request.sid,
+                version,
+                data,
+            ) ?: return
+        synchronized(oneShotLock) {
+            if (pendingSavedWifiNetworks !== request || request.epoch != wifiSessionCapabilities.epoch) {
+                return
+            }
+            pendingSavedWifiNetworks = null
+        }
+        request.pending.resolve(result)
+    }
+
+    private fun wifiStatusMatchesConnect(status: WifiStatus, ssid: String): Boolean =
+        status is WifiStatus.Connected && status.ssid == ssid
+
+    private fun dispatchWifiForgetIfReady(request: PendingWifiForgetRequest) {
+        synchronized(oneShotLock) {
+            if (pendingWifiForget !== request || request.epoch != wifiSessionCapabilities.epoch ||
+                request.mode == WifiRequestMode.DISCOVERING || request.commandSent) return
+            if (request.mode == WifiRequestMode.UNSUPPORTED) {
+                request.pending.reject(BluetoothSdkException("wifi_protocol_unsupported", "Unsupported WiFi forget protocol version."))
+                return
+            }
+            request.sid = wifiSessionCapabilities.sessionId
+            val legacy = request.mode == WifiRequestMode.LEGACY
+            val forget = {
+                request.commandSent = deviceManager.forgetWifiNetwork(
+                    request.ssid,
+                    request.requestId.takeIf { request.mode == WifiRequestMode.MODERN },
+                    request.sid.takeIf { request.mode == WifiRequestMode.MODERN },
+                )
+            }
+            // Legacy glasses send no result: resolve once they received it.
+            val settleLegacy = { delivered: Boolean ->
+                if (delivered) request.pending.resolve(legacyWifiForgetResult(request.ssid))
+                else request.pending.reject(
+                    BluetoothSdkException("not_delivered", "The glasses didn't receive the WiFi forget request."),
+                )
+            }
+            val sgc = deviceManager.sgc
+            if (legacy && sgc != null) {
+                sgc.sendForDelivery(forget) { delivered -> if (request.commandSent) settleLegacy(delivered) }
+            } else {
+                forget()
+            }
+            if (!request.commandSent) {
+                request.pending.reject(BluetoothSdkException("dispatch_failed", "No active glasses transport accepted WiFi forget."))
+            } else if (legacy) {
+                pendingWifiForget = null
+                if (sgc == null) settleLegacy(true)
+            }
+        }
+    }
+
+    private fun dispatchSavedWifiNetworksIfReady(request: PendingSavedWifiNetworks) {
+        synchronized(oneShotLock) {
+            if (pendingSavedWifiNetworks !== request || request.epoch != wifiSessionCapabilities.epoch ||
+                request.mode != WifiRequestMode.MODERN || request.commandSent) return
+            request.sid = wifiSessionCapabilities.sessionId
+            request.commandSent = deviceManager.requestSavedWifiNetworks(request.requestId, request.sid)
+            if (!request.commandSent) {
+                request.pending.reject(BluetoothSdkException("dispatch_failed", "No active glasses transport accepted saved WiFi request."))
+            }
+        }
+    }
+
+    private fun applyWifiProtocolCapabilities(data: Map<String, Any>) {
+        var forgetToDispatch: PendingWifiForgetRequest? = null
+        var savedToDispatch: PendingSavedWifiNetworks? = null
+        var unsupportedSaved: PendingSavedWifiNetworks? = null
+        synchronized(oneShotLock) {
+            wifiSessionCapabilities.applyVersionInfo1(data)
+            pendingWifiForget?.takeIf { it.epoch == wifiSessionCapabilities.epoch }?.let { request ->
+                if (request.mode == WifiRequestMode.DISCOVERING) {
+                    request.mode = wifiSessionCapabilities.forgetMode()
+                    forgetToDispatch = request
+                }
+            }
+            pendingSavedWifiNetworks?.takeIf { it.epoch == wifiSessionCapabilities.epoch }?.let { request ->
+                if (request.mode == WifiRequestMode.DISCOVERING) {
+                    request.mode = wifiSessionCapabilities.savedNetworksMode()
+                    if (request.mode == WifiRequestMode.LEGACY || request.mode == WifiRequestMode.UNSUPPORTED) {
+                        pendingSavedWifiNetworks = null
+                        unsupportedSaved = request
+                    } else {
+                        savedToDispatch = request
+                    }
+                }
+            }
+        }
+        unsupportedSaved?.let { request ->
+            request.pending.resolve(
+                SavedWifiNetworksResult(
+                    outcome = SavedWifiNetworksOutcome.UNSUPPORTED,
+                    networks = emptyList(),
+                    error = "saved_wifi_networks_unsupported",
+                )
+            )
+        }
+        forgetToDispatch?.let(::dispatchWifiForgetIfReady)
+        savedToDispatch?.let(::dispatchSavedWifiNetworksIfReady)
+    }
+
+    private fun resetWifiProtocolSession(sessionId: String, code: String) {
+        val error = BluetoothSdkException(code, "The glasses WiFi protocol session changed.")
+        val pendingToReject = mutableListOf<PendingResponse<*>>()
+        synchronized(oneShotLock) {
+            wifiSessionCapabilities.reset(sessionId)
+            pendingWifiStatus?.pending?.let(pendingToReject::add)
+            pendingWifiForget?.pending?.let(pendingToReject::add)
+            pendingSavedWifiNetworks?.pending?.let(pendingToReject::add)
+            pendingWifiScan?.pending?.let(pendingToReject::add)
+            pendingHotspotStatus?.pending?.let(pendingToReject::add)
+            pendingWifiStatus = null
+            pendingWifiForget = null
+            pendingSavedWifiNetworks = null
+            pendingWifiScan = null
+            pendingHotspotStatus = null
+        }
+        pendingToReject.forEach { it.reject(error) }
+    }
 
     private fun handleHotspotStatusForRequests(event: HotspotStatusEvent) {
         val request = synchronized(oneShotLock) { pendingHotspotStatus } ?: return
@@ -2265,94 +3321,7 @@ class MentraBluetoothSdk private constructor(
         )
     }
 
-    private fun sendNextStreamKeepAlive(tracker: ActiveStreamKeepAlive) {
-        var timeoutEvent: StreamStatusEvent? = null
-        var request: StreamKeepAliveRequest? = null
 
-        synchronized(streamKeepAliveLock) {
-            if (activeStreamKeepAlive !== tracker) {
-                return
-            }
-
-            if (tracker.armed && tracker.pendingAckId != null) {
-                tracker.missedAckCount += 1
-                if (tracker.missedAckCount >= MAX_MISSED_STREAM_KEEP_ALIVE_ACKS) {
-                    activeStreamKeepAlive = null
-                    tracker.nextTick?.let { mainHandler.removeCallbacks(it) }
-                    timeoutEvent =
-                            StreamStatusEvent(
-                                    StreamStatus.Error(
-                                            streamId = tracker.streamId,
-                                            errorDetails =
-                                                    "Stream keep-alive timed out after ${tracker.missedAckCount} missed ACKs",
-                                            timestamp = System.currentTimeMillis(),
-                                            resolvedConfig = null,
-                                    )
-                            )
-                    return@synchronized
-                }
-            }
-
-            val ackId = "ack-${System.currentTimeMillis()}"
-            tracker.pendingAckId = ackId
-            request = StreamKeepAliveRequest(streamId = tracker.streamId, ackId = ackId)
-            val nextTick = Runnable { sendNextStreamKeepAlive(tracker) }
-            tracker.nextTick = nextTick
-            mainHandler.postDelayed(nextTick, tracker.intervalMs)
-        }
-
-        timeoutEvent?.let { event ->
-            dispatchToListeners { it.onStreamStatus(event) }
-            stopStreamKeepAliveMonitor()
-            deviceManager.stopStream()
-            return
-        }
-
-        request?.let { keepAlive ->
-            deviceManager.keepStreamAlive(keepAlive.toMap().toMutableMap())
-        }
-    }
-
-    private fun handleStreamKeepAliveAck(event: KeepAliveAckEvent): Boolean {
-        synchronized(streamKeepAliveLock) {
-            val tracker = activeStreamKeepAlive ?: return false
-            if (event.streamId != tracker.streamId || event.ackId != tracker.pendingAckId) {
-                return false
-            }
-            tracker.pendingAckId = null
-            tracker.missedAckCount = 0
-            return true
-        }
-    }
-
-    private fun handleStreamStatusForKeepAlive(status: StreamStatus) {
-        val streamId = status.streamId
-        val activeStreamId = synchronized(streamKeepAliveLock) { activeStreamKeepAlive?.streamId }
-        if (streamId == null || activeStreamId != streamId) {
-            return
-        }
-        when (status.state) {
-            StreamState.STOPPED,
-            StreamState.STOPPING,
-            StreamState.ERROR,
-            StreamState.RECONNECT_FAILED -> stopStreamKeepAliveMonitor()
-            // A non-terminal status means the stream is live or coming up and the glasses can
-            // now ACK; arm the missed-ACK detector from here so a slow startup before the first
-            // ACK can't trip a false keep-alive timeout. On the arming transition, drop any
-            // pre-arm bookkeeping so a stale unacked id (sent before the glasses could ACK)
-            // can't immediately count as a miss.
-            else ->
-                    synchronized(streamKeepAliveLock) {
-                        activeStreamKeepAlive?.let {
-                            if (it.streamId == streamId && !it.armed) {
-                                it.armed = true
-                                it.pendingAckId = null
-                                it.missedAckCount = 0
-                            }
-                        }
-                    }
-        }
-    }
 }
 
 /** OTA status messages are not request-correlated, so only known pre-ack failures settle a start. */

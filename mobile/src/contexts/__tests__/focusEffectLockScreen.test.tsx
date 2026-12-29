@@ -1,18 +1,18 @@
-import {render} from "@testing-library/react-native"
+import {act, render} from "@testing-library/react-native"
 import {useEffect} from "react"
 
 import {focusEffectLockScreen} from "@/contexts/NavigationHistoryContext"
 import {useNavigationStore} from "@/stores/navigation"
 
 const mockSetOptions = jest.fn()
-const mockBeforeRemoveListeners: Array<(event: unknown) => void> = []
 const mockNavigation = {
-  addListener: jest.fn((event: string, listener: (event: unknown) => void) => {
-    if (event === "beforeRemove") mockBeforeRemoveListeners.push(listener)
-    return jest.fn()
-  }),
+  addListener: jest.fn(() => jest.fn()),
   setOptions: mockSetOptions,
 }
+
+type PreventRemoveCallback = (options: {data: {action: {type: string}}; repeat: () => void}) => void
+/** The latest usePreventRemove registration, as expo-router's navigator sees it. */
+const mockPreventRemove: {prevent: boolean; callback?: PreventRemoveCallback} = {prevent: false}
 
 jest.mock("expo-router", () => ({
   // React Navigation's useFocusEffect is a focus-scoped useEffect, and these
@@ -22,6 +22,11 @@ jest.mock("expo-router", () => ({
     React.useEffect(effect, [effect])
   },
   useNavigation: () => mockNavigation,
+  usePreventRemove: (prevent: boolean, callback?: PreventRemoveCallback) => {
+    mockPreventRemove.prevent = prevent
+    mockPreventRemove.callback = callback
+    return jest.fn()
+  },
   router: {
     back: jest.fn(),
     canGoBack: () => true,
@@ -48,18 +53,25 @@ function PreviousScreen({onBack}: {onBack: () => void}) {
   return null
 }
 
-/** Dispatch a removal at every registered beforeRemove listener, as the navigator does. */
+/**
+ * Dispatch a removal as the navigator does: while removal is prevented, the action is held
+ * and handed to the callback, which lets it through by calling `repeat`.
+ * Returns whether the removal went through.
+ */
 function dispatchRemoval(actionType: string) {
-  const preventDefault = jest.fn()
-  const event = {data: {action: {type: actionType}}, preventDefault}
-  for (const listener of mockBeforeRemoveListeners) listener(event)
-  return preventDefault
+  if (!mockPreventRemove.prevent) return true
+  let repeated = false
+  act(() => {
+    mockPreventRemove.callback?.({data: {action: {type: actionType}}, repeat: () => (repeated = true)})
+  })
+  return repeated
 }
 
 describe("focusEffectLockScreen", () => {
   beforeEach(() => {
     jest.clearAllMocks()
-    mockBeforeRemoveListeners.length = 0
+    mockPreventRemove.prevent = false
+    mockPreventRemove.callback = undefined
     useNavigationStore.setState({androidBackFn: undefined, preventBack: false, preventBackCount: 0})
   })
 
@@ -97,17 +109,17 @@ describe("focusEffectLockScreen", () => {
 
   it("blocks a back action dispatched in JS", () => {
     render(<LockedScreen />)
-    expect(dispatchRemoval("GO_BACK")).toHaveBeenCalled()
-    expect(dispatchRemoval("POP")).toHaveBeenCalled()
+    expect(dispatchRemoval("GO_BACK")).toBe(false)
+    expect(dispatchRemoval("POP")).toBe(false)
   })
 
   it("still lets the screen's own controls leave", () => {
     // handleFinished leaves via replace() / clearHistoryAndGoHome(); blocking
     // those would strand the user on the locked screen for good.
-    render(<LockedScreen />)
-    expect(dispatchRemoval("REPLACE")).not.toHaveBeenCalled()
-    expect(dispatchRemoval("POP_TO_TOP")).not.toHaveBeenCalled()
-    expect(dispatchRemoval("POP_TO")).not.toHaveBeenCalled()
-    expect(dispatchRemoval("NAVIGATE")).not.toHaveBeenCalled()
+    for (const actionType of ["REPLACE", "POP_TO_TOP", "POP_TO", "NAVIGATE"]) {
+      const locked = render(<LockedScreen />)
+      expect(dispatchRemoval(actionType)).toBe(true)
+      locked.unmount()
+    }
   })
 })

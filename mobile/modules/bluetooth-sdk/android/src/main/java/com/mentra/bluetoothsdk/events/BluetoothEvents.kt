@@ -4,6 +4,10 @@ data class ButtonPressEvent(
     val buttonId: String,
     val pressType: String,
     val timestamp: Long? = null,
+    /** The request ID of the photo the glasses took for this press, for [MentraBluetoothSdk.onButtonPhoto]. */
+    val photo: String? = null,
+    /** The glasses acted on a short press themselves: a photo for their gallery, or the end of a video. */
+    val local: Boolean = false,
 )
 
 data class TouchEvent(
@@ -21,6 +25,30 @@ data class SwipeEvent(
     val deviceModel: String? get() = stringValue(values, "deviceModel")
     val gestureName: String? get() = stringValue(values, "gestureName")
     val timestamp: Long? get() = longValue(values, "timestamp")
+}
+
+/**
+ * A message to the glasses that didn't get through: no ACK after its retries (`no_ack`), no
+ * version_info answer to request_version (`no_version_info`), or no BLE link to write it on
+ * (`not_written`). `mId` is absent when the message carried none.
+ */
+data class MessageDeliveryFailedEvent(
+    val commandType: String,
+    val reason: String,
+    val messageId: Long?,
+) {
+    constructor(values: Map<String, Any>) : this(
+        commandType = values["commandType"] as? String ?: "unknown",
+        reason = values["reason"] as? String ?: "unknown",
+        messageId = (values["mId"] as? Number)?.toLong(),
+    )
+
+    val values: Map<String, Any>
+        get() = buildMap {
+            put("commandType", commandType)
+            put("reason", reason)
+            messageId?.let { put("mId", it) }
+        }
 }
 
 data class BatteryStatusEvent(
@@ -106,6 +134,21 @@ data class OtaStatusEvent(
     }
 }
 
+/** Mentra Live stored a BES crash incident; [values] is the glasses message with JSON nulls omitted. */
+data class BesCrashDetectedEvent(
+    val values: Map<String, Any>,
+) {
+    val incidentKey: String get() = stringValue(values, "incidentKey").orEmpty()
+    val reason: String get() = stringValue(values, "reason").orEmpty()
+    val state: String get() = stringValue(values, "state").orEmpty()
+    val reportId: String? get() = stringValue(values, "reportId")?.takeIf { it.isNotEmpty() }
+    @Suppress("UNCHECKED_CAST")
+    val summary: Map<String, Any> get() = values["summary"] as? Map<String, Any> ?: emptyMap()
+
+    /** Event body for JavaScript; `reportId` is null rather than absent before a report exists. */
+    fun toEventMap(): Map<String, Any?> = values + ("reportId" to reportId)
+}
+
 data class OtaQueryResult(
     val values: Map<String, Any>,
 ) {
@@ -125,6 +168,13 @@ data class SettingsAckEvent(
     val hardwareApplied: Boolean get() = boolValue(values, "hardwareApplied", "hardware_applied") ?: false
     val errorCode: String? get() = stringValue(values, "errorCode")
     val errorMessage: String? get() = stringValue(values, "errorMessage")
+    /** Saved setting value, when included in the acknowledgement. */
+    val enabled: Boolean? get() = values["enabled"] as? Boolean
+    /** Whether the persistent gallery server is currently available over station Wi-Fi. */
+    val listening: Boolean? get() = values["listening"] as? Boolean
+    /** Current gallery base URL, available only with a running server and station Wi-Fi. */
+    val url: String? get() = stringValue(values, "url")
+
 }
 
 data class RgbLedControlResponseEvent(
@@ -133,6 +183,7 @@ data class RgbLedControlResponseEvent(
     val requestId: String get() = stringValue(values, "requestId").orEmpty()
     val state: String get() = stringValue(values, "state") ?: "error"
     val errorCode: String? get() = stringValue(values, "errorCode")
+    val errorMessage: String? get() = stringValue(values, "errorMessage")
 }
 
 interface MentraBluetoothSdkListener {
@@ -146,6 +197,10 @@ interface MentraBluetoothSdkListener {
     fun onTouch(event: TouchEvent) {}
     fun onSwipe(event: SwipeEvent) {}
     fun onHeadUpChanged(headUp: Boolean) {}
+    /** The wear state changed, to [WearState.UNKNOWN] too (on disconnect, for one). */
+    fun onWearStateChanged(status: WearStatus) {}
+    /** A wear setting, the timeout the glasses report, or what they support changed. */
+    fun onWearSettingsChanged(settings: WearSettings) {}
     fun onVoiceActivityDetectionStatus(event: VoiceActivityDetectionStatusEvent) {}
     fun onSpeakingStatus(event: SpeakingStatusEvent) {}
     fun onBatteryStatus(event: BatteryStatusEvent) {}
@@ -160,9 +215,10 @@ interface MentraBluetoothSdkListener {
     fun onMediaUpload(event: MediaUploadEvent) {}
     fun onRgbLedControlResponse(event: RgbLedControlResponseEvent) {}
     fun onStreamStatus(event: StreamStatusEvent) {}
-    fun onKeepAliveAck(event: KeepAliveAckEvent) {}
+    fun onMessageDeliveryFailed(event: MessageDeliveryFailedEvent) {}
     fun onOtaStartAck(event: OtaStartAckEvent) {}
     fun onOtaStatus(event: OtaStatusEvent) {}
+    fun onBesCrashDetected(event: BesCrashDetectedEvent) {}
     fun onSettingsAck(event: SettingsAckEvent) {}
     fun onVersionInfo(event: VersionInfoResult) {}
     fun onMicPcm(event: MicPcmEvent) {}

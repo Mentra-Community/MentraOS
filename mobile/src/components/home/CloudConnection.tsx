@@ -7,9 +7,8 @@ import {Icon, Text, type IconTypes} from "@/components/ignite"
 import {useAppTheme} from "@/contexts/ThemeContext"
 import {useEngineSnapshot} from "@/hooks/useEngineSnapshot"
 import {translate} from "@/i18n"
-import {engine, useRefresh} from "@mentra/engine"
+import {engine, useRefresh, BgTimer} from "@mentra/engine"
 import {ThemedStyle} from "@/theme"
-import {BgTimer} from "@mentra/engine"
 
 // Mirrors engine's CloudClientConnectionStatus (not exported from the public
 // engine surface). The banner now renders the cloud-v2 runtime connection,
@@ -56,13 +55,13 @@ export default function CloudConnection() {
     switch (connectionStatus) {
       case "connected":
         return {
-          name: "check-circle",
+          name: "circle-check",
           color: "#4CAF50",
           label: translate("connection:connected"),
         }
       case "connecting":
         return {
-          name: "spinner",
+          name: "loader-2",
           color: "#FB8C00",
           label: translate("connection:connecting"),
         }

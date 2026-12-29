@@ -29,7 +29,9 @@ app load to seed your UI before a stream starts.
 const fix = await session.location.getOnce();
 ```
 
-It returns a `Promise<LocationData>`.
+It returns a `Promise<LocationData>`. The first call may show the phone's
+location prompt, and waits for as long as the person takes. After that, it
+rejects with `ACTION_TIMEOUT` when the phone finds no fix within 60 seconds.
 
 ## Continuous updates
 

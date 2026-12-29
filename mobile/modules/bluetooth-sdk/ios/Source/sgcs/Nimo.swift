@@ -7,10 +7,8 @@
 //
 
 import AVFoundation
-import Compression
 import CoreBluetooth
 import Foundation
-import CoreGraphics
 
 // MARK: - Nimo BLE Constants
 
@@ -21,16 +19,16 @@ enum NimoBLE {
     static let CHAR_TX = CBUUID(string: "00002021-0000-1000-8000-00805F9B34FB")
     static let CHAR_RX = CBUUID(string: "00002022-0000-1000-8000-00805F9B34FB")
     static let CHAR_MIC = CBUUID(string: "00002025-0000-1000-8000-00805F9B34FB")
-
-    static let NAME_PREFIX = "nimo"
-    // iOS ANCS side-channel devices advertise "<name>_ble" — never the data channel.
-    static let BLE_NAME_SUFFIX = "_ble"
+    /// Firmware update channel on the same service (see NimoOtaProtocol).
+    static let CHAR_OTA_TX = CBUUID(string: "00002001-0000-1000-8000-00805F9B34FB")
+    static let CHAR_OTA_RX = CBUUID(string: "00002002-0000-1000-8000-00805F9B34FB")
 
     static let CHUNK_SIZE = 501
     static let INTER_FRAME_DELAY_MS = 5
 }
 
 // MARK: - Nimo Protocol Constants
+
 // Byte values follow the glasses firmware protocol and must not be changed.
 
 enum NimoProtocol {
@@ -45,6 +43,8 @@ enum NimoProtocol {
     static let CMD_SET_PARAMETER = 0x03
     static let CMD_INSTRUCTION_REPORT = 0x06
     static let CMD_CONTROL_INSTRUCTION = 0x07
+    static let CMD_CONTROL_FACTORY = 0x08
+    static let FACTORY_RECOVER = 0x03
     static let CMD_CONTROL_NOTIFICATION = 0x09
 
     // get parameter keys
@@ -63,13 +63,16 @@ enum NimoProtocol {
     static let SET_DISPLAY_OFF = 0x0F
     static let SET_PHONE_TYPE = 0x14
     static let SET_HEIGHT_LEVEL = 0x17
+    // Dynamic-v1 firmware: 1-based UI locale; 1 selects English.
+    static let SET_SYSTEM_LANGUAGE = 0x24
+    static let LANGUAGE_ENGLISH: UInt8 = 0x01
 
     // control instruction keys
     static let CTRL_ENTER_APP = 0x01
     static let CTRL_QUIT_APP = 0x03
     static let CTRL_UPDATE_CONTENT = 0x04
 
-    // notification keys
+    /// notification keys
     static let NOTIFICATION_SEND = 0x01
 
     // report keys (cmd 0x06)
@@ -108,7 +111,7 @@ enum NimoProtocol {
     static let APP_ID_PROMPTER = 0x06
     static let APP_ID_AI_TALK = 0x07
 
-    // enterApp modes
+    /// enterApp modes
     static let APP_MODE_STANDALONE = 0x00
 
     // widget resTypes
@@ -126,7 +129,7 @@ enum NimoProtocol {
     static let NAV_LARGE_MAP_WIDTH = 452
     static let NAV_LARGE_MAP_HEIGHT = 170
 
-    // phone types
+    /// phone types
     static let PHONE_TYPE_IOS = 0x01
 
     // image header
@@ -570,6 +573,9 @@ actor NimoReconnectionManager {
 class Nimo: NSObject, SGCManager {
     var type: String = DeviceTypes.NIMO
     let hasMic = true
+    let showBrightnessConfirmation = false
+    let showConnectionConfirmation = false
+    let sceneHandoffRequiresClear = false
 
     private static let _bluetoothQueue = DispatchQueue(label: "BluetoothNimo", qos: .userInitiated)
 
@@ -578,18 +584,20 @@ class Nimo: NSObject, SGCManager {
         static let ackTimeoutSeconds: TimeInterval = 5
         static let pairingTimeoutSeconds: TimeInterval = 15
         static let batteryPollSeconds: TimeInterval = 30
-        static let textQueueTickSeconds: TimeInterval = 0.1
-        static let writeWatchdogSeconds: TimeInterval = 1
-        // Fall back to the other ear if the preferred one goes quiet for this long.
+        /// Fall back to the other ear if the preferred one goes quiet for this long.
         static let micSideFallbackSeconds: TimeInterval = 2
+        /// Version replies normally arrive within a few hundred ms of the handshake.
+        static let versionWaitSeconds: TimeInterval = 3
+        /// Let the wearer read the update notice before the display goes away.
+        static let updateNoticeSeconds: TimeInterval = 2
+        static let otaPrepareTimeoutSeconds: TimeInterval = 15
+        /// The glasses reboot after the update; force a reconnect if they never drop the link.
+        static let postUpdateReconnectSeconds: TimeInterval = 120
+        /// Per app process, so a failing update cannot loop forever.
+        static let maxUpdateAttempts = 3
     }
 
-    // The text surface every sendTextWall renders into. The ASR note view (appId 0x04,
-    // note text resId 0x00) is a plain text page that renders pushed text directly;
-    // Prompter (0x06) was tried first but did not display pushed text on hardware.
-    private let textAppId = NimoProtocol.APP_ID_ASR_NOTE
-    private let textLayoutId = 0
-    private let textResId = 0
+    private static var updateAttempts = 0
 
     // BLE
     private var centralManager: CBCentralManager?
@@ -597,9 +605,32 @@ class Nimo: NSObject, SGCManager {
     private var txChar: CBCharacteristic?
     private var rxChar: CBCharacteristic?
     private var micChar: CBCharacteristic?
+    private var otaTxChar: CBCharacteristic?
+    private var otaRxChar: CBCharacteristic?
     private var isDisconnecting = false
+    private var scanRequested = false
+    private lazy var discovery = NimoDiscovery<CBPeripheral>(
+        register: { [weak self] in
+            #if os(iOS)
+                self?.centralManager?.registerForConnectionEvents(options: [.serviceUUIDs: [NimoBLE.SERVICE_UUID]])
+            #endif
+        }, connected: { [weak self] in
+            self?.centralManager?.retrieveConnectedPeripherals(withServices: [NimoBLE.SERVICE_UUID]) ?? []
+        }, scan: { [weak self] in
+            self?.centralManager?.scanForPeripherals(
+                withServices: nil, options: [CBCentralManagerScanOptionAllowDuplicatesKey: false]
+            )
+        }, stop: { [weak self] in
+            self?.centralManager?.stopScan()
+            #if os(iOS)
+                self?.centralManager?.registerForConnectionEvents(options: [:])
+            #endif
+        }, name: { $0.name }, found: { [weak self] peripheral, name, rssi in
+            self?.onDeviceFound(peripheral, name: name, rssi: rssi)
+        }
+    )
 
-    // Device search
+    /// Device search
     private var DEVICE_SEARCH_ID = "NOT_SET"
 
     private var lastDeviceName: String? {
@@ -615,7 +646,7 @@ class Nimo: NSObject, SGCManager {
     private let reconnectionManager = NimoReconnectionManager()
     private let receiveAssembler = NimoReceiveAssembler()
 
-    // Handshake
+    /// Handshake
     private enum HandshakeState {
         case idle
         case awaitingTws
@@ -625,10 +656,12 @@ class Nimo: NSObject, SGCManager {
 
     private var handshakeState = HandshakeState.idle
     private var twsConnected = false
+    private var peerCompanionReady: Bool?
+    private var setTimeAttempts = 0
     private var twsTimeoutItem: DispatchWorkItem?
     private var pairingTimeoutItem: DispatchWorkItem?
 
-    // Pending acks keyed by (cmd << 8) | key
+    /// Pending acks keyed by (cmd << 8) | key
     private struct PendingAck {
         let onResult: (Bool) -> Void
         let timeoutItem: DispatchWorkItem
@@ -636,26 +669,36 @@ class Nimo: NSObject, SGCManager {
 
     private var pendingAcks: [Int: PendingAck] = [:]
 
-    // Serialized write queue: writes use .withResponse, the next write goes out after
-    // didWriteValueFor (plus a 5 ms inter-frame delay), with a watchdog to unstick the queue.
-    private struct QueuedWrite {
-        let char: CBCharacteristic
-        let bytes: Data
+    private static func scheduler(_ queue: DispatchQueue) -> NimoScheduler {
+        { delay, task in
+            let item = DispatchWorkItem(block: task)
+            queue.asyncAfter(deadline: .now() + delay, execute: item)
+            return { item.cancel() }
+        }
     }
 
-    private var writeQueue: [QueuedWrite] = []
-    private var writeInFlight = false
-    private var writeWatchdogItem: DispatchWorkItem?
-
-    // Timers
+    private let encoderQueue = DispatchQueue(label: "NimoCanvasEncoder", qos: .userInitiated)
+    private lazy var canvasEncoder = NimoCanvasEncoder(
+        main: Self.scheduler(.main), worker: Self.scheduler(encoderQueue),
+        failure: { Bridge.log("NIMO: canvas encoding failed; retaining last valid scene: \($0)") }
+    )
+    private lazy var writes = NimoWriteQueue<CBCharacteristic>(
+        schedule: Self.scheduler(.main), write: { [weak self] characteristic, bytes in
+            guard let self, let peripheral = self.peripheral, peripheral.state == .connected,
+                  bytes.count <= peripheral.maximumWriteValueLength(for: .withResponse) else { return false }
+            peripheral.writeValue(bytes, for: characteristic, type: .withResponse)
+            return true
+        }, failure: { [weak self] in self?.abortTransport($0) }
+    )
+    private lazy var canvas = NimoCanvasCoordinator(
+        schedule: Self.scheduler(.main),
+        writeCapacity: { [weak self] in min(512, self?.peripheral?.maximumWriteValueLength(for: .withResponse) ?? 20) },
+        enqueue: { [weak self] frames, started, completed in
+            self?.enqueueFrames(frames, finalStarted: started, completed: completed) ?? false
+        }, reconnect: { [weak self] in self?.abortTransport($0) },
+        rejected: { Bridge.log("NIMO: canvas rejected status=\($0); not a render ACK") }
+    )
     private var batteryPollTimer: Timer?
-    private var textQueueTimer: Timer?
-
-    // Text rendering
-    private var pendingText: String?
-    private var textAppEntered = false
-    private var navAppEntered = false
-    private var currentGlassesAppId = -1
 
     // Battery
     private var lastBatteryLevel = -1
@@ -664,6 +707,17 @@ class Nimo: NSObject, SGCManager {
     // Version info
     private var firmwareVersionPacked = ""
     private var firmwareVersionDetail = ""
+    private var versionPackedReceived = false
+    private var versionDetailReceived = false
+
+    /// Firmware gate: the canvas only runs on the supported firmware; anything else is updated first.
+    private enum FirmwareState { case unknown, current, updating }
+    private var firmwareState = FirmwareState.unknown
+    private var firmwareUpdater: NimoFirmwareUpdater?
+    private var cancelFirmwareTimer: (() -> Void)?
+    private var otaNotifyPending: (() -> Void)?
+    private var pendingOtaWrite: (Data, (Bool) -> Void)?
+    private var updating: Bool { firmwareState == .updating }
 
     // Mic audio
     private var opusDecoder: NimoOpusDecoder?
@@ -675,6 +729,8 @@ class Nimo: NSObject, SGCManager {
     func findCompatibleDevices() {
         Bridge.log("NIMO: findCompatibleDevices()")
         DEVICE_SEARCH_ID = "NOT_SET"
+        isDisconnecting = false
+        scanRequested = true
         DeviceStore.shared.apply("glasses", "connectionState", ConnTypes.SCANNING)
         startScan()
     }
@@ -682,6 +738,7 @@ class Nimo: NSObject, SGCManager {
     func connectById(_ id: String) {
         Bridge.log("NIMO: connectById(\(id))")
         DEVICE_SEARCH_ID = id
+        scanRequested = true
         DeviceStore.shared.apply("glasses", "connectionState", ConnTypes.CONNECTING)
         isDisconnecting = false
         startPairingTimeout()
@@ -689,7 +746,8 @@ class Nimo: NSObject, SGCManager {
     }
 
     func stopScan() {
-        centralManager?.stopScan()
+        scanRequested = false
+        discovery.cancel()
     }
 
     func disconnect() {
@@ -709,11 +767,34 @@ class Nimo: NSObject, SGCManager {
         txChar = nil
         rxChar = nil
         micChar = nil
+        otaTxChar = nil
+        otaRxChar = nil
         resetSessionState()
 
         DeviceStore.shared.apply("glasses", "connected", false)
         DeviceStore.shared.apply("glasses", "fullyBooted", false)
         DeviceStore.shared.apply("glasses", "connectionState", ConnTypes.DISCONNECTED)
+    }
+
+    /// Explicit Unpair only; passive forget/cleanup must never reset the glasses.
+    func resetForUnpair(onResult: @escaping (Bool) -> Void) {
+        guard peripheral != nil, txChar != nil, handshakeState == .ready else {
+            Bridge.log("NIMO: unpair while offline; remote reset unavailable")
+            onResult(false)
+            return
+        }
+        isDisconnecting = true
+        stopTimers()
+        Task { await reconnectionManager.stop() }
+        canvasEncoder.invalidate()
+        canvas.disconnected()
+        Bridge.log("NIMO: sending factory reset for explicit Unpair")
+        sendAwaitingAck(cmd: NimoProtocol.CMD_CONTROL_FACTORY, key: NimoProtocol.FACTORY_RECOVER,
+                        payload: Data())
+        { success in
+            Bridge.log("NIMO: factory reset acknowledged=\(success)")
+            onResult(success)
+        }
     }
 
     func forget() {
@@ -752,6 +833,10 @@ class Nimo: NSObject, SGCManager {
         Bridge.log("NIMO: setMicEnabled(\(enabled))")
         guard let micChar else {
             Bridge.log("NIMO: mic characteristic not available")
+            return
+        }
+        if enabled, updating {
+            Bridge.log("NIMO: mic stays off during the firmware update")
             return
         }
         DeviceStore.shared.apply("glasses", "micEnabled", enabled)
@@ -804,8 +889,7 @@ class Nimo: NSObject, SGCManager {
     }
 
     func clearDisplay() {
-        // Keep the text app/page alive — a blank update avoids re-entering the app next time.
-        pendingText = " "
+        encodeCanvas(scope: "legacy") { try NimoCanvasCodec.replace([]) }
     }
 
     func sendText(_ text: String) async {
@@ -813,92 +897,61 @@ class Nimo: NSObject, SGCManager {
     }
 
     func sendTextWall(_ text: String) async {
-        // Coalesced: only the most recent pending text survives until the next 100ms drain.
-        pendingText = text
+        encodeCanvas(scope: "legacy") {
+            try NimoCanvasCodec.replace(NimoCanvasCodec.text(text, 0, 0, 500, 220, border: 0, radius: 0))
+        }
     }
 
     func sendDoubleTextWall(_ top: String, _ bottom: String) async {
         await sendTextWall(top + "\n\n" + bottom)
     }
 
-    func sendPositionedText(
-        _ text: String, x _: Int32, y _: Int32, width _: Int32, height _: Int32,
-        borderWidth _: Int32, borderRadius _: Int32
-    ) async {
-        // Navigation pushes turn text via positioned_text. Nimo widgets have fixed geometry, so
-        // position/border are ignored — funnel the text through the same coalesced path as
-        // sendTextWall so it renders on the ASR note page. Without this override the base no-op
-        // silently dropped all navigation text.
-        // Bridge.log("NIMO: sendPositionedText(text=\(text))")
-        // pendingText = text
+    func sendPositionedText(_ text: String, x: Int32, y: Int32, width: Int32, height: Int32,
+                            borderWidth: Int32, borderRadius: Int32) async
+    {
+        encodeCanvas(scope: "legacy") {
+            try NimoCanvasCodec.replace(NimoCanvasCodec.text(text, Int(x), Int(y), Int(width), Int(height),
+                                                             border: Int(borderWidth), radius: Int(borderRadius)))
+        }
     }
 
-    func displayBitmap(
-        base64ImageData: String, x _: Int32?, y _: Int32?, width _: Int32?, height _: Int32?
-    ) async -> Bool {
-        // Nimo widgets have fixed geometry; x/y are not honored. Renders into the navigation
-        // large-map widget (appId 0x01, resId 0x05, 452x170 2bpp) — the full-width nav map,
-        // which shows far more than the small 160x160 mini-map (resId 0x00). bitmapToGrayscale
-        // aspect-fits onto black, so a non-matching source aspect letterboxes rather than
-        // distorts. The nav app must be foregrounded before pushing content (mirrors the text
-        // path). TODO: hardware-verify the large-map widget renders and the nav app-mode.
-        let targetWidth = NimoProtocol.NAV_LARGE_MAP_WIDTH
-        let targetHeight = NimoProtocol.NAV_LARGE_MAP_HEIGHT
-        Bridge.log("NIMO: displayBitmap → nav large map (navAppEntered=\(navAppEntered))")
-        guard let imageData = Data(base64Encoded: base64ImageData),
-              let image = SdkImage(data: imageData)
-        else {
-            Bridge.log("NIMO: displayBitmap — could not decode image")
+    func displayBitmap(base64ImageData: String, x: Int32?, y: Int32?, width: Int32?, height: Int32?) async -> Bool {
+        do {
+            let left = Int(x ?? 0), top = Int(y ?? 0)
+            let w = width.map(Int.init) ?? (NimoCanvasCodec.width - left)
+            let h = height.map(Int.init) ?? (NimoCanvasCodec.height - top)
+            try NimoCanvasCodec.region(left, top, w, h)
+            // True acknowledges bounded local validation, never visible rendering.
+            let source = try NimoCanvasImage.source(base64ImageData)
+            encodeCanvas(scope: "legacy") {
+                try NimoCanvasCodec.replace([NimoCanvasCodec.bitmap(left, top, w, h,
+                                                                    gray: NimoCanvasImage.grayscale(source, width: w, height: h))])
+            }
+            return true
+        } catch {
+            Bridge.log("NIMO: displayBitmap failed: \(error)")
             return false
         }
-        guard let grayscale = bitmapToGrayscale(image, width: targetWidth, height: targetHeight)
-        else { return false }
-        let packed = packL8To2bpp(grayscale)
-        let (payload, compression) = compressAdaptive(packed)
-        if !navAppEntered {
-            sendFrame(
-                NimoFrameCodec.encodeFrame(
-                    cmd: NimoProtocol.CMD_CONTROL_INSTRUCTION,
-                    key: NimoProtocol.CTRL_ENTER_APP,
-                    payload: Data([UInt8(NimoProtocol.APP_ID_NAV), UInt8(NimoProtocol.APP_MODE_STANDALONE)])
-                )
-            )
-            // Optimistic; corrected by app-state reports if the glasses refuse/exit.
-            navAppEntered = true
+    }
+
+    func applySceneFrame(_ frame: SceneFrame) async {
+        encodeCanvas(scope: "\(frame.appId):\(frame.epoch)", force: frame.replay) {
+            try NimoCanvasCodec.scene(frame.elements) { try NimoCanvasImage.decode($0, width: $1, height: $2) }
         }
-        let content =
-            NimoFrameCodec.imageHeader(
-                width: targetWidth,
-                height: targetHeight,
-                formatBpp: NimoProtocol.FORMAT_2BPP,
-                compression: compression,
-                originalSize: packed.count,
-                compressedSize: compression == NimoProtocol.COMPRESSION_NONE ? 0 : payload.count
-            ) + payload
-        let frames = NimoFrameCodec.updateContentFrames(
-            appId: NimoProtocol.APP_ID_NAV,
-            layoutId: 0,
-            resId: NimoProtocol.NAV_RES_LARGE_MAP,
-            resType: NimoProtocol.WIDGET_PICTURE,
-            content: content
-        )
-        enqueueFrames(frames)
-        return true
+    }
+
+    func clearSceneElements(_: [String]) async {
+        clearDisplay()
+    }
+
+    private func encodeCanvas(scope: String, force: Bool = false, encode: @escaping () throws -> Data) {
+        canvasEncoder.submit(encode: encode) { [weak self] bytes in
+            self?.canvas.offer(bytes, scope: scope, force: force)
+        }
     }
 
     func showDashboard() {
-        Bridge.log("NIMO: showDashboard()")
-        textAppEntered = false
-        navAppEntered = false
-        sendFrame(
-            NimoFrameCodec.encodeFrame(
-                cmd: NimoProtocol.CMD_CONTROL_INSTRUCTION,
-                key: NimoProtocol.CTRL_ENTER_APP,
-                payload: Data([
-                    UInt8(NimoProtocol.APP_ID_DASHBOARD), UInt8(NimoProtocol.APP_MODE_STANDALONE),
-                ])
-            )
-        )
+        exit()
     }
 
     func setDashboardPosition(_ height: Int, _ depth: Int) {
@@ -963,17 +1016,8 @@ class Nimo: NSObject, SGCManager {
     }
 
     func exit() {
-        Bridge.log("NIMO: exit()")
-        let appId = currentGlassesAppId >= 0 ? currentGlassesAppId : textAppId
-        textAppEntered = false
-        navAppEntered = false
-        sendFrame(
-            NimoFrameCodec.encodeFrame(
-                cmd: NimoProtocol.CMD_CONTROL_INSTRUCTION,
-                key: NimoProtocol.CTRL_QUIT_APP,
-                payload: Data([UInt8(appId & 0xFF)])
-            )
-        )
+        canvasEncoder.invalidate()
+        canvas.exit()
     }
 
     func sendShutdown() {
@@ -1020,7 +1064,9 @@ class Nimo: NSObject, SGCManager {
         if bytes.count > maxLen {
             // Truncate on a UTF-8 boundary
             var end = maxLen
-            while end > 0, bytes[end] & 0xC0 == 0x80 { end -= 1 }
+            while end > 0, bytes[end] & 0xC0 == 0x80 {
+                end -= 1
+            }
             bytes = bytes.subdata(in: 0 ..< end)
         }
         dest.replaceSubrange(offset ..< offset + bytes.count, with: bytes)
@@ -1028,16 +1074,16 @@ class Nimo: NSObject, SGCManager {
 
     // MARK: - SGCManager: Camera & Media (no camera)
 
-    func requestPhoto(
+    func uploadPhoto(
         _: String, appId _: String, size _: String?, webhookUrl _: String?, authToken _: String?,
         compress _: String?, flash _: Bool, save _: Bool, sound _: Bool, exposureTimeNs _: Double?,
         iso _: Int?
     ) {
-        Bridge.log("NIMO: requestPhoto - not supported (no camera)")
+        Bridge.log("NIMO: uploadPhoto - not supported (no camera)")
     }
 
-    func requestPhoto(_: PhotoRequest) {
-        Bridge.log("NIMO: requestPhoto(PhotoRequest) - not supported (no camera)")
+    func uploadPhoto(_: PhotoRequest) {
+        Bridge.log("NIMO: uploadPhoto(PhotoRequest) - not supported (no camera)")
     }
 
     func startStream(_: [String: Any]) {
@@ -1047,8 +1093,6 @@ class Nimo: NSObject, SGCManager {
     func stopStream() {
         Bridge.log("NIMO: stopStream - not supported")
     }
-
-    func sendStreamKeepAlive(_: [String: Any]) {}
 
     func startVideoRecording(requestId _: String, save _: Bool, sound _: Bool) {
         Bridge.log("NIMO: startVideoRecording - not supported")
@@ -1070,7 +1114,7 @@ class Nimo: NSObject, SGCManager {
     func sendWifiCredentials(_: String, _: String) {}
     func forgetWifiNetwork(_: String) {}
     func sendHotspotState(_: Bool) {}
-    func sendOtaStart(otaVersionUrl: String?) {}
+    func sendOtaStart(otaVersionUrl _: String?) {}
     func sendOtaQueryStatus() {}
 
     // MARK: - SGCManager: User Context / Gallery / Version
@@ -1095,13 +1139,9 @@ class Nimo: NSObject, SGCManager {
 
     // MARK: - BLE Scanning
 
-    private func isNimoMainDevice(_ name: String) -> Bool {
-        let lower = name.lowercased()
-        return lower.hasPrefix(NimoBLE.NAME_PREFIX) && !lower.hasSuffix(NimoBLE.BLE_NAME_SUFFIX)
-    }
-
     @discardableResult
     private func startScan() -> Bool {
+        guard scanRequested, !isDisconnecting else { return false }
         Bridge.log("NIMO: startScan()")
         if centralManager == nil {
             centralManager = CBCentralManager(
@@ -1117,17 +1157,32 @@ class Nimo: NSObject, SGCManager {
 
         // Fast path: reconnect to the cached peripheral UUID.
         if connectByUUID() {
+            stopScan()
             return true
         }
 
-        centralManager!.scanForPeripherals(
-            withServices: nil,
-            options: [CBCentralManagerScanOptionAllowDuplicatesKey: false]
-        )
+        // NIMO's Companion service is GATT over BR/EDR. The main device must
+        // first be paired in Settings; it does not appear in a BLE-only scan.
+        discovery.start()
         return true
     }
 
+    private func onDeviceFound(_ peripheral: CBPeripheral, name: String, rssi: Int?) {
+        Bridge.log("NIMO: found Companion device: \(name)")
+        Bridge.sendDiscoveredDevice(DeviceTypes.NIMO, name, rssi: rssi)
+        guard DEVICE_SEARCH_ID != "NOT_SET", name == DEVICE_SEARCH_ID,
+              self.peripheral == nil else { return }
+        Bridge.log("NIMO: Connecting to \(name)")
+        stopScan()
+        lastDeviceName = name
+        lastDeviceUUID = peripheral.identifier.uuidString
+        self.peripheral = peripheral
+        peripheral.delegate = self
+        centralManager?.connect(peripheral, options: nil)
+    }
+
     private func connectByUUID() -> Bool {
+        guard peripheral == nil else { return false }
         guard DEVICE_SEARCH_ID != "NOT_SET", !DEVICE_SEARCH_ID.isEmpty else { return false }
         guard lastDeviceName == DEVICE_SEARCH_ID,
               let uuidString = lastDeviceUUID,
@@ -1163,44 +1218,10 @@ class Nimo: NSObject, SGCManager {
 
     // MARK: - Write Queue
 
-    private func drainWriteQueue() {
-        if writeInFlight { return }
-        guard !writeQueue.isEmpty else { return }
-        guard let peripheral else {
-            writeQueue.removeAll()
-            return
-        }
-        let item = writeQueue.removeFirst()
-        writeInFlight = true
-        peripheral.writeValue(item.bytes, for: item.char, type: .withResponse)
-
-        // Watchdog: if the write callback never arrives, unblock the queue.
-        writeWatchdogItem?.cancel()
-        let watchdog = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            if self.writeInFlight {
-                Bridge.log("NIMO: write watchdog fired — forcing queue drain")
-                self.writeInFlight = false
-                self.drainWriteQueue()
-            }
-        }
-        writeWatchdogItem = watchdog
-        DispatchQueue.main.asyncAfter(deadline: .now() + Const.writeWatchdogSeconds, execute: watchdog)
-    }
-
-    private func onWriteCompleted() {
-        DispatchQueue.main.asyncAfter(
-            deadline: .now() + .milliseconds(NimoBLE.INTER_FRAME_DELAY_MS)
-        ) { [weak self] in
-            guard let self else { return }
-            self.writeInFlight = false
-            self.drainWriteQueue()
-        }
-    }
-
-    private func enqueueWrite(_ char: CBCharacteristic, _ bytes: Data) {
-        writeQueue.append(QueuedWrite(char: char, bytes: bytes))
-        drainWriteQueue()
+    private func enqueueWrite(_ characteristic: CBCharacteristic, _ bytes: Data) {
+        // The firmware update owns the link; ordinary commands wait for the next connection.
+        guard !updating, let peripheral else { return }
+        writes.enqueue(peripheral, characteristic: characteristic, frames: [bytes])
     }
 
     private func sendFrame(_ frame: Data) {
@@ -1208,12 +1229,18 @@ class Nimo: NSObject, SGCManager {
         enqueueWrite(txChar, frame)
     }
 
-    private func enqueueFrames(_ frames: [Data]) {
-        guard let txChar else { return }
-        for frame in frames {
-            writeQueue.append(QueuedWrite(char: txChar, bytes: frame))
-        }
-        drainWriteQueue()
+    private func enqueueFrames(_ frames: [Data], finalStarted: @escaping () -> Void,
+                               completed: @escaping () -> Void) -> Bool
+    {
+        guard !updating, let peripheral, let txChar else { return false }
+        return writes.enqueue(peripheral, characteristic: txChar, frames: frames,
+                              finalStarted: finalStarted, completed: completed)
+    }
+
+    private func abortTransport(_ reason: String) {
+        Bridge.log("NIMO: retiring transport: \(reason)")
+        resetSessionState()
+        if let peripheral { centralManager?.cancelPeripheralConnection(peripheral) }
     }
 
     // MARK: - Pending ACKs
@@ -1286,18 +1313,24 @@ class Nimo: NSObject, SGCManager {
         cancelTwsTimeout()
         handshakeState = .awaitingTimeAck
         Bridge.log("NIMO: TWS OK — sending setTime (awaiting ACK)")
-        sendAwaitingAck(
-            cmd: NimoProtocol.CMD_SET_PARAMETER,
-            key: NimoProtocol.SET_TIME,
-            payload: NimoFrameCodec.encodeDeviceTime()
-        ) { [weak self] ok in
-            guard let self else { return }
-            if !ok {
-                Bridge.log("NIMO: setTime ACK failed/timed out — handshake failed")
-                self.handshakeFailed()
-            } else {
-                self.finishHandshake()
-            }
+        setTimeAttempts = 0
+        attemptSetTime()
+    }
+
+    private func attemptSetTime() {
+        guard handshakeState == .awaitingTimeAck, let expected = peripheral else { return }
+        setTimeAttempts += 1
+        sendAwaitingAck(cmd: NimoProtocol.CMD_SET_PARAMETER, key: NimoProtocol.SET_TIME,
+                        payload: NimoFrameCodec.encodeDeviceTime())
+        { [weak self] ok in
+            guard let self, self.peripheral === expected, self.handshakeState == .awaitingTimeAck else { return }
+            if ok { self.finishHandshake() }
+            else if self.setTimeAttempts < 3 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                    guard let self, self.peripheral === expected else { return }
+                    self.attemptSetTime()
+                }
+            } else { self.handshakeFailed() }
         }
     }
 
@@ -1312,6 +1345,9 @@ class Nimo: NSObject, SGCManager {
                 needsAck: false
             )
         )
+        // Optional setting: older firmware may reject it without preventing connection.
+        sendFrame(NimoFrameCodec.encodeFrame(cmd: NimoProtocol.CMD_SET_PARAMETER,
+                                             key: NimoProtocol.SET_SYSTEM_LANGUAGE, payload: Data([NimoProtocol.LANGUAGE_ENGLISH])))
         getBatteryStatus()
         requestVersionInfo()
 
@@ -1321,6 +1357,145 @@ class Nimo: NSObject, SGCManager {
         DeviceStore.shared.apply("glasses", "fullyBooted", true)
         DeviceStore.shared.apply("glasses", "connectionState", ConnTypes.CONNECTED)
         startTimers()
+        // The canvas starts once the reported firmware is the supported one.
+        cancelFirmwareTimer = Self.scheduler(.main)(Const.versionWaitSeconds) { [weak self] in
+            self?.cancelFirmwareTimer = nil
+            self?.checkFirmware(waited: true)
+        }
+    }
+
+    // MARK: - Firmware check and update
+
+    /// Runs once per connection after the version replies (or `versionWaitSeconds`). The supported
+    /// firmware starts the canvas; anything else gets the bundled image, after a plain-text notice
+    /// that the stock firmware can show.
+    private func checkFirmware(waited: Bool = false) {
+        guard handshakeState == .ready, firmwareState == .unknown else { return }
+        guard waited || (versionPackedReceived && versionDetailReceived) else { return }
+        cancelFirmwareTimer?(); cancelFirmwareTimer = nil
+        if !versionPackedReceived ||
+            NimoFirmwareTarget.isCurrent(packedVersion: firmwareVersionPacked, detail: firmwareVersionDetail)
+        {
+            if !versionPackedReceived { Bridge.log("NIMO: no firmware version reply; starting normally") }
+            startCanvas()
+            return
+        }
+        Bridge.log("NIMO: firmware \(firmwareVersionPacked) '\(firmwareVersionDetail)' is not " +
+            "\(NimoFirmwareTarget.packedVersion)-\(NimoFirmwareTarget.buildTag)")
+        let firmware = Self.updateAttempts < Const.maxUpdateAttempts ? NimoFirmwareTarget.load() : nil
+        guard let firmware, let peripheral, let txChar, otaTxChar != nil, otaRxChar != nil else {
+            Bridge.log("NIMO: firmware update unavailable (attempts=\(Self.updateAttempts)); starting normally")
+            startCanvas()
+            return
+        }
+        Self.updateAttempts += 1
+        Bridge.log("NIMO: starting firmware update attempt \(Self.updateAttempts)")
+        showUpdateNotice(peripheral, txChar)
+        if let micChar { writes.enqueue(peripheral, characteristic: micChar, frames: [Data([0x52, 0x00, 0x00, 0x00])]) }
+        firmwareState = .updating
+        stopTimers()
+        opusDecoder = nil
+        DeviceStore.shared.apply("glasses", "micEnabled", false)
+        let schedule = Self.scheduler(.main)
+        // Prepare the channel after the notice frames drain and the wearer has had time to read it.
+        cancelFirmwareTimer = schedule(Const.updateNoticeSeconds) { [weak self] in
+            guard let self else { return }
+            self.cancelFirmwareTimer = schedule(Const.otaPrepareTimeoutSeconds) { [weak self] in
+                self?.cancelFirmwareTimer = nil
+                self?.abortTransport("NIMO firmware update channel did not become ready")
+            }
+            self.prepareUpdateChannel(peripheral, firmware)
+        }
+    }
+
+    private func startCanvas() {
+        firmwareState = .current
+        // The Launch ACK validates peer readiness without waiting for the first
+        // unsolicited heartbeat (which can arrive a minute after connection).
+        canvas.activate()
+        canvas.readiness(twsConnected && peerCompanionReady != false)
+    }
+
+    /// The pre-canvas text page (ASR note app); it renders on the stock firmware too.
+    private func showUpdateNotice(_ peripheral: CBPeripheral, _ txChar: CBCharacteristic) {
+        let enter = NimoFrameCodec.encodeFrame(
+            cmd: NimoProtocol.CMD_CONTROL_INSTRUCTION,
+            key: NimoProtocol.CTRL_ENTER_APP,
+            payload: Data([UInt8(NimoProtocol.APP_ID_ASR_NOTE), UInt8(NimoProtocol.APP_MODE_STANDALONE)])
+        )
+        let text = NimoFrameCodec.updateContentFrames(
+            appId: NimoProtocol.APP_ID_ASR_NOTE,
+            layoutId: 0,
+            resId: 0,
+            resType: NimoProtocol.WIDGET_TEXT_NEW,
+            content: Data(NimoFirmwareTarget.updatingText.utf8)
+        )
+        writes.enqueue(peripheral, characteristic: txChar, frames: [enter] + text)
+    }
+
+    /// Waits for queued writes to finish, then subscribes to the OTA replies.
+    private func prepareUpdateChannel(_ expected: CBPeripheral, _ firmware: Data) {
+        guard peripheral === expected, updating, let rx = otaRxChar else { return }
+        guard writes.queuedCount == 0, writes.activeCount == 0 else {
+            _ = Self.scheduler(.main)(0.02) { [weak self] in self?.prepareUpdateChannel(expected, firmware) }
+            return
+        }
+        if rx.isNotifying { startUpdater(expected, firmware); return }
+        otaNotifyPending = { [weak self] in self?.startUpdater(expected, firmware) }
+        expected.setNotifyValue(true, for: rx)
+    }
+
+    private func startUpdater(_ expected: CBPeripheral, _ firmware: Data) {
+        guard peripheral === expected, updating else { return }
+        cancelFirmwareTimer?(); cancelFirmwareTimer = nil
+        let withResponse = otaTxChar?.properties.contains(.writeWithoutResponse) != true
+        let capacity = min(512, expected.maximumWriteValueLength(for: withResponse ? .withResponse : .withoutResponse))
+        guard capacity > 20 else { abortTransport("NIMO firmware update needs a larger MTU"); return }
+        Bridge.log("NIMO: firmware transfer starting (\(firmware.count) bytes, write capacity \(capacity))")
+        let updater = NimoFirmwareUpdater(
+            firmware: firmware, writeCapacity: capacity, schedule: Self.scheduler(.main),
+            write: { [weak self] bytes, done in
+                guard let self, self.peripheral === expected, let tx = self.otaTxChar else { done(false); return }
+                if withResponse {
+                    if !self.writes.enqueue(expected, characteristic: tx, frames: [bytes], completed: { done(true) }) { done(false) }
+                } else {
+                    guard self.pendingOtaWrite == nil else { done(false); return }
+                    self.pendingOtaWrite = (bytes, done)
+                    self.drainOtaWrite()
+                }
+            },
+            progress: { Bridge.log("NIMO: firmware update \($0)%") },
+            finished: { [weak self] error in
+                guard let self, self.peripheral === expected else { return }
+                self.firmwareUpdater = nil
+                if let error {
+                    self.abortTransport("NIMO firmware update failed: \(error)")
+                    return
+                }
+                Bridge.log("NIMO: firmware update sent; glasses are rebooting")
+                self.cancelFirmwareTimer = Self.scheduler(.main)(Const.postUpdateReconnectSeconds) { [weak self] in
+                    guard let self else { return }
+                    self.cancelFirmwareTimer = nil
+                    if self.peripheral === expected { self.abortTransport("NIMO did not reboot after the firmware update") }
+                }
+            }
+        )
+        firmwareUpdater = updater
+        updater.start()
+    }
+
+    /// Write-without-response with CoreBluetooth backpressure; one packet in hand at a time.
+    private func drainOtaWrite() {
+        guard updating, let pending = pendingOtaWrite, let peripheral, let tx = otaTxChar,
+              peripheral.state == .connected, peripheral.canSendWriteWithoutResponse else { return }
+        pendingOtaWrite = nil
+        guard pending.0.count <= peripheral.maximumWriteValueLength(for: .withoutResponse) else {
+            pending.1(false)
+            return
+        }
+        peripheral.writeValue(pending.0, for: tx, type: .withoutResponse)
+        // Complete on the next turn so a long chain never recurses on this stack.
+        DispatchQueue.main.async { pending.1(true) }
     }
 
     private func handshakeFailed() {
@@ -1333,16 +1508,20 @@ class Nimo: NSObject, SGCManager {
 
     private func resetSessionState() {
         handshakeState = .idle
+        cancelTwsTimeout()
         twsConnected = false
-        textAppEntered = false
-        navAppEntered = false
-        currentGlassesAppId = -1
-        pendingText = nil
+        peerCompanionReady = nil
+        canvasEncoder.invalidate()
+        canvas.disconnected()
+        cancelFirmwareTimer?(); cancelFirmwareTimer = nil
+        firmwareUpdater?.cancel(); firmwareUpdater = nil
+        otaNotifyPending = nil
+        pendingOtaWrite = nil
+        firmwareState = .unknown
+        versionPackedReceived = false
+        versionDetailReceived = false
         receiveAssembler.reset()
-        writeQueue.removeAll()
-        writeInFlight = false
-        writeWatchdogItem?.cancel()
-        writeWatchdogItem = nil
+        writes.reset()
         failAllPendingAcks()
         stopTimers()
     }
@@ -1358,7 +1537,8 @@ class Nimo: NSObject, SGCManager {
                 }
                 Bridge.log("NIMO: Attempting reconnection...")
                 await MainActor.run {
-                    self.isDisconnecting = false
+                    guard !self.isDisconnecting else { return }
+                    self.scanRequested = true
                     self.startScan()
                 }
                 return false
@@ -1366,7 +1546,7 @@ class Nimo: NSObject, SGCManager {
         }
     }
 
-    // MARK: - Timers (battery poll keepalive + text queue)
+    // MARK: - Timers (battery poll keepalive)
 
     private func startTimers() {
         stopTimers()
@@ -1379,62 +1559,32 @@ class Nimo: NSObject, SGCManager {
                 self?.getBatteryStatus()
             }
         }
-        textQueueTimer = Timer.scheduledTimer(
-            withTimeInterval: Const.textQueueTickSeconds, repeats: true
-        ) { [weak self] _ in
-            Task { @MainActor in
-                self?.drainTextQueue()
-            }
-        }
     }
 
     private func stopTimers() {
         batteryPollTimer?.invalidate()
         batteryPollTimer = nil
-        textQueueTimer?.invalidate()
-        textQueueTimer = nil
-    }
-
-    // MARK: - Text Rendering
-
-    private func drainTextQueue() {
-        guard let text = pendingText, handshakeState == .ready else { return }
-        pendingText = nil
-
-        // All text (text_wall / double_text_wall / reference_card / positioned_text) renders on
-        // the ASR note page — the only text surface confirmed to render on hardware.
-        if !textAppEntered {
-            sendFrame(
-                NimoFrameCodec.encodeFrame(
-                    cmd: NimoProtocol.CMD_CONTROL_INSTRUCTION,
-                    key: NimoProtocol.CTRL_ENTER_APP,
-                    payload: Data([UInt8(textAppId), UInt8(NimoProtocol.APP_MODE_STANDALONE)])
-                )
-            )
-            // Optimistic; corrected by app-state reports if the glasses refuse/exit.
-            textAppEntered = true
-        }
-
-        let frames = NimoFrameCodec.updateContentFrames(
-            appId: textAppId,
-            layoutId: textLayoutId,
-            resId: textResId,
-            resType: NimoProtocol.WIDGET_TEXT_NEW,
-            content: Data(text.utf8)
-        )
-        enqueueFrames(frames)
     }
 
     // MARK: - Incoming Data
 
     private func handleRxPacket(_ packet: Data) {
+        if packet.count >= 10, packet[8] == 7, [1, 3, 4].contains(packet[9]) {
+            if let response = NimoCanvasCodec.response(packet) {
+                guard (DeviceManager.shared.sgc as? Nimo) === self else { return }
+                if response.key == 1 { Bridge.log("NIMO: canvas Launch response status=\(response.payload.first.map(Int.init) ?? -1)") }
+                canvas.response(key: response.key, payload: response.payload)
+            }
+            return
+        }
+        guard (DeviceManager.shared.sgc as? Nimo) === self else { return }
         receiveAssembler.cleanup()
         for frame in receiveAssembler.ingest(packet) {
             guard let decoded = NimoFrameCodec.decode(frame),
                   let cmd = decoded.cmd, let key = decoded.key
             else { continue }
             if cmd == NimoProtocol.CMD_INSTRUCTION_REPORT {
-                handleReport(key: key, data: decoded.data ?? Data())
+                if decoded.statusCode == 0 { handleReport(key: key, data: decoded.data ?? Data()) }
             } else {
                 handleResponse(
                     cmd: cmd, key: key, statusCode: decoded.statusCode ?? 1,
@@ -1457,13 +1607,9 @@ class Nimo: NSObject, SGCManager {
                 Bridge.log("NIMO: app state report appId=\(appId) phase=\(phase)")
                 switch phase {
                 case NimoProtocol.STATE_ENTER:
-                    currentGlassesAppId = appId
-                    if appId != textAppId { textAppEntered = false }
-                    if appId != NimoProtocol.APP_ID_NAV { navAppEntered = false }
+                    canvas.nativeApp(appId, entered: true)
                 case NimoProtocol.STATE_EXIT:
-                    if appId == currentGlassesAppId { currentGlassesAppId = -1 }
-                    if appId == textAppId { textAppEntered = false }
-                    if appId == NimoProtocol.APP_ID_NAV { navAppEntered = false }
+                    canvas.nativeApp(appId, entered: false)
                 default:
                     break
                 }
@@ -1490,7 +1636,11 @@ class Nimo: NSObject, SGCManager {
         case NimoProtocol.BUSINESS_HEARTBEAT:
             // [leftMv(2)][rightMv(2)][btSysStatus(4)][twsStatus(1)][slaveGatt(1)]
             if v.count >= 10 {
+                peerCompanionReady = v[9] != 0
                 onTwsState(Int(v[8]) >= 1)
+                if handshakeState == .ready, firmwareState == .current {
+                    canvas.readiness(twsConnected && peerCompanionReady != false, confirmed: true)
+                }
             }
         case NimoProtocol.BUSINESS_BATTERY:
             if v.count >= 4 {
@@ -1512,6 +1662,7 @@ class Nimo: NSObject, SGCManager {
         if !connected, handshakeState == .ready {
             Bridge.log("NIMO: TWS service dropped mid-session (arm removed/off?)")
         }
+        if handshakeState == .ready, firmwareState == .current { canvas.readiness(connected && peerCompanionReady != false) }
     }
 
     private func handleInputEvent(_ code: Int) {
@@ -1547,6 +1698,9 @@ class Nimo: NSObject, SGCManager {
     }
 
     private func handleResponse(cmd: Int, key: Int, statusCode: Int, data: Data) {
+        if cmd == NimoProtocol.CMD_SET_PARAMETER, key == NimoProtocol.SET_SYSTEM_LANGUAGE {
+            Bridge.log("NIMO: English menu setting acknowledged=\(statusCode == 0) status=\(statusCode)")
+        }
         resolvePendingAck(cmd: cmd, key: key, success: statusCode == 0)
 
         guard cmd == NimoProtocol.CMD_GET_PARAMETER, statusCode == 0 else { return }
@@ -1569,15 +1723,21 @@ class Nimo: NSObject, SGCManager {
                 let micro = (v >> 12) & 0x1FF
                 let build = v & 0xFFF
                 firmwareVersionPacked = "\(major).\(minor).\(micro).\(build)"
+                versionPackedReceived = true
                 emitVersionInfo()
+                checkFirmware()
             }
         case NimoProtocol.GET_VERSION_DETAIL:
             var end = bytes.count
-            while end > 0, bytes[end - 1] == 0 { end -= 1 }
+            while end > 0, bytes[end - 1] == 0 {
+                end -= 1
+            }
             firmwareVersionDetail =
                 String(bytes: bytes[0 ..< end], encoding: .utf8)?
                     .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            versionDetailReceived = true
             emitVersionInfo()
+            checkFirmware()
         case NimoProtocol.GET_TWS_STATUS:
             if !bytes.isEmpty {
                 onTwsState(Int(bytes[0]) >= 1)
@@ -1610,6 +1770,7 @@ class Nimo: NSObject, SGCManager {
     // MARK: - Mic Audio
 
     private func handleMicPacket(_ data: Data) {
+        guard (DeviceManager.shared.sgc as? Nimo) === self else { return }
         guard let packet = NimoAudioParser.parse(data) else { return }
         let now = Date()
         switch packet.type {
@@ -1632,124 +1793,9 @@ class Nimo: NSObject, SGCManager {
         guard let opusDecoder else { return }
         for opusFrame in packet.opusFrames {
             if let pcm = opusDecoder.decode(opusFrame), !pcm.isEmpty {
-                DeviceManager.shared.handlePcm(pcm)
+                DeviceManager.shared.handleGlassesPcm(pcm)
             }
         }
-    }
-
-    // MARK: - Bitmap Helpers
-
-    /// Aspect-fit the image into `width`x`height` on black, then convert to L8 grayscale.
-    private func bitmapToGrayscale(_ image: SdkImage, width: Int, height: Int) -> Data? {
-        guard let cgImage = image.cgImage else { return nil }
-        let colorSpace = CGColorSpaceCreateDeviceGray()
-        guard let context = CGContext(
-            data: nil,
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: width,
-            space: colorSpace,
-            bitmapInfo: CGImageAlphaInfo.none.rawValue
-        ) else { return nil }
-
-        context.setFillColor(gray: 0, alpha: 1)
-        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
-        let scale = min(CGFloat(width) / CGFloat(cgImage.width), CGFloat(height) / CGFloat(cgImage.height))
-        let dw = CGFloat(cgImage.width) * scale
-        let dh = CGFloat(cgImage.height) * scale
-        let rect = CGRect(
-            x: (CGFloat(width) - dw) / 2, y: (CGFloat(height) - dh) / 2, width: dw, height: dh
-        )
-        context.interpolationQuality = .medium
-        context.draw(cgImage, in: rect)
-
-        guard let buffer = context.data else { return nil }
-        // CGContext rows are top-down here; copy row by row in case bytesPerRow != width.
-        // Invert luminance (255 - value): MentraOS app bitmaps follow the platform convention
-        // of dark content on a light background, but Nimo's additive display lights up high
-        // 2bpp values (3 = white). Without inverting, the background lights the whole lens and
-        // the content stays dark — the inverted look. Flipping renders content lit on a dark lens.
-        var gray = Data(capacity: width * height)
-        let bytesPerRow = context.bytesPerRow
-        let base = buffer.assumingMemoryBound(to: UInt8.self)
-        for row in 0 ..< height {
-            let rowOffset = row * bytesPerRow
-            for col in 0 ..< width {
-                gray.append(255 - base[rowOffset + col])
-            }
-        }
-        return gray
-    }
-
-    /// L8 → 2bpp: thresholds 0x40/0x80/0xC0, 4 pixels per byte, MSB first.
-    private func packL8To2bpp(_ l8: Data) -> Data {
-        let bytes = [UInt8](l8)
-        let outBytes = (bytes.count + 3) >> 2
-        var dst = Data(count: outBytes)
-        for i in 0 ..< outBytes {
-            var packed: UInt8 = 0
-            for j in 0 ..< 4 {
-                let idx = i * 4 + j
-                var value: UInt8 = 0
-                if idx < bytes.count {
-                    let px = bytes[idx]
-                    if px < 0x40 {
-                        value = 0
-                    } else if px < 0x80 {
-                        value = 1
-                    } else if px < 0xC0 {
-                        value = 2
-                    } else {
-                        value = 3
-                    }
-                }
-                packed |= (value & 0x03) << UInt8(6 - 2 * j)
-            }
-            dst[i] = packed
-        }
-        return dst
-    }
-
-    /// zlib-compress (RFC1950); falls back to uncompressed when not smaller.
-    /// Apple's Compression framework emits raw deflate, so the 2-byte zlib header
-    /// and adler32 trailer the firmware expects are added manually.
-    private func compressAdaptive(_ data: Data) -> (Data, Int) {
-        guard !data.isEmpty, let compressed = zlibCompress(data), compressed.count < data.count
-        else { return (data, NimoProtocol.COMPRESSION_NONE) }
-        return (compressed, NimoProtocol.COMPRESSION_ZLIB)
-    }
-
-    private func zlibCompress(_ data: Data) -> Data? {
-        let dstCapacity = data.count + data.count / 16 + 256
-        var deflated = Data(count: dstCapacity)
-        let written = deflated.withUnsafeMutableBytes { (dst: UnsafeMutableRawBufferPointer) -> Int in
-            data.withUnsafeBytes { (src: UnsafeRawBufferPointer) -> Int in
-                compression_encode_buffer(
-                    dst.bindMemory(to: UInt8.self).baseAddress!, dstCapacity,
-                    src.bindMemory(to: UInt8.self).baseAddress!, data.count,
-                    nil, COMPRESSION_ZLIB
-                )
-            }
-        }
-        guard written > 0 else { return nil }
-        deflated.removeSubrange(written ..< deflated.count)
-
-        var out = Data([0x78, 0x9C]) // zlib header, default compression
-        out.append(deflated)
-        // adler32 over the uncompressed data, big-endian
-        var a: UInt32 = 1
-        var b: UInt32 = 0
-        for byte in data {
-            a = (a + UInt32(byte)) % 65521
-            b = (b + a) % 65521
-        }
-        let adler = (b << 16) | a
-        out.append(contentsOf: [
-            UInt8((adler >> 24) & 0xFF), UInt8((adler >> 16) & 0xFF),
-            UInt8((adler >> 8) & 0xFF), UInt8(adler & 0xFF),
-        ])
-        return out
     }
 }
 
@@ -1768,41 +1814,35 @@ extension Nimo: CBCentralManagerDelegate {
     }
 
     nonisolated func centralManager(
-        _ central: CBCentralManager,
+        _: CBCentralManager,
         didDiscover peripheral: CBPeripheral,
         advertisementData: [String: Any],
         rssi: NSNumber
     ) {
-        guard
-            let name = peripheral.name
-                ?? advertisementData[CBAdvertisementDataLocalNameKey] as? String
-        else { return }
+        let advertisedName = advertisementData[CBAdvertisementDataLocalNameKey] as? String
         let rssiValue = rssi.intValue
-
         DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            guard self.isNimoMainDevice(name) else { return }
-
-            Bridge.sendDiscoveredDevice(DeviceTypes.NIMO, name, rssi: rssiValue)
-
-            guard self.DEVICE_SEARCH_ID != "NOT_SET" else { return }
-            guard name == self.DEVICE_SEARCH_ID else { return }
-            guard self.peripheral == nil else { return }
-
-            Bridge.log("NIMO: Connecting to \(name)")
-            self.stopScan()
-            self.lastDeviceName = name
-            self.lastDeviceUUID = peripheral.identifier.uuidString
-            self.peripheral = peripheral
-            peripheral.delegate = self
-            central.connect(peripheral, options: nil)
+            self?.discovery.receive(peripheral, advertisedName: advertisedName, rssi: rssiValue)
         }
     }
+
+    #if os(iOS)
+        nonisolated func centralManager(
+            _: CBCentralManager, connectionEventDidOccur event: CBConnectionEvent, for peripheral: CBPeripheral
+        ) {
+            guard event == .peerConnected else { return }
+            DispatchQueue.main.async { [weak self] in
+                self?.discovery.receive(peripheral)
+            }
+        }
+    #endif
 
     nonisolated func centralManager(_: CBCentralManager, didConnect peripheral: CBPeripheral) {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             Bridge.log("NIMO: Connected to \(peripheral.name ?? "unknown")")
+            guard self.peripheral === peripheral else { return }
+            self.writes.connected(peripheral)
             self.lastDeviceUUID = peripheral.identifier.uuidString
             peripheral.discoverServices([NimoBLE.SERVICE_UUID])
         }
@@ -1816,28 +1856,35 @@ extension Nimo: CBCentralManagerDelegate {
             Bridge.log(
                 "NIMO: Failed to connect \(peripheral.name ?? "unknown"): \(error?.localizedDescription ?? "unknown")"
             )
+            guard self.peripheral === peripheral else { return }
+            self.writes.connectionClosed(peripheral)
             self.peripheral = nil
             self.startReconnectionTimer()
         }
     }
 
     nonisolated func centralManager(
-        _: CBCentralManager, didDisconnectPeripheral _: CBPeripheral, error: Error?
+        _: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?
     ) {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             Bridge.log("NIMO: Disconnected: \(error?.localizedDescription ?? "clean")")
-            if self.isDisconnecting { return }
+            self.writes.connectionClosed(peripheral)
+            if self.isDisconnecting || self.peripheral !== peripheral { return }
 
             self.peripheral = nil
             self.txChar = nil
             self.rxChar = nil
             self.micChar = nil
+            self.otaTxChar = nil
+            self.otaRxChar = nil
             self.resetSessionState()
 
-            DeviceStore.shared.apply("glasses", "connected", false)
-            DeviceStore.shared.apply("glasses", "fullyBooted", false)
-            DeviceStore.shared.apply("glasses", "connectionState", ConnTypes.DISCONNECTED)
+            if (DeviceManager.shared.sgc as? Nimo) === self {
+                DeviceStore.shared.apply("glasses", "connected", false)
+                DeviceStore.shared.apply("glasses", "fullyBooted", false)
+                DeviceStore.shared.apply("glasses", "connectionState", ConnTypes.DISCONNECTED)
+            }
             self.startReconnectionTimer()
         }
     }
@@ -1846,15 +1893,19 @@ extension Nimo: CBCentralManagerDelegate {
 // MARK: - CBPeripheralDelegate
 
 extension Nimo: CBPeripheralDelegate {
-    nonisolated func peripheral(_ peripheral: CBPeripheral, didDiscoverServices _: Error?) {
-        guard let services = peripheral.services else { return }
-        for service in services where service.uuid == NimoBLE.SERVICE_UUID {
+    nonisolated func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.peripheral === peripheral else { return }
+            guard error == nil, let service = peripheral.services?.first(where: { $0.uuid == NimoBLE.SERVICE_UUID }) else {
+                self.abortTransport("NIMO service discovery failed")
+                return
+            }
             peripheral.discoverCharacteristics(nil, for: service)
         }
     }
 
     nonisolated func peripheral(
-        _ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error _: Error?
+        _ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?
     ) {
         guard service.uuid == NimoBLE.SERVICE_UUID,
               let characteristics = service.characteristics
@@ -1862,6 +1913,8 @@ extension Nimo: CBPeripheralDelegate {
 
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
+            guard self.peripheral === peripheral else { return }
+            guard error == nil else { self.abortTransport("NIMO characteristic discovery failed"); return }
             for char in characteristics {
                 switch char.uuid {
                 case NimoBLE.CHAR_TX:
@@ -1872,9 +1925,18 @@ extension Nimo: CBPeripheralDelegate {
                 case NimoBLE.CHAR_MIC:
                     self.micChar = char
                     peripheral.setNotifyValue(true, for: char)
+                case NimoBLE.CHAR_OTA_TX:
+                    self.otaTxChar = char
+                case NimoBLE.CHAR_OTA_RX:
+                    // Subscribed only when an update starts.
+                    self.otaRxChar = char
                 default:
                     break
                 }
+            }
+            guard self.txChar?.properties.contains(.write) == true, self.rxChar != nil, self.micChar != nil else {
+                self.abortTransport("Required NIMO characteristics unavailable")
+                return
             }
             Bridge.log(
                 "NIMO: chars tx=\(self.txChar != nil) rx=\(self.rxChar != nil) mic=\(self.micChar != nil)"
@@ -1883,46 +1945,67 @@ extension Nimo: CBPeripheralDelegate {
     }
 
     nonisolated func peripheral(
-        _: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic,
+        _ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic,
         error: Error?
     ) {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
+            guard self.peripheral === peripheral else { return }
+            if characteristic === self.otaRxChar {
+                guard error == nil, characteristic.isNotifying else {
+                    self.abortTransport("NIMO firmware update notifications unavailable")
+                    return
+                }
+                let next = self.otaNotifyPending
+                self.otaNotifyPending = nil
+                next?()
+                return
+            }
             if let error {
+                self.abortTransport("Notification subscription failed")
                 Bridge.log("NIMO: notify enable failed: \(error.localizedDescription)")
                 return
             }
-            // RX notifications live → the data channel is usable; run the handshake.
-            if characteristic.uuid == NimoBLE.CHAR_RX, self.handshakeState == .idle {
+            guard characteristic === self.rxChar || characteristic === self.micChar else { return }
+            guard characteristic.isNotifying else { self.abortTransport("NIMO notifications disabled"); return }
+            if self.rxChar?.isNotifying == true, self.micChar?.isNotifying == true,
+               self.txChar?.properties.contains(.write) == true, self.handshakeState == .idle
+            {
                 self.startHandshake()
             }
         }
     }
 
     nonisolated func peripheral(
-        _: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?
+        _ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?
     ) {
         guard let data = characteristic.value, error == nil else { return }
         let uuid = characteristic.uuid
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            if uuid == NimoBLE.CHAR_RX {
+            guard self.peripheral === peripheral else { return }
+            if uuid == NimoBLE.CHAR_RX, characteristic === self.rxChar {
                 self.handleRxPacket(data)
-            } else if uuid == NimoBLE.CHAR_MIC {
-                self.handleMicPacket(data)
+            } else if uuid == NimoBLE.CHAR_MIC, characteristic === self.micChar {
+                if !self.updating { self.handleMicPacket(data) }
+            } else if uuid == NimoBLE.CHAR_OTA_RX, characteristic === self.otaRxChar {
+                self.firmwareUpdater?.receive(data)
             }
         }
     }
 
     nonisolated func peripheral(
-        _: CBPeripheral, didWriteValueFor _: CBCharacteristic, error: Error?
+        _ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?
     ) {
         DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            if let error {
-                Bridge.log("NIMO: Write error: \(error.localizedDescription)")
-            }
-            self.onWriteCompleted()
+            self?.writes.written(peripheral, characteristic: characteristic, success: error == nil)
+        }
+    }
+
+    nonisolated func peripheralIsReady(toSendWriteWithoutResponse peripheral: CBPeripheral) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.peripheral === peripheral else { return }
+            self.drainOtaWrite()
         }
     }
 }

@@ -1,6 +1,8 @@
 package com.mentra.acsmeeting.video
 
-import android.util.Log
+import com.mentra.glassesmedia.video.I420Packer
+
+import com.mentra.glassesmedia.trace.MediaLog as Log
 import com.azure.android.communication.calling.RawOutgoingVideoStream
 import com.azure.android.communication.calling.RawVideoFrameBuffer
 import com.azure.android.communication.calling.VideoStreamFormat
@@ -10,12 +12,13 @@ import com.azure.android.communication.calling.VideoStreamResolution
 import com.azure.android.communication.calling.VideoStreamState
 import com.azure.android.communication.calling.VideoStreamStateChangedListener
 import com.azure.android.communication.calling.VirtualOutgoingVideoStream
-import com.mentra.acsmeeting.source.AcsInvestigation
-import com.mentra.acsmeeting.source.I420Planes
-import com.mentra.acsmeeting.source.PixelFormatArm
-import com.mentra.acsmeeting.source.TargetSize
-import com.mentra.acsmeeting.telemetry.ChromaProbe
-import com.mentra.acsmeeting.telemetry.PipelineStats
+import com.mentra.glassesmedia.source.MediaDiagnostics
+import com.mentra.glassesmedia.source.I420Planes
+import com.mentra.glassesmedia.source.PixelFormatArm
+import com.mentra.glassesmedia.source.TargetSize
+import com.mentra.glassesmedia.telemetry.AvSyncProbe
+import com.mentra.glassesmedia.telemetry.ChromaProbe
+import com.mentra.glassesmedia.telemetry.PipelineStats
 import java.nio.ByteBuffer
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -28,42 +31,67 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * I420 to ACS: three independent direct planes (Y, U, V). No inter-arrival
- * pacer — [SendGate] is the only backpressure. Size mismatch drops; the sink
- * owns scaling to the negotiated size.
+ * I420 to ACS: three independent direct planes (Y, U, V).
+ *
+ * [SendGate] serializes in-flight sends. [FramePacer] holds the long-run rate at
+ * the advertised fps, decimating only a source faster than that, so ACS's rate
+ * controller never reserves budget for frames it was not promised. Size
+ * mismatch drops; the sink owns scaling to the negotiated size.
  */
 class AcsFrameSender(
   private val stats: PipelineStats = PipelineStats(),
+  private val avSync: AvSyncProbe? = null,
 ) {
   private val running = AtomicBoolean(false)
-  private val stream = AtomicReference<RawOutgoingVideoStream?>(null)
+  // Queued sends keep their original clock across a detach and immediate rejoin.
+  private class Output(val raw: RawOutgoingVideoStream, captureCadence: Boolean) {
+    val clock = CaptureAnchoredTicks(captureCadence)
+  }
+  private val stream = AtomicReference<Output?>(null)
   private val format = AtomicReference<VideoStreamFormat?>(null)
   private val sender = Executors.newSingleThreadExecutor { runnable ->
     Thread(runnable, "acs-i420-send").apply { isDaemon = true }
   }
   private val gate = SendGate()
+  private val pacer = FramePacer()
+  // Per-hop frame spacing (the `video spacing` line): arrival from the decoder (in), capture time (capture),
+  // hand-off to ACS (acs) and the ticks ACS is given (ticks), to see where even spacing is lost.
+  private val inWall = FrameCadence()
+  private val inCapture = FrameCadence()
+  private val acsWall = FrameCadence()
+  private val acsTicks = FrameCadence()
+  @Volatile private var lastCadenceLogNs = 0L
   private val pool = ConcurrentHashMap<Int, ConcurrentLinkedQueue<ByteBuffer>>()
   private val sendSeq = AtomicInteger(0)
-  private val lastTicks = AtomicReference(0L)
   private val held = AtomicInteger(0)
   private val cleanup = Executors.newSingleThreadScheduledExecutor { runnable ->
     Thread(runnable, "acs-zc-release").apply { isDaemon = true }
   }
   // Set on the session thread, read from ACS state/format listener threads.
   @Volatile private var onFormat: ((TargetSize) -> Unit)? = null
+  @Volatile private var onNegotiatedFormat: ((VideoStreamFormat) -> Unit)? = null
   private var attachedStream: VirtualOutgoingVideoStream? = null
   private var stateListener: VideoStreamStateChangedListener? = null
   private var formatListener: VideoStreamFormatChangedListener? = null
 
-  fun attach(outgoing: VirtualOutgoingVideoStream, onFormat: ((TargetSize) -> Unit)? = null) {
+  fun attach(
+    outgoing: VirtualOutgoingVideoStream,
+    captureCadence: Boolean = false,
+    onFormat: ((TargetSize) -> Unit)? = null,
+    /** The whole negotiated format, for callers that log it. [onFormat] only carries the size. */
+    onNegotiatedFormat: ((VideoStreamFormat) -> Unit)? = null,
+  ) {
     detach()
+    pacer.reset()
+    resetCadence()
     this.onFormat = onFormat
-    stream.set(outgoing)
+    this.onNegotiatedFormat = onNegotiatedFormat
+    stream.set(Output(outgoing, captureCadence))
     attachedStream = outgoing
     val onState = VideoStreamStateChangedListener {
       // Ignore late events from a previous call's stream so a stale STOPPED
       // cannot freeze outgoing video for the current meeting.
-      if (stream.get() !== outgoing) return@VideoStreamStateChangedListener
+      if (stream.get()?.raw !== outgoing) return@VideoStreamStateChangedListener
       val state = outgoing.state
       Log.i(TAG, "raw video state=$state")
       running.set(state == VideoStreamState.STARTED)
@@ -74,7 +102,7 @@ class AcsFrameSender(
       }
     }
     val onFormatChanged = VideoStreamFormatChangedListener { args ->
-      if (stream.get() !== outgoing) return@VideoStreamFormatChangedListener
+      if (stream.get()?.raw !== outgoing) return@VideoStreamFormatChangedListener
       format.set(args.format)
       logFormat(args.format)
       pushTarget(args.format)
@@ -87,20 +115,40 @@ class AcsFrameSender(
 
   fun isReady(): Boolean = stream.get() != null && running.get() && format.get() != null
 
-  fun sendPlanes(planes: I420Planes) {
-    val out = stream.get()
+  /**
+   * The size ACS currently expects, or null before the first negotiated format arrives.
+   *
+   * [sendPlanes] drops any frame whose dimensions differ from this, so a hold that renders to the
+   * profile ceiling instead of this size is dropped whenever ACS negotiates below it.
+   */
+  /** The negotiated format as `WxH@fps`, or `na` before ACS has started the stream. */
+  fun negotiatedLabel(): String {
+    val fmt = format.get() ?: return "na"
+    return "${fmt.width}x${fmt.height}@${fmt.framesPerSecond}"
+  }
+
+  fun negotiatedSize(): TargetSize? {
+    val fmt = format.get() ?: return null
+    if (fmt.width <= 0 || fmt.height <= 0) return null
+    return TargetSize(fmt.width, fmt.height)
+  }
+
+  /** True when the frame was submitted to ACS; false when a readiness, size, pacing or busy gate dropped it. */
+  fun sendPlanes(planes: I420Planes): Boolean {
+    val output = stream.get()
+    val out = output?.raw
     if (out == null || !running.get()) {
       stats.onDropNotStarted()
-      return
+      return false
     }
     val negotiated = format.get()
     if (negotiated == null) {
       stats.onDropNotStarted()
-      return
+      return false
     }
     if (negotiated.width != planes.width || negotiated.height != planes.height) {
       stats.onDropSize()
-      return
+      return false
     }
     if (!planes.planesReadable()) {
       stats.onDropMalformed()
@@ -109,20 +157,32 @@ class AcsFrameSender(
         "P5 send plane too small ${planes.width}x${planes.height} " +
           "stride=${planes.strideY}/${planes.strideU}/${planes.strideV}",
       )
-      return
+      return false
+    }
+    inWall.onFrame(System.nanoTime())
+    if (planes.timestampNs > 0) inCapture.onFrame(planes.timestampNs)
+    // Paced on the frame's capture time, the clock ACS is given for it below, so jitter picked up
+    // between the camera and this sink is not mistaken for a source running fast.
+    val frameNs = if (planes.timestampNs > 0) planes.timestampNs else System.nanoTime()
+    if (!pacer.tryAdmit(FramePacer.intervalNs(negotiated.framesPerSecond), frameNs)) {
+      stats.onDropPaced()
+      return false
     }
 
     val prepared = prepareSend(planes, negotiated)
     stats.setChroma(prepared.chroma)
+    avSync?.onVideoLuma(prepared.chroma.y)
 
     if (!gate.tryAcquire()) {
       stats.onDropBusy()
       releaseSendBuffers(prepared, planes)
-      return
+      return false
     }
 
     val seq = sendSeq.incrementAndGet()
     stats.onQueued()
+    val enqueuedAt = System.nanoTime()
+    val sendBytes = prepared.buffers.sumOf { it.remaining().toLong() }
     if (seq <= TRACE_SENDS) {
       Log.i(
         TAG,
@@ -135,6 +195,7 @@ class AcsFrameSender(
 
     val submitted = try {
       sender.execute {
+        stats.queue.record(System.nanoTime() - enqueuedAt)
         var result = "ok"
         // A timed-out future is NOT cancelled: ACS still reads these direct buffers.
         var reclaimable = true
@@ -145,20 +206,23 @@ class AcsFrameSender(
           } catch (_: Exception) {
             0L
           }
-          val ticks = AcsTimestamp.resolve(
-            streamTicks = streamTicks,
-            captureNs = if (planes.timestampNs > 0) planes.timestampNs else System.nanoTime(),
-            lastTicks = lastTicks.get(),
-          )
-          lastTicks.set(ticks)
+          val ticks = output.clock.next(streamTicks, frameNs)
+          acsWall.onFrame(System.nanoTime())
+          acsTicks.onTicks(ticks)
+          maybeLogCadence()
           frame = RawVideoFrameBuffer()
           frame.buffers = prepared.buffers
           frame.streamFormat = negotiated
           frame.timestampInTicks = ticks
           val sendStart = System.nanoTime()
           out.sendRawVideoFrame(frame).get(SEND_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-          stats.send.record(System.nanoTime() - sendStart)
+          val sendDone = System.nanoTime()
+          stats.send.record(sendDone - sendStart)
+          if (planes.timestampNs > 0) {
+            stats.e2e.record(sendDone - planes.timestampNs)
+          }
           stats.onSub()
+          stats.onSubFrame(planes.timestampNs, sendBytes)
           if (seq <= TRACE_SENDS) {
             Log.i(
               TAG,
@@ -203,6 +267,7 @@ class AcsFrameSender(
       gate.release()
       releaseSendBuffers(prepared, planes)
     }
+    return submitted
   }
 
   private data class PreparedSend(
@@ -279,12 +344,12 @@ class AcsFrameSender(
     return try {
       negotiated.pixelFormat == VideoStreamPixelFormat.NV12
     } catch (_: Exception) {
-      AcsInvestigation.pixelFormat == PixelFormatArm.NV12
+      MediaDiagnostics.pixelFormat == PixelFormatArm.NV12
     }
   }
 
   private fun tryZeroCopy(planes: I420Planes): Boolean {
-    if (!AcsInvestigation.zeroCopy) return false
+    if (!MediaDiagnostics.zeroCopy) return false
     if (planes.retain == null || planes.release == null) {
       stats.onZcFell()
       return false
@@ -341,9 +406,34 @@ class AcsFrameSender(
     stream.set(null)
     format.set(null)
     sendSeq.set(0)
-    lastTicks.set(0L)
+    pacer.reset()
+    logCadence("final")
+    resetCadence()
     pool.clear()
     onFormat = null
+    onNegotiatedFormat = null
+  }
+
+  private fun resetCadence() {
+    for (c in listOf(inWall, inCapture, acsWall, acsTicks)) c.reset()
+    lastCadenceLogNs = System.nanoTime()
+  }
+
+  private fun maybeLogCadence() {
+    val now = System.nanoTime()
+    if (now - lastCadenceLogNs < CADENCE_LOG_NS) return
+    lastCadenceLogNs = now
+    logCadence("30s")
+  }
+
+  /** One line, every hop's last ~30 s of frames: `adb logcat -s ACS-SPIKE | grep "video spacing"`. */
+  private fun logCadence(kind: String) {
+    if (inWall.summary().n == 0) return
+    Log.i(
+      TAG,
+      "video spacing $kind in{${inWall.summary()}} capture{${inCapture.summary()}} " +
+        "acs{${acsWall.summary()}} ticks{${acsTicks.summary()}}",
+    )
   }
 
   private fun pushTarget(fmt: VideoStreamFormat?) {
@@ -372,6 +462,7 @@ class AcsFrameSender(
 
   private fun logFormat(fmt: VideoStreamFormat?) {
     if (fmt == null) return
+    onNegotiatedFormat?.invoke(fmt)
     Log.i(
       TAG,
       "P5 negotiated format pixel=${fmt.pixelFormat} ${fmt.width}x${fmt.height} fps=${fmt.framesPerSecond} " +
@@ -386,9 +477,10 @@ class AcsFrameSender(
     private const val POOL_PER_SIZE = 4
     private const val MAX_HELD = 2
     private const val ZC_GRACE_MS = 1_000L
+    private const val CADENCE_LOG_NS = 30_000_000_000L
 
     fun outgoingFormat(profile: VideoProfile = VideoProfile.DEFAULT): VideoStreamFormat =
-      when (AcsInvestigation.pixelFormat) {
+      when (MediaDiagnostics.pixelFormat) {
         PixelFormatArm.NV12 -> nv12Format(profile)
         PixelFormatArm.I420 -> i420Format(profile)
       }

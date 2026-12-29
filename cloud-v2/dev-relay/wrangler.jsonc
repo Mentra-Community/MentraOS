@@ -1,0 +1,31 @@
+// Mentra's dev relay, one Worker per deployment. Deploy one with `bun run deploy <prod|staging|dev>`.
+// Each needs its secret once: `bunx wrangler secret put RELAY_TUNNEL_KEY --env <env>` (32 random bytes, base64).
+{
+  "name": "mentra-dev-relay",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-11-01",
+  "account_id": "3c764e987404b8a1199ce5fdc3544a94",
+  "workers_dev": false,
+  "durable_objects": {"bindings": [{"name": "TUNNELS", "class_name": "Tunnel"}]},
+  "migrations": [{"tag": "v1", "new_sqlite_classes": ["Tunnel"]}],
+  "env": {
+    "prod": {
+      "name": "mentra-dev-relay",
+      "vars": {"RELAY_ENV": "prod"},
+      "routes": [{"pattern": "mentra.run", "custom_domain": true}],
+      "durable_objects": {"bindings": [{"name": "TUNNELS", "class_name": "Tunnel"}]}
+    },
+    "staging": {
+      "name": "mentra-dev-relay-staging",
+      "vars": {"RELAY_ENV": "staging"},
+      "routes": [{"pattern": "staging.mentra.run", "custom_domain": true}],
+      "durable_objects": {"bindings": [{"name": "TUNNELS", "class_name": "Tunnel"}]}
+    },
+    "dev": {
+      "name": "mentra-dev-relay-dev",
+      "vars": {"RELAY_ENV": "dev"},
+      "routes": [{"pattern": "dev.mentra.run", "custom_domain": true}],
+      "durable_objects": {"bindings": [{"name": "TUNNELS", "class_name": "Tunnel"}]}
+    }
+  }
+}

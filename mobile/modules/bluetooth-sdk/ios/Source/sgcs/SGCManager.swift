@@ -50,11 +50,13 @@ protocol SGCManager {
 
     var type: String { get set }
     var hasMic: Bool { get }
+    /// The driver publishes `GlassesStatus.audioSetup` itself. Otherwise the status layer
+    /// reports `not_applicable` while connected and `idle` otherwise.
+    var publishesAudioSetup: Bool { get }
 
     // MARK: - Audio Control
 
     func setMicEnabled(_ enabled: Bool)
-    var isMicSuspendedForAudio: Bool { get }
     func sortMicRanking(list: [String]) -> [String]
 
     // MARK: - Messaging
@@ -63,18 +65,19 @@ protocol SGCManager {
 
     // MARK: - Camera & Media
 
-    func requestPhoto(_ request: PhotoRequest)
+    func uploadPhoto(_ request: PhotoRequest)
     func startStream(_ message: [String: Any])
     func stopStream()
-    func sendStreamKeepAlive(_ message: [String: Any])
+    /// Re-advertise glasses-owned stream control after the phone SDK remounts.
+    func replayStreamControlReady()
     func startVideoRecording(requestId: String, save: Bool, sound: Bool)
     func queryVideoRecordingStatus(requestId: String)
-    /// Start video recording with optional per-recording resolution/fps. A width,
-    /// height, or fps of 0 means "use the device's saved button-video default".
+    /// Start video recording with optional per-recording resolution/fps. A nil width,
+    /// height, or fps means "use the device's saved button-video default".
     /// Defaulted in an extension to delegate to the basic recording path; devices
     /// that support custom settings (e.g. Mentra Live) override this.
     func startVideoRecording(
-        requestId: String, save: Bool, sound: Bool, width: Int, height: Int, fps: Int,
+        requestId: String, save: Bool, sound: Bool, width: Int?, height: Int?, fps: Int?,
         maxRecordingTimeMinutes: Int
     )
     func stopVideoRecording(requestId: String)
@@ -83,7 +86,7 @@ protocol SGCManager {
     /// runs. Defaulted in an extension to ignore the upload target and just stop;
     /// devices that support webhook upload (e.g. Mentra Live) override this. An
     /// empty/nil `webhookUrl` means "keep the video on device".
-    func stopVideoRecording(requestId: String, webhookUrl: String?, authToken: String?)
+    func stopVideoRecording(requestId: String, webhookUrl: String?, authToken: String?, sendToPhone: Bool)
 
     // MARK: - Button Settings
 
@@ -94,6 +97,10 @@ protocol SGCManager {
 
     // MARK: - Display Control
 
+    /// Full-frame adapters preserve the active scene instead of showing temporary overlays.
+    var showBrightnessConfirmation: Bool { get }
+    var showConnectionConfirmation: Bool { get }
+    var sceneHandoffRequiresClear: Bool { get }
     func setBrightness(_ level: Int, autoMode: Bool)
     func clearDisplay()
     func sendText(_ text: String) async
@@ -195,8 +202,10 @@ protocol SGCManager {
     // MARK: - Network Management
 
     func requestWifiScan(scanId: String?)
+    @discardableResult func requestSavedWifiNetworks(requestId: String, sid: String) -> Bool
     func sendWifiCredentials(_ ssid: String, _ password: String)
     func forgetWifiNetwork(_ ssid: String)
+    @discardableResult func forgetWifiNetwork(_ ssid: String, requestId: String?, sid: String?) -> Bool
     func sendHotspotState(_ enabled: Bool)
     func sendWifiAdbState(_ enabled: Bool)
     func sendOtaStart(otaVersionUrl: String?)
@@ -209,7 +218,9 @@ protocol SGCManager {
 
     // MARK: - Incident Reporting
 
-    func sendIncidentId(_ incidentId: String, apiBaseUrl: String?)
+    func sendIncidentId(_ incidentId: String, apiBaseUrl: String?) throws
+    /// Tell the glasses Cloud recorded `reportId` for a BES crash incident (Mentra Live only).
+    func sendBesCrashReported(incidentKey: String, reportId: String) throws
 
     // MARK: - Gallery
 
@@ -219,20 +230,100 @@ protocol SGCManager {
     // MARK: - Voice Activity Detection
 
     func sendVoiceActivityDetectionSetting()
+    /// The glasses take a Voice Activity Detection strictness (`sendVoiceActivityDetectionStrictness`).
+    var voiceActivityDetectionStrictnessSupported: Bool { get }
+    func sendVoiceActivityDetectionStrictness()
+
+    /// Ask the glasses for a `MicPickupMode` value. `onResult` gets the mode they confirm, or nil and
+    /// an error code: `unsupported` when the glasses or their firmware don't have the modes.
+    func sendMicPickupMode(_ mode: String, onResult: @escaping (_ confirmed: String?, _ code: String?) -> Void)
 
     // MARK: - Loudness / Barrier Gate
 
     func sendLoudnessGateSetting()
 
+    // MARK: - Wear detection and the unworn power-off
+
+    func sendWearSettings()
+
+    // MARK: - Mic tuning (super-mode only)
+
+    func sendMicTuningSetting()
+    func requestMicTuningState()
+    func setMicRmsTelemetry(_ enabled: Bool)
+
+    // MARK: - Wear detection (super-mode only)
+
+    // These are protocol requirements, not extension-only members, on purpose:
+    // DeviceManager holds an `SGCManager?`, and a method that exists only in
+    // the extension is statically dispatched through that reference, so the
+    // no-op below would win over MentraLive's implementation.
+    func queryWearState()
+    /// The glasses take and keep the unworn power-off timeout (`sendUnwornPowerOffTimeout`).
+    var unwornPowerOffTimeoutSupported: Bool { get }
+    /// Send the unworn power-off timeout in milliseconds; the glasses answer with the value they keep.
+    func sendUnwornPowerOffTimeout(_ ms: Int)
+    func setWearReporting(_ enabled: Bool)
+    func setWearTuning(intervalMs: Int, count: Int, majority: Int)
+    func requestWearTuning()
+    func resetWearTuning()
+
     // MARK: - Version Info
 
     func requestVersionInfo()
+
+    /// Runs `callback` once every write queued to the glasses so far has left the transport's
+    /// send queue. A request waiting for a reply starts its timeout there, so time spent queued
+    /// behind other writes doesn't count. Drivers without a send queue run it at once.
+    func afterQueuedWritesSent(_ callback: @escaping () -> Void)
+
+    /// Runs `callback` once the last message queued to the glasses was delivered (true: the
+    /// glasses acknowledged it) or given up on (false). Lets a command the glasses never answer
+    /// resolve when they received it rather than when it was queued. Drivers without
+    /// acknowledgements run it with true at once.
+    func afterQueuedMessagesDelivered(_ callback: @escaping (Bool) -> Void)
 }
 
 /// doesn't seem to work for concurrency reasons :(
 /// we can make read-only getters for convienence though:
 extension SGCManager {
-    var isMicSuspendedForAudio: Bool { false }
+    func afterQueuedWritesSent(_ callback: @escaping () -> Void) {
+        callback()
+    }
+
+    func afterQueuedMessagesDelivered(_ callback: @escaping (Bool) -> Void) {
+        callback(true)
+    }
+
+    var showBrightnessConfirmation: Bool {
+        true
+    }
+
+    var showConnectionConfirmation: Bool {
+        true
+    }
+
+    var sceneHandoffRequiresClear: Bool {
+        true
+    }
+
+    var publishesAudioSetup: Bool {
+        false
+    }
+
+    func replayStreamControlReady() {}
+
+    func sendBesCrashReported(incidentKey _: String, reportId _: String) throws {
+        throw BluetoothSdkError(code: "unsupported_device", message: "BES crash reporting is not supported on \(type).")
+    }
+
+    @discardableResult func requestSavedWifiNetworks(requestId _: String, sid _: String) -> Bool {
+        false
+    }
+
+    @discardableResult func forgetWifiNetwork(_: String, requestId _: String?, sid _: String?) -> Bool {
+        false
+    }
 
     /// Default: no-op. Only G2 renders positioned text containers; other glasses ignore it.
     func sendPositionedText(
@@ -331,8 +422,8 @@ extension SGCManager {
     // MARK: - Video recording (default: ignore custom settings, use saved defaults)
 
     func startVideoRecording(
-        requestId: String, save: Bool, sound: Bool, width _: Int, height _: Int,
-        fps _: Int, maxRecordingTimeMinutes _: Int
+        requestId: String, save: Bool, sound: Bool, width _: Int?, height _: Int?,
+        fps _: Int?, maxRecordingTimeMinutes _: Int
     ) {
         startVideoRecording(requestId: requestId, save: save, sound: sound)
     }
@@ -341,19 +432,19 @@ extension SGCManager {
         Bridge.log("SGC: queryVideoRecordingStatus operation not supported")
     }
 
-    func stopVideoRecording(requestId: String, webhookUrl _: String?, authToken _: String?) {
+    func stopVideoRecording(requestId: String, webhookUrl _: String?, authToken _: String?, sendToPhone _: Bool) {
         stopVideoRecording(requestId: requestId)
     }
 
     // MARK: - Dashboard (default: combined wire format; Nex implements single-field)
 
     func setDashboardHeightOnly(_ height: Int) {
-        let d = DeviceStore.shared.get("bluetooth", "dashboard_depth") as? Int ?? 2
+        let d = intValue(DeviceStore.shared.get("bluetooth", "dashboard_depth")) ?? 2
         setDashboardPosition(height, d)
     }
 
     func setDashboardDepthOnly(_ depth: Int) {
-        let h = DeviceStore.shared.get("bluetooth", "dashboard_height") as? Int ?? 4
+        let h = intValue(DeviceStore.shared.get("bluetooth", "dashboard_height")) ?? 4
         setDashboardPosition(h, depth)
     }
 
@@ -396,10 +487,35 @@ extension SGCManager {
     // MARK: - Voice Activity Detection (default no-op — Mentra Live supports this)
 
     func sendVoiceActivityDetectionSetting() {}
+    var voiceActivityDetectionStrictnessSupported: Bool { false }
+    func sendVoiceActivityDetectionStrictness() {}
+    func sendMicPickupMode(_: String, onResult: @escaping (_ confirmed: String?, _ code: String?) -> Void) {
+        onResult(nil, "unsupported")
+    }
 
     // MARK: - Loudness / Barrier Gate (default no-op — Mentra Live supports this)
 
     func sendLoudnessGateSetting() {}
+
+    // MARK: - Wear detection and the unworn power-off (default no-op — Mentra Live supports this)
+
+    func sendWearSettings() {}
+
+    // MARK: - Mic tuning (default no-op — Mentra Live supports this)
+
+    func sendMicTuningSetting() {}
+    func requestMicTuningState() {}
+    func setMicRmsTelemetry(_: Bool) {}
+
+    // MARK: - Wear detection (default no-op — Mentra Live supports this)
+
+    func queryWearState() {}
+    var unwornPowerOffTimeoutSupported: Bool { false }
+    func sendUnwornPowerOffTimeout(_: Int) {}
+    func setWearReporting(_: Bool) {}
+    func setWearTuning(intervalMs _: Int, count _: Int, majority _: Int) {}
+    func requestWearTuning() {}
+    func resetWearTuning() {}
 
     /// Default no-op; Mentra Live and G2 override to handle phone-detected clock skew.
     func sendSetSystemTime(_: Int64) {
@@ -524,5 +640,9 @@ extension SGCManager {
 
     var hotspotGatewayIp: String {
         DeviceStore.shared.get("glasses", "hotspotGatewayIp") as? String ?? ""
+    }
+
+    var hotspotFrequency: Int {
+        DeviceStore.shared.get("glasses", "hotspotFrequency") as? Int ?? 0
     }
 }

@@ -1,7 +1,7 @@
 import {AppletInterface, AppletPermission} from "@mentra/engine"
 import CrustModule from "@mentra/crust"
-import * as ExpoCalendar from "expo-calendar"
-import {Alert, Linking, PermissionsAndroid, Platform} from "react-native"
+import * as ExpoCalendar from "expo-calendar/legacy"
+import {Linking, PermissionsAndroid, Platform} from "react-native"
 import BleManager from "react-native-ble-manager"
 import {check, PERMISSIONS, request, RESULTS} from "react-native-permissions"
 
@@ -9,6 +9,7 @@ import {translate} from "@/i18n"
 import {Theme} from "@/theme"
 import showAlert, {showBluetoothAlert, showLocationAlert, showLocationServicesAlert} from "@/utils/AlertUtils"
 import {checkAndRequestNotificationAccessSpecialPermission} from "@/utils/NotificationServiceUtils"
+import {logPermissionAlert, permissionKind} from "@/utils/permissionLog"
 import {storage} from "@/utils/storage/storage"
 
 export type UiPermission =
@@ -78,7 +79,7 @@ const PERMISSION_CONFIG: Record<string, PermissionConfig> = {
   },
   [PermissionFeatures.CAMERA]: {
     name: "Camera",
-    description: "Used for the fullscreen mirror mode",
+    description: "Used for fullscreen mirror mode and for miniapps that publish video from this phone",
     ios: [PERMISSIONS.IOS.CAMERA],
     android: [PermissionsAndroid.PERMISSIONS.CAMERA],
     critical: false,
@@ -92,7 +93,7 @@ const PERMISSION_CONFIG: Record<string, PermissionConfig> = {
   },
   [PermissionFeatures.MICROPHONE]: {
     name: "Microphone",
-    description: "Used for audio and voice commands on your glasses",
+    description: "Used by features that capture audio through this phone",
     ios: [PERMISSIONS.IOS.MICROPHONE],
     android: [PermissionsAndroid.PERMISSIONS.RECORD_AUDIO],
     critical: false,
@@ -152,9 +153,6 @@ if (Platform.OS === "android") {
   const basicPermissions = []
 
   // Storage permissions based on Android version
-  if (Platform.Version < 29) {
-    basicPermissions.push(PermissionsAndroid.PERMISSIONS.WRITE_EXTERNAL_STORAGE)
-  }
   if (Platform.Version < 33) {
     basicPermissions.push(PermissionsAndroid.PERMISSIONS.READ_EXTERNAL_STORAGE)
   }
@@ -278,12 +276,7 @@ export const requestBackgroundLocationPermission = async (): Promise<boolean> =>
     return true
   }
 
-  if (typeof Platform.Version !== "number" || Platform.Version < 29) {
-    // No special handling needed for Android < 10
-    return true
-  }
-
-  // For Android 10+, need to request separately after other permissions
+  // Android asks for background location separately, after the other permissions
   try {
     const backgroundLocationPermission = PermissionsAndroid.PERMISSIONS.ACCESS_BACKGROUND_LOCATION
 
@@ -294,8 +287,13 @@ export const requestBackgroundLocationPermission = async (): Promise<boolean> =>
     }
 
     // Need to show dialog first explaining why we need background location
+    logPermissionAlert(
+      "location",
+      `ACCESS_BACKGROUND_LOCATION check=${hasPermission}`,
+      "background_location_explanation",
+    )
     return new Promise((resolve) => {
-      Alert.alert(
+      showAlert(
         "Background Location Permission",
         "MentraOS needs access to your location when the app is in the background " +
           "to provide continuous tracking and location-based features. " +
@@ -334,6 +332,11 @@ export interface PermissionRequestResult {
   previouslyDenied: boolean
 }
 
+// Android's check API cannot distinguish denied from "Don't ask again". Remember
+// only an observed blocked result so Settings is offered on a subsequent attempt,
+// never immediately after the user declines the native prompt.
+const ANDROID_MICROPHONE_BLOCKED_KEY = "PERMISSION_BLOCKED_microphone"
+
 // Request permissions for a specific feature - the main entry point
 export const requestFeaturePermissions = async (featureKey: string): Promise<boolean> => {
   const config = PERMISSION_CONFIG[featureKey]
@@ -357,7 +360,10 @@ export const requestFeaturePermissions = async (featureKey: string): Promise<boo
         if (permission === PERMISSIONS.IOS.CALENDARS) {
           const currentPermission = await ExpoCalendar.getCalendarPermissionsAsync()
           if (currentPermission.status === "denied" && !currentPermission.canAskAgain) {
-            await handlePreviouslyDeniedPermission(config)
+            await handlePreviouslyDeniedPermission(config, {
+              status: currentPermission.status,
+              canAskAgain: currentPermission.canAskAgain,
+            })
             return false
           }
           continue
@@ -375,7 +381,7 @@ export const requestFeaturePermissions = async (featureKey: string): Promise<boo
         if (permission === PERMISSIONS.IOS.LOCATION_ALWAYS && currentStatus === RESULTS.BLOCKED) {
           // if we've already requested this permission before, show the dialog to direct user to Settings
           if (await hasPermissionBeenRequested(permission)) {
-            await handlePreviouslyDeniedPermission(config)
+            await handlePreviouslyDeniedPermission(config, `${permission} check=${currentStatus}`)
             return false
           }
           await markPermissionRequested(permission)
@@ -390,7 +396,7 @@ export const requestFeaturePermissions = async (featureKey: string): Promise<boo
         if (currentStatus === RESULTS.BLOCKED) {
           console.log(`Permission ${permission} is BLOCKED by system`)
           // Show dialog to direct user to Settings
-          await handlePreviouslyDeniedPermission(config)
+          await handlePreviouslyDeniedPermission(config, `${permission} check=${currentStatus}`)
           return false // Just return false since we've handled the alert internally
         }
       } catch (error) {
@@ -412,6 +418,21 @@ export const requestFeaturePermissions = async (featureKey: string): Promise<boo
   // For Android
   if (Platform.OS === "android" && config.android.length > 0) {
     try {
+      if (featureKey === PermissionFeatures.MICROPHONE) {
+        if (await PermissionsAndroid.check(PermissionsAndroid.PERMISSIONS.RECORD_AUDIO)) {
+          await storage.remove(ANDROID_MICROPHONE_BLOCKED_KEY)
+          return true
+        }
+        const blocked = storage.load<boolean>(ANDROID_MICROPHONE_BLOCKED_KEY)
+        if (!blocked.is_error() && blocked.value === true) {
+          await handlePreviouslyDeniedPermission(
+            config,
+            "RECORD_AUDIO check=false; an earlier request returned never_ask_again",
+          )
+          return false
+        }
+      }
+
       // Filter out any null/undefined permissions before requesting
       console.log(`${featureKey} original permissions:`, config.android)
       console.log(
@@ -450,8 +471,12 @@ export const requestFeaturePermissions = async (featureKey: string): Promise<boo
 
       // Handle "Never Ask Again" case similar to iOS previouslyDenied
       if (anyNeverAskAgain) {
+        if (featureKey === PermissionFeatures.MICROPHONE) {
+          await storage.save(ANDROID_MICROPHONE_BLOCKED_KEY, true)
+          return false
+        }
         // Handle the previously denied permission by showing the alert
-        await handlePreviouslyDeniedPermission(config)
+        await handlePreviouslyDeniedPermission(config, results)
         // Just return false, since we've handled the alert internally
         return false
       }
@@ -462,13 +487,13 @@ export const requestFeaturePermissions = async (featureKey: string): Promise<boo
 
       if (allDenied && config.critical) {
         // Show critical permission denied message for essential features
-        await displayCriticalPermissionDeniedWarning(config.name)
+        await displayCriticalPermissionDeniedWarning(config.name, results)
         return false
       }
 
       if (!hasGranted && config.critical) {
         // Show warning for critical features
-        await displayPermissionDeniedWarning(config.name)
+        await displayPermissionDeniedWarning(config.name, results)
         return false
       }
 
@@ -494,7 +519,10 @@ export const requestFeaturePermissions = async (featureKey: string): Promise<boo
           } else {
             allGranted = false
             if (!eventKit.canAskAgain) {
-              await handlePreviouslyDeniedPermission(config)
+              await handlePreviouslyDeniedPermission(config, {
+                status: eventKit.status,
+                canAskAgain: eventKit.canAskAgain,
+              })
               return false
             }
           }
@@ -514,14 +542,14 @@ export const requestFeaturePermissions = async (featureKey: string): Promise<boo
 
           // This shouldn't happen as we checked before, but just in case
           if (config.critical) {
-            await handlePreviouslyDeniedPermission(config)
+            await handlePreviouslyDeniedPermission(config, `${permission} request=${result}`)
             return false // Just return false since we've handled the alert internally
           }
         } else {
           allGranted = false
 
           if (config.critical) {
-            await displayPermissionDeniedWarning(config.name)
+            await displayPermissionDeniedWarning(config.name, `${permission} request=${result}`)
             return false
           }
         }
@@ -545,9 +573,10 @@ export const requestFeaturePermissions = async (featureKey: string): Promise<boo
 }
 
 // Display appropriate warning messages
-export const displayPermissionDeniedWarning = (permissionName: string): Promise<boolean> => {
+export const displayPermissionDeniedWarning = (permissionName: string, systemAnswer?: unknown): Promise<boolean> => {
+  logPermissionAlert(permissionKind(permissionName), systemAnswer, "permission_limited")
   return new Promise((resolve) => {
-    Alert.alert(
+    showAlert(
       `${permissionName} Permission Limited`,
       `Some features related to ${permissionName.toLowerCase()} may be limited or unavailable. You can enable full access in your device settings.`,
       [
@@ -568,7 +597,11 @@ export const displayPermissionDeniedWarning = (permissionName: string): Promise<
   })
 }
 
-export const displayCriticalPermissionDeniedWarning = (permissionName: string): Promise<boolean> => {
+export const displayCriticalPermissionDeniedWarning = (
+  permissionName: string,
+  systemAnswer?: unknown,
+): Promise<boolean> => {
+  logPermissionAlert(permissionKind(permissionName), systemAnswer, "permission_required_critical")
   return new Promise((resolve) => {
     showAlert(
       `${permissionName} Required`,
@@ -585,8 +618,9 @@ export const displayCriticalPermissionDeniedWarning = (permissionName: string): 
 }
 
 // Helper function to handle permissions that were previously denied at the system level
-export const handlePreviouslyDeniedPermission = (config: PermissionConfig): Promise<boolean> => {
+export const handlePreviouslyDeniedPermission = (config: PermissionConfig, systemAnswer?: unknown): Promise<boolean> => {
   console.log("handlePreviouslyDeniedPermission: config", config)
+  logPermissionAlert(permissionKind(config.name), systemAnswer, "permission_previously_denied")
   if (Platform.OS === "ios" && config.name === PERMISSION_CONFIG[PermissionFeatures.BACKGROUND_LOCATION].name) {
     // guide the user on how to enable the background location permission:
     return new Promise((resolve) => {
@@ -616,7 +650,9 @@ export const handlePreviouslyDeniedPermission = (config: PermissionConfig): Prom
   return new Promise((resolve) => {
     showAlert(
       translate("permissions:permissionRequired"),
-      translate("permissions:permissionRequiredMessage", {name: config.name}),
+      config === PERMISSION_CONFIG[PermissionFeatures.MICROPHONE]
+        ? translate("permissions:phoneMicrophoneDeniedMessage")
+        : translate("permissions:permissionRequiredMessage", {name: config.name}),
       [
         {
           text: translate("common:cancel"),
@@ -712,13 +748,18 @@ export const checkFeaturePermissions = async (featureKey: string): Promise<boole
   return false
 }
 
-export const askPermissionsUI = async (app: AppletInterface, _theme: Theme): Promise<number> => {
+export const askPermissionsUI = async (app: AppletInterface, _theme?: Theme): Promise<number> => {
   const neededPermissions = await checkPermissionsUI(app)
 
   if (neededPermissions.length == 0) {
     return 1
   }
 
+  logPermissionAlert(
+    "permissions",
+    neededPermissions.map((perm) => `${perm} checkFeaturePermissions=false`).join(", "),
+    "miniapp_permissions_required",
+  )
   // Create a promise that resolves based on user action
   return new Promise<number>((resolve) => {
     showAlert(
@@ -799,6 +840,15 @@ export const checkPermissionsUI = async (app: AppletInterface) => {
         //   neededPermissions.push(PermissionFeatures.GLASSES_CAMERA)
         // }
         break
+      // This phone's own camera, which is a real OS permission — unlike CAMERA above. Prompted
+      // here, when the wearer opens the miniapp, rather than mid-join: an ACS Teams call is
+      // refused outright without it, and a permission dialog on top of a half-built call is both
+      // confusing and too late to explain why it is being asked for.
+      case "PHONE_CAMERA":
+        if (!(await checkFeaturePermissions(PermissionFeatures.CAMERA))) {
+          neededPermissions.push(PermissionFeatures.CAMERA)
+        }
+        break
       case "CALENDAR":
         const hasCalendar = await checkFeaturePermissions(PermissionFeatures.CALENDAR)
         if (!hasCalendar) {
@@ -840,7 +890,12 @@ export const checkPermissionsUI = async (app: AppletInterface) => {
 
 export const requestPermissionsUI = async (permissions: string[]): Promise<"completed" | "cancelled"> => {
   for (const permission of permissions) {
-    await requestFeaturePermissions(permission)
+    const granted = await requestFeaturePermissions(permission)
+    // Respect microphone denial immediately. In particular, do not let
+    // launch callers follow it with another prompt directing users to Settings.
+    if (permission === PermissionFeatures.MICROPHONE && !granted) {
+      return "cancelled"
+    }
   }
 
   if (permissions.includes(PermissionFeatures.READ_NOTIFICATIONS) && Platform.OS === "android") {
@@ -850,6 +905,10 @@ export const requestPermissionsUI = async (permissions: string[]): Promise<"comp
 
   return "completed"
 }
+
+/** The system answers behind the last connectivity check, for the alert's `[Permission]` line. */
+let lastBluetoothAnswer = "unknown"
+let lastLocationPermissionAnswer = "unknown"
 
 // Utility methods for checking permissions and device capabilities
 async function isBluetoothEnabled(): Promise<boolean> {
@@ -862,6 +921,7 @@ async function isBluetoothEnabled(): Promise<boolean> {
       const state = await BleManager.checkState()
       console.log(`Bluetooth state check ${attempt + 1}:`, state)
 
+      lastBluetoothAnswer = `BleManager.checkState=${state}`
       if (state !== "unknown") {
         console.log("Bluetooth state determined:", state)
         return state === "on"
@@ -876,6 +936,7 @@ async function isBluetoothEnabled(): Promise<boolean> {
     return true
   } catch (error) {
     console.error("Error checking Bluetooth state:", error)
+    lastBluetoothAnswer = `BleManager.checkState threw ${error instanceof Error ? error.message : String(error)}`
     return false
   }
 }
@@ -884,6 +945,7 @@ async function isLocationPermissionGranted(): Promise<boolean> {
   try {
     if (Platform.OS === "android") {
       const result = await check(PERMISSIONS.ANDROID.ACCESS_FINE_LOCATION)
+      lastLocationPermissionAnswer = `ACCESS_FINE_LOCATION check=${result}`
       return result === RESULTS.GRANTED
     } else if (Platform.OS === "ios") {
       // iOS doesn't require location permission for BLE scanning since iOS 13
@@ -892,6 +954,7 @@ async function isLocationPermissionGranted(): Promise<boolean> {
     return false
   } catch (error) {
     console.error("Error checking location permission:", error)
+    lastLocationPermissionAnswer = `ACCESS_FINE_LOCATION check threw ${error instanceof Error ? error.message : String(error)}`
     return false
   }
 }
@@ -956,6 +1019,7 @@ async function checkConnectivityRequirements(): Promise<{
   isReady: boolean
   message?: string
   requirement?: "bluetooth" | "location" | "locationServices" | "permissions"
+  systemAnswer?: string
 }> {
   console.log("Checking connectivity requirements")
 
@@ -968,6 +1032,7 @@ async function checkConnectivityRequirements(): Promise<{
       isReady: false,
       message: "Bluetooth is required to connect to glasses. Please enable Bluetooth and try again.",
       requirement: "bluetooth",
+      systemAnswer: lastBluetoothAnswer,
     }
   }
 
@@ -982,6 +1047,7 @@ async function checkConnectivityRequirements(): Promise<{
         isReady: false,
         message: translate("connectivity:locationPermissionRequiredMessage"),
         requirement: "location",
+        systemAnswer: lastLocationPermissionAnswer,
       }
     }
 
@@ -995,6 +1061,7 @@ async function checkConnectivityRequirements(): Promise<{
         message:
           "Location services are disabled. Please enable location services in your device settings and try again.",
         requirement: "locationServices",
+        systemAnswer: `isLocationServicesEnabled=${locationServicesEnabled}`,
       }
     }
   }
@@ -1006,6 +1073,15 @@ async function checkConnectivityRequirements(): Promise<{
 export async function checkConnectivityRequirementsUI() {
   const requirementsCheck = await checkConnectivityRequirements()
   if (!requirementsCheck.isReady) {
+    logPermissionAlert(
+      requirementsCheck.requirement === "bluetooth"
+        ? "bluetooth"
+        : requirementsCheck.requirement?.startsWith("location")
+          ? "location"
+          : "permissions",
+      requirementsCheck.systemAnswer,
+      `connectivity_${requirementsCheck.requirement ?? "unknown"}`,
+    )
     switch (requirementsCheck.requirement) {
       case "bluetooth":
         showBluetoothAlert(

@@ -17,7 +17,7 @@
  * root takes the user out of the mini app.
  */
 
-import {type ReactNode, createContext, useCallback, useContext, useEffect, useState} from "react"
+import {type ReactNode, createContext, useCallback, useContext, useEffect, useRef, useState} from "react"
 
 export type Route =
   | {name: "navigation"}
@@ -71,6 +71,29 @@ type RouterContextValue = {
   route: Route
   push: (r: Route) => void
   pop: () => void
+  /** Show this route whatever is on top (the `ui_navigate` action): the root unwinds the stack, a page replaces the
+   *  one on top of the root or is pushed over it. */
+  goTo: (r: Route) => void
+}
+
+/** The router's route for a `ui_navigate` route (shared/uiPages.ts); null for one it doesn't know. "/search" is the
+ *  root, whose search field then takes the focus. */
+export function routeFor(path: string): Route | null {
+  switch (path) {
+    case "/":
+    case "/search":
+      return {name: "navigation"}
+    case "/add-place":
+      return {name: "add-place"}
+    case "/add-place/home":
+      return {name: "add-place", presetType: "home"}
+    case "/add-place/work":
+      return {name: "add-place", presetType: "work"}
+    case "/settings":
+      return {name: "settings"}
+    default:
+      return null
+  }
 }
 
 const RouterContext = createContext<RouterContextValue | null>(null)
@@ -78,6 +101,8 @@ const RouterContext = createContext<RouterContextValue | null>(null)
 export function RouterProvider({children}: {children: ReactNode}) {
   const [stack, setStack] = useState<Route[]>([{name: "navigation"}])
   const route = stack[stack.length - 1]
+  const depth = useRef(1)
+  depth.current = stack.length
 
   // Seed the History API cursor on first mount. Replace (not push) so
   // we don't add a phantom entry at depth 0. Side-effects belong in
@@ -125,6 +150,31 @@ export function RouterProvider({children}: {children: ReactNode}) {
     }
   }, [])
 
+  const goTo = useCallback(
+    (r: Route) => {
+      const below = depth.current - 1
+      if (r.name === "navigation") {
+        if (below < 1) return
+        // One popstate for the whole jump; the stack is already at its root when it comes, so it trims nothing.
+        setStack((s) => s.slice(0, 1))
+        try {
+          history.go(-below)
+        } catch {
+          /* no-op */
+        }
+        return
+      }
+      if (below < 1) return push(r)
+      try {
+        history.replaceState({route: r.name}, "")
+      } catch {
+        /* no-op */
+      }
+      setStack((s) => [...s.slice(0, -1), r])
+    },
+    [push],
+  )
+
   // popstate fires on:
   //   - iOS WKWebView's native back-swipe (when allowsBackForwardNavigationGestures is on)
   //   - Android hardware back if mapped
@@ -164,7 +214,7 @@ export function RouterProvider({children}: {children: ReactNode}) {
   }, [])
 
   return (
-    <RouterContext.Provider value={{route, push, pop}}>
+    <RouterContext.Provider value={{route, push, pop, goTo}}>
       {children}
     </RouterContext.Provider>
   )

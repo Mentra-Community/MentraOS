@@ -16,8 +16,12 @@ export type CrustModuleEvents = {
   onHeading: (params: HeadingPayload) => void
   phone_notification: (event: PhoneNotificationEvent) => void
   phone_notification_dismissed: (event: PhoneNotificationDismissedEvent) => void
-  captions_tester_incident: (event: CaptionsTesterIncidentEvent) => void
+  /** Android: debug settings provided over adb, to hold and then answer with answerDebugSettings. */
+  debug_settings: (event: DebugSettingsEvent) => void
 }
+
+/** Android: one adb request, `json` the whole debug settings document, setting keys to their values. */
+export type DebugSettingsEvent = {id: string; json: string}
 
 export type NavOffRoutePayload = {
   /** Approximate perpendicular distance in meters from the route. */
@@ -114,6 +118,8 @@ export type NavManeuverPayload = {
 
 export type NavErrorPayload = {
   message: string
+  /** True only when native navigation has ended; absent for recoverable reroute errors. */
+  terminal?: boolean
 }
 
 export type InstalledApp = {
@@ -144,19 +150,61 @@ export type PhoneNotificationDismissedEvent = {
   notificationId: string
 }
 
-export type CaptionsTesterIncidentEvent = {
-  action?: string
-  timestamp?: number
-  failure_code?: string
-  failure_message?: string
-  test_run_id?: string
-  scenario_name?: string
-  source?: string
-  [key: string]: unknown
-}
-
 export type CrustViewProps = {
   url: string
   onLoad: (event: {nativeEvent: OnLoadEventPayload}) => void
   style?: StyleProp<ViewStyle>
+}
+
+/** Passive OS observations for the currently executing Mentra App. */
+export type AppPermissionStatus = {
+  rawStatus: string | null
+  status: "granted" | "denied" | "blocked" | "unavailable" | "unknown"
+}
+
+export type AppPermissionSnapshot = {
+  schemaVersion: 1
+  observedAt: string
+  identity: {
+    pid: number
+    uid: number
+    bundleId: string
+    bundlePath: string
+    executablePath: string
+    version: string
+    build: string
+  }
+  locationServicesEnabled: boolean
+  permissions: Record<"location" | "camera" | "microphone" | "bluetooth" | "localNetwork", AppPermissionStatus>
+}
+
+export type AppPermissionReceipt = AppPermissionSnapshot & {requestId: string}
+
+/** One button of the side column. */
+export type SideColumnItem = {
+  id: string
+  /** An SF Symbol's name. */
+  symbol: string
+  label: string
+  testID: string
+  /** Drawn in place of the symbol: an account's initials. */
+  initials?: string
+  enabled?: boolean
+  /** Something is under way that the person waits for, such as the glasses reconnecting: the symbol pulses. */
+  pulsing?: boolean
+}
+
+/** Buttons the system keeps together in the column. */
+export type SideColumnGroup = {items: SideColumnItem[]}
+
+/** The side the system draws its status column on, or null where it draws none. */
+export type SideColumnBarEdge = "left" | "right" | null
+
+export type SideColumnBarViewProps = {
+  /** The leading item, at the column's top. */
+  back?: SideColumnItem | null
+  /** The other groups, first at the top. */
+  groups: SideColumnGroup[]
+  onPressItem?: (event: {nativeEvent: {id: string}}) => void
+  onBarEdge?: (event: {nativeEvent: {edge: SideColumnBarEdge}}) => void
 }

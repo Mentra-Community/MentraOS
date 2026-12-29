@@ -215,6 +215,11 @@ export class Connection {
   // `tickWatchdog` and the file header for why a stall is possible at all.
   private watchdogTimer: unknown | null = null;
 
+  // True while a connect attempt waits for its token, before it has a socket.
+  // That attempt will open its socket on the current network, so `reconnectNow`
+  // leaves it alone instead of starting a second attempt beside it.
+  private awaitingToken = false;
+
   // Mirror of the last state pushed through `setState`, so the watchdog can ask
   // "are we currently closed?" without a separate subscription. The state
   // handlers are fire-and-forget notifications; this is the authoritative copy
@@ -224,6 +229,10 @@ export class Connection {
   // Liveness timers. The interval drives the periodic ping; the pong-wait timer
   // is armed when a ping goes out and disarmed when its pong arrives.
   private pingTimer: unknown | null = null;
+  // The runtime token the open connection was given last (at connect, or by a
+  // `connection.renew`). A company person's connection is closed when it runs
+  // out, so each ping checks whether getToken() has a newer one to send.
+  private sentToken: string | null = null;
   private pongTimer: unknown | null = null;
 
   // While `open()` is awaiting `connection.ack`, these settle that promise. They
@@ -308,6 +317,37 @@ export class Connection {
   }
 
   /**
+   * Replace the socket now: the host knows the network under it changed (the
+   * phone's internet path moved), and a socket opened on the old path can sit
+   * dead without ever closing until liveness notices, tens of seconds later.
+   * Takes the liveness timeout's path (drop the socket through `handleClose`),
+   * then runs the reconnect at once rather than after a backoff: the reason
+   * the old socket died is already known and gone. Between attempts, the queued
+   * retry runs now. A no-op unless the host has opened the connection and still
+   * wants it up.
+   */
+  reconnectNow(reason: string): void {
+    // The watchdog runs exactly while the host wants the socket up (open() to close()).
+    if (this.closedByHost || this.replacedByNewerSession || this.watchdogTimer === null) return;
+    this.deps.logger.info("ws reconnecting now", { reason });
+    const socket = this.socket;
+    if (socket) {
+      try {
+        socket.close();
+      } catch {
+        // handleClose below is the path either way.
+      }
+      this.handleClose(socket, { code: 4001, reason });
+    } else if (this.awaitingToken) {
+      // One attempt at a time: the one in flight has no socket yet.
+      return;
+    }
+    this.clearReconnectTimer();
+    this.reconnectAttempt = 0;
+    this.scheduleReconnect(reason, 0);
+  }
+
+  /**
    * Send an enveloped client-to-cloud message.
    *
    * The caller passes the message payload already typed; this stamps the
@@ -382,10 +422,17 @@ export class Connection {
       }
     }
 
-    const token = await this.deps.getToken();
+    let token: string;
+    this.awaitingToken = true;
+    try {
+      token = await this.deps.getToken();
+    } finally {
+      this.awaitingToken = false;
+    }
     const url = this.appendTokenParam(this.deps.url, token);
     const socket = this.deps.ws(url);
     this.socket = socket;
+    this.sentToken = token;
 
     // The promise the handshake settles. Wired before the socket can fire any
     // callback so an immediate open/message cannot race ahead of the listener.
@@ -605,7 +652,7 @@ export class Connection {
    * means whichever fires first wins and the other is a no-op, so we never stack
    * two timers and double the reconnect rate.
    */
-  private scheduleReconnect(reason: string): void {
+  private scheduleReconnect(reason: string, delayMs?: number): void {
     // Already a retry queued -> nothing to do. This is the guard that makes the
     // double call from onClose + catch-reschedule (and the watchdog) harmless.
     if (this.reconnectTimer !== null) return;
@@ -616,7 +663,7 @@ export class Connection {
       return;
     }
 
-    const delay = backoffDelay(this.reconnectAttempt, this.deps.reconnect);
+    const delay = delayMs ?? backoffDelay(this.reconnectAttempt, this.deps.reconnect);
     this.reconnectAttempt += 1;
     this.deps.logger.info("ws scheduling reconnect", {
       attempt: this.reconnectAttempt,
@@ -712,10 +759,11 @@ export class Connection {
     this.pingTimer = this.timers.setInterval(() => this.sendPing(), PING_INTERVAL_MS);
   }
 
-  /** Send one liveness ping and arm the pong-wait timer. */
+  /** Send one liveness ping and arm the pong-wait timer; renew the token when it changed. */
   private sendPing(): void {
     if (!this.socket) return;
     this.socket.send(JSON.stringify(envelope("control.ping", {})));
+    void this.renewToken();
 
     // If a pong-wait timer is already armed, leave it: a single outstanding
     // timeout is enough to catch a dead socket, and re-arming would push the
@@ -737,6 +785,30 @@ export class Connection {
       }
       this.handleClose(socket, { code: 4000, reason: "liveness timeout" });
     }, PONG_TIMEOUT_MS);
+  }
+
+  /**
+   * Send the open connection a newer runtime token when getToken() has one (it
+   * refreshes a token near its end). If it can't get one, as after a company
+   * person's directory is disconnected, nothing is sent: the Runtime closes a
+   * company person's connection when its token runs out, and the reconnect
+   * asks for a token again, which is how the host learns.
+   */
+  private async renewToken(): Promise<void> {
+    const socket = this.socket;
+    if (!socket || this.currentState !== "open") return;
+    let token: string;
+    try {
+      token = await this.deps.getToken();
+    } catch (err) {
+      this.deps.logger.debug("ws token renewal: no token", {
+        error: err instanceof Error ? err.message : String(err),
+      });
+      return;
+    }
+    if (socket !== this.socket || this.currentState !== "open" || token === this.sentToken) return;
+    this.sentToken = token;
+    socket.send(JSON.stringify(envelope("connection.renew", { token })));
   }
 
   /** Answer a cloud ping with a pong. */

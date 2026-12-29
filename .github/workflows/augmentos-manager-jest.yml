@@ -5,13 +5,6 @@ on:
     paths:
       - "mobile/**"
       - ".github/workflows/augmentos-manager-jest.yml"
-  push:
-    branches:
-      - main
-      - dev
-    paths:
-      - "mobile/**"
-      - ".github/workflows/augmentos-manager-jest.yml"
   workflow_dispatch:
 
 # Cancel a branch's in-flight check when a newer commit is pushed to it.
@@ -23,7 +16,12 @@ concurrency:
 
 jobs:
   test:
-    runs-on: self-hosted
+    # Blacksmith Linux, not the shared self-hosted Macs. Everything here is
+    # TypeScript, Jest and bun tests (no Maestro, simulators or Xcode). On
+    # the Mac this job competed with the iOS compile check for CPU and uplink
+    # and spent 75–300 s per run uploading a 1.8 GB Bun cache into the repo's
+    # 10 GB Actions cache quota.
+    runs-on: ubuntu-latest
 
     steps:
       - name: Checkout code
@@ -32,12 +30,33 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
 
       - name: Setup Bun
-        uses: oven-sh/setup-bun@v1
-        with:
-          bun-version: latest
+        env:
+          BUN_VERSION: "1.4.0"
+          # bun-linux-x64-baseline.zip in that release's SHASUMS256.txt.
+          BUN_SHA256: 184fb4595f0d401a217cf7c78c1bc430ba83314dab7a8b94805babbf7fa7097f
+        run: |
+          # From Bun's GitHub release, checked against the checksum above. If
+          # that fails, the same version from npm. Never from bun.sh.
+          dir="$RUNNER_TEMP/bun-$BUN_VERSION"
+          mkdir -p "$dir/bin"
+          if curl -fsSL --retry 3 --retry-all-errors --connect-timeout 15 --max-time 120 -o "$dir/bun.zip" \
+              "https://github.com/oven-sh/bun/releases/download/bun-v$BUN_VERSION/bun-linux-x64-baseline.zip" &&
+            echo "$BUN_SHA256  $dir/bun.zip" | sha256sum --check --strict &&
+            unzip -qoj "$dir/bun.zip" bun-linux-x64-baseline/bun -d "$dir/bin"; then
+            echo "Bun $BUN_VERSION from GitHub"
+          else
+            echo "::warning::Bun's GitHub release failed; installing bun@$BUN_VERSION from npm"
+            # In its own folder: a checkout's .npmrc must not choose the registry.
+            mkdir -p "$dir/npm"
+            (cd "$dir/npm" && npm install --prefix . --registry https://registry.npmjs.org/ --no-save --no-audit --no-fund "bun@$BUN_VERSION")
+            ln -sf "$dir/npm/node_modules/bun/bin/bun.exe" "$dir/bin/bun"
+          fi
+          ln -sf bun "$dir/bin/bunx"
+          test "$("$dir/bin/bun" --version)" = "$BUN_VERSION"
+          echo "$dir/bin" >> "$GITHUB_PATH"
 
       - name: Cache Bun dependencies
         uses: actions/cache@v4
@@ -62,5 +81,51 @@ jobs:
       - name: Run Jest tests
         working-directory: ./mobile
         run: bun run test
+        env:
+          CI: true
+
+      # jest.config.js ignores modules/engine and modules/miniapp because those
+      # suites are bun:test, which Jest cannot resolve. They ran nowhere in CI
+      # until now, so they get their own steps.
+      - name: Run engine module tests (bun)
+        working-directory: ./mobile/modules/engine
+        run: bun run test
+        env:
+          CI: true
+
+      - name: Run miniapp SDK tests (bun)
+        working-directory: ./mobile/modules/miniapp
+        run: bun test
+        env:
+          CI: true
+
+      # Android ships the committed assets/startup.js, which postinstall has just
+      # rebuilt from src/startup.ts; any difference means the bundle is stale.
+      - name: Check MentraJS polyfill bundle is current
+        working-directory: ./mobile/modules/jspolyfill
+        run: git diff --exit-code -- assets/startup.js
+
+      # jest.config.js ignores modules/jspolyfill as well; its suite is bun:test.
+      - name: Run MentraJS polyfill tests (bun)
+        working-directory: ./mobile/modules/jspolyfill
+        run: bun test
+        env:
+          CI: true
+
+      # Also ignored by jest.config.js: the host-side StreamPreview coordinator is bun:test.
+      - name: Run StreamPreview coordinator tests (bun)
+        working-directory: ./mobile
+        run: bun test ./src/services/streamPreview
+        env:
+          CI: true
+
+      # Kotlin, Swift and TypeScript all assert these files, so a stale checked-in
+      # fixture would pass every suite while hiding generator drift.
+      - name: Check frame-preview golden fixtures
+        run: node mobile/modules/frame-preview/fixtures/generate.mjs --check
+
+      - name: Run frame-preview gate tool tests (bun)
+        if: hashFiles('mobile/modules/frame-preview/tools/**/*.test.ts') != ''
+        run: bun test mobile/modules/frame-preview/tools
         env:
           CI: true

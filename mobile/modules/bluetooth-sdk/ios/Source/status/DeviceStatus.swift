@@ -123,6 +123,8 @@ struct GlassesStatus: CustomStringConvertible {
             "wifiLocalIp": "",
             "signalStrength": -1,
             "signalStrengthUpdatedAt": 0,
+            "g2MissingArm": NSNull(),
+            "audioSetup": GlassesAudioSetupState.idle.toMap(),
         ]))
     }
 
@@ -148,6 +150,14 @@ struct GlassesStatus: CustomStringConvertible {
 
     var bluetoothClassicConnected: Bool {
         boolValue(values, "bluetoothClassicConnected") ?? false
+    }
+
+    var bluetoothClassicProfilesConnected: Bool {
+        boolValue(values, "bluetoothClassicProfilesConnected") ?? false
+    }
+
+    var bluetoothAudioRouted: Bool {
+        boolValue(values, "bluetoothAudioRouted") ?? false
     }
 
     var signalStrength: Int {
@@ -221,6 +231,14 @@ struct GlassesStatus: CustomStringConvertible {
         intValue(values["hotspotOtaVersion"]) ?? 0
     }
 
+    /// Deferred photos (`capturePhoto`): the glasses' version, 0 without. Nil until the glasses'
+    /// service app has said, in this connection's version_info.
+    var deferredPhotosVersion: Int? {
+        intValue(values["deferredPhotosVersion"])
+    }
+
+    // The glasses transport's envelope version the glasses serve; nil or 0 without (Mentra Live).
+
     var bluetoothName: String {
         stringValue(values, "bluetoothName") ?? ""
     }
@@ -257,6 +275,11 @@ struct GlassesStatus: CustomStringConvertible {
         boolValue(values, "charging") ?? false
     }
 
+    /// A cable powers the glasses' charger, charging or full; nil from glasses that don't say (Mentra Live 2 does).
+    var chargerConnected: Bool? {
+        boolValue(values, "chargerConnected")
+    }
+
     var caseBatteryLevel: Int {
         intValue(values["caseBatteryLevel"]) ?? -1
     }
@@ -271,6 +294,14 @@ struct GlassesStatus: CustomStringConvertible {
 
     var caseRemoved: Bool {
         boolValue(values, "caseRemoved") ?? true
+    }
+
+    var heat: GlassesHeat {
+        (values["heat"] as? String).flatMap(GlassesHeat.init(rawValue:)) ?? .ok
+    }
+
+    var wearState: WearState {
+        (values[WearStore.stateKey] as? String).flatMap(WearState.init(rawValue:)) ?? .unknown
     }
 
     var headUp: Bool {
@@ -301,6 +332,16 @@ struct GlassesStatus: CustomStringConvertible {
         intValue(values["ringSignalStrength"]) ?? -1
     }
 
+    /// Mentra Live `MentraLivePairingState` (`{state, windowId?, endsAtMs?}`); nil for other glasses.
+    var pairingState: [String: Any]? {
+        values["pairingState"] as? [String: Any]
+    }
+
+    /// `GlassesAudioSetupState` (`{state, action?}`). Every model publishes it.
+    var audioSetup: [String: Any]? {
+        values["audioSetup"] as? [String: Any]
+    }
+
     var description: String {
         values.description
     }
@@ -323,6 +364,11 @@ struct GlassesStatus: CustomStringConvertible {
         dictionary.removeValue(forKey: "hotspotSsid")
         dictionary.removeValue(forKey: "hotspotPassword")
         dictionary.removeValue(forKey: "hotspotGatewayIp")
+        dictionary.removeValue(forKey: "hotspotFrequency")
+        // The SDK's own wear bookkeeping: apps read it as WearStatus and WearSettings.
+        for key in WearStore.internalGlassesKeys {
+            dictionary.removeValue(forKey: key)
+        }
         return dictionary
     }
 
@@ -360,6 +406,8 @@ struct GlassesStatus: CustomStringConvertible {
             dictionary.removeValue(forKey: "hotspotSsid")
             dictionary.removeValue(forKey: "hotspotPassword")
             dictionary.removeValue(forKey: "hotspotGatewayIp")
+            dictionary.removeValue(forKey: "hotspotFrequency")
+            dictionary.removeValue(forKey: "hotspotFrequency")
         }
         return dictionary
     }
@@ -369,6 +417,8 @@ public struct VersionInfoResult: CustomStringConvertible {
     public let androidVersion: String
     public let firmwareVersion: String
     public let besFirmwareVersion: String
+    /// Mentra Live 2: the board parts that failed, by the BES's names (empty when every part answered); nil when not reported.
+    public let boardFaults: [String]?
     public let mtkFirmwareVersion: String
     public let buildNumber: String
     public let systemTimeMs: Int?
@@ -376,11 +426,16 @@ public struct VersionInfoResult: CustomStringConvertible {
     public let appVersion: String
     public let packageName: String
     public let hotspotOtaVersion: Int
+    public let wifiForgetResultVersion: Int?
+    public let savedWifiNetworksVersion: Int?
+    public let versionInfoType: String?
+    public let sid: String?
 
     init(status: GlassesStatus) {
         androidVersion = status.androidVersion
         firmwareVersion = status.firmwareVersion
         besFirmwareVersion = status.besFirmwareVersion
+        boardFaults = nil
         mtkFirmwareVersion = status.mtkFirmwareVersion
         buildNumber = status.buildNumber
         systemTimeMs = intValue(status.values["systemTimeMs"])
@@ -388,12 +443,17 @@ public struct VersionInfoResult: CustomStringConvertible {
         appVersion = status.appVersion
         packageName = status.packageName
         hotspotOtaVersion = status.hotspotOtaVersion
+        wifiForgetResultVersion = nil
+        savedWifiNetworksVersion = nil
+        versionInfoType = nil
+        sid = nil
     }
 
     init(values: [String: Any]) {
         androidVersion = stringValue(values, "androidVersion", "android_version") ?? ""
         firmwareVersion = stringValue(values, "firmwareVersion", "firmware_version") ?? ""
         besFirmwareVersion = stringValue(values, "besFirmwareVersion", "bes_fw_version") ?? ""
+        boardFaults = (values["boardFaults"] ?? values["board_faults"]) as? [String]
         mtkFirmwareVersion = stringValue(values, "mtkFirmwareVersion", "mtk_fw_version") ?? ""
         buildNumber = stringValue(values, "buildNumber", "build_number") ?? ""
         systemTimeMs = intValue(values["systemTimeMs"]) ?? intValue(values["system_time_ms"])
@@ -404,6 +464,14 @@ public struct VersionInfoResult: CustomStringConvertible {
             intValue(values["hotspotOtaVersion"])
                 ?? intValue(values["hotspot_ota_version"])
                 ?? 0
+        wifiForgetResultVersion =
+            intValue(values["wifiForgetResultVersion"])
+                ?? intValue(values["wifi_forget_result_version"])
+        savedWifiNetworksVersion =
+            intValue(values["savedWifiNetworksVersion"])
+                ?? intValue(values["saved_wifi_networks_version"])
+        versionInfoType = stringValue(values, "versionInfoType", "version_info_type")
+        sid = stringValue(values, "sid")
     }
 
     public var dictionary: [String: Any] {
@@ -420,11 +488,25 @@ public struct VersionInfoResult: CustomStringConvertible {
         if let systemTimeMs {
             values["systemTimeMs"] = systemTimeMs
         }
-        // Only when known. requestVersionInfo() resolves from ANY version_info chunk, and only
-        // chunk 1 carries package_name — emitting "" from a chunk-3 resolution would overwrite a
-        // known identity with "absent", which the OTA guard reads as stock.
+        if let boardFaults {
+            values["boardFaults"] = boardFaults
+        }
+        // Only when known: per-chunk events may omit package identity. Emitting an empty value
+        // would overwrite a known identity, which the OTA guard uses to identify stock.
         if !packageName.isEmpty {
             values["packageName"] = packageName
+        }
+        if let wifiForgetResultVersion {
+            values["wifiForgetResultVersion"] = wifiForgetResultVersion
+        }
+        if let savedWifiNetworksVersion {
+            values["savedWifiNetworksVersion"] = savedWifiNetworksVersion
+        }
+        if let versionInfoType {
+            values["versionInfoType"] = versionInfoType
+        }
+        if let sid {
+            values["sid"] = sid
         }
         return values
     }
@@ -459,7 +541,7 @@ struct BluetoothStatus: CustomStringConvertible {
 
     func withDefaultDevice(_ device: Device?) -> BluetoothStatus {
         applying(BluetoothStatusUpdate(values: [
-            "default_wearable": device?.model.deviceType ?? "",
+            "default_wearable": device?.productName ?? "",
             "device_name": device?.name ?? "",
             "device_address": device?.identifier ?? "",
         ]))
@@ -624,7 +706,8 @@ struct BluetoothStatus: CustomStringConvertible {
         return Device(
             model: DeviceModel.fromDeviceType(defaultWearable),
             name: deviceName,
-            identifier: deviceAddress.isEmpty ? nil : deviceAddress
+            identifier: deviceAddress.isEmpty ? nil : deviceAddress,
+            productName: defaultWearable
         )
     }
 
@@ -658,6 +741,14 @@ struct GlassesStatusUpdate: CustomStringConvertible {
 
     var bluetoothClassicConnected: Bool? {
         optionalBoolValue(values, "bluetoothClassicConnected")
+    }
+
+    var bluetoothClassicProfilesConnected: Bool? {
+        optionalBoolValue(values, "bluetoothClassicProfilesConnected")
+    }
+
+    var bluetoothAudioRouted: Bool? {
+        optionalBoolValue(values, "bluetoothAudioRouted")
     }
 
     var signalStrength: Int? {
@@ -728,6 +819,10 @@ struct GlassesStatusUpdate: CustomStringConvertible {
         optionalIntValue(values, "hotspotOtaVersion")
     }
 
+    var deferredPhotosVersion: Int? {
+        optionalIntValue(values, "deferredPhotosVersion")
+    }
+
     var bluetoothName: String? {
         optionalStringValue(values, "bluetoothName")
     }
@@ -776,6 +871,10 @@ struct GlassesStatusUpdate: CustomStringConvertible {
         optionalBoolValue(values, "charging")
     }
 
+    var chargerConnected: Bool? {
+        optionalBoolValue(values, "chargerConnected")
+    }
+
     var caseBatteryLevel: Int? {
         optionalIntValue(values, "caseBatteryLevel")
     }
@@ -818,6 +917,14 @@ struct GlassesStatusUpdate: CustomStringConvertible {
 
     var ringSignalStrength: Int? {
         optionalIntValue(values, "ringSignalStrength")
+    }
+
+    var pairingState: [String: Any]? {
+        values["pairingState"] as? [String: Any]
+    }
+
+    var audioSetup: [String: Any]? {
+        values["audioSetup"] as? [String: Any]
     }
 
     var description: String {

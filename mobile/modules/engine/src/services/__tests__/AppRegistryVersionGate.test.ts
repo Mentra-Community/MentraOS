@@ -5,87 +5,41 @@ import {describe, expect, test} from "bun:test"
 import {checkManifestVersions} from "../manifestVersionGate"
 
 /**
- * Manifest version acceptance gate — `checkManifestVersions`
- * accepts/rejects manifests based on sdkVersion + minHostVersion.
- * The helper is pure (no disk I/O, no React Native deps);
- * AppRegistry's method delegates to it.
+ * The rule every install, update and launch refuses by: the Mentra App release the miniapp was built for
+ * (`minHostVersion`), no newer than this app's and no older than the oldest release it still runs.
  */
 describe("checkManifestVersions", () => {
-  const supportedSdkRange = "^0.3.0"
-  const hostVersion = "1.42.0"
+  const hostVersion = "3.5.0-dev.1580"
 
-  test("manifest without version fields passes through (legacy)", () => {
-    const r = checkManifestVersions({}, {hostVersion, supportedSdkRange})
-    expect(r.ok).toBe(true)
+  test("a manifest without minHostVersion passes", () => {
+    expect(checkManifestVersions({}, {hostVersion}).ok).toBe(true)
+    expect(checkManifestVersions(null, {hostVersion}).ok).toBe(true)
   })
 
-  test("null manifest passes through (no install record yet)", () => {
-    const r = checkManifestVersions(null, {hostVersion, supportedSdkRange})
-    expect(r.ok).toBe(true)
+  test("every dev build of a release runs a miniapp built for that release; a newer release needs a newer app", () => {
+    expect(checkManifestVersions({minHostVersion: "3.5.0"}, {hostVersion}).ok).toBe(true)
+    expect(checkManifestVersions({minHostVersion: "3.5.0"}, {hostVersion: "3.5.0-dev.1"}).ok).toBe(true)
+    expect(checkManifestVersions({minHostVersion: "3.6.0"}, {hostVersion})).toEqual({
+      ok: false,
+      blocker: "host",
+      reason: "Requires Mentra App 3.6.0+; this host is 3.5.0-dev.1580.",
+    })
   })
 
-  test("minHostVersion <= hostVersion is accepted", () => {
-    const r = checkManifestVersions(
-      {minHostVersion: "1.42.0"},
-      {hostVersion, supportedSdkRange},
-    )
-    expect(r.ok).toBe(true)
+  test("a miniapp built for a release older than the oldest one this app runs needs an update", () => {
+    const oldestRelease = "3.4.0"
+    expect(checkManifestVersions({minHostVersion: "3.3.0"}, {hostVersion, oldestRelease})).toMatchObject({
+      ok: false,
+      blocker: "sdk",
+    })
+    expect(checkManifestVersions({minHostVersion: "3.4.0"}, {hostVersion, oldestRelease}).ok).toBe(true)
   })
 
-  test("minHostVersion > hostVersion is rejected with a user-facing reason", () => {
-    const r = checkManifestVersions(
-      {minHostVersion: "1.45.0"},
-      {hostVersion, supportedSdkRange},
-    )
-    expect(r.ok).toBe(false)
-    if (!r.ok) {
-      expect(r.reason).toContain("Requires MentraOS 1.45.0")
-      expect(r.reason).toContain("host is 1.42.0")
-    }
-  })
-
-  test("sdkVersion within supported range is accepted", () => {
-    const r = checkManifestVersions(
-      {sdkVersion: "0.3.0"},
-      {hostVersion, supportedSdkRange},
-    )
-    expect(r.ok).toBe(true)
-  })
-
-  test("sdkVersion outside supported range is rejected", () => {
-    const r = checkManifestVersions(
-      {sdkVersion: "0.2.0"},
-      {hostVersion, supportedSdkRange},
-    )
-    expect(r.ok).toBe(false)
-    if (!r.ok) {
-      expect(r.reason).toContain("SDK 0.2.0")
-      expect(r.reason).toContain("^0.3.0")
-    }
-  })
-
-  test("both sdkVersion + minHostVersion checked; first failure wins", () => {
-    const r = checkManifestVersions(
-      {sdkVersion: "0.3.0", minHostVersion: "2.0.0"},
-      {hostVersion, supportedSdkRange},
-    )
-    expect(r.ok).toBe(false)
-    if (!r.ok) expect(r.reason).toContain("MentraOS")
-  })
-
-  test("semver-coerced shorthand versions are accepted (0.3 → 0.3.0)", () => {
-    const r = checkManifestVersions(
-      {sdkVersion: "0.3"},
-      {hostVersion, supportedSdkRange},
-    )
-    expect(r.ok).toBe(true)
-  })
-
-  test("non-coercible sdkVersion strings pass — schema layer catches malformed inputs upstream", () => {
-    const r = checkManifestVersions(
-      {sdkVersion: "garbage"},
-      {hostVersion, supportedSdkRange},
-    )
-    expect(r.ok).toBe(true)
+  test("rejects a malformed minHostVersion from untrusted Store metadata", () => {
+    expect(checkManifestVersions({minHostVersion: "latest"}, {hostVersion})).toEqual({
+      ok: false,
+      blocker: "host",
+      reason: "Invalid minimum Mentra App version: latest.",
+    })
   })
 })

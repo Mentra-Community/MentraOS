@@ -20,23 +20,9 @@ on:
       - "mobile/modules/bluetooth-sdk/**"
       - "mobile/modules/crust/**"
       - "mobile/modules/miniapp/**"
-      - "sdk/example-oem-app/**"
-      - "sdk/package.json"
-      - "sdk/bun.lock"
-      - ".github/workflows/oem-host-gate.yml"
-  push:
-    branches:
-      - main
-      - dev
-    paths:
-      - "mobile/modules/engine/**"
-      - "mobile/modules/engine-host-internal/**"
-      - "mobile/modules/bluetooth-sdk/**"
-      - "mobile/modules/crust/**"
-      - "mobile/modules/miniapp/**"
-      - "sdk/example-oem-app/**"
-      - "sdk/package.json"
-      - "sdk/bun.lock"
+      - "examples/oem-app/**"
+      - "examples/package.json"
+      - "examples/bun.lock"
       - ".github/workflows/oem-host-gate.yml"
   workflow_dispatch:
 
@@ -56,37 +42,47 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
 
       - name: Setup Bun
-        uses: oven-sh/setup-bun@v1
-        with:
-          bun-version: latest
+        env:
+          BUN_VERSION: "1.4.0"
+          # bun-linux-x64-baseline.zip in that release's SHASUMS256.txt.
+          BUN_SHA256: 184fb4595f0d401a217cf7c78c1bc430ba83314dab7a8b94805babbf7fa7097f
+        run: |
+          # From Bun's GitHub release, checked against the checksum above. If
+          # that fails, the same version from npm. Never from bun.sh.
+          dir="$RUNNER_TEMP/bun-$BUN_VERSION"
+          mkdir -p "$dir/bin"
+          if curl -fsSL --retry 3 --retry-all-errors --connect-timeout 15 --max-time 120 -o "$dir/bun.zip" \
+              "https://github.com/oven-sh/bun/releases/download/bun-v$BUN_VERSION/bun-linux-x64-baseline.zip" &&
+            echo "$BUN_SHA256  $dir/bun.zip" | sha256sum --check --strict &&
+            unzip -qoj "$dir/bun.zip" bun-linux-x64-baseline/bun -d "$dir/bin"; then
+            echo "Bun $BUN_VERSION from GitHub"
+          else
+            echo "::warning::Bun's GitHub release failed; installing bun@$BUN_VERSION from npm"
+            # In its own folder: a checkout's .npmrc must not choose the registry.
+            mkdir -p "$dir/npm"
+            (cd "$dir/npm" && npm install --prefix . --registry https://registry.npmjs.org/ --no-save --no-audit --no-fund "bun@$BUN_VERSION")
+            ln -sf "$dir/npm/node_modules/bun/bin/bun.exe" "$dir/bin/bun"
+          fi
+          ln -sf bun "$dir/bin/bunx"
+          test "$("$dir/bin/bun" --version)" = "$BUN_VERSION"
+          echo "$dir/bin" >> "$GITHUB_PATH"
 
-      - name: Install SDK workspace
-        working-directory: sdk
-        # The sdk postinstall builds @mentra/miniapp, whose types engine's
-        # build imports — let it run.
+      - name: Install the examples workspace
+        # The workspace links the @mentra packages to their source; installing
+        # runs their prepare scripts, which build the bluetooth-sdk, crust and
+        # miniapp types that engine's build imports.
+        working-directory: examples
         run: bun install --frozen-lockfile
-
-      - name: Build bluetooth-sdk types
-        # engine's public entry re-exports event types from
-        # @mentra/bluetooth-sdk, so its build/*.d.ts must exist first.
-        working-directory: mobile/modules/bluetooth-sdk
-        run: bun run build
-
-      - name: Build crust types
-        # engine's services import @mentra/crust, whose types point at its
-        # build output.
-        working-directory: mobile/modules/crust
-        run: bun run build
 
       - name: Build engine public types
         working-directory: mobile/modules/engine
         run: bun run build
 
       - name: Typecheck example OEM app against the built public entry
-        working-directory: sdk/example-oem-app
+        working-directory: examples/oem-app
         run: bunx tsc --noEmit
 
       - name: Forbid internal-surface imports in the OEM app
@@ -103,13 +99,13 @@ jobs:
             -e '@mentra/engine/devtools' \
             -e '@mentra/bluetooth-sdk/internal' \
             -e '@mentra/bluetooth-sdk-internal' \
-            sdk/example-oem-app || true)
+            examples/oem-app || true)
           if [ -n "$violations" ]; then
             echo "Internal-surface imports found in the example OEM app:" >&2
             echo "$violations" >&2
             exit 1
           fi
-          if grep -n 'internal' sdk/example-oem-app/tsconfig.json; then
+          if grep -n 'internal' examples/oem-app/tsconfig.json; then
             echo "tsconfig.json must not path-map internal entries" >&2
             exit 1
           fi

@@ -29,6 +29,8 @@ export type {
   BatteryData,
   ConnectionData,
   WifiData,
+  WearData,
+  WearState,
   HeadPositionData,
   AccelData,
   LocationData,
@@ -38,7 +40,7 @@ export type {
   TouchData,
   UnsubscribeFn,
 } from "../modules/events"
-export type {CalendarEvent, CalendarListOptions, CalendarListResult} from "../modules/phone"
+export type {CalendarEvent, CalendarListOptions, CalendarListResult, PhoneWifiEnableResult} from "../modules/phone"
 
 // Public envelope + protocol types so authors can write strongly-typed
 // glue when they need to fall back to session.sendOneShot / sendRequest.
@@ -47,6 +49,8 @@ export {
   MiniappValidationError,
   SUPPORTED_LANGUAGE_HINTS,
   SUPPORTED_TRANSCRIPTION_LANGUAGES,
+  inLanguage,
+  languageNames,
   isTranscriptionLanguage,
 } from "../modules/languages"
 export type {LanguageHint, TranscriptionLanguage} from "../modules/languages"
@@ -55,6 +59,19 @@ export type {LanguageHint, TranscriptionLanguage} from "../modules/languages"
 // (the registering side lives in the background JSContext). `InvokeOptions` is
 // for system miniapps that call other apps' actions via `session.actions.invoke`.
 export type {ActionContext, ActionHandler, InvokeOptions} from "../modules/actions"
+export type {TelemetryModule, TelemetryProperties, TelemetryValue} from "../modules/telemetry"
+export type {
+  InstallMiniappCompatibility,
+  InstallMiniappCompatibilityRequest,
+  InstallMiniappRequest,
+  InstallMiniappResult,
+  InstallMiniappFailureReason,
+  ListMiniappsOptions,
+  MiniappActionInfo,
+  MiniappCompatibility,
+  MiniappHardwareRequirement,
+  MiniappInfo,
+} from "../modules/miniapps"
 
 // Session module types — useful for typing controller classes or
 // utility helpers that take a session-like dependency.
@@ -65,6 +82,8 @@ export type {
   CameraFovResult,
   CameraModule,
   CameraRoiPosition,
+  CameraSource,
+  PhotoOptions,
   SetCameraFovOptions,
 } from "../modules/camera"
 export type {
@@ -92,16 +111,38 @@ export type {SpeakerModule} from "../modules/speaker"
 export type {
   MeetingModule,
   MeetingJoinOptions,
+  MeetingConfiguration,
+  MeetingIdentityMode,
+  MeetingGuestReason,
   MeetingState,
   MeetingPhase,
   MeetingProvider,
   MeetingVideoSource,
+  MeetingWhepVideoSource,
+  MeetingSoftApVideoSource,
   MeetingParticipant,
   MeetingParticipantState,
   MeetingMediaSource,
+  MeetingStillError,
+  MeetingStillFailure,
+  MeetingStillPhase,
+  MeetingStillResult,
 } from "../modules/meeting"
-export {MEETING_HOST_UPDATE_MESSAGE, parseMeetingMediaSource, parseMeetingParticipants} from "../modules/meeting"
-export type {StreamModule} from "../modules/stream"
+export {
+  MEETING_HOST_UPDATE_MESSAGE,
+  parseMeetingMediaSource,
+  parseMeetingParticipants,
+  validateMeetingVideoSource,
+} from "../modules/meeting"
+export type {
+  StreamModule,
+  StreamPreviewOptions,
+  PreviewHandle,
+  PreviewHandleState,
+  PreviewHandleStatus,
+} from "../modules/stream"
+export {PreviewError} from "../modules/stream"
+export type {PreviewErrorCode, PreviewSource, PreviewStatus} from "../protocol"
 export type {SystemModule} from "../modules/system"
 export type {TranscriptionModule} from "../modules/transcription"
 export type {TranslationModule} from "../modules/translation"
@@ -125,6 +166,8 @@ export type {
   RenderRectStyle,
   RenderResult,
   RenderTextStyle,
+  RenderTextLayout,
+  RenderTextLine,
 } from "../modules/display"
 export type {DashboardMode} from "../modules/dashboard"
 export type {PlayAudioOptions, SpeakOptions, SpeakResult, SpeakerState, SpeakerStateEvent} from "../modules/speaker"
@@ -133,10 +176,13 @@ export type {
   ShareResult,
   DownloadOptions,
   DownloadResult,
-  ScanQrOptions,
-  ScanQrResult,
+  CodeType,
+  ScanCodeOptions,
+  ScanCodeResult,
 } from "../modules/system"
-export type {TranscriptionConfig, TranscriptionOptions} from "../modules/transcription"
+export {CODE_TYPES} from "../modules/system"
+export type {TranscriptionConfig, TranscriptionModelStatus, TranscriptionOptions} from "../modules/transcription"
+export type {SpeechProcessing} from "../modules/speechProcessing"
 export type {PermissionErrorEvent} from "../modules/permissions"
 export type {
   AuthUpdatePayload,
@@ -149,9 +195,20 @@ export type {
   MiniappAuthState,
   MiniappRequestError,
 } from "../session"
+export type {CameraCapabilities, CameraVideoMode} from "../hardware"
 export type {AuthFetchOptions, AuthModule} from "../modules/auth"
 export {MiniappConfigurationError} from "../modules/configuration"
-export type {ConfigurationModule} from "../modules/configuration"
+export {NeedsNewerMentraAppError} from "../needsNewerApp"
+export type {
+  ConfigurationFile,
+  ConfigurationIcon,
+  ConfigurationModule,
+  ConfigurationSource,
+  FormField,
+  FormFieldType,
+  FormTable,
+  FormTemplate,
+} from "../modules/configuration"
 export type {MiniappColorScheme} from "../globals"
 // Navigation — exported as a single block since the types reference each other.
 export type {
@@ -179,3 +236,5 @@ export type {
   ComputedRoute,
   ComputeRouteResult,
 } from "../modules/navigation"
+
+export type {WakeWordEvent} from "../modules/mic"

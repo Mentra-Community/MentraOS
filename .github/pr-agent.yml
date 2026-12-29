@@ -8,7 +8,7 @@ fixModel: claude-opus-4-8
 # Codex CLI reviewer slot (third-vendor second opinion). Only scheduled when
 # the OPENAI_API_KEY repo secret exists; the rotation falls back to the
 # three-slot roster otherwise.
-codexModel: o4-mini
+codexModel: gpt-6.1-sol
 
 authors:
   # allowlist | all | label_only
@@ -57,6 +57,8 @@ ciGates:
     workflows:
       - "Mobile App Quality Checks"
       - "Mobile App Android Build"
+      # Publishes the OTA manifest every PR Android APK pins.
+      - "MentraOS ASG Client Build"
   - paths:
       - "asg_client/**"
     workflows:

@@ -7,11 +7,11 @@
   "scripts": {
     "build": "expo-module build",
     "clean": "expo-module clean",
-    "prepare": "expo-module prepare"
+    "prepare": "expo-module clean && expo-module build"
   },
   "license": "MIT",
   "devDependencies": {
-    "expo-module-scripts": "^55.0.2",
+    "expo-module-scripts": "56.0.8",
     "typescript": "~5.9.2"
   },
   "peerDependencies": {

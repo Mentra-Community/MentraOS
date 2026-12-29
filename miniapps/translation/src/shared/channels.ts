@@ -12,6 +12,7 @@
  * translation UI never needs request/response RPC.
  */
 
+import type {Rpc} from "@mentra/miniapp/ui"
 import type {
   TranslationSettings,
   TranslationsSnapshot,
@@ -36,6 +37,8 @@ export interface Channels {
   "translation:settings-update": TranslationSettings
   /** Phone-owned cloud-client status update. */
   "translation:cloud-status": CloudClientStatus
+  /** Show this route (the `ui_navigate` action; see background/uiNavigate.ts). */
+  "ui:navigate": {route: string}
 
   // ── UI → background ────────────────────────────────────────────────────
 
@@ -48,6 +51,8 @@ export interface Channels {
   "translation:clear": Record<string, never>
   /** Explicit hydration request after the WebView has registered listeners. */
   "translation:request-snapshot": Record<string, never>
+  /** On load: the route `ui_navigate` queued before this screen was up, once; null when none. */
+  "ui:take-navigate": Rpc<void, {route: string} | null>
 }
 
 declare global {

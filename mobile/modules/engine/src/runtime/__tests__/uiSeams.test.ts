@@ -20,30 +20,30 @@ describe("updateUiSeams", () => {
 
   test("is ignored before configure", () => {
     updateUiSeams({
-      scanQr: async () => ({cancelled: true}),
+      scanCode: async () => ({cancelled: true}),
     })
-    expect(getUiSeams().scanQr).toBeUndefined()
+    expect(getUiSeams().scanCode).toBeUndefined()
   })
 
-  test("attaches scanQr after configure, including after start", async () => {
+  test("attaches scanCode after configure, including after start", async () => {
     configure({auth})
-    expect(getUiSeams().scanQr).toBeUndefined()
+    expect(getUiSeams().scanCode).toBeUndefined()
 
-    const scanQr = async () => ({data: "payload"} as const)
-    updateUiSeams({scanQr})
-    expect(getUiSeams().scanQr).toBe(scanQr)
+    const scanCode = async () => ({data: "payload", type: "qr"} as const)
+    updateUiSeams({scanCode})
+    expect(getUiSeams().scanCode).toBe(scanCode)
 
     await start()
     const late = async () => ({cancelled: true} as const)
-    updateUiSeams({scanQr: late})
-    expect(getUiSeams().scanQr).toBe(late)
+    updateUiSeams({scanCode: late})
+    expect(getUiSeams().scanCode).toBe(late)
   })
 
   test("survives a configure() that is ignored after start", async () => {
-    const scanQr = async () => ({cancelled: true} as const)
-    configure({auth, ui: {scanQr}})
+    const scanCode = async () => ({cancelled: true} as const)
+    configure({auth, ui: {scanCode}})
     await start()
     configure({auth, ui: {}})
-    expect(getUiSeams().scanQr).toBe(scanQr)
+    expect(getUiSeams().scanCode).toBe(scanCode)
   })
 })

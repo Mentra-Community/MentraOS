@@ -1,5 +1,14 @@
 import {useState, useEffect, useRef} from "react"
-import {ScrollView, View, ViewStyle, TextStyle, NativeScrollEvent, NativeSyntheticEvent, Dimensions} from "react-native"
+import {
+  ScrollView,
+  View,
+  ViewStyle,
+  TextStyle,
+  NativeScrollEvent,
+  NativeSyntheticEvent,
+  Dimensions,
+  type ScrollViewInstance,
+} from "react-native"
 import {Gesture, GestureDetector} from "react-native-gesture-handler"
 import Animated, {useSharedValue, useAnimatedStyle, withSpring} from "react-native-reanimated"
 
@@ -27,7 +36,7 @@ export const ConsoleLogger = () => {
   const {themed} = useAppTheme()
   const [logs, setLogs] = useState<ConsoleLogEntry[]>([])
   const [isVisible, setIsVisible] = useState(false)
-  const scrollViewRef = useRef<ScrollView | null>(null)
+  const scrollViewRef = useRef<ScrollViewInstance>(null)
   const [debugConsole] = useSetting(SETTINGS.debug_console.key)
   const consoleOverrideSetup = useRef(false)
   const isAtBottom = useRef(true)

@@ -304,6 +304,8 @@ describe("messages", () => {
     expect(clientToCloudMessage.safeParse(wrap("connection.init", { protocolVersion: "2.0.0" })).success).toBe(true);
     expect(clientToCloudMessage.safeParse(wrap("control.ping", {})).success).toBe(true);
     expect(clientToCloudMessage.safeParse(wrap("control.pong", {})).success).toBe(true);
+    expect(clientToCloudMessage.safeParse(wrap("connection.renew", { token: "runtime-token" })).success).toBe(true);
+    expect(clientToCloudMessage.safeParse(wrap("connection.renew", { token: "" })).success).toBe(false);
     // a cloud->client type is not a valid client->cloud message
     expect(clientToCloudMessage.safeParse(wrap("stream.transcript", transcriptionData)).success).toBe(false);
   });

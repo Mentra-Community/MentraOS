@@ -19,7 +19,9 @@ import type {
 } from "@mentra/bluetooth-sdk"
 import {isGlassesConnected, isGlassesReady, useGlassesStore} from "../stores/glasses"
 import {resolveOtaManifestUrl} from "../services/otaManifestUrl"
-import {otaInstallCoordinator, type OtaInstallSnapshot} from "../services/OtaInstallCoordinator"
+import {currentOtaModelProfile} from "../services/currentOtaModelProfile"
+import {hotspotOtaVersionFor, isPhoneOtaProfile} from "../services/otaModelProfile"
+import {otaInstallCoordinator, type OtaInstallPart, type OtaInstallSnapshot} from "../services/OtaInstallCoordinator"
 import {startGlassesStatusProjection} from "../services/GlassesStatusProjection"
 import {startOtaService} from "../services/OtaService"
 import {
@@ -39,7 +41,10 @@ function projectSnapshot() {
     mtkFirmwareVersion: s.mtkFirmwareVersion || null,
     besFirmwareVersion: s.besFirmwareVersion || null,
     batteryLevel: s.batteryLevel >= 0 ? s.batteryLevel : null,
-    hotspotOtaVersion: s.hotspotOtaVersion ?? 0,
+    // Live 2 is hotspot-capable whatever its ASG client reports; Live 1 keeps its report.
+    hotspotOtaVersion: isGlassesConnected(s.connection)
+      ? hotspotOtaVersionFor(currentOtaModelProfile(), s.hotspotOtaVersion)
+      : 0,
     wifiConnected: s.wifi.state === "connected",
     wifiStatusKnown: s.wifiStatusKnown,
     manifestUrl: resolveOtaManifestUrl(s.otaVersionUrl, s.buildNumber),
@@ -58,6 +63,7 @@ export type {
   OtaStatus,
   OtaUpdateInfo,
   ReleaseChangelog,
+  OtaInstallPart,
   OtaInstallSnapshot,
   OtaCheckCurrentGlassesOptions,
   OtaCheckCurrentGlassesResult,
@@ -81,7 +87,17 @@ export const ota = {
    * host pin, or Engine release pin resolution stays with the OTA config; the stuck/retry watchdog is its own
    * resilience layer on top of this command.)
    */
-  install: (otaVersionUrl?: string | null): Promise<OtaStartAckEvent> => BluetoothSdk.startOtaUpdate(otaVersionUrl),
+  install: (otaVersionUrl?: string | null): Promise<OtaStartAckEvent> => {
+    const profile = currentOtaModelProfile()
+    if (!isPhoneOtaProfile(profile)) {
+      return Promise.reject(new Error("OTA blocked: glasses identity is not Mentra Live"))
+    }
+    // Without a URL the SDK falls back to Live 1's public manifest, which Live 2 must never read.
+    if (profile === "live2_sw5100" && !otaVersionUrl?.trim()) {
+      return Promise.reject(new Error("OTA blocked: Mentra Live 2 needs an explicit OTA manifest URL"))
+    }
+    return BluetoothSdk.startOtaUpdate(otaVersionUrl)
+  },
   // Deferred: this facade entry was intended to become the engine-owned retry/check
   // action, but BluetoothSdk.checkForOtaUpdate() only returns a boolean. Exposing it
   // here would make callers think the rich otaUpdateAvailable read model is refreshed,

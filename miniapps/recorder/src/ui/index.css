@@ -1,4 +1,3 @@
-@import url("https://fonts.googleapis.com/css2?family=Red+Hat+Display:wght@400;500;600;700;800&display=swap");
 @import "tailwindcss";
 
 /* Light theme is the DEFAULT. The `.dark` class (toggled from useColorScheme,
@@ -33,7 +32,7 @@
   --shadow-fab: 0 8px 22px rgba(255, 59, 48, 0.36), 0 2px 6px rgba(255, 59, 48, 0.28);
 
   font-family:
-    "Red Hat Display",
+    "Inter",
     ui-sans-serif,
     system-ui,
     -apple-system,
@@ -80,7 +79,7 @@ body {
   background: var(--bg);
   color: var(--text);
   overflow: hidden;
-  font-family: "Red Hat Display", -apple-system, system-ui, sans-serif;
+  font-family: "Inter", -apple-system, system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -122,26 +121,6 @@ select,
 
 @media (prefers-reduced-motion) {
   .rec-pulse {
-    animation: none;
-  }
-}
-
-/* Lively waveform: each bar oscillates vertically around its level-driven height. */
-@keyframes wave-bounce {
-  0%,
-  100% {
-    transform: scaleY(0.5);
-  }
-  50% {
-    transform: scaleY(1);
-  }
-}
-.wave-bar {
-  transform-origin: center;
-  animation: wave-bounce 0.85s ease-in-out infinite;
-}
-@media (prefers-reduced-motion) {
-  .wave-bar {
     animation: none;
   }
 }

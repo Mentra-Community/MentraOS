@@ -1,33 +1,30 @@
 import {createElement} from "react"
 import {Platform} from "react-native"
 
-import {
-  decideDevOpenRoute,
-  HardwareRequirementLevel,
-  HardwareType,
-  SETTINGS,
-  engine,
-  type ClientApp,
-} from "@mentra/engine"
+import {HardwareRequirementLevel, HardwareType, SETTINGS, engine, type ClientApp} from "@mentra/engine"
 import {appRegistry, installAppStoreHooks} from "@mentra/engine-host-internal"
 
 import {DevIcon} from "@/components/miniapps/DevIcons"
 import {isOfflineHosted} from "@/components/miniapp/offlineHostedPackages"
 import {showAlert} from "@/contexts/ModalContext"
 import {translate} from "@/i18n"
+import {showMiniappAccessRevokedAlert} from "@/utils/miniappAccessRevokedAlert"
+import {showMiniappUpdatingAlert} from "@/utils/miniappUpdatingAlert"
 import {useNavigationStore} from "@/stores/navigation"
+import {useSettingsPageRequest} from "@/stores/settingsPageRequest"
 import {getDefaultMenuApps, type GlassesMenuItem} from "@/utils/glassesMenu"
+import {canSetGlassesWifiNetwork} from "@/utils/wifi/glassesWifiNetwork"
 
 import {
   cameraPackageName,
-  CHINA_HIDDEN_APPS,
   feedbackPackageName,
-  isChinaBuild,
   miniappDeveloperPackageName,
   mirrorPackageName,
   notifyPackageName,
   settingsPackageName,
 } from "@/constants/miniapps"
+
+import {shouldHideMiniapp} from "./miniappVisibility"
 
 /**
  * Registers the Mentra app's built-in/offline miniapps.
@@ -40,6 +37,7 @@ import {
 class BuiltInMiniappCatalog {
   private static instance: BuiltInMiniappCatalog | null = null
   private initialized = false
+  private notifyInstalled = false
   private syncInFlight = false
   private syncPending = false
 
@@ -56,15 +54,28 @@ class BuiltInMiniappCatalog {
 
     for (const app of this.buildOfflineApps()) {
       appRegistry.installOfflineApp(app)
+      if (app.packageName === notifyPackageName) this.notifyInstalled = true
     }
 
     installAppStoreHooks({
+      onUpdateBlocked: showMiniappUpdatingAlert,
       onIncompatibleBlocked: (app) => this.showIncompatibleAlert(app),
+      onAccessRevoked: showMiniappAccessRevokedAlert,
       onOpenRequested: (app, opts) => {
         const nav = useNavigationStore.getState()
         if (!opts?.skipNavigation && nav.getCurrentRoute() === "/home") {
           this.navigateForApp(app)
         }
+      },
+      // A system miniapp (the voice assistant) asked for one of these screens: shown as a tap on Home shows it, from
+      // wherever the phone is.
+      showBuiltInScreen: (app) => this.navigateForApp(app),
+      // A system miniapp asked for one page of Settings by route.
+      openSettingsPage: (route) => this.openSettingsPage(route),
+      showHome: () => {
+        engine.miniapps.clearForeground()
+        const nav = useNavigationStore.getState()
+        if (nav.getCurrentRoute() !== "/home") nav.replaceAll("/home")
       },
     })
 
@@ -79,8 +90,22 @@ class BuiltInMiniappCatalog {
     }
     syncMiniappDeveloperVisibility(Boolean(engine.settings.get(SETTINGS.miniapp_dev_mode.key)))
     engine.settings.onChanged<boolean>(SETTINGS.miniapp_dev_mode.key, syncMiniappDeveloperVisibility)
+    for (const key of [SETTINGS.show_notify_ios.key]) {
+      engine.settings.onChanged(key, () => {
+        void this.syncGlassesMenuApps()
+      })
+    }
 
     void this.syncGlassesMenuApps()
+  }
+
+  /** Register Notify after a debug opt-in, once per process, without starting it. */
+  installNotify(): void {
+    if (this.notifyInstalled) return
+    const app = this.buildOfflineApps().find((candidate) => candidate.packageName === notifyPackageName)
+    if (!app) return
+    appRegistry.installOfflineApp(app)
+    this.notifyInstalled = true
   }
 
   /** Branded incompatible-launch alert (island already blocked the start). */
@@ -102,9 +127,45 @@ class BuiltInMiniappCatalog {
         .join(", ") || "required features"
     void showAlert({
       title: translate("home:hardwareIncompatible"),
-      buttons: [{text: translate("common:ok")}],
+      // A notice with nothing to decide: marked cancel, so back, a swipe or a tap outside closes it too.
+      buttons: [{text: translate("common:ok"), style: "cancel"}],
       message: translate("home:hardwareIncompatibleMessage", {app: app.name, missing: missingHardware}),
     })
+  }
+
+  /**
+   * One page of a Mentra App screen, by route (`miniapp_settings_page_open`): a page of any hosted built-in screen
+   * (Settings, Gallery, ...) is queued for <OfflineAppHost /> ({hosted: its package}; the engine then brings that
+   * screen to the front), a miniapp's own settings page or the glasses' Wi-Fi is pushed on the app's own stack, over
+   * Home ("shown"). Anything else is no such page (false).
+   */
+  private async openSettingsPage(route: string): Promise<{hosted: string} | "shown" | false> {
+    const [path, query = ""] = route.split("?")
+    // Loaded here, not at the top: the registry imports every hosted screen (see offlineHostedPackages).
+    const {offlineAppRegistry} = await import("@/components/miniapp/offlineAppRegistry")
+    // Settings first (its routes are also the ones other screens link to), then every other hosted screen alike.
+    const hosts = [settingsPackageName, ...Object.keys(offlineAppRegistry).filter((pkg) => pkg !== settingsPackageName)]
+    const host = hosts.find((pkg) => offlineAppRegistry[pkg]?.routes[path])
+    if (host) {
+      useSettingsPageRequest.getState().ask(host, path)
+      return {hosted: host}
+    }
+    const nav = useNavigationStore.getState()
+    if (path === "/applet/settings") {
+      const target = new URLSearchParams(query).get("packageName") ?? ""
+      const app = engine.miniapps.list().find((candidate) => candidate.packageName === target)
+      if (!app) return false
+      engine.miniapps.clearForeground()
+      nav.push("/applet/settings", {packageName: app.packageName, appName: app.name, transition: "fade"})
+      return "shown"
+    }
+    if (path === "/wifi/scan") {
+      if (!canSetGlassesWifiNetwork(engine.settings.get<string>(SETTINGS.default_wearable.key))) return false
+      engine.miniapps.clearForeground()
+      nav.push("/wifi/scan", {backToMiniapp: settingsPackageName})
+      return "shown"
+    }
+    return false
   }
 
   private navigateForApp(app: ClientApp): void {
@@ -121,18 +182,6 @@ class BuiltInMiniappCatalog {
     }
 
     if (app.offline) return
-
-    if (app.isMiniappDev && app.devUrl) {
-      const {packageName, devUrl, name: appName, logoUrl} = app
-      decideDevOpenRoute(packageName, devUrl).then((result) => {
-        if (result.decision === "offline") {
-          nav.push("/applet/dev-offline", {packageName, name: appName, iconUrl: logoUrl})
-        } else {
-          engine.miniapps.setForeground(packageName)
-        }
-      })
-      return
-    }
 
     if (app.local) {
       engine.miniapps.setForeground(app.packageName)
@@ -152,10 +201,12 @@ class BuiltInMiniappCatalog {
         menuItems = await getDefaultMenuApps(apps)
       }
 
-      const itemsForNative = menuItems.map((item) => {
-        const app = apps.find((candidate) => candidate.packageName === item.packageName)
-        return {name: item.name, packageName: item.packageName, running: app?.running ?? false}
-      })
+      const itemsForNative = menuItems
+        .filter((item) => !shouldHideMiniapp(item.packageName))
+        .map((item) => {
+          const app = apps.find((candidate) => candidate.packageName === item.packageName)
+          return {name: item.name, packageName: item.packageName, running: app?.running ?? false}
+        })
 
       const changed =
         menuItems.length !== itemsForNative.length ||
@@ -165,7 +216,7 @@ class BuiltInMiniappCatalog {
         })
 
       if (changed) {
-        engine.settings.set(SETTINGS.menu_apps.key, itemsForNative)
+        await engine.settings.set(SETTINGS.menu_apps.key, itemsForNative)
       }
     } finally {
       this.syncInFlight = false
@@ -176,6 +227,12 @@ class BuiltInMiniappCatalog {
     }
   }
 
+  /**
+   * The built-in miniapps. `nativeExecution` says when Fleet counts one as running: Gallery and Mirror while they
+   * are open, Notify whenever it runs. Settings, Feedback and the Miniapp Developer loader declare none: they are
+   * the Mentra App's own screens and tools that happen to sit in the Home grid, not miniapps, so Fleet reports
+   * neither their launches nor their time. (A miniapp the loader runs is a local miniapp, counted as itself.)
+   */
   private buildOfflineApps(): ClientApp[] {
     const apps: ClientApp[] = [
       {
@@ -183,6 +240,7 @@ class BuiltInMiniappCatalog {
         name: translate("miniApps:gallery"),
         type: "standard",
         offline: true,
+        nativeExecution: "open",
         logoUrl: require("@assets/applet-icons/gallery.png"),
         webviewUrl: "",
         permissions: [],
@@ -217,6 +275,7 @@ class BuiltInMiniappCatalog {
         packageName: mirrorPackageName,
         name: translate("miniApps:mirror"),
         offlineRoute: "/miniapps/mirror/mirror",
+        nativeExecution: "open",
         webviewUrl: "",
         healthy: true,
         hidden: false,
@@ -259,6 +318,8 @@ class BuiltInMiniappCatalog {
         // other running standard miniapp).
         type: "background",
         offline: true,
+        // It forwards phone notifications to the glasses for as long as it runs, with or without its screen.
+        nativeExecution: "running",
         logoUrl: require("@assets/applet-icons/notification.png"),
         webviewUrl: "",
         healthy: true,
@@ -299,7 +360,7 @@ class BuiltInMiniappCatalog {
       iconComponent: createElement(DevIcon),
     })
 
-    return isChinaBuild() ? apps.filter((app) => !CHINA_HIDDEN_APPS.includes(app.packageName)) : apps
+    return apps.filter((app) => !shouldHideMiniapp(app.packageName))
   }
 }
 

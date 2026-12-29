@@ -8,6 +8,9 @@ description: >-
 
 # CI failure triage
 
+In the monorepo, read `.github/AGENTS.md` (the CI's intent and constraints)
+before proposing a CI fix.
+
 ## Never paste multi-thousand-line logs into chat
 
 Summarize root causes. Cap every log fetch.

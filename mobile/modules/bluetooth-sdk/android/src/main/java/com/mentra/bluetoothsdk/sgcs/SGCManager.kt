@@ -1,6 +1,7 @@
 package com.mentra.bluetoothsdk.sgcs
 
 import com.mentra.bluetoothsdk.BluetoothSdkDefaults
+import com.mentra.bluetoothsdk.BluetoothSdkException
 import com.mentra.bluetoothsdk.Bridge
 import com.mentra.bluetoothsdk.DeviceStore
 import com.mentra.bluetoothsdk.PhotoRequest
@@ -46,23 +47,25 @@ abstract class SGCManager {
 
     // Audio Control
     abstract fun setMicEnabled(enabled: Boolean)
-    open val isMicSuspendedForAudio: Boolean
-        get() = false
     abstract fun sortMicRanking(list: MutableList<String>): MutableList<String>
 
     // Camera & Media
-    abstract fun requestPhoto(request: PhotoRequest)
+    abstract fun uploadPhoto(request: PhotoRequest)
     abstract fun startStream(message: MutableMap<String, Any>)
     abstract fun stopStream()
-    abstract fun sendStreamKeepAlive(message: MutableMap<String, Any>)
+    /**
+     * Re-advertise glasses-owned stream control after the phone SDK remounts.
+     * Mentra Live overrides this; other devices stay on the no-op.
+     */
+    open fun replayStreamControlReady() {}
     abstract fun startVideoRecording(requestId: String, save: Boolean, sound: Boolean)
     open fun queryVideoRecordingStatus(requestId: String) {
         Bridge.log("SGC: queryVideoRecordingStatus operation not supported")
     }
 
     /**
-     * Start video recording with optional per-recording resolution/fps. A width,
-     * height, or fps of 0 means "use the device's saved button-video default".
+     * Start video recording with optional per-recording resolution/fps. A null width,
+     * height, or fps means "use the device's saved button-video default".
      * The base implementation ignores the settings and delegates to the default
      * recording path; devices that support custom settings (e.g. Mentra Live)
      * override this.
@@ -71,9 +74,9 @@ abstract class SGCManager {
         requestId: String,
         save: Boolean,
         sound: Boolean,
-        width: Int,
-        height: Int,
-        fps: Int,
+        width: Int?,
+        height: Int?,
+        fps: Int?,
         maxRecordingTimeMinutes: Int,
     ) {
         startVideoRecording(requestId, save, sound)
@@ -88,7 +91,7 @@ abstract class SGCManager {
      * just stops; devices that support webhook upload (e.g. Mentra Live)
      * override this. An empty/null [webhookUrl] means "keep the video on device".
      */
-    open fun stopVideoRecording(requestId: String, webhookUrl: String?, authToken: String?) {
+    open fun stopVideoRecording(requestId: String, webhookUrl: String?, authToken: String?, sendToPhone: Boolean = false) {
         stopVideoRecording(requestId)
     }
 
@@ -100,6 +103,10 @@ abstract class SGCManager {
 
     // Display Control
     abstract fun setBrightness(level: Int, autoMode: Boolean)
+    /** Whether settings should briefly replace the display with a brightness confirmation. */
+    open val showBrightnessConfirmation: Boolean = true
+    /** Whether connection readiness should briefly replace the display with a welcome message. */
+    open val showConnectionConfirmation: Boolean = true
     abstract fun clearDisplay()
     abstract fun sendText(text: String)
     abstract fun sendTextWall(text: String)
@@ -186,6 +193,10 @@ abstract class SGCManager {
      * device (e.g. NIMO-style) overrides this whole method instead and
      * serializes [SceneFrame.elements], ignoring the annotations.
      */
+    // Full-frame adapters replace both scenes and legacy layouts atomically;
+    // a preparatory clear would introduce a blank frame (or race the new frame).
+    open val sceneHandoffRequiresClear: Boolean = true
+
     open fun applySceneFrame(frame: SceneFrame) {
         if (frame.replay) {
             onSceneReplay(frame.appId)
@@ -313,8 +324,10 @@ abstract class SGCManager {
 
     // Network Management
     abstract fun requestWifiScan(scanId: String?)
+    open fun requestSavedWifiNetworks(requestId: String, sid: String): Boolean = false
     abstract fun sendWifiCredentials(ssid: String, password: String)
     abstract fun forgetWifiNetwork(ssid: String)
+    open fun forgetWifiNetwork(ssid: String, requestId: String?, sid: String?): Boolean = false
     abstract fun sendHotspotState(enabled: Boolean)
 
     /** Set glasses system clock (Mentra Live and G2; no-op on other devices). */
@@ -333,6 +346,11 @@ abstract class SGCManager {
     // Incident Reporting
     abstract fun sendIncidentId(incidentId: String, apiBaseUrl: String? = null)
 
+    /** Tell the glasses Cloud recorded [reportId] for a BES crash incident (Mentra Live only). */
+    open fun sendBesCrashReported(incidentKey: String, reportId: String) {
+        throw BluetoothSdkException("unsupported_device", "BES crash reporting is not supported on $type.")
+    }
+
     // Gallery
     abstract fun queryGalleryStatus()
     abstract fun sendGalleryMode()
@@ -340,14 +358,67 @@ abstract class SGCManager {
     // Voice Activity Detection
     open fun sendVoiceActivityDetectionSetting() {}
 
+    /** The glasses take a Voice Activity Detection strictness ([sendVoiceActivityDetectionStrictness]). */
+    open val voiceActivityDetectionStrictnessSupported: Boolean
+        get() = false
+    open fun sendVoiceActivityDetectionStrictness() {}
+
+    /**
+     * Ask the glasses for a [MicPickupMode] value. [onResult] gets the mode they confirm, or null and
+     * an error code: `unsupported` when the glasses or their firmware don't have the modes.
+     */
+    open fun sendMicPickupMode(mode: String, onResult: (confirmed: String?, code: String?) -> Unit) =
+        onResult(null, "unsupported")
+
     // Mentra Live center-mic loudness / Barrier gate
     open fun sendLoudnessGateSetting() {}
+
+    // Mentra Live power-off after a stretch of not being worn
+    open fun sendWearSettings() {}
+
+    // Mentra Live mic tuning (super-mode only). No value authorized means the
+    // implementation sends an explicit reset rather than skipping the send.
+    open fun sendMicTuningSetting() {}
+    open fun requestMicTuningState() {}
+    open fun setMicRmsTelemetry(enabled: Boolean) {}
+
+    // Wear detection (Mentra Live only; super-mode tooling).
+    open fun queryWearState() {}
+
+    /** The glasses take and keep the unworn power-off timeout ([sendUnwornPowerOffTimeout]). */
+    open val unwornPowerOffTimeoutSupported: Boolean
+        get() = false
+
+    /** Send the unworn power-off timeout in milliseconds; the glasses answer with the value they keep. */
+    open fun sendUnwornPowerOffTimeout(ms: Int) {}
+    open fun setWearReporting(enabled: Boolean) {}
+    open fun setWearTuning(intervalMs: Int, count: Int, majority: Int) {}
+    open fun requestWearTuning() {}
+    open fun resetWearTuning() {}
 
     // Start/stop LC3 audio playback from glasses based on the nex_lc3_audio_playback flag.
     open fun applyNexAudioPlaybackSetting() {}
 
     // Version info
     abstract fun requestVersionInfo()
+
+    /**
+     * Runs [callback] once every write queued to the glasses so far has left the transport's
+     * send queue. A request waiting for a reply starts its timeout there, so time spent queued
+     * behind other writes doesn't count. Drivers without a send queue run it at once.
+     */
+    open fun afterQueuedWritesSent(callback: () -> Unit) = callback()
+
+    /**
+     * Runs [send], then [delivered] once the message it sent was delivered (true: the glasses
+     * acknowledged it) or given up on (false). Lets a command the glasses never answer resolve
+     * when they received it rather than when it was queued. Drivers without acknowledgements run
+     * it with true at once.
+     */
+    open fun sendForDelivery(send: () -> Unit, delivered: (Boolean) -> Unit) {
+        send()
+        delivered(true)
+    }
 
     // DeviceStore-backed read-only getters for convenience
     val fullyBooted: Boolean

@@ -13,14 +13,20 @@ import androidx.core.content.ContextCompat
 import com.mentra.bluetoothsdk.controllers.ControllerManager
 import com.mentra.bluetoothsdk.controllers.R1
 import com.mentra.bluetoothsdk.services.ForegroundService
+import com.mentra.bluetoothsdk.services.G2ConnectionRecovery
 import com.mentra.bluetoothsdk.services.PhoneMic
 import com.mentra.bluetoothsdk.sgcs.Ar99
 import com.mentra.bluetoothsdk.sgcs.G1
+import com.mentra.bluetoothsdk.sgcs.GlassesLinkDiagnostics
 import com.mentra.bluetoothsdk.sgcs.G2
 import com.mentra.bluetoothsdk.sgcs.SceneElement
 import com.mentra.bluetoothsdk.sgcs.SceneFrame
 import com.mentra.bluetoothsdk.sgcs.Mach1
 import com.mentra.bluetoothsdk.sgcs.MentraLive
+import com.mentra.bluetoothsdk.sgcs.MentraLive2
+import com.mentra.bluetoothsdk.sgcs.MentraLiveBase
+import com.mentra.bluetoothsdk.sgcs.MentraLiveOwnerLossPolicy
+import com.mentra.bluetoothsdk.sgcs.MentraLivePairingStateStore
 import com.mentra.bluetoothsdk.sgcs.MentraNex
 import com.mentra.bluetoothsdk.sgcs.Nimo
 import com.mentra.bluetoothsdk.sgcs.SGCManager
@@ -28,26 +34,40 @@ import com.mentra.bluetoothsdk.sgcs.Simulated
 import com.mentra.bluetoothsdk.utils.ControllerTypes
 import com.mentra.bluetoothsdk.utils.DeviceTypes
 import com.mentra.bluetoothsdk.utils.MicMap
+import com.mentra.bluetoothsdk.utils.MicSourcePin
 import com.mentra.bluetoothsdk.utils.MicTypes
 import com.mentra.bluetoothsdk.utils.PhoneAudioMonitor
 import com.mentra.lc3Lib.Lc3Cpp
+import com.mentra.bluetoothsdk.stt.OnDeviceRecognizerHost
+import com.mentra.bluetoothsdk.stt.STTTools
 import com.mentra.bluetoothsdk.stt.SherpaOnnxTranscriber
+import com.mentra.bluetoothsdk.stt.SpeechActivityDetector
+import com.mentra.bluetoothsdk.stt.WakeWordDetector
+import kotlin.coroutines.resume
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.*
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.jvm.JvmStatic
 
-class DeviceManager {
+class DeviceManager internal constructor(initializeHardware: Boolean) {
+    constructor() : this(initializeHardware = true)
     companion object {
+        /** Well past a full send queue plus the 2 s reply timeout. */
+        private const val GLASSES_VOLUME_STALL_GUARD_SECONDS = 30L
 
         @Volatile
         private var _instance: DeviceManager? = null
+
+        internal fun isInitialized(): Boolean = _instance != null
 
         @JvmStatic
         fun getInstance(): DeviceManager {
@@ -57,6 +77,10 @@ class DeviceManager {
     }
 
     // MARK: - Unique (Android)
+    private val connectionRecovery = G2ConnectionRecovery(Bridge.getContext())
+    private val recoveryLock = Any()
+    private var recoverG2Connection = false
+    private var recoveryListenerId: String? = null
     private var serviceStarted = false
     private val mainHandler = Handler(Looper.getMainLooper())
     private val executor: ExecutorService = Executors.newSingleThreadExecutor()
@@ -77,7 +101,10 @@ class DeviceManager {
     // MARK: - End Unique
 
     // MARK: - Properties
-    var sgc: SGCManager? = null
+    // Read by the welcome executor as well as device lifecycle handlers.
+    // A new Live 2 ASG session can resume pending captures even when Bluetooth never dropped.
+    internal val asgSessionListeners = java.util.concurrent.CopyOnWriteArraySet<() -> Unit>()
+    @Volatile var sgc: SGCManager? = null
     var controller: ControllerManager? = null
 
     // settings:
@@ -148,13 +175,6 @@ class DeviceManager {
     public var powerSavingMode: Boolean
         get() = DeviceStore.store.get("bluetooth", "power_saving_mode") as? Boolean ?: false
         set(value) = DeviceStore.apply("bluetooth", "power_saving_mode", value)
-
-    // Phone-side VAD gating switch. Default is OFF (VAD runs) so the
-    // coordinator can drive per-utterance offline/online STT switching from
-    // `vad_status` events. Set to `true` only as an emergency kill-switch.
-    private var bypassVad: Boolean
-        get() = DeviceStore.store.get("bluetooth", "bypass_vad") as? Boolean ?: false
-        set(value) = DeviceStore.apply("bluetooth", "bypass_vad", value)
 
     private var localSttFallbackActive: Boolean
         get() = DeviceStore.store.get("bluetooth", "local_stt_fallback_active") as? Boolean ?: false
@@ -268,20 +288,50 @@ class DeviceManager {
     private var micReinitRunnable: Runnable? = null
     private var systemMicAvailabilityRecheckRunnable: Runnable? = null
 
-    // VAD
-    private val vadBuffer = mutableListOf<ByteArray>()
-    private var isSpeaking = false
-    private var vadPolicy: com.mentra.bluetoothsdk.stt.VadGateSpeechPolicy? = null
-
-    // STT
-    private var transcriber: SherpaOnnxTranscriber? = null
+    // STT: one recognizer, kept loaded (resident) from start-up so no session waits on a model
+    // load; it gets audio only while on-device transcription is in demand. Models load on
+    // sttLoader (never on the audio thread or under a DeviceManager lock) and are swapped in
+    // afterwards; see OnDeviceRecognizerHost.
+    private val sttLoader: ExecutorService =
+        Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "SttModelLoader").apply { isDaemon = true }
+        }
+    private val transcription =
+        OnDeviceRecognizerHost(
+            selection = ::selectedSttModel,
+            loadModel = ::loadTranscriber,
+            pathMatches = { transcriber, path -> transcriber.isModelLoaded(path) },
+            // Returns at once; the model is released on its worker after queued audio.
+            release = { transcriber -> transcriber.shutdown() },
+            loader = sttLoader,
+            // Demand ended but the model stays loaded: drop the unfinished utterance.
+            pause = { transcriber -> transcriber.microphoneStateChanged(false) },
+            log = { message -> Bridge.log(message) },
+        ).apply { setResident(true) }
 
     // View states
     private val viewStates = mutableListOf<ViewState>()
 
     init {
         Bridge.log("DeviceManager: init()")
+        recoveryListenerId = DeviceStore.store.addListener { category, changes ->
+            if (category == "bluetooth" && changes.keys.any { it in G2ConnectionRecovery.keys }) {
+                synchronized(recoveryLock) {
+                    if (recoverG2Connection) {
+                        connectionRecovery.save(DeviceStore.store.getCategory("bluetooth"))
+                    }
+                }
+            }
+        }
         initializeViewStates()
+        if (initializeHardware) {
+            initializeHardwareServices()
+        }
+    }
+
+    // Keep host routing usable without starting audio codecs, receivers or services.
+    // The public constructor always initializes the hardware environment.
+    private fun initializeHardwareServices() {
         startForegroundService()
         // setupPermissionMonitoring()
         setupBluetoothStateMonitoring()
@@ -302,30 +352,6 @@ class DeviceManager {
             lc3DecoderPtr = 0
         }
 
-        // Initialize phone-side Silero VAD. Used by handlePcm to gate audio
-        // fan-out and to drive per-utterance offline/online STT switching
-        // (see LocalSttFallbackCoordinator on the JS side). If a previous
-        // policy somehow exists (re-init on hot reload), stop it first to
-        // release the ONNX session.
-        try {
-            vadPolicy?.stop()
-            val ctx = Bridge.getContext()
-            val policy = com.mentra.bluetoothsdk.stt.VadGateSpeechPolicy(ctx)
-            policy.init(blockSizeSamples = 512)
-            policy.onSpeechStateChanged = { speaking ->
-                isSpeaking = speaking
-                Bridge.sendVoiceActivityDetectionStatus(speaking)
-            }
-            vadPolicy = policy
-            Bridge.log("VadGateSpeechPolicy initialized")
-        } catch (e: Exception) {
-            Bridge.log("Failed to initialize VadGateSpeechPolicy: ${e.message}")
-            vadPolicy = null
-        } catch (e: LinkageError) {
-            Bridge.log("Failed to initialize VadGateSpeechPolicy: ${e.message}")
-            vadPolicy = null
-        }
-
         // Mic reinit check every 10 seconds
         val micReinitR =
             object : Runnable {
@@ -343,11 +369,6 @@ class DeviceManager {
         val glassesMicEnabled = DeviceStore.get("glasses", "micEnabled") as? Boolean ?: false
         val glassesConnected = DeviceStore.get("glasses", "connected") as? Boolean ?: false
         if (!glassesMicEnabled || !glassesConnected) {
-            return
-        }
-
-        if (sgc?.isMicSuspendedForAudio == true) {
-            Bridge.log("MAN: Glasses mic intentionally suspended for phone audio; skipping mic recovery")
             return
         }
 
@@ -513,6 +534,16 @@ class DeviceManager {
         ) == PackageManager.PERMISSION_GRANTED
     }
 
+    internal fun onBluetoothOff() {
+        // Turning off a radio need not end the glasses session. An explicit Disconnect still does.
+        val live = sgc as? MentraLiveBase
+        if (live != null && live.reachableWithoutBluetooth()) {
+            live.onBluetoothOff()
+            return
+        }
+        disconnect()
+    }
+
     private fun setupBluetoothStateMonitoring() {
         val context = Bridge.getContext()
 
@@ -529,7 +560,7 @@ class DeviceManager {
                     when (state) {
                         BluetoothAdapter.STATE_OFF -> {
                             Bridge.log("MAN: Bluetooth turned OFF (control center or settings)")
-                            disconnect()
+                            onBluetoothOff()
                         }
 
                         BluetoothAdapter.STATE_TURNING_OFF -> {
@@ -538,13 +569,16 @@ class DeviceManager {
 
                         BluetoothAdapter.STATE_ON -> {
                             Bridge.log("MAN: Bluetooth turned ON")
-                            // Auto-reconnect to last known device if we have one
-                            if (defaultWearable.isNotEmpty() && deviceName.isNotEmpty()) {
+                            // Auto-reconnect to last known device if we have one.
+                            // After owner loss, connectById watches for the next pairing
+                            // mode instead of opening GATT.
+                            if (shouldReconnectAfterBluetoothOn()) {
                                 Bridge.log(
                                     "MAN: Bluetooth restored, attempting reconnect to: $deviceName"
                                 )
+                                // A disconnect during the delay still counts.
                                 handler.postDelayed(
-                                    { connectDefault() },
+                                    { if (shouldReconnectAfterBluetoothOn()) connectDefault() },
                                     2000
                                 ) // Small delay to let BT stack stabilize
                             }
@@ -744,9 +778,9 @@ class DeviceManager {
         }
     }
 
-    private fun handleSendingPcm(pcmData: ByteArray) {
+    private fun handleSendingPcm(pcmData: ByteArray, position: Long) {
         if (shouldSendPcm) {
-            Bridge.sendMicPcm(pcmData)
+            Bridge.sendMicPcm(pcmData, position)
         }
         if (shouldSendLc3) {
             convertAndSendMicLc3(pcmData)
@@ -850,6 +884,9 @@ class DeviceManager {
             }
         }
         if (pcmData != null && pcmData.isNotEmpty()) {
+            // #region agent log — per-second RX window: LC3 bytes in, fingerprint, decoded PCM level (H-E)
+            micDbgLc3Window(rawLC3Data, sequenceNumber, pcmData)
+            // #endregion
             // Re-encode to canonical LC3 via handlePcm (outside lock to avoid deadlock)
             recordMicPcmProduced()
             handlePcm(pcmData)
@@ -859,23 +896,96 @@ class DeviceManager {
         }
     }
 
-    fun handlePcm(pcmData: ByteArray) {
-        // Audio always flows. The previous phone-side Silero VAD gate was a
-        // bandwidth-saver that ate transcripts when the mic delivered frames
-        // not aligned to 512 samples (the case for Android AudioRecord on the
-        // phone internal mic) and was never wired up correctly anyway —
-        // `bypass_vad_for_debugging` was dead, cloud-side `bypass_vad` was
-        // the only knob, and the policy double-VAD'd what the cloud already
-        // VADs server-side. VadGateSpeechPolicy is kept around because
-        // hardware-side VAD events from the glasses route through the same
-        // class to fire `vad_status` (a separate signal the cloud SDK
-        // surfaces as `session.audio.isSpeaking`).
-        handleSendingPcm(pcmData)
-        if (shouldSendTranscript || localSttFallbackActive) {
-            if (ensureTranscriberInitialized()) {
-                transcriber?.acceptAudio(pcmData)
-            }
+    // #region agent log — glasses LC3 RX diagnostics (debug session 828181)
+    private var micDbgWindowStart = 0L
+    private var micDbgPkts = 0
+    private var micDbgLc3Bytes = 0L
+    private var micDbgPcmBytes = 0L
+    private var micDbgSumAbs = 0L
+    private var micDbgSamples = 0L
+    private var micDbgPeak = 0
+    private var micDbgDcSum = 0L
+    private var micDbgDistinctFrames = HashSet<Int>()
+    private var micDbgFirstSeq = -1
+    private var micDbgLastSeq = -1
+    private var micDbgSeqGaps = 0
+
+    private fun micDbgLc3Window(lc3: ByteArray, seq: Int?, pcm: ByteArray) {
+        val now = System.currentTimeMillis()
+        GlassesLinkDiagnostics.recordMicPacket(now)
+        if (micDbgWindowStart == 0L) micDbgWindowStart = now
+        micDbgPkts++
+        micDbgLc3Bytes += lc3.size
+        micDbgPcmBytes += pcm.size
+        var i = 0
+        while (i + 1 < pcm.size) {
+            val v = ((pcm[i + 1].toInt() shl 8) or (pcm[i].toInt() and 0xff)).toShort().toInt()
+            val a = if (v < 0) -v else v
+            micDbgSumAbs += a
+            micDbgDcSum += v
+            if (a > micDbgPeak) micDbgPeak = a
+            micDbgSamples++
+            i += 2
         }
+        var off = 0
+        while (off + 40 <= lc3.size) {
+            var h = 17
+            for (k in off until off + 40) h = h * 31 + lc3[k]
+            micDbgDistinctFrames.add(h)
+            off += 40
+        }
+        if (seq != null) {
+            if (micDbgFirstSeq < 0) micDbgFirstSeq = seq
+            if (micDbgLastSeq >= 0 && ((micDbgLastSeq + 1) and 0xff) != seq) micDbgSeqGaps++
+            micDbgLastSeq = seq
+        }
+        if (now - micDbgWindowStart >= 1000) {
+            val meanAbs = if (micDbgSamples > 0) micDbgSumAbs / micDbgSamples else 0
+            val dc = if (micDbgSamples > 0) micDbgDcSum / micDbgSamples else 0
+            val head = lc3.take(8).joinToString("") { String.format("%02x", it.toInt() and 0xff) }
+            Bridge.log(
+                "MICDBG-RX pkts=$micDbgPkts lc3B=$micDbgLc3Bytes pcmB=$micDbgPcmBytes samples=$micDbgSamples " +
+                    "meanAbs=$meanAbs peak=$micDbgPeak dc=$dc distinctLc3Frames=${micDbgDistinctFrames.size} " +
+                    "seq=$micDbgFirstSeq..$micDbgLastSeq gaps=$micDbgSeqGaps frameSizeArg=40 lastLen=${lc3.size} head=$head"
+            )
+            micDbgWindowStart = now
+            micDbgPkts = 0
+            micDbgLc3Bytes = 0
+            micDbgPcmBytes = 0
+            micDbgSumAbs = 0
+            micDbgSamples = 0
+            micDbgPeak = 0
+            micDbgDcSum = 0
+            micDbgDistinctFrames = HashSet()
+            micDbgFirstSeq = -1
+            micDbgSeqGaps = 0
+        }
+    }
+    // #endregion
+
+    /**
+     * The microphone timeline: 16 kHz samples handled by [handlePcm] so far, from every
+     * microphone. `mic_pcm` buffers carry where they begin on it, and a wake-word detection where
+     * its phrase began, so a consumer finds the phrase in the audio it kept.
+     */
+    private val micPosition = java.util.concurrent.atomic.AtomicLong(0)
+
+    /**
+     * [wakePcm] is the same audio as the wake-word detector should hear it: from the phone's own
+     * mic, the echo canceller's output before its suppressor ([PhoneEchoCanceller.processCapture]).
+     */
+    @JvmOverloads
+    fun handlePcm(pcmData: ByteArray, wakePcm: ByteArray = pcmData) {
+        val position = micPosition.getAndAdd((pcmData.size / 2).toLong())
+        // Audio always flows; nothing here gates it. The on-device consumers below only
+        // copy and queue on this (glasses or phone mic) audio thread: model loading and
+        // inference run on their own workers. The glasses' hardware voice detection
+        // (Mentra Live sr_vad -> speaking_status) is separate and unaffected.
+        WakeWordDetector.accept(wakePcm, position)
+        SpeechActivityDetector.accept(pcmData)
+        handleSendingPcm(pcmData, position)
+        // Non-null only while on-device transcription is in demand (the model stays loaded between).
+        transcription.listening?.acceptAudio(pcmData)
     }
 
     // turns a single mic on and turns off all other mics:
@@ -909,11 +1019,13 @@ class DeviceManager {
 
         // allow the sgc to make changes to the micRanking:
         micRanking = sgc?.sortMicRanking(micRanking) ?: micRanking
-        Bridge.log("MAN: updateMicState() micRanking: $micRanking")
+        val pin = micSourcePin
+        val ranking: List<String> = MicSourcePin.selectionOrder(micRanking, pin)
+        Bridge.log("MAN: updateMicState() micRanking: $micRanking pin: $pin")
 
         if (micEnabled) {
 
-            for (micMode in micRanking) {
+            for (micMode in ranking) {
                 if (micMode == MicTypes.PHONE_INTERNAL ||
                     micMode == MicTypes.BLUETOOTH_CLASSIC ||
                     micMode == MicTypes.BLUETOOTH
@@ -961,9 +1073,55 @@ class DeviceManager {
 
         if (micUsed == "" && micEnabled) {
             Bridge.log("MAN: No available mic found!")
+            if (pin == null) return
+            // A pin taken while another microphone was already recording must still close it:
+            // leaving it open would keep feeding PCM that the pinned consumer will reject, with
+            // the phone's indicator lit for audio nobody uses.
+            stopMicsExcept(micUsed)
+            reportPinnedSourceUnavailable(pin)
             return
         }
 
+        stopMicsExcept(micUsed)
+    }
+
+    /**
+     * Call-scoped microphone source lock, or null for the normal ranking.
+     *
+     * Only [MicTypes.GLASSES_CUSTOM] is supported today: it exists so an ACS call can promise that
+     * the wearer's own microphone — and nothing else — is what reaches the far end.
+     */
+    @Volatile private var micSourcePin: String? = null
+
+    /**
+     * Restrict microphone selection to one source for the duration of a call, or release it.
+     *
+     * Releasing re-runs selection so every other consumer (cloud LC3, miniapp `audio_chunk`,
+     * on-device STT) gets the source its own preference asks for back. A `preferred_mic` change
+     * made while the pin is held is stored but not applied until this releases.
+     */
+    fun setMicSourcePin(source: String?) {
+        val normalized = MicSourcePin.normalize(source)
+        if (micSourcePin == normalized) return
+        micSourcePin = normalized
+        Bridge.log("MAN: setMicSourcePin($normalized)")
+        updateMicState()
+    }
+
+    /** The microphone the SDK is currently recording from, for consumers that must verify it. */
+    fun activeMicSource(): String = currentMic
+
+    /**
+     * Report a pinned source that cannot be opened. Emitted rather than silently fixed, because the
+     * fix — opening a different microphone — is the thing the pin exists to forbid.
+     */
+    private fun reportPinnedSourceUnavailable(pin: String) {
+        Bridge.log("MAN: pinned mic source '$pin' is unavailable; no fallback will be started")
+        val health = synchronized(micHealthLock) { micHealthSnapshotLocked() }
+        Bridge.sendMicHealth(health, "pinned-source-unavailable")
+    }
+
+    private fun stopMicsExcept(micUsed: String) {
         // go through and disable all mics after the first used one:
         val allMics = micRanking
         // add any missing mics to the list:
@@ -1229,12 +1387,17 @@ class DeviceManager {
 
     fun initSGC(wearable: String) {
         Bridge.log("Initializing manager for wearable: $wearable")
+        if (wearable == DeviceTypes.UNSUPPORTED) {
+            Bridge.log("MAN: unsupported Mentra product has no manager")
+            return
+        }
         if (sgc != null && sgc?.type != wearable) {
             Bridge.log("MAN: Manager already initialized, cleaning up previous sgc")
             Bridge.log("MAN: Cleaning up previous sgc type: ${sgc?.type}")
             sgc?.cleanup()
             sgc = null
-            resetSystemTimeSync()
+            DeviceStore.apply("glasses", "micEnabled", false)
+            resetConnectionReadyState()
         }
 
         if (sgc != null) {
@@ -1248,6 +1411,8 @@ class DeviceManager {
             sgc = G1()
         } else if (wearable.contains(DeviceTypes.G2)) {
             sgc = G2()
+        } else if (wearable == DeviceTypes.LIVE_2) {
+            sgc = MentraLive2()
         } else if (wearable.contains(DeviceTypes.LIVE)) {
             sgc = MentraLive()
         } else if (wearable.contains(DeviceTypes.NEX)) {
@@ -1263,7 +1428,6 @@ class DeviceManager {
         } else if (wearable.contains(DeviceTypes.FRAME)) {
             // sgc = FrameManager()
         }
-        // update device model:
         DeviceStore.apply("glasses", "deviceModel", sgc?.type ?: "")
     }
 
@@ -1298,55 +1462,67 @@ class DeviceManager {
         }
     }
 
+    /**
+     * Finish the active recognizer's current utterance. Returns the final text once its
+     * `local_transcription` event has been sent, `""` when nothing was pending, or null when
+     * no streaming model is active, the loaded model can't finalize early, or the 3 s wait
+     * expires. Never throws. Call from a background thread: the final event is delivered on
+     * the main thread before this returns.
+     */
+    fun finishTranscription(): String? =
+        try {
+            transcription.current?.finishUtterance()
+        } catch (e: Exception) {
+            Bridge.log("STT: finishTranscription failed: ${e.message}")
+            null
+        }
+
+    /** Whether the active recognizer has [path] loaded. Lock-free; never waits on a load. */
+    fun isSttModelLoaded(path: String): Boolean = transcription.isLoaded(path)
+
+    /**
+     * Load the selected speech model (it is resident, so this also preloads it at start-up), and
+     * wait until it is loaded. Returns at once when the model is already loaded; throws when
+     * loading fails. Call from a background thread.
+     */
     fun restartTranscriber() {
         Bridge.log("MAN: Restarting transcriber via command")
-        if (ensureTranscriberInitialized()) {
-            transcriber?.restart()
+        try {
+            transcription.restart().get()
+        } catch (e: ExecutionException) {
+            throw e.cause ?: e
         }
     }
 
-    private fun ensureTranscriberInitialized(): Boolean {
-        if (transcriber != null) return true
-
-        return try {
-            val context = Bridge.getContext()
-            val nextTranscriber = SherpaOnnxTranscriber(context)
-            nextTranscriber.setTranscriptListener(
-                object : SherpaOnnxTranscriber.TranscriptListener {
-                    override fun onPartialResult(text: String, language: String) {
-                        Bridge.log("STT: Partial result: $text")
-                        // The Sherpa model emits all-caps text; lowercase English
-                        // output to match the rest of the pipeline (parity with iOS).
-                        val formatted = if (language == "en-US") text.lowercase() else text
-                        Bridge.sendLocalTranscription(formatted, false, language)
-                    }
-
-                    override fun onFinalResult(text: String, language: String) {
-                        Bridge.log("STT: Final result: $text")
-                        // The Sherpa model emits all-caps text; lowercase English
-                        // output to match the rest of the pipeline (parity with iOS).
-                        val formatted = if (language == "en-US") text.lowercase() else text
-                        Bridge.sendLocalTranscription(formatted, true, language)
-                    }
-                }
-            )
-            nextTranscriber.initialize()
-            if (!nextTranscriber.isInitialized()) {
-                Bridge.log("SherpaOnnxTranscriber initialize() returned without becoming ready")
-                return false
+    private fun selectedSttModel(): OnDeviceRecognizerHost.Selection? {
+        val context =
+            try {
+                Bridge.getContext()
+            } catch (_: IllegalStateException) {
+                return null
             }
-            transcriber = nextTranscriber
-            Bridge.log("SherpaOnnxTranscriber fully initialized")
-            true
-        } catch (e: Exception) {
-            Bridge.log("Failed to initialize SherpaOnnxTranscriber: ${e.message}")
-            transcriber = null
-            false
-        } catch (e: LinkageError) {
-            Bridge.log("Failed to initialize SherpaOnnxTranscriber: ${e.message}")
-            transcriber = null
-            false
-        }
+        val path = STTTools.getSttModelPath(context).takeIf { it.isNotBlank() } ?: return null
+        return OnDeviceRecognizerHost.Selection(path, STTTools.getSttModelLanguage(context))
+    }
+
+    /** Runs on [sttLoader]. Throws when the model can't be loaded. */
+    private fun loadTranscriber(selection: OnDeviceRecognizerHost.Selection): SherpaOnnxTranscriber {
+        val next = SherpaOnnxTranscriber(Bridge.getContext(), selection.path, selection.language)
+        next.setTranscriptListener(
+            object : SherpaOnnxTranscriber.TranscriptListener {
+                override fun onPartialResult(text: String, language: String) {
+                    Bridge.log("STT: Partial result: $text")
+                    Bridge.sendLocalTranscription(text, false, language)
+                }
+
+                override fun onFinalResult(text: String, language: String) {
+                    Bridge.log("STT: Final result: $text")
+                    Bridge.sendLocalTranscription(text, true, language)
+                }
+            }
+        )
+        next.load()
+        return next
     }
 
     // MARK: - connection state management
@@ -1356,12 +1532,18 @@ class DeviceManager {
             Bridge.log("MAN: SGC is null, returning")
             return
         }
+        // Before clearPendingConnection(): the pending target is what marks an explicit pair.
+        notePairingSessionReady()
 
+        // A new identity must never inherit the previous glasses' address when
+        // pairing supplied only a name. Same-device reconnects retain their cache.
+        val identityChanged = pendingDeviceName.isNotEmpty() &&
+            (pendingDeviceName != deviceName || sgc?.type != defaultWearable)
+        if (identityChanged || pendingDeviceAddress.isNotEmpty()) {
+            deviceAddress = pendingDeviceAddress
+        }
         if (pendingDeviceName.isNotEmpty()) {
             deviceName = pendingDeviceName
-        }
-        if (pendingDeviceAddress.isNotEmpty()) {
-            deviceAddress = pendingDeviceAddress
         }
         clearPendingConnection()
 
@@ -1377,6 +1559,10 @@ class DeviceManager {
         Bridge.log("MAN: handleDeviceReady() ${sgc?.type}")
         resetMicHealth()
         defaultWearable = sgc?.type ?: ""
+        synchronized(recoveryLock) {
+            recoverG2Connection = defaultWearable == DeviceTypes.G2
+            connectionRecovery.save(DeviceStore.store.getCategory("bluetooth"))
+        }
         searching = false
 
         syncSystemTimeOnceForConnection(readyKey)
@@ -1384,6 +1570,7 @@ class DeviceManager {
         // re-apply display height/depth after reconnection
         mainHandler.postDelayed(
             {
+                val device = sgc ?: return@postDelayed
                 val h =
                     (DeviceStore.store.get("bluetooth", "dashboard_height") as? Number)
                         ?.toInt()
@@ -1392,19 +1579,24 @@ class DeviceManager {
                     (DeviceStore.store.get("bluetooth", "dashboard_depth") as? Number)
                         ?.toInt()
                         ?: dashboardDepth // canonical default (2), not 1
-                val d = rawDepth.coerceIn(1, 4)
-                sgc?.setDashboardPosition(h, d)
+                val d = if (device.type == DeviceTypes.NIMO) rawDepth.coerceIn(0, 10) else rawDepth.coerceIn(1, 4)
+                device.setDashboardPosition(h, d)
             },
             2000
         )
 
-        // Show welcome message on first connect for all display glasses
+        // A full-canvas device can opt out so this temporary message does not
+        // erase the host's connected-edge scene replay.
         if (shouldSendBootingMessage) {
             shouldSendBootingMessage = false
-            executor.execute {
-                sgc?.sendTextWall("// MentraOS Connected")
-                Thread.sleep(3000)
-                sgc?.clearDisplay()
+            val device = sgc
+            if (device?.showConnectionConfirmation == true) {
+                executor.execute {
+                    if (sgc !== device) return@execute
+                    device.sendTextWall("// MentraOS Connected")
+                    Thread.sleep(3000)
+                    if (sgc === device) device.clearDisplay()
+                }
             }
         }
 
@@ -1417,13 +1609,11 @@ class DeviceManager {
             handleMach1Ready() // Z100 uses same initialization as Mach1
         }
 
-        // Re-apply microphone settings after reconnection
-        // Cache was cleared on disconnect, so this will definitely send commands
+        // Disconnect clears micEnabled but preserves the consumers' audio requests.
+        // Recompute that derived flag before selecting a microphone; replaying an
+        // unchanged should_send_* setting is deduplicated by DeviceStore.apply().
         Bridge.log("MAN: Re-applying microphone settings after reconnection")
-        updateMicState()
-
-        // send to the server our battery status:
-        Bridge.sendBatteryStatus(sgc?.batteryLevel ?: -1, false)
+        setMicState()
 
         // save the default_wearable now that we're connected:
         Bridge.saveSetting("default_wearable", defaultWearable)
@@ -1460,7 +1650,11 @@ class DeviceManager {
         mainHandler.postDelayed(sync, 3000)
     }
 
-    private fun resetSystemTimeSync() {
+    private fun resetConnectionReadyState() {
+        // Suppress duplicate readiness only within one connection, never across
+        // a genuine disconnect/reconnect of the same glasses inside two seconds.
+        lastReadyHandledKey = ""
+        lastReadyHandledAtMs = 0L
         pendingSystemTimeSync?.let { mainHandler.removeCallbacks(it) }
         pendingSystemTimeSync = null
         lastSystemTimeSyncConnectionKey = ""
@@ -1478,7 +1672,7 @@ class DeviceManager {
 
     fun handleDeviceDisconnected() {
         Bridge.log("MAN: Device disconnected")
-        resetSystemTimeSync()
+        resetConnectionReadyState()
         resetMicHealth()
         DeviceStore.apply("glasses", "headUp", false)
         DeviceStore.apply(
@@ -1557,7 +1751,7 @@ class DeviceManager {
         dashboardSceneCleanupPending = false
         val elementIds = pendingDashboardSceneElementIds.toList()
         pendingDashboardSceneElementIds.clear()
-        if (elementIds.isNotEmpty()) {
+        if (elementIds.isNotEmpty() && sgc?.sceneHandoffRequiresClear == true) {
             sgc?.clearSceneElements(elementIds)
         }
     }
@@ -1594,7 +1788,7 @@ class DeviceManager {
             sceneStates[stateIndex] = null
             if (stateIndex == 1 && dashboardSceneCleanupPending) {
                 pendingDashboardSceneElementIds.addAll(prevFrame.elements.map { it.id })
-            } else if (layoutType != "clear_view") {
+            } else if (layoutType != "clear_view" && shouldClearSceneHandoff(stateIndex)) {
                 sgc?.clearSceneElements(prevFrame.elements.map { it.id })
             }
         }
@@ -1661,7 +1855,7 @@ class DeviceManager {
             val prevLegacyType = viewStates[stateIndex].layoutType
             val cleanupDeferred = stateIndex == 1 && dashboardSceneCleanupPending
             if (
-                !cleanupDeferred &&
+                !cleanupDeferred && shouldClearSceneHandoff(stateIndex) &&
                     prevLegacyType.isNotEmpty() &&
                     prevLegacyType != "clear_view" &&
                     prevLegacyType != "scene"
@@ -1677,7 +1871,7 @@ class DeviceManager {
             // blank.
             if (stateIndex == 1 && dashboardSceneCleanupPending) {
                 pendingDashboardSceneElementIds.addAll(prevFrame.elements.map { it.id })
-            } else {
+            } else if (shouldClearSceneHandoff(stateIndex)) {
                 sgc?.clearSceneElements(prevFrame.elements.map { it.id })
             }
             frame = frame.copy(replay = true, elements = frame.elements.map { it.copy(change = "created") })
@@ -1694,6 +1888,15 @@ class DeviceManager {
         if ((stateIndex == 0 && !hUp) || (stateIndex == 1 && hUp)) {
             dispatchSceneFrame(stateIndex, frame)
         }
+    }
+
+    // Hidden-view updates only change their replay slot. They must never clear
+    // the visible view, and full-frame adapters need no separate handoff sweep.
+    private fun shouldClearSceneHandoff(stateIndex: Int): Boolean {
+        val visibleIndex = if (headUp && contextualDashboard) 1 else 0
+        val device = sgc ?: return false
+        return stateIndex == visibleIndex && !screenDisabled && device.fullyBooted &&
+            !device.type.contains(DeviceTypes.SIMULATED) && device.sceneHandoffRequiresClear
     }
 
     /** Guarded scene dispatch — mirrors sendCurrentState's send conditions. */
@@ -1763,6 +1966,31 @@ class DeviceManager {
         sgc?.dbg2()
     }
 
+    fun queryWearState() {
+        Bridge.log("MAN: queryWearState()")
+        sgc?.queryWearState()
+    }
+
+    fun setWearReporting(enabled: Boolean) {
+        Bridge.log("MAN: setWearReporting($enabled)")
+        sgc?.setWearReporting(enabled)
+    }
+
+    fun setWearTuning(intervalMs: Int, count: Int, majority: Int) {
+        Bridge.log("MAN: setWearTuning($intervalMs, $count, $majority)")
+        sgc?.setWearTuning(intervalMs, count, majority)
+    }
+
+    fun requestWearTuning() {
+        Bridge.log("MAN: requestWearTuning()")
+        sgc?.requestWearTuning()
+    }
+
+    fun resetWearTuning() {
+        Bridge.log("MAN: resetWearTuning()")
+        sgc?.resetWearTuning()
+    }
+
     fun startStream(message: MutableMap<String, Any>) {
         Bridge.log("MAN: startStream")
         sgc?.startStream(message)
@@ -1773,20 +2001,28 @@ class DeviceManager {
         sgc?.stopStream()
     }
 
-    fun keepStreamAlive(message: MutableMap<String, Any>) {
-        Bridge.log("MAN: keepStreamAlive: (message)")
-        sgc?.sendStreamKeepAlive(message)
-    }
-
     fun requestWifiScan(scanId: String? = null) {
         Bridge.log("MAN: Requesting wifi scan")
         DeviceStore.apply("bluetooth", "wifiScanResults", emptyList<Any>())
         sgc?.requestWifiScan(scanId)
     }
 
+    fun requestSavedWifiNetworks(requestId: String, sid: String): Boolean =
+        sgc?.requestSavedWifiNetworks(requestId, sid) ?: false
+
     fun sendIncidentId(incidentId: String, apiBaseUrl: String? = null) {
+        val driver = sgc ?: throw BluetoothSdkException(
+            "glasses_not_connected", "Cannot request incident logs because glasses are not connected.",
+        )
         Bridge.log("MAN: Sending incidentId to glasses for log upload: $incidentId")
-        sgc?.sendIncidentId(incidentId, apiBaseUrl)
+        driver.sendIncidentId(incidentId, apiBaseUrl)
+    }
+
+    fun sendBesCrashReported(incidentKey: String, reportId: String) {
+        val driver = sgc ?: throw BluetoothSdkException(
+            "glasses_not_connected", "Cannot report the BES crash because glasses are not connected.",
+        )
+        driver.sendBesCrashReported(incidentKey, reportId)
     }
 
     /** Push a notification into the glasses' own notification centre; rejects unsupported or disconnected devices. */
@@ -1802,17 +2038,21 @@ class DeviceManager {
         sgc?.sendWifiCredentials(ssid, password)
     }
 
-    fun forgetWifiNetwork(ssid: String) {
-        Bridge.log("MAN: Forgetting wifi network: $ssid")
-        sgc?.forgetWifiNetwork(ssid)
-    }
+    fun forgetWifiNetwork(ssid: String, requestId: String? = null, sid: String? = null): Boolean =
+        sgc?.forgetWifiNetwork(ssid, requestId, sid) ?: false
 
     fun setHotspotState(enabled: Boolean) {
         Bridge.log("MAN: Setting glasses hotspot state: $enabled")
         sgc?.sendHotspotState(enabled)
     }
 
-    fun setWifiAdbState(enabled: Boolean) {
+    fun setWifiAdbState(enabled: Boolean, expectedBluetoothMac: String? = null) {
+        if (expectedBluetoothMac != null) {
+            val current = sgc as? MentraLiveBase ?: throw BluetoothSdkException(
+                "glasses_not_connected", "Mentra Live glasses are not connected.")
+            current.sendWifiAdbStateToPeer(enabled, expectedBluetoothMac)
+            return
+        }
         Bridge.log("MAN: Setting glasses Wi-Fi ADB state: $enabled")
         sgc?.sendWifiAdbState(enabled)
     }
@@ -1833,12 +2073,12 @@ class DeviceManager {
      */
     fun sendOtaStart(otaVersionUrl: String? = null) {
         Bridge.log("MAN: 📱 Sending OTA start command to glasses")
-        (sgc as? MentraLive)?.sendOtaStart(otaVersionUrl)
+        (sgc as? MentraLiveBase)?.sendOtaStart(otaVersionUrl)
     }
 
     fun sendOtaQueryStatus() {
         Bridge.log("MAN: 📱 Sending OTA query status command to glasses")
-        (sgc as? MentraLive)?.sendOtaQueryStatus()
+        (sgc as? MentraLiveBase)?.sendOtaQueryStatus()
     }
 
     fun startAr99OtaFromFile(path: String): Boolean {
@@ -1855,8 +2095,18 @@ class DeviceManager {
         ar99.sendFactoryReset()
     }
 
+    fun sendGalleryServerEnabled(requestId: String, enabled: Boolean) {
+        val live = sgc as? MentraLiveBase ?: throw IllegalStateException("unsupported_device")
+        live.sendGalleryServerEnabled(requestId, enabled)
+    }
+
+    fun sendTouchGestureDefaultBehaviorEnabled(requestId: String, gesture: TouchGesture, enabled: Boolean) {
+        val live = sgc as? MentraLiveBase ?: throw BluetoothSdkException("unsupported_device", "This command requires Mentra Live glasses.")
+        live.sendTouchGestureDefaultBehaviorEnabled(requestId, gesture, enabled)
+    }
+
     fun sendGalleryMode(requestId: String, enabled: Boolean) {
-        val live = sgc as? MentraLive ?: throw IllegalStateException("unsupported_device")
+        val live = sgc as? MentraLiveBase ?: throw IllegalStateException("unsupported_device")
         live.sendGalleryMode(requestId, enabled)
     }
 
@@ -1865,7 +2115,7 @@ class DeviceManager {
     }
 
     fun sendButtonPhotoSettings(requestId: String, settings: PhotoCaptureDefaults) {
-        val live = sgc as? MentraLive ?: throw IllegalStateException("unsupported_device")
+        val live = sgc as? MentraLiveBase ?: throw IllegalStateException("unsupported_device")
         live.sendButtonPhotoSettings(
             requestId,
             settings.size?.value,
@@ -1877,41 +2127,25 @@ class DeviceManager {
             settings.ispAnalogGain,
             settings.aeExposureDivisor,
             settings.isoCap,
-            settings.compress,
+            settings.compress?.value,
             settings.sound,
             settings.resetCaptureTuning == true,
         )
     }
 
     fun sendButtonVideoRecordingSettings(requestId: String, width: Int, height: Int, fps: Int) {
-        val live = sgc as? MentraLive ?: throw IllegalStateException("unsupported_device")
+        val live = sgc as? MentraLiveBase ?: throw IllegalStateException("unsupported_device")
         live.sendButtonVideoRecordingSettings(requestId, width, height, fps)
     }
 
     fun sendButtonMaxRecordingTime(requestId: String, minutes: Int) {
-        val live = sgc as? MentraLive ?: throw IllegalStateException("unsupported_device")
+        val live = sgc as? MentraLiveBase ?: throw IllegalStateException("unsupported_device")
         live.sendButtonMaxRecordingTime(requestId, minutes)
     }
 
     fun sendCameraFovSetting(requestId: String, fov: Int, roiPosition: Int) {
-        val live = sgc as? MentraLive ?: throw IllegalStateException("unsupported_device")
+        val live = sgc as? MentraLiveBase ?: throw IllegalStateException("unsupported_device")
         live.sendCameraFovSetting(requestId, fov, roiPosition)
-    }
-
-    /** Sends the pre-lease FOV command used by ASG clients that do not send an acknowledgement. */
-    fun sendLegacyCameraFovSetting(fov: Int, roiPosition: Int) {
-        val glassesConnected = DeviceStore.get("glasses", "connected") as? Boolean ?: false
-        if (!glassesConnected) throw IllegalStateException("not_connected")
-        val live = sgc as? MentraLive ?: throw IllegalStateException("unsupported_device")
-        live.sendCameraFovSetting(null, fov, roiPosition)
-    }
-
-    /** Replays the persistent base FOV without waiting for an acknowledgement. */
-    fun restoreLegacyCameraFovSetting() {
-        val glassesConnected = DeviceStore.get("glasses", "connected") as? Boolean ?: false
-        if (!glassesConnected) throw IllegalStateException("not_connected")
-        val live = sgc as? MentraLive ?: throw IllegalStateException("unsupported_device")
-        live.sendCameraFovSetting()
     }
 
     fun sendCameraFovOverride(
@@ -1921,17 +2155,17 @@ class DeviceManager {
         roiPosition: Int,
         ttlMs: Int,
     ) {
-        val live = sgc as? MentraLive ?: throw IllegalStateException("unsupported_device")
+        val live = sgc as? MentraLiveBase ?: throw IllegalStateException("unsupported_device")
         live.sendCameraFovOverride(requestId, leaseId, fov, roiPosition, ttlMs)
     }
 
     fun releaseCameraFovOverride(requestId: String, leaseId: String) {
-        val live = sgc as? MentraLive ?: throw IllegalStateException("unsupported_device")
+        val live = sgc as? MentraLiveBase ?: throw IllegalStateException("unsupported_device")
         live.releaseCameraFovOverride(requestId, leaseId)
     }
 
     fun sendCameraTuningConfig(requestId: String, anrOn: Boolean, gainOn: Boolean) {
-        val live = sgc as? MentraLive ?: throw IllegalStateException("unsupported_device")
+        val live = sgc as? MentraLiveBase ?: throw IllegalStateException("unsupported_device")
         live.sendCameraTuningConfig(requestId, anrOn, gainOn)
     }
 
@@ -1947,7 +2181,7 @@ class DeviceManager {
         // Fail fast like other camera commands so the SDK promise rejects immediately instead of
         // hanging until the request timeout with no camera_status.
         val live =
-            sgc as? MentraLive
+            sgc as? MentraLiveBase
                 ?: throw BluetoothSdkException(
                     "unsupported_device",
                     "This command requires Mentra Live glasses.",
@@ -1956,16 +2190,32 @@ class DeviceManager {
     }
 
     fun stopCameraWarmUp(requestId: String) {
-        val live = sgc as? MentraLive ?: throw IllegalStateException("unsupported_device")
+        val live = sgc as? MentraLiveBase ?: throw IllegalStateException("unsupported_device")
         live.stopCameraWarmUp(requestId)
     }
+
+    fun holdCameraLight(requestId: String, durationMs: Int) = liveForPhotos().holdCameraLight(requestId, durationMs)
+
+    fun releaseCameraLight(requestId: String) = liveForPhotos().releaseCameraLight(requestId)
+
+    private fun liveForPhotos(): MentraLiveBase =
+        sgc as? MentraLiveBase
+            ?: throw BluetoothSdkException("unsupported_device", "This command requires Mentra Live glasses.")
+
+    fun capturePhoto(request: PhotoRequest, deferred: Boolean) = liveForPhotos().capturePhoto(request, deferred)
+
+    fun subscribeButtonPhotos(request: PhotoRequest?) = liveForPhotos().subscribeButtonPhotos(request)
+
+    fun fetchPhoto(request: PhotoRequest, preview: Boolean) = liveForPhotos().fetchPhoto(request, preview)
+
+    fun releasePhotos(requestIds: List<String>?) = liveForPhotos().releasePhotos(requestIds)
 
     /**
      * Read glasses media step volume (0—5) via K900 on Mentra Live only. Blocks until response,
      * error, or timeout (used from JS AsyncFunction on a worker thread).
      */
     fun getGlassesMediaVolumeBlocking(): Map<String, Any> {
-        val live = sgc as? MentraLive ?: throw IllegalStateException("unsupported_device")
+        val live = sgc as? MentraLiveBase ?: throw IllegalStateException("unsupported_device")
         val latch = CountDownLatch(1)
         var result: Map<String, Any>? = null
         var error: String? = null
@@ -1979,7 +2229,9 @@ class DeviceManager {
                 latch.countDown()
             }
         )
-        val completed = latch.await(5, TimeUnit.SECONDS)
+        // MentraLive times out the reply itself, from when the command leaves the BLE send
+        // queue; this only guards against a send queue that never drains.
+        val completed = latch.await(GLASSES_VOLUME_STALL_GUARD_SECONDS, TimeUnit.SECONDS)
         if (!completed) {
             throw IllegalStateException("glasses_volume_timeout")
         }
@@ -1989,7 +2241,7 @@ class DeviceManager {
 
     /** Set glasses media step volume (0—5) via K900 on Mentra Live only. */
     fun setGlassesMediaVolumeBlocking(level: Int): Map<String, Any> {
-        val live = sgc as? MentraLive ?: throw IllegalStateException("unsupported_device")
+        val live = sgc as? MentraLiveBase ?: throw IllegalStateException("unsupported_device")
         val latch = CountDownLatch(1)
         var result: Map<String, Any>? = null
         var error: String? = null
@@ -2004,7 +2256,9 @@ class DeviceManager {
                 latch.countDown()
             }
         )
-        val completed = latch.await(5, TimeUnit.SECONDS)
+        // MentraLive times out the reply itself, from when the command leaves the BLE send
+        // queue; this only guards against a send queue that never drains.
+        val completed = latch.await(GLASSES_VOLUME_STALL_GUARD_SECONDS, TimeUnit.SECONDS)
         if (!completed) {
             throw IllegalStateException("glasses_volume_timeout")
         }
@@ -2016,9 +2270,14 @@ class DeviceManager {
      * Request version info from glasses. Glasses will respond with version_info message containing
      * build number, firmware version, etc.
      */
-    fun requestVersionInfo() {
+    fun requestVersionInfo(requestId: String? = null) {
         Bridge.log("MAN: 📱 Requesting version info from glasses")
-        sgc?.requestVersionInfo()
+        val controller = sgc
+        if (controller is MentraLiveBase) {
+            controller.requestVersionInfo(requestId)
+        } else {
+            controller?.requestVersionInfo()
+        }
     }
 
     /** Send shutdown command to glasses. This will initiate a graceful shutdown of the device. */
@@ -2037,9 +2296,9 @@ class DeviceManager {
         requestId: String,
         save: Boolean,
         sound: Boolean,
-        width: Int = 0,
-        height: Int = 0,
-        fps: Int = 0,
+        width: Int? = null,
+        height: Int? = null,
+        fps: Int? = null,
         maxRecordingTimeMinutes: Int = 0,
     ) {
         Bridge.log(
@@ -2056,54 +2315,36 @@ class DeviceManager {
         sgc?.queryVideoRecordingStatus(requestId)
     }
 
-    fun stopVideoRecording(requestId: String, webhookUrl: String?, authToken: String?) {
+    fun stopVideoRecording(requestId: String, webhookUrl: String?, authToken: String?, sendToPhone: Boolean) {
         Bridge.log(
             "MAN: onStopVideoRecording: requestId=$requestId, webhook=" +
                 if (webhookUrl.isNullOrEmpty()) "none" else "set"
         )
-        sgc?.stopVideoRecording(requestId, webhookUrl, authToken)
+        sgc?.stopVideoRecording(requestId, webhookUrl, authToken, sendToPhone)
     }
 
     fun setMicState() {
         val willSendPcm = shouldSendPcm || shouldSendLc3
         val willSendTranscript = shouldSendTranscript || localSttFallbackActive
         val nextEnabled = willSendPcm || willSendTranscript
-        // Tell VAD when the mic is shutting down so it doesn't get stuck in
-        // a stale "speaking" state and keep emitting vad_status=true after
-        // audio stops flowing.
-        if (micEnabled && !nextEnabled) {
-            vadPolicy?.microphoneStateChanged(false)
-        }
+        // Feed the recognizer while on-device transcription is in demand. It stays loaded between.
+        transcription.setDemand(willSendTranscript)
         micEnabled = nextEnabled
-        vadBuffer.clear()
         updateMicState()
     }
 
-    fun requestPhoto(request: PhotoRequest) {
-        val exposureNs: Long? =
-            request.exposureTimeNs?.takeIf { it.isFinite() && it > 0 }?.let { v ->
-                when {
-                    v > Long.MAX_VALUE.toDouble() -> Long.MAX_VALUE
-                    else -> v.toLong()
-                }
-            }
-        val manualIso = if (exposureNs != null) request.iso?.takeIf { it > 0 } else null
-        val routed =
-            request.copy(
-                exposureTimeNs = exposureNs?.toDouble(),
-                iso = manualIso,
-            )
+    fun uploadPhoto(request: PhotoRequest) {
         Bridge.log(
-            "MAN: PHOTO PIPELINE [4/6] DeviceManager.requestPhoto requestId=${routed.requestId} size=${routed.size.value} mode=${routed.mode.value} compress=${routed.compress.value} save=${routed.save} sound=${routed.sound} exposureTimeNs=$exposureNs iso=${manualIso ?: "auto"} aeDivisor=${routed.aeExposureDivisor} isoCap=${routed.isoCap} sgc=${sgc?.javaClass?.simpleName ?: "null"}"
+            "MAN: PHOTO PIPELINE [4/6] DeviceManager.uploadPhoto requestId=${request.requestId} size=${request.size.value} mode=${request.mode.value} compress=${request.compress.value} save=${request.save} sound=${request.sound} exposureTimeNs=${request.exposureTimeNs} iso=${request.iso ?: "auto"} aeDivisor=${request.aeExposureDivisor} isoCap=${request.isoCap} sgc=${sgc?.javaClass?.simpleName ?: "null"}"
         )
         val activeSgc = sgc
         if (activeSgc == null) {
             Bridge.log(
-                "MAN: PHOTO PIPELINE — sgc is null (glasses not connected); dropping requestId=${routed.requestId}"
+                "MAN: PHOTO PIPELINE — sgc is null (glasses not connected); dropping requestId=${request.requestId}"
             )
             return
         }
-        activeSgc.requestPhoto(routed)
+        activeSgc.uploadPhoto(request)
     }
 
     fun rgbLedControl(
@@ -2117,6 +2358,57 @@ class DeviceManager {
     ) {
         Bridge.log("MAN: RGB LED control: action=$action, color=$color, requestId=$requestId")
         sgc?.sendRgbLedControl(requestId, packageName, action, color, onDurationMs, offDurationMs, count)
+    }
+
+    /**
+     * The person disconnected the glasses outside the app, in Android's Bluetooth settings. Like
+     * the app's Disconnect, nothing reconnects them until the person connects again.
+     */
+    fun disconnectByUser() {
+        Bridge.log("MAN: Glasses disconnected in Android's Bluetooth settings")
+        DeviceStore.apply("bluetooth", "glasses_user_disconnected", true)
+        Bridge.saveSetting("glasses_user_disconnected", true)
+        disconnect()
+    }
+
+    /** Glasses the person disconnected in the app stay disconnected. */
+    internal fun shouldReconnectAfterBluetoothOn(): Boolean =
+        defaultWearable.isNotEmpty() && deviceName.isNotEmpty() &&
+                DeviceStore.store.get("bluetooth", "glasses_user_disconnected") != true
+
+    /**
+     * A ready Mentra Live session. Only an explicit pair (a pending target) clears
+     * `pairing_rejected`; an automatic session only ends a pause and resets the streak.
+     */
+    internal fun notePairingSessionReady() {
+        if (sgc !is MentraLiveBase) return
+        val explicitAttempt = pendingDeviceName.isNotEmpty() || pendingDeviceAddress.isNotEmpty()
+        MentraLivePairingStateStore.update("device_ready") { it.onSessionReady(explicitAttempt) }
+    }
+
+    /** Forget ends the pairing record. Also drops the pre-v4 owner-lost setting. */
+    internal fun clearPairingStateOnForget() {
+        MentraLivePairingStateStore.update("forget") { it.onForget() }
+        if (DeviceStore.store.get("bluetooth", "mentra_live_owner_lost") as? Boolean != true) return
+        DeviceStore.apply("bluetooth", "mentra_live_owner_lost", false)
+        Bridge.saveSetting("mentra_live_owner_lost", false)
+    }
+
+    /**
+     * The saved glasses' firmware is no longer known once they are forgotten. The next glasses
+     * report it again with their first `pairing_info`.
+     */
+    internal fun clearSecureFirmware() {
+        if (DeviceStore.store.get("bluetooth", "mentra_live_secure_firmware") as? Boolean != true) return
+        DeviceStore.apply("bluetooth", "mentra_live_secure_firmware", false)
+        Bridge.saveSetting("mentra_live_secure_firmware", false)
+    }
+
+    /** Whether the forgotten glasses keep former owners' keys is learned again from the next glasses. */
+    private fun clearFormerOwnerKeys() {
+        if (DeviceStore.store.get("bluetooth", "mentra_live_former_owner_keys") as? Boolean != true) return
+        DeviceStore.apply("bluetooth", "mentra_live_former_owner_keys", false)
+        Bridge.saveSetting("mentra_live_former_owner_keys", false)
     }
 
     fun connectDefault() {
@@ -2142,9 +2434,15 @@ class DeviceManager {
             return
         }
         initSGC(defaultWearable)
-        val live = sgc as? MentraLive
-        if (live?.isPairingYieldActive() == true) {
-            Bridge.log("MAN: connectDefault skipped — Mentra Live pairing yield active")
+        val live = sgc as? MentraLiveBase
+        if (live != null && MentraLivePairingStateStore.isRejected) {
+            Bridge.log("MAN: connectDefault skipped — Mentra Live pairing_rejected (Pair Again or forget)")
+            return
+        }
+        if (live != null && MentraLivePairingStateStore.isPaused) {
+            // connectById only records the target and watches for the window to end.
+            Bridge.log("MAN: connectDefault deferred — Mentra Live pairing_mode")
+            live.connectById(reconnectTarget)
             return
         }
         searching = true
@@ -2210,6 +2508,10 @@ class DeviceManager {
 
     fun connectDevice(deviceModel: String, deviceName: String) {
         Bridge.log("MAN: Connecting to device: $deviceModel $deviceName")
+        if (deviceModel == DeviceTypes.UNSUPPORTED) {
+            Bridge.log("MAN: refusing to connect an unsupported Mentra product")
+            return
+        }
         if (DeviceTypes.ALL.contains(deviceModel)) {
             pendingWearable = deviceModel
             initSGC(pendingWearable)
@@ -2233,10 +2535,20 @@ class DeviceManager {
     }
 
     fun disconnect(clearPendingIdentity: Boolean = true) {
+        synchronized(recoveryLock) {
+            recoverG2Connection = false
+            connectionRecovery.clear()
+        }
         sgc?.clearDisplay()
-        sgc?.disconnect()
+        // NIMO owns a background canvas encoder and this path discards its instance.
+        // A link-level reconnect keeps the instance (and encoder) through disconnect().
+        val device = sgc
+        if (device is Nimo) device.cleanup() else device?.disconnect()
         sgc = null // Clear the SGC reference after disconnect
-        resetSystemTimeSync()
+        // This cache belongs to the discarded connection. Keep consumer demand,
+        // but require a new mic-enable command when replacement glasses are ready.
+        DeviceStore.apply("glasses", "micEnabled", false)
+        resetConnectionReadyState()
         resetMicHealth()
         searching = false
         micEnabled = false
@@ -2254,6 +2566,8 @@ class DeviceManager {
         DeviceStore.apply("glasses", "macAddress", "")
         DeviceStore.apply("glasses", "fullyBooted", false)
         DeviceStore.apply("glasses", "connected", false)
+        DeviceStore.apply("glasses", "heat", GlassesHeat.OK.value)
+        WearStore.clear()
         DeviceStore.apply(
             "glasses",
             "voiceActivityDetectionEnabled",
@@ -2283,11 +2597,63 @@ class DeviceManager {
         controller = null
     }
 
-    fun forget() {
-        Bridge.log("MAN: Forgetting smart glasses")
+    private var unpairInProgress = false
 
-        val live = sgc as? MentraLive
+    /**
+     * Explicit user Unpair, separate from passive pairing cleanup and logout. [removeBond]: remove the
+     * phone's Mentra Live bond even when the glasses keep this phone's keys as a former owner's.
+     */
+    suspend fun unpair(removeBond: Boolean = false) = withContext(Dispatchers.Main) {
+        check(!unpairInProgress) { "Unpair already in progress" }
+        unpairInProgress = true
+        try {
+            val target = sgc
+            val nimo = target as? Nimo
+            val savedNimoAddress = when {
+                defaultWearable == DeviceTypes.NIMO -> deviceAddress
+                pendingWearable == DeviceTypes.NIMO -> pendingDeviceAddress
+                else -> null
+            }
+            if (nimo != null) {
+                suspendCancellableCoroutine<Boolean> { continuation ->
+                    nimo.resetForUnpair { if (continuation.isActive) continuation.resume(it) }
+                }
+                check(sgc === target) { "Glasses changed during Unpair" }
+                // Drop the encrypted link before removing the phone's bond.
+                nimo.disconnect()
+                nimo.removeBluetoothBond()
+            } else if (target == null && savedNimoAddress != null) {
+                Nimo.removeBluetoothBond(savedNimoAddress)
+            }
+            forget(removeBond)
+        } finally {
+            unpairInProgress = false
+        }
+    }
+
+    /** [removeBonds]: remove the phone's Mentra Live bonds even when the glasses would take it back with them. */
+    fun forget(removeBonds: Boolean = false) {
+        synchronized(recoveryLock) {
+            recoverG2Connection = false
+            connectionRecovery.clear()
+        }
+        Bridge.log("MAN: Forgetting smart glasses")
+        // Read before it is cleared: glasses that keep former owners' keys (pairing-spec V9)
+        // take this phone back later with the bond it has, so Unpair keeps it.
+        val keepLiveBonds =
+                !removeBonds && !MentraLiveOwnerLossPolicy.removesBondWhenGlassesLetGo(
+                        DeviceStore.store.get("bluetooth", "mentra_live_former_owner_keys") as? Boolean == true
+                )
+        clearPairingStateOnForget()
+        clearSecureFirmware()
+        clearFormerOwnerKeys()
+        // An earlier scan's rows would list the forgotten glasses at the next pairing scan,
+        // which keeps rows it finds already listed, though they are not in pairing mode.
+        searchResults = emptyList()
+
+        val live = sgc as? MentraLiveBase
         if (live != null) {
+            live.keepBondsOnForget = keepLiveBonds
             // MentraLive.forget() disconnects GATT then removeBond. Do not refuse
             // during CTKD bonding — Unpair is an explicit user request to drop the pair.
             live.forget()
@@ -2295,7 +2661,8 @@ class DeviceManager {
             // session state without calling disconnect() again (that would hit a dead instance
             // and leave a destroyed MentraLive retained for the next scan).
             sgc = null
-            resetSystemTimeSync()
+            DeviceStore.apply("glasses", "micEnabled", false)
+            resetConnectionReadyState()
             searching = false
             micEnabled = false
             updateMicState()
@@ -2324,19 +2691,21 @@ class DeviceManager {
             // the selected/pending wearable is Mentra Live — forgetting G1/G2 must not
             // unpair an unrelated Live unit.
             val liveTarget =
-                    defaultWearable == DeviceTypes.LIVE || pendingWearable == DeviceTypes.LIVE
+                    DeviceTypes.isMentraLive(defaultWearable) ||
+                            DeviceTypes.isMentraLive(pendingWearable)
             if (liveTarget) {
                 val extraAddress =
                         when {
-                            defaultWearable == DeviceTypes.LIVE ->
+                            DeviceTypes.isMentraLive(defaultWearable) ->
                                     deviceAddress.takeIf { it.isNotEmpty() }
-                            pendingWearable == DeviceTypes.LIVE ->
+                            DeviceTypes.isMentraLive(pendingWearable) ->
                                     pendingDeviceAddress.takeIf { it.isNotEmpty() }
                             else -> null
                         }
-                MentraLive.unbondBondedMentraLiveDevices(
+                MentraLiveBase.unbondBondedMentraLiveDevices(
                         Bridge.getContext(),
                         extraAddress,
+                        !keepLiveBonds,
                 )
             }
             sgc?.forget()
@@ -2369,6 +2738,10 @@ class DeviceManager {
 
     fun findCompatibleDevices(deviceModel: String) {
         Bridge.log("MAN: Searching for compatible device names for: $deviceModel")
+        if (deviceModel == DeviceTypes.UNSUPPORTED) {
+            Bridge.log("MAN: not scanning for an unsupported Mentra product")
+            return
+        }
 
         // reset the search results:
         searchResults = emptyList()
@@ -2398,6 +2771,8 @@ class DeviceManager {
 
     // MARK: Cleanup
     fun cleanup() {
+        recoveryListenerId?.let { DeviceStore.store.removeListener(it) }
+        recoveryListenerId = null
         stopBluetoothStateMonitoring()
 
         micReinitRunnable?.let { mainHandler.removeCallbacks(it) }
@@ -2405,9 +2780,11 @@ class DeviceManager {
         systemMicAvailabilityRecheckRunnable?.let { mainHandler.removeCallbacks(it) }
         systemMicAvailabilityRecheckRunnable = null
 
-        // Clean up transcriber resources
-        transcriber?.shutdown()
-        transcriber = null
+        // Release on-device voice models (each on its own worker).
+        transcription.setResident(false)
+        transcription.setDemand(false)
+        WakeWordDetector.shutdown()
+        SpeechActivityDetector.shutdown()
 
         // Clean up LC3 encoder/decoder (synchronized to prevent use-after-free
         // if the recording thread is mid-encode/decode)

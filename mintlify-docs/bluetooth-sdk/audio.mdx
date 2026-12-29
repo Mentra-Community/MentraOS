@@ -16,6 +16,8 @@ Use `setMicState` when your app wants microphone audio from the connected glasse
 
 `enabled` turns microphone capture on or off. `useGlassesMic` selects the glasses microphone when `true`, or the phone microphone when `false`.
 
+On Android and iOS, the phone's own microphone passes through an echo canceller (WebRTC's AEC3, the same code on both) that removes the speech the SDK's internal PCM players send to the phone's built-in speaker, which the Mentra App uses for its spoken replies. The phone stays in its normal audio mode, not a call, so other apps' audio and the phone's routing don't change. Audio your app plays by other means, such as `expo-audio`, isn't removed. The glasses microphone and Bluetooth headset microphones don't pass through it. Phone microphone audio arrives 18 ms later than without it, and stays 16 kHz.
+
 Microphone audio events are emitted continuously from the selected microphone path while capture is enabled. The SDK does not apply phone-side Voice Activity Detection gating to PCM or LC3 events. Glasses-side Voice Activity Detection can be enabled or disabled with `setVoiceActivityDetectionEnabled(...)`; the current setting is reported through `voice_activity_detection_status`. Mentra Live's center-microphone loudness gate ("Barrier") is controlled separately with `setLoudnessGateEnabled(...)`. When supported by the connected glasses, `speaking_status` reports whether the glasses currently detect speech. Microphone events also include the latest `voiceActivityDetectionEnabled` value.
 
 <Tabs>
@@ -121,11 +123,28 @@ Native Android and iOS apps receive `MicPcmEvent` and `MicLc3Event` objects with
 
 `mic_health` fires only when native processing detects an LC3 `sequence_gap` or `decode_failure`. It includes cumulative `sequenceGapEvents` and `decodeFailures` counters for the current connection, plus `lastLc3ReceivedAt`, `lastPcmProducedAt`, and the event `timestamp` in Unix milliseconds when available. Use the timestamps with your own stall policy; the SDK does not emit a separate stall event. Disable microphone audio callbacks when the app finishes using them.
 
+## Mic Pickup Mode
+
+`setMicPickupMode(mode)` chooses what the Mentra Live 2 microphones pick up: `voice_isolation` is the wearer's voice with the surroundings suppressed, `everywhere` is the three microphones added together. It resolves with the mode the glasses confirm.
+
+It needs glasses firmware that has the modes, and no released firmware does yet. Until then, and on other glasses, it rejects with `unsupported` for both modes and the microphones stay as they are.
+
+```ts
+try {
+  await BluetoothSdk.setMicPickupMode('everywhere');
+} catch (error) {
+  // error.code is 'unsupported' when the glasses don't have the modes.
+}
+```
+
+In Kotlin: `sdk.setMicPickupMode(MicPickupMode.EVERYWHERE)`. In Swift: `try await sdk.setMicPickupMode(.everywhere)`.
+
 ## Voice Activity Detection
 
 Voice Activity Detection means the glasses firmware is detecting whether the microphone signal currently contains speech. Use it as a signal, not as a replacement for microphone capture:
 
 - `setVoiceActivityDetectionEnabled(false)` disables VAD packet suppression. App-facing PCM and LC3 remain continuous for external STT, recording, and voice-agent use.
+- `setVoiceActivityDetectionStrictness("low" | "medium" | "high")` (Mentra Live 2) sets how loud speech must be before the glasses send audio, while Voice Activity Detection is on. `medium`, the default, is the glasses' own level; `low` is half of it, so quiet speech passes and so does more noise; `high` is twice it, so less noise passes and quiet speech may be cut. The SDK resends it on every connection and forgets it when the app restarts. It rejects with `unsupported` when other glasses are connected.
 - `voice_activity_detection_status` reports whether glasses-side Voice Activity Detection is enabled.
 - `speaking_status` reports the current speaking/not-speaking state when the connected glasses provide it.
 
@@ -141,20 +160,25 @@ export function SpeakingLogger() {
 }
 ```
 
-## Quiet Audio Barrier
+## Barrier
 
 `setLoudnessGateEnabled(enabled)` controls Mentra Live's center-microphone
-loudness gate, also called Barrier:
+loudness gate, also called Barrier. It keeps the microphone from picking up the
+glasses' own speaker:
 
-- When enabled, quiet input is represented as silence while audio frames
-  continue. This preserves a continuous audio timeline for voice agents.
-- When disabled, quiet center-microphone input passes through unchanged.
-- The standalone public Bluetooth SDK default is enabled. The Mentra App
-  manages separate persisted OS-level microphone preferences.
+- When enabled, center-microphone input is replaced with silence while the
+  glasses speaker is playing, and for a moment after, unless it is clearly
+  louder than what the speaker plays: the bar rises with the speaker's own
+  level, so a loud voice reply stays out while the wearer can still talk over
+  it. Audio frames keep flowing, so the audio timeline stays continuous. The
+  rest of the time, input passes through unchanged.
+- When disabled, input always passes through unchanged.
+- The default is enabled, both in the standalone Bluetooth SDK and in the
+  Mentra App, which keeps its own persisted microphone preferences.
 - The SDK retains the setting and reapplies it when Mentra Live reconnects.
 
-For a voice-to-voice agent that needs continuous audio without low-level
-self-talk or background input, disable VAD and keep Barrier enabled:
+For a voice-to-voice agent that needs continuous audio without hearing its own
+replies, disable VAD and keep Barrier enabled:
 
 ```ts
 await BluetoothSdk.setVoiceActivityDetectionEnabled(false);

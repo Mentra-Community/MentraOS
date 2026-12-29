@@ -12,14 +12,19 @@
  *   5. Audio echoes back UDP_PACKET_RECEIVED (debug-echo mode)
  *
  * Prereqs:
- *   - A running Mongo at `MONGO_URL` (default mongodb://127.0.0.1:27017).
- *     We use a test-only database name; collections are dropped each test.
- *   - A running Redis at `REDIS_URL` (default redis://127.0.0.1:6379).
+ *   - A local Mongo (default mongodb://127.0.0.1:27017).
+ *   - A local Redis (default redis://127.0.0.1:6379).
  *
  * Run: `bun test tests/audio.integration.test.ts`
  *
  * Uses fixed test ports (13000/13001/13100, UDP 18000) to avoid stepping on
  * the dev environment's defaults.
+ *
+ * Safety: Mongo comes from `localTestMongoUrl` (loopback only, random database
+ * name, ignores `MONGO_URL`), checked before any destructive call and dropped
+ * afterwards. Redis comes from `localTestRedisUrl` (loopback only; refuses to
+ * run when `REDIS_URL` is set), so the keys this suite deletes are on a local
+ * server even under `doppler run`. Override with `CLOUD_V2_TEST_MONGO_URL` / `CLOUD_V2_TEST_REDIS_URL`.
  */
 
 import crypto from "node:crypto";
@@ -61,11 +66,9 @@ const TEST_OEM_PORT = 13100;
       oemIdClaim: "oem_id",
     },
   ]);
-  process.env.MONGO_URL ??=
-    "mongodb://127.0.0.1:27017/mentra-cloud-v2-audio-test";
   // Each test file gets its own Redis DB so parallel runs don't stomp each
   // other's keys. (Redis defaults to 16 DBs — plenty for our suites.)
-  process.env.REDIS_URL ??= "redis://127.0.0.1:6379/1";
+  process.env.REDIS_URL = localTestRedisUrl(1);
   process.env.AUDIO_UDP_ADVERTISED_HOST = "127.0.0.1";
   process.env.AUDIO_UDP_ADVERTISED_PORT = String(AUDIO_UDP_PORT);
   // Deterministic offline transcript source: this suite tests the audio routing
@@ -78,6 +81,8 @@ const TEST_OEM_PORT = 13100;
 }
 
 import { startCore, type CoreHandle } from "../packages/core/src/index";
+import { assertConnectedTo, localTestMongoUrl } from "./support/local-mongo";
+import { localTestRedisUrl } from "./support/local-redis";
 import { startAudio, type AudioHandle } from "../packages/runtime/src/index";
 import {
   startTestOem,
@@ -109,6 +114,11 @@ let testOemHandle: TestOemHandle;
 
 // === Test lifecycle ===
 
+const databaseUrl = localTestMongoUrl("audio");
+// Set only once the live connection is confirmed to be our random database;
+// every destructive call is gated on it.
+let verified = false;
+
 beforeAll(async () => {
   // If another test file already ran in this same Bun test process, its
   // Mentra keypair is cached in shared/auth and core/session.service. We
@@ -124,7 +134,9 @@ beforeAll(async () => {
   resetSigningKeyCache();
 
   testOemHandle = await startTestOem({ port: TEST_OEM_PORT, tenantId: TEST_OEM_ID });
-  coreHandle = await startCore({ port: CORE_PORT });
+  coreHandle = await startCore({ port: CORE_PORT, mongoUrl: databaseUrl });
+  assertConnectedTo(databaseUrl, UserModel.db.name);
+  verified = true;
 
   // Wait for index sync so the seen-jti replay index actually fires.
   await Promise.all([
@@ -144,12 +156,17 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  if (verified && UserModel.db.readyState === 1) {
+    assertConnectedTo(databaseUrl, UserModel.db.name);
+    await UserModel.db.dropDatabase();
+  }
   await audioHandle?.stop();
   await coreHandle?.stop();
   await testOemHandle?.stop();
 });
 
 beforeEach(async () => {
+  assertConnectedTo(databaseUrl, UserModel.db.name);
   await Promise.all([
     OemModel.deleteMany({}),
     UserModel.deleteMany({}),
@@ -659,6 +676,93 @@ function newClient(tenantUserId: string): TestClient {
     tenantUserId,
   });
 }
+
+describe("a connection's runtime token", () => {
+  const COMPANY = "entra:4a1c2b3d-0000-4000-8000-00000000a001";
+
+  /** A runtime token as Core mints it, expiring `expiresIn` seconds from now (negative: already expired). */
+  async function runtimeToken(sub: string, tenantId: string, expiresIn: number): Promise<string> {
+    const { signRuntimeToken } = await import("../packages/shared/src/auth");
+    return signRuntimeToken({
+      privateKey: process.env.MENTRA_JWT_PRIVATE_KEY!,
+      issuer: "cloud-core",
+      subject: sub,
+      tenantId,
+      sessionId: `sess_${sub}`,
+      expiresInSeconds: expiresIn,
+    });
+  }
+
+  /** Open the Runtime's connection with `token`, after its handshake; the frames and the close it gets. */
+  async function openWith(token: string) {
+    const ws = new WebSocket(`${audioHandle.wsUrl}?token=${encodeURIComponent(token)}`);
+    const frames: Array<{ type: string; payload: any }> = [];
+    const closed = new Promise<{ code: number; reason: string }>((resolve) => {
+      ws.onclose = (ev) => resolve({ code: ev.code, reason: ev.reason });
+    });
+    await new Promise<void>((resolve, reject) => {
+      ws.onopen = () => resolve();
+      ws.onerror = () => reject(new Error("upgrade refused"));
+    });
+    ws.onmessage = (ev: MessageEvent) => {
+      if (typeof ev.data === "string") frames.push(JSON.parse(ev.data));
+    };
+    ws.send(JSON.stringify({ v: 2, type: "connection.init", timestamp: Date.now(), payload: { protocolVersion: "2.0.0", audio: { codec: "pcm", sampleRate: 16000 } } }));
+    await waitFor(() => frames.some((f) => f.type === "connection.ack"));
+    const renew = (with_: string) =>
+      ws.send(JSON.stringify({ v: 2, type: "connection.renew", timestamp: Date.now(), payload: { token: with_ } }));
+    return { ws, frames, closed, renew };
+  }
+
+  async function waitFor(check: () => boolean, ms = 3000): Promise<void> {
+    const until = Date.now() + ms;
+    while (!check()) {
+      if (Date.now() > until) throw new Error("timed out");
+      await new Promise((r) => setTimeout(r, 20));
+    }
+  }
+
+  test("a company person's connection closes when its token runs out", async () => {
+    // Expired 28 seconds ago: within the 30 seconds a company person's token is accepted, so the upgrade takes it.
+    const conn = await openWith(await runtimeToken("mu_company_expiring", COMPANY, -28));
+    const closed = await conn.closed;
+    expect(closed.reason).toBe("AUTH_EXPIRED");
+    expect(conn.frames.find((f) => f.type === "error")?.payload).toMatchObject({ code: "AUTH_EXPIRED", fatal: true });
+  }, 10_000);
+
+  test("a renewal keeps it open, until the renewed token runs out too", async () => {
+    const conn = await openWith(await runtimeToken("mu_company_renewing", COMPANY, -28));
+    // The first token's end (expiry plus 30 seconds) is 1 to 2 seconds away; the renewed token's is 9 to 10.
+    // Tokens carry whole seconds, so the margins allow for that rounding.
+    conn.renew(await runtimeToken("mu_company_renewing", COMPANY, -20));
+    await new Promise((r) => setTimeout(r, 4000));
+    // The first token's end has passed; the renewed one's is still about 5 seconds away.
+    expect(conn.ws.readyState).toBe(WebSocket.OPEN);
+    conn.renew(await runtimeToken("mu_company_renewing", COMPANY, 120));
+    await new Promise((r) => setTimeout(r, 1500));
+    expect(conn.ws.readyState).toBe(WebSocket.OPEN);
+    expect(conn.frames.some((f) => f.type === "error")).toBe(false);
+    conn.ws.close();
+  }, 15_000);
+
+  test("a renewal with another person's token, or a bad one, closes the connection", async () => {
+    const other = await openWith(await runtimeToken("mu_company_a", COMPANY, 120));
+    other.renew(await runtimeToken("mu_company_b", COMPANY, 120));
+    expect((await other.closed).reason).toBe("AUTH_FAILED");
+
+    const bad = await openWith(await runtimeToken("mu_company_c", COMPANY, 120));
+    bad.renew("not-a-token");
+    expect((await bad.closed).reason).toBe("AUTH_FAILED");
+  }, 10_000);
+
+  test("anyone else's connection isn't bound to its token's end", async () => {
+    // Expired 28 seconds ago, as above, but a Mentra account's: it stays open.
+    const conn = await openWith(await runtimeToken("mu_mentra_expired", "mentra", -28));
+    await new Promise((r) => setTimeout(r, 3000));
+    expect(conn.ws.readyState).toBe(WebSocket.OPEN);
+    conn.ws.close();
+  }, 10_000);
+});
 
 describe("ownership primitives", () => {
   test("claim succeeds on empty, blocks for other pod, idempotent for same pod", async () => {

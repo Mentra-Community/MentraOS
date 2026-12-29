@@ -10,7 +10,7 @@ import BetaNote from '/snippets/beta-note.mdx'
 
 The UI layer is the on-demand half of a [two-layer miniapp](/app-devs/core-concepts/two-layer-architecture). It is a normal React app that mounts when the user opens your tile and is destroyed when they leave. It has zero direct hardware access. To reach the glasses it sends messages to its own [background layer](/app-devs/core-concepts/session), which holds the `session` and translates those messages into `session.*` calls. The bridge is a single injected global named `mentra`.
 
-The entry point is small: create a React root, wrap it in `<MentraProvider>`, and call `mentra.ready()`.
+The entry point is small: create a React root and wrap it in `<MentraProvider>`. Once your app has mounted, the provider calls `mentra.ready()`, which hides the Mentra App's loading screen and opens the bridge to background.
 
 ```tsx src/ui/main.tsx
 import { createRoot } from "react-dom/client";
@@ -23,8 +23,6 @@ createRoot(document.getElementById("root")!).render(
     <App />
   </MentraProvider>,
 );
-
-mentra.ready(); // flush any messages background buffered while the WebView mounted
 ```
 
 UI imports come from two sub-paths. `@mentra/miniapp/ui` re-exports everything (the `mentra` global types, the React hooks, `<MentraProvider>`, `<MiniappHeader>`), and `@mentra/miniapp/react` exports the hooks and components directly. There is no `@mentra/sdk` here and no hosted server: the UI never authenticates, never opens a port, and never owns a session.
@@ -41,7 +39,7 @@ The host injects `mentra` into every UI WebView before your content loads. It ca
 mentra.send("ping", { at: Date.now() });             // fire-and-forget, UI → background
 const off = mentra.on("pong", ({ roundtripMs }) => { /* … */ }); // subscribe, returns an unsubscribe fn
 const res = await mentra.request("getNotes", {});    // request/response (RPC)
-mentra.ready();                                       // call once on bootstrap
+mentra.ready();                                       // <MentraProvider> calls this for you
 ```
 
 | Method | What it does |
@@ -51,7 +49,7 @@ mentra.ready();                                       // call once on bootstrap
 | `mentra.request(channel, payload, options?)` | Call a background `session.ui.handle(channel, …)` handler and await its return. No default timeout; pass `options.timeout` and `options.signal` to bound it. |
 | `mentra.onOpen(cb)` | Fires when the bridge is open and `send` is flushable. Fires immediately if you subscribe after `ready()`. Returns an unsubscribe function. |
 | `mentra.onClose(cb)` | Fires when the host is about to destroy the WebView. Snapshot state into background via `send` here if you want it to survive. |
-| `mentra.ready()` | Call once on bootstrap. Tells the host the WebView is mounted; background's `session.ui.onOpen` handlers fire after this lands. Idempotent. |
+| `mentra.ready()` | Tells the host the WebView is mounted. `<MentraProvider>` calls it once your app has mounted; call it yourself only without the provider, or with `autoReady={false}` to keep the loading screen up until your first screen is ready. The loading screen stays up until it lands, and a page that loads without calling it fails to open. Background's `session.ui.onOpen` handlers fire after it lands. Idempotent. |
 
 The two sides are asymmetric on purpose. `mentra.send` from the UI buffers until `ready()`, while `session.ui.send` from the background drops silently when no WebView is open. See [Talking between layers](/app-devs/core-concepts/two-layer-architecture#talking-between-layers) for the background side (`session.ui.handle`, `on`, `send`).
 
@@ -79,16 +77,20 @@ For request/response channels, mark the entry as an RPC shape so `mentra.request
 
 ## React hooks
 
-Each hook is a thin read over host-injected state or the `mentra` bridge. The host injects safe-area and color-scheme values once before content loads, so those hooks read at mount and do not update at runtime (a theme or orientation change forces a reload).
+Each hook is a thin read over host-injected state or the `mentra` bridge. The host injects safe-area and color-scheme values before content loads. The color scheme is read at mount (a theme change reloads the page); the safe-area values update when the screen changes, such as a rotation or a foldable opening, and `useSafeArea` re-renders with them.
 
 | Hook | Signature | Returns |
 |---|---|---|
 | `useConnected` | `useConnected(): boolean` | `true` while the `mentra` bridge is open (after `ready()`, before close). Tracks `onOpen`/`onClose`. |
 | `useColorScheme` | `useColorScheme(): MiniappColorScheme` | The host's color scheme, `"light"` or `"dark"`, read once at mount. |
-| `useSafeArea` | `useSafeArea(): UseSafeAreaResult` | `{ insets, capsuleMenu }`: pixel insets to pad your root with, plus the capsule menu rect (`null` when the host renders none). |
+| `useSafeArea` | `useSafeArea(): UseSafeAreaResult` | `{ insets, capsuleMenu, sideColumn }`: pixel insets to pad your root with, the capsule menu rect (`null` when none sits over your page), and the side of the screen's status column, if it has one. |
+| `useKeyboardInset` | `useKeyboardInset(): UseKeyboardInsetResult` | `{ inset, duration, reported }`: how much of your page the keyboard covers, in CSS pixels (`0` while it's down), how long it takes to move, and whether the Mentra App reports it. See [The keyboard](/app-devs/core-concepts/webviews/safe-areas#the-keyboard). |
+| `useCapsuleAction` | `useCapsuleAction(action \| action[] \| null): void` | Declares the screen's actions, up to three, such as Search and Settings. The Mentra App draws them in its capsule. |
+| `useHostBack` | `useHostBack(onBack \| null): boolean` | For a header of your own: declares the screen's Back, and is `true` where the Mentra App draws it, so you leave yours out. `<MiniappHeader onBack>` does this itself. |
 | `useCapsuleHeaderStyle` | `useCapsuleHeaderStyle(options?): CSSProperties` | Ready-to-spread CSS that vertically aligns a header row with the floating capsule menu. |
 | `useCapabilities` | `useCapabilities(): GlassesCapabilities \| null` | Always `null` in the UI. The glasses profile is background-only; relay it over a channel instead (read `session.capabilities`, `session.ui.send` it, then `mentra.on` it). |
 | `useRpc` | `useRpc<Channels, C>(channel): RpcCallable` | A stable callable around `mentra.request(channel, …)` for one RPC channel, plus `.abort()`. |
+| `useHistoryState` | `useHistoryState<T>(key, initialValue): [T, SetHistoryState<T>]` | `useState` backed by browser history, so the phone's back gesture undoes each change. Use it for dialogs and screens that are not routes. See [Back navigation](/app-devs/core-concepts/webviews/back-navigation). |
 
 `useRpc` recreates its `AbortController` per call: calling it again aborts the previous in-flight request (good for per-keystroke autocomplete), and unmount aborts everything pending. A caller-provided `options.signal` is merged with the internal one.
 
@@ -118,17 +120,17 @@ The optional root provider. Today it keeps `<html class="dark">` in sync with th
 
 ### `<MiniappHeader>`
 
-A drop-in header that aligns with the host's capsule menu, leaving the top-right clear. It has three slots: `left`, `title`, and `right`. A string `title` renders as a semantic `<h1>`; pass a node for custom markup. Set `onBack` to render a back chevron in the left slot (ignored if `left` is set). The component layers `useCapsuleHeaderStyle` underneath, so its `UseCapsuleHeaderStyleOptions` (`leftPadding`, `rightGap`, `fallbackHeight`, `fallbackMarginTop`) are accepted as props.
+Your miniapp's header on every screen shape. With `icon` and `color` it is a band of your color under the status bar on a phone, and a title with your icon on a tile where the screen keeps its status in a column at the side. A string `title` renders as a semantic `<h1>`; pass a node for custom markup. Set `onBack` on a screen that goes back to another of yours: a chevron on a phone, the Mentra App's own Back button in a side column. `left` and `right` are slots for anything else. The component layers `useCapsuleHeaderStyle` underneath, so its `UseCapsuleHeaderStyleOptions` (`leftPadding`, `rightGap`, `fallbackHeight`, `fallbackMarginTop`) are accepted as props.
 
 ```tsx
 import { MiniappHeader } from "@mentra/miniapp/react";
 
-<MiniappHeader
-  title="My Miniapp"
-  onBack={() => history.back()}
-  right={<Badge>Connected</Badge>}
-/>
+<MiniappHeader title="My Miniapp" icon={<Logo />} color="#16a34a" right={<Badge>Connected</Badge>} />
 ```
+
+### `<MiniappTabs>` and `<MiniappColumn>`
+
+`<MiniappTabs>` is a miniapp's sections: a bar at the foot of the page on a phone, a rail in the side column where the screen has one. `<MiniappColumn>` keeps a page's content to a centered column on a wide window, 672 points for content and 480 for full-width buttons, as the Mentra App's own screens do. Both are described in [Safe areas, header & controls](/app-devs/core-concepts/webviews/safe-areas).
 
 Use `useCapsuleHeaderStyle` directly when you want full control over header markup but want the alignment math done for you. For the capsule-menu rect, the safe-area insets, and where you may not place clickable content, see [Safe Areas & Layout](/app-devs/core-concepts/webviews/safe-areas).
 
@@ -140,6 +142,9 @@ Use `useCapsuleHeaderStyle` directly when you want full control over header mark
   </Card>
   <Card title="Safe areas & layout" icon="border-outer" href="/app-devs/core-concepts/webviews/safe-areas">
     Keep content clear of the capsule menu.
+  </Card>
+  <Card title="Back navigation" icon="arrow-left" href="/app-devs/core-concepts/webviews/back-navigation">
+    Make the back gesture step through your screens and dialogs.
   </Card>
   <Card title="The session" icon="plug" href="/app-devs/core-concepts/session">
     The background-side `session` your UI sends to.

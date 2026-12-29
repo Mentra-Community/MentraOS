@@ -1,8 +1,13 @@
 name: Coordinated Mentra Release
 
+# Dev releases come from the Mentra monorepo since 2026-10-24 (its
+# release.yml, publishing to this repository's ledger), and so do betas and
+# production. The monorepo's release dispatches `publish-release-npm` here for
+# its npm family, production's to latest included: npm trusted publishing (with
+# provenance) accepts this workflow file, from GitHub-hosted runners only.
 on:
-  push:
-    branches: [dev, staging]
+  repository_dispatch:
+    types: [publish-release-npm]
   workflow_dispatch:
     inputs:
       dry_run:
@@ -20,12 +25,20 @@ concurrency:
   # Preserve the running publication and coalesce same-branch pushes to the
   # latest pending head. Separate branch groups prevent dev and staging from
   # replacing one another's pending release.
-  group: coordinated-mentra-release-publication-${{ github.ref_name }}
+  group: >-
+    coordinated-mentra-release-publication-${{ github.event_name == 'repository_dispatch'
+    && format('npm-{0}', github.event.client_payload.request_id) || github.ref_name }}
   cancel-in-progress: false
+
+env:
+  ARTIFACTS_R2_ACCOUNT_ID: ${{ vars.ARTIFACTS_R2_ACCOUNT_ID }}
+  ARTIFACTS_R2_BUCKET: artifactscdn
 
 jobs:
   plan:
     name: Allocate immutable release identity
+    # A monorepo npm dispatch runs only monorepo-npm; every other job needs plan.
+    if: github.event_name != 'repository_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
@@ -38,11 +51,17 @@ jobs:
       cloud_environment: ${{ steps.release.outputs.cloud_environment }}
       backend_environment: ${{ steps.release.outputs.backend_environment }}
       play_track: ${{ steps.release.outputs.play_track }}
+      upload_google_play: ${{ steps.release.outputs.upload_google_play }}
       testflight_group: ${{ steps.release.outputs.testflight_group }}
-      example_testflight_group: ${{ steps.release.outputs.example_testflight_group }}
-      example_testflight_audience: ${{ steps.release.outputs.example_testflight_audience }}
+      testflight_audience: ${{ steps.release.outputs.testflight_audience }}
       dry_run: ${{ steps.release.outputs.dry_run }}
     steps:
+      # The Mentra App and its example are built and released from the Mentra
+      # repository. Stop before anything is built, deployed or uploaded.
+      - name: Stop, releases come from the Mentra repository
+        run: |
+          echo "::error::Releases come from the Mentra repository (release.yml). Nothing was released here."
+          exit 1
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
@@ -59,23 +78,21 @@ jobs:
           set -euo pipefail
           case "$BRANCH" in
             dev)
-              echo "cloud_environment=dev" >> "$GITHUB_OUTPUT"
-              echo "backend_environment=dev" >> "$GITHUB_OUTPUT"
-              echo "play_track=internal" >> "$GITHUB_OUTPUT"
-              echo "testflight_group=Mentra Dev" >> "$GITHUB_OUTPUT"
-              echo "example_testflight_group=Mentra Dev" >> "$GITHUB_OUTPUT"
-              echo "example_testflight_audience=internal" >> "$GITHUB_OUTPUT"
+              echo "Dev releases come from the Mentra monorepo (release.yml); not releasing dev here." >&2
+              exit 1
               ;;
             staging)
               echo "cloud_environment=staging" >> "$GITHUB_OUTPUT"
-              # Beta validates the branch-associated staging cloud. Production
-              # promotion needs a follow-up design because signed mobile bytes
-              # cannot have their embedded backend rewritten after this build.
+              # Beta validates the branch-associated staging cloud.
               echo "backend_environment=staging" >> "$GITHUB_OUTPUT"
+              # The open-testing track behind the public beta link. It serves
+              # a pre-formula code above the family window, so the Android
+              # build takes the code two above the track's floor until the
+              # family passes it (resolve-android-version-code.mjs). Keep release-family.mjs
+              # in step.
               echo "play_track=beta" >> "$GITHUB_OUTPUT"
-              echo "testflight_group=Mentra Staging" >> "$GITHUB_OUTPUT"
-              echo "example_testflight_group=Mentra Staging Public" >> "$GITHUB_OUTPUT"
-              echo "example_testflight_audience=external" >> "$GITHUB_OUTPUT"
+              echo "testflight_group=Mentra Staging Public" >> "$GITHUB_OUTPUT"
+              echo "testflight_audience=external" >> "$GITHUB_OUTPUT"
               ;;
             *)
               echo "Coordinated prereleases only run from dev or staging, not $BRANCH." >&2
@@ -107,7 +124,6 @@ jobs:
           artifact=$(jq -er '.[0].name' <<< "$matches")
           gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$artifact" --dir restored-plan
           cp restored-plan/release-plan.json release-plan.json
-          jq -e .starterKitSource release-plan.json > starter-kit-source.json
           echo "restored=true" >> "$GITHUB_OUTPUT"
 
       - name: Collect promoted firmware inputs
@@ -116,29 +132,58 @@ jobs:
       - name: Verify generated changelog catalogs
         run: node .github/scripts/generate-changelog-catalog.mjs --check
 
-      - name: Freeze the Starter Kit channel source
-        if: steps.restore-plan.outputs.restored != 'true'
+      # One build number per run for the app and (when rebuilt) the ASG client:
+      # the next free sequence of the family above everything the family's
+      # build container already records. A rerun keeps its restored number.
+      - name: Allocate the family build number
+        id: family-number
+        env:
+          ARTIFACTS_R2_ACCESS_KEY_ID: ${{ secrets.ARTIFACTS_R2_ACCESS_KEY_ID }}
+          ARTIFACTS_R2_SECRET_ACCESS_KEY: ${{ secrets.ARTIFACTS_R2_SECRET_ACCESS_KEY }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          starter_repository=Mentra-Community/Mentra-Bluetooth-SDK-Starter-Kit
-          case "${{ github.ref_name }}" in
-            dev) starter_branch=dev ;;
-            staging)
-              starter_branch=staging
-              starter_head=$(git log -1 --format='%(trailers:key=Starter-Kit-Source,valueonly)' | tr -d '[:space:]')
-              ;;
-            *) echo "Unsupported Starter Kit channel for ${{ github.ref_name }}" >&2; exit 1 ;;
-          esac
-          if [[ -z "${starter_head:-}" ]]; then
-            starter_head=$(git ls-remote "https://github.com/$starter_repository.git" "refs/heads/$starter_branch" | awk '{print $1}')
+          if [[ "${{ steps.restore-plan.outputs.restored }}" == "true" ]]; then
+            echo "build_number=$(jq -er .native.buildNumber release-plan.json)" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
-          [[ "$starter_head" =~ ^[0-9a-f]{40}$ ]]
-          jq -n \
-            --arg repository "$starter_repository" \
-            --arg branch "$starter_branch" \
-            --arg sourceCommit "$starter_head" \
-            '{repository: $repository, branch: $branch, sourceCommit: $sourceCommit}' \
-            > starter-kit-source.json
+          base_version=$(node -e 'import("./.github/scripts/release-family.mjs").then((m) => console.log(m.loadReleaseFamily().familyBaseVersion))')
+          tag="mentra-builds-v$base_version"
+          assets='[]'
+          if release=$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/$tag" 2>/dev/null); then
+            release_id=$(jq -er .id <<< "$release")
+            assets=$(node .github/scripts/release-assets.mjs list --repository "${GITHUB_REPOSITORY}" --release-id "$release_id")
+          fi
+          printf '%s\n' "$assets" > family-only-assets.json
+          # GitHub can remove attempt-scoped artifacts when a workflow is
+          # rerun. Recover this run's durable number reservation from the
+          # family container before allocating, so any already-published
+          # native artifacts keep the same build number on retry.
+          mkdir -p family-build-number-markers
+          while IFS=$'\t' read -r asset_id name; do
+            [[ -z "$asset_id" ]] && continue
+            node .github/scripts/release-assets.mjs fetch \
+              --repository "$GITHUB_REPOSITORY" --asset-id "$asset_id" \
+              > "family-build-number-markers/$name"
+          done < <(jq -r \
+            '.[] | select(.name | test("^mentra-build-number-[0-9]+\\.json$")) | [.id, .name] | @tsv' \
+            family-only-assets.json)
+          # ASG pairs numbered before markers existed live in the shared ASG
+          # release; their numbers are taken too. Inventories are merged through
+          # files: a family inventory runs to hundreds of kilobytes, past the
+          # per-argument limit of the runner.
+          echo '[]' > asg-release-assets.json
+          if asg_release_id=$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/mentra-coordinated-asg" --jq .id 2>/dev/null); then
+            node .github/scripts/release-assets.mjs list --repository "${GITHUB_REPOSITORY}" --release-id "$asg_release_id" > asg-release-assets.json
+          fi
+          jq -s 'add' family-only-assets.json asg-release-assets.json > family-container-assets.json
+          node .github/scripts/allocate-family-build-sequence.mjs allocate \
+            --assets family-container-assets.json \
+            --base-version "$base_version" \
+            --owner "coordinated-run:${GITHUB_RUN_ID}" \
+            --markers-dir family-build-number-markers \
+            --output family-build-number.json
+          echo "build_number=$(jq -er .buildNumber family-build-number.json)" >> "$GITHUB_OUTPUT"
 
       - name: Create deterministic release plan
         run: |
@@ -152,10 +197,11 @@ jobs:
             --branch "${{ github.ref_name }}" \
             --sequence "${{ github.run_number }}" \
             --source-commit "${{ github.sha }}" \
-            --native-build-number "$((310000000 + ${{ github.run_number }}))" \
+            --native-build-number "${{ steps.family-number.outputs.build_number }}" \
+            --play-track "${{ steps.channel.outputs.play_track }}" \
             --ota-inputs ota-release-inputs.json \
-            --starter-kit-source starter-kit-source.json \
             --require-version-mirrors true \
+            --public-beta-testflight true \
             --output "$output"
           if [[ "$output" == "release-plan.verify.json" ]]; then
             cmp release-plan.json "$output"
@@ -166,10 +212,11 @@ jobs:
             --branch "${{ github.ref_name }}" \
             --sequence "${{ github.run_number }}" \
             --source-commit "${{ github.sha }}" \
-            --native-build-number "$((310000000 + ${{ github.run_number }}))" \
+            --native-build-number "${{ steps.family-number.outputs.build_number }}" \
+            --play-track "${{ steps.channel.outputs.play_track }}" \
             --ota-inputs ota-release-inputs.json \
-            --starter-kit-source starter-kit-source.json \
             --require-version-mirrors true \
+            --public-beta-testflight true \
             --output release-plan.json
           cmp release-plan.first.json release-plan.json
 
@@ -180,8 +227,7 @@ jobs:
           BACKEND_ENVIRONMENT: ${{ steps.channel.outputs.backend_environment }}
           PLAY_TRACK: ${{ steps.channel.outputs.play_track }}
           TESTFLIGHT_GROUP: ${{ steps.channel.outputs.testflight_group }}
-          EXAMPLE_TESTFLIGHT_GROUP: ${{ steps.channel.outputs.example_testflight_group }}
-          EXAMPLE_TESTFLIGHT_AUDIENCE: ${{ steps.channel.outputs.example_testflight_audience }}
+          TESTFLIGHT_AUDIENCE: ${{ steps.channel.outputs.testflight_audience }}
         run: |
           set -euo pipefail
           identity=$(jq -er .releaseIdentity release-plan.json)
@@ -199,9 +245,9 @@ jobs:
             echo "cloud_environment=$CLOUD_ENVIRONMENT"
             echo "backend_environment=$BACKEND_ENVIRONMENT"
             echo "play_track=$PLAY_TRACK"
+            echo "upload_google_play=$(jq -r '.native.googlePlayUpload != false' release-plan.json)"
             echo "testflight_group=$TESTFLIGHT_GROUP"
-            echo "example_testflight_group=$EXAMPLE_TESTFLIGHT_GROUP"
-            echo "example_testflight_audience=$EXAMPLE_TESTFLIGHT_AUDIENCE"
+            echo "testflight_audience=$TESTFLIGHT_AUDIENCE"
             echo "dry_run=$dry_run"
           } >> "$GITHUB_OUTPUT"
 
@@ -215,30 +261,47 @@ jobs:
           set -euo pipefail
           tag=$(jq -er .artifactContainerTag release-plan.json)
           name=$(jq -er .artifactContainerName release-plan.json)
-          if ! release=$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/$tag" 2>/dev/null); then
-            payload=$(jq -n \
-              --arg tag "$tag" \
-              --arg source "$SOURCE_COMMIT" \
-              --arg name "$name" \
-              --arg body "Immutable development and beta artifacts for the Mentra $(jq -er .familyBaseVersion release-plan.json) release train. Exact source revisions are preserved by per-build tags." \
-              '{tag_name: $tag, target_commitish: $source, name: $name, body: $body, draft: false, prerelease: true}')
-            if ! release=$(gh api --method POST "repos/${GITHUB_REPOSITORY}/releases" --input - <<< "$payload" 2>/dev/null); then
-              # Dev and staging can allocate the same base-version bucket concurrently.
-              sleep 2
-              release=$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/$tag")
-            fi
-          fi
+          payload=$(jq -n \
+            --arg tag "$tag" \
+            --arg source "$SOURCE_COMMIT" \
+            --arg name "$name" \
+            --arg body "Immutable development and beta artifacts for the Mentra $(jq -er .familyBaseVersion release-plan.json) release train. Exact source revisions are preserved by per-build tags." \
+            '{tag_name: $tag, target_commitish: $source, name: $name, body: $body, draft: false, prerelease: true}')
+          # Dev and staging share each base-version bucket and can allocate it
+          # concurrently, so reuse the container whichever source created it.
+          release=$(node .github/scripts/github-release-create.mjs release \
+            --repository "$GITHUB_REPOSITORY" --input - --shared-tag true <<< "$payload")
           [[ "$(jq -r .tag_name <<< "$release")" == "$tag" ]]
           [[ "$(jq -r .name <<< "$release")" == "$name" ]]
           [[ "$(jq -r .draft <<< "$release")" == "false" ]]
           [[ "$(jq -r .prerelease <<< "$release")" == "true" ]]
           release_id=$(jq -er .id <<< "$release")
-          asset_count=$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/releases/$release_id/assets?per_page=100" | jq 'add | length')
-          if (( asset_count >= 900 )); then
-            echo "Release container $tag has $asset_count assets; advance the family base version before GitHub's 1000-asset limit." >&2
-            exit 1
-          fi
           echo "release_id=$release_id" >> "$GITHUB_OUTPUT"
+
+      # Recorded before any build starts, so a run that fails halfway never
+      # gives its number away; the marker is deterministic, so a rerun
+      # republishes identical bytes.
+      - name: Record the family build number in the release container
+        if: steps.release.outputs.dry_run != 'true'
+        env:
+          ARTIFACTS_R2_ACCESS_KEY_ID: ${{ secrets.ARTIFACTS_R2_ACCESS_KEY_ID }}
+          ARTIFACTS_R2_SECRET_ACCESS_KEY: ${{ secrets.ARTIFACTS_R2_SECRET_ACCESS_KEY }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          base_version=$(jq -er .familyBaseVersion release-plan.json)
+          build_number=$(jq -er .native.buildNumber release-plan.json)
+          node .github/scripts/allocate-family-build-sequence.mjs marker \
+            --base-version "$base_version" \
+            --build-number "$build_number" \
+            --owner "coordinated-run:${GITHUB_RUN_ID}" \
+            --output-dir family-build-number
+          name="mentra-build-number-$build_number.json"
+          node .github/scripts/publish-immutable-release-asset.mjs \
+            --file "family-build-number/$name" \
+            --name "$name" \
+            --release-id "${{ steps.container.outputs.release_id }}" \
+            --repository "$GITHUB_REPOSITORY"
 
       - uses: actions/upload-artifact@v4
         if: steps.restore-plan.outputs.restored != 'true'
@@ -259,9 +322,12 @@ jobs:
             echo "- Source: \`${{ github.sha }}\`"
             echo "- Cloud deployment: \`${{ steps.release.outputs.cloud_environment }}\`"
             echo "- Mobile backend: \`${{ steps.release.outputs.backend_environment }}\`"
-            echo "- Google Play: \`${{ steps.release.outputs.play_track }}\`"
-            echo "- TestFlight: \`${{ steps.release.outputs.testflight_group }}\`"
-            echo "- Example TestFlight: \`${{ steps.release.outputs.example_testflight_group }}\` (\`${{ steps.release.outputs.example_testflight_audience }}\`)"
+            if [[ "${{ steps.release.outputs.upload_google_play }}" == "false" ]]; then
+              echo "- Google Play: dev uploads paused; APK/AAB downloads remain available"
+            else
+              echo "- Google Play: \`${{ steps.release.outputs.play_track }}\`"
+            fi
+            echo "- TestFlight: \`${{ steps.release.outputs.testflight_group }}\` (\`${{ steps.release.outputs.testflight_audience }}\`)"
             echo "- Dry run: \`${{ steps.release.outputs.dry_run }}\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -282,7 +348,7 @@ jobs:
     permissions:
       actions: read
       attestations: write
-      contents: read
+      contents: write
       id-token: write
       packages: write
     uses: ./.github/workflows/reusable-coordinated-runtime-image.yml
@@ -295,19 +361,75 @@ jobs:
   private-deployment:
     name: Deploy release-matched private stack
     needs: [plan, runtime-image]
-    if: needs.plan.outputs.cloud_environment == 'dev'
+    # Dev releases deploy demo-dev.acmeworkspace.com; staging releases deploy the
+    # sales demo, demo.acmeworkspace.com. ENTERPRISE_DEMO_FROZEN=true holds the
+    # sales demo on its current release (e.g. during sales demos), and the beta
+    # Private Cloud download channel with it.
+    if: >-
+      needs.plan.outputs.cloud_environment == 'dev' ||
+      (needs.plan.outputs.cloud_environment == 'staging' && vars.ENTERPRISE_DEMO_FROZEN != 'true')
     permissions:
       actions: read
       contents: read
       id-token: write
       packages: read
-    uses: ./.github/workflows/private-deployment-dev.yml
+    uses: ./.github/workflows/private-deployment.yml
     with:
       source_commit: ${{ needs.plan.outputs.source_commit }}
       release_plan_artifact: ${{ needs.plan.outputs.plan_artifact }}
       runtime_image_artifact: ${{ needs.runtime-image.outputs.result_artifact }}
       dry_run: ${{ needs.plan.outputs.dry_run == 'true' }}
-    secrets: inherit
+
+  private-cloud-channel:
+    name: Point Private Cloud downloads at this release
+    needs: [plan, runtime-image, private-deployment]
+    # A channel moves only after its demo stack deployed and verified this exact
+    # release, so it stays put while that stack is frozen.
+    if: >-
+      always() && needs.plan.outputs.dry_run != 'true' && needs.runtime-image.result == 'success' &&
+      needs.private-deployment.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: private-cloud-channel-${{ github.ref_name }}
+      cancel-in-progress: false
+    permissions:
+      attestations: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.source_commit }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Verify the published installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_IDENTITY: ${{ needs.plan.outputs.release_identity }}
+        run: |
+          set -euo pipefail
+          url=$(node .github/scripts/release-assets.mjs url --repository "$GITHUB_REPOSITORY" \
+            --tag "mentra-private-cloud-$RELEASE_IDENTITY" --name mentra-private-cloud.tar.gz)
+          curl --fail --silent --show-error --location --retry 3 --output mentra-private-cloud.tar.gz "$url"
+          gh attestation verify mentra-private-cloud.tar.gz --repo "$GITHUB_REPOSITORY"
+          tar -xzOf mentra-private-cloud.tar.gz mentra-private-cloud/release.json > release.json
+
+      - name: Advance the channel's stable install URL
+        env:
+          ARTIFACTS_R2_ACCOUNT_ID: ${{ vars.ARTIFACTS_R2_ACCOUNT_ID }}
+          ARTIFACTS_R2_BUCKET: artifactscdn
+          ARTIFACTS_R2_ACCESS_KEY_ID: ${{ secrets.ARTIFACTS_R2_ACCESS_KEY_ID }}
+          ARTIFACTS_R2_SECRET_ACCESS_KEY: ${{ secrets.ARTIFACTS_R2_SECRET_ACCESS_KEY }}
+        run: >-
+          node .github/scripts/publish-private-cloud-channel.mjs
+          --repository "$GITHUB_REPOSITORY"
+          --version "${{ needs.plan.outputs.release_identity }}"
+          --archive mentra-private-cloud.tar.gz
+          --release-json release.json
+          --bootstrap cloud-v2/deploy/azure/enterprise-reference/installer/bootstrap.sh
 
   ota:
     name: Publish immutable Mentra Live OTA set
@@ -356,396 +478,28 @@ jobs:
       release_id: ${{ needs.plan.outputs.release_id }}
       ota_manifest_url: ${{ needs.ota.outputs.manifest_url }}
       ota_manifest_sha256: ${{ needs.ota.outputs.manifest_sha256 }}
+      installable_downloads: true
       backend_environment: ${{ needs.plan.outputs.backend_environment }}
       play_track: ${{ needs.plan.outputs.play_track }}
       testflight_group: ${{ needs.plan.outputs.testflight_group }}
+      testflight_audience: ${{ needs.plan.outputs.testflight_audience }}
       dry_run: ${{ needs.plan.outputs.dry_run == 'true' }}
-    secrets: inherit
-
-  engine-consumer:
-    name: Build a clean host from the public Engine package
-    needs: [plan, npm]
-    uses: ./.github/workflows/reusable-coordinated-engine-consumer.yml
-    with:
-      source_commit: ${{ needs.plan.outputs.source_commit }}
-      release_plan_artifact: ${{ needs.plan.outputs.plan_artifact }}
-      dry_run: ${{ needs.plan.outputs.dry_run == 'true' }}
-    secrets: inherit
-
-  starter-kit:
-    name: Build coordinated Starter Kit examples
-    needs: [plan, ota, npm, sdk-native]
-    runs-on: ubuntu-latest
-    timeout-minutes: 150
-    outputs:
-      result_artifact: ${{ steps.coordinates.outputs.result_artifact }}
-      result_url: ${{ steps.coordinates.outputs.result_url }}
-      release_url: ${{ steps.coordinates.outputs.release_url }}
-      run_url: ${{ steps.coordinates.outputs.run_url }}
-      react_native_apk_name: ${{ steps.coordinates.outputs.react_native_apk_name }}
-      react_native_apk_url: ${{ steps.coordinates.outputs.react_native_apk_url }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.plan.outputs.source_commit }}
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: ${{ needs.plan.outputs.plan_artifact }}
-          path: release-input/plan
-
-      - name: Create Starter Kit request token
-        id: starter-kit-request-token
-        if: vars.STARTER_KIT_COORDINATOR_APP_ID != ''
-        continue-on-error: true
-        uses: actions/create-github-app-token@v3
-        with:
-          app-id: ${{ vars.STARTER_KIT_COORDINATOR_APP_ID }}
-          private-key: ${{ secrets.STARTER_KIT_COORDINATOR_APP_PRIVATE_KEY }}
-          owner: Mentra-Community
-          repositories: |
-            MentraOS
-            Mentra-Bluetooth-SDK-Starter-Kit
-          permission-actions: write
-          permission-contents: write
-
-      - name: Request the exact Starter Kit release
-        id: request
-        if: needs.plan.outputs.dry_run != 'true'
-        env:
-          STARTER_KIT_TOKEN: ${{ steps.starter-kit-request-token.outputs.token || secrets.STARTER_KIT_COORDINATOR_TOKEN || secrets.MENTRA_BLUETOOTH_SDK_IOS_PUSH_TOKEN }}
-          STARTER_KIT_REPOSITORY: Mentra-Community/Mentra-Bluetooth-SDK-Starter-Kit
-          OTA_MANIFEST_URL: ${{ needs.ota.outputs.manifest_url }}
-          OTA_MANIFEST_SHA256: ${{ needs.ota.outputs.manifest_sha256 }}
-        run: |
-          set -euo pipefail
-          if [[ -z "$STARTER_KIT_TOKEN" ]]; then
-            echo "A Starter Kit GitHub App token is required in STARTER_KIT_COORDINATOR_TOKEN." >&2
-            exit 1
-          fi
-          export GH_TOKEN="$STARTER_KIT_TOKEN"
-
-          plan=release-input/plan/release-plan.json
-          identity=$(jq -er .releaseIdentity "$plan")
-          release_set_id=$(jq -er .releaseSetId "$plan")
-          family_base=$(jq -er .familyBaseVersion "$plan")
-          channel=$(jq -er .channel "$plan")
-          source_commit=$(jq -er .sourceCommit "$plan")
-          case "$channel" in
-            dev) target_branch=dev ;;
-            beta) target_branch=staging ;;
-            *) echo "Unsupported prerelease Starter Kit channel $channel" >&2; exit 1 ;;
-          esac
-
-          [[ "$(jq -er .starterKitSource.repository "$plan")" == "$STARTER_KIT_REPOSITORY" ]]
-          [[ "$(jq -er .starterKitSource.branch "$plan")" == "$target_branch" ]]
-          expected_head=$(jq -er .starterKitSource.sourceCommit "$plan")
-          payload=$(jq -cn \
-            --arg releaseSetId "$release_set_id" \
-            --arg releaseIdentity "$identity" \
-            --arg familyBaseVersion "$family_base" \
-            --arg channel "$channel" \
-            --arg sourceCommit "$source_commit" \
-            --arg coordinatorRunUrl "https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
-            --arg manifestUrl "$OTA_MANIFEST_URL" \
-            --arg manifestSha256 "$OTA_MANIFEST_SHA256" \
-            --arg expectedStarterKitHead "$expected_head" \
-            --arg correlationId "mentraos-${GITHUB_RUN_ID}" \
-            '{
-              schemaVersion: 1,
-              releaseSetId: $releaseSetId,
-              releaseIdentity: $releaseIdentity,
-              familyBaseVersion: $familyBaseVersion,
-              channel: $channel,
-              correlationId: $correlationId,
-              mentraos: {sourceCommit: $sourceCommit, coordinatorRunUrl: $coordinatorRunUrl},
-              ota: {manifestUrl: $manifestUrl, manifestSha256: $manifestSha256},
-              packages: {
-                "@mentra/bluetooth-sdk": $releaseIdentity,
-                "@mentra/engine": $releaseIdentity
-              },
-              expectedStarterKitHead: $expectedStarterKitHead
-            }')
-
-          run_title="Coordinated example $channel $identity"
-          run_id=""
-          run_url=""
-          result_name="starter-kit-release-$identity.json"
-          container_tag="sdk-builds-v$family_base"
-          result_url="https://github.com/$STARTER_KIT_REPOSITORY/releases/download/$container_tag/$result_name"
-
-          if ! curl --fail --silent --show-error --location "$result_url" --output /dev/null 2>&1; then
-            run_json=$(gh run list --repo "$STARTER_KIT_REPOSITORY" \
-              --workflow coordinated-example-release.yml --event workflow_dispatch \
-              --branch "$target_branch" --limit 100 \
-              --json databaseId,displayTitle,status,url \
-              --jq ".[] | select(.displayTitle == \"$run_title\" and .status != \"completed\")" \
-              | head -1)
-            dispatched_at=""
-            if [[ -n "$run_json" ]]; then
-              run_id=$(jq -r .databaseId <<< "$run_json")
-              run_url=$(jq -r .url <<< "$run_json")
-              echo "run_url=$run_url" >> "$GITHUB_OUTPUT"
-            else
-              dispatched_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-              gh workflow run coordinated-example-release.yml \
-                --repo "$STARTER_KIT_REPOSITORY" \
-                --ref "$target_branch" \
-                --field channel="$channel" \
-                --field payload="$payload"
-            fi
-
-            candidate_branch="coordinated/$identity"
-            encoded_candidate_branch=$(jq -rn --arg value "$candidate_branch" '$value | @uri')
-            candidate_sha=""
-            for _ in {1..180}; do
-              if [[ -z "$run_id" ]]; then
-                run_json=$(gh run list --repo "$STARTER_KIT_REPOSITORY" \
-                  --workflow coordinated-example-release.yml --event workflow_dispatch \
-                  --branch "$target_branch" --limit 30 \
-                  --json databaseId,displayTitle,createdAt,url \
-                  --jq ".[] | select(.displayTitle == \"$run_title\" and .createdAt >= \"$dispatched_at\")" \
-                  2>/dev/null | head -1 || true)
-                if [[ -n "$run_json" ]]; then
-                  run_id=$(jq -r .databaseId <<< "$run_json")
-                  run_url=$(jq -r .url <<< "$run_json")
-                  echo "run_url=$run_url" >> "$GITHUB_OUTPUT"
-                fi
-              fi
-              candidate_sha=""
-              if branch_sha=$(gh api "repos/$STARTER_KIT_REPOSITORY/branches/$encoded_candidate_branch" \
-                --jq .commit.sha 2>/dev/null) && [[ "$branch_sha" =~ ^[0-9a-f]{40}$ ]]; then
-                candidate_sha="$branch_sha"
-              fi
-              [[ -n "$run_id" && -n "$candidate_sha" ]] && break
-              if [[ -n "$run_id" ]]; then
-                run_state=$(gh run view "$run_id" --repo "$STARTER_KIT_REPOSITORY" \
-                  --json status,conclusion 2>/dev/null || true)
-                status=$(jq -r '.status // empty' <<< "${run_state:-null}")
-                if [[ "$status" == "completed" ]]; then
-                  conclusion=$(jq -r '.conclusion // "unknown"' <<< "$run_state")
-                  echo "Starter Kit run concluded $conclusion before creating $candidate_branch: $run_url" >&2
-                  exit 1
-                fi
-              fi
-              sleep 10
-            done
-            if [[ -z "$run_id" || -z "$candidate_sha" ]]; then
-              echo "Starter Kit did not create $candidate_branch for $identity within 30 minutes." >&2
-              exit 1
-            fi
-          fi
-
-          {
-            echo "identity=$identity"
-            echo "release_set_id=$release_set_id"
-            echo "source_commit=$source_commit"
-            echo "target_branch=$target_branch"
-            echo "result_name=$result_name"
-            echo "container_tag=$container_tag"
-            echo "result_url=$result_url"
-            echo "run_url=$run_url"
-          } >> "$GITHUB_OUTPUT"
-
-      - name: Wait for the immutable Starter Kit result
-        if: needs.plan.outputs.dry_run != 'true'
-        env:
-          RESULT_NAME: ${{ steps.request.outputs.result_name }}
-          RESULT_URL: ${{ steps.request.outputs.result_url }}
-          RUN_URL: ${{ steps.request.outputs.run_url }}
-          # Public run metadata needs no cross-repository permissions. The job
-          # token remains valid through this wait; the request App token expires
-          # after one hour, before the full 105-minute wait can finish.
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          mkdir -p starter-kit-result
-          for _ in {1..630}; do
-            if curl --fail --silent --show-error --location --connect-timeout 10 --max-time 30 "$RESULT_URL" \
-              --output "starter-kit-result/$RESULT_NAME" 2>/dev/null; then
-              exit 0
-            fi
-            if [[ -n "$RUN_URL" ]]; then
-              # A transient API failure must not be mistaken for a failed build.
-              run_state=$(gh api "repos/Mentra-Community/Mentra-Bluetooth-SDK-Starter-Kit/actions/runs/${RUN_URL##*/}" \
-                --jq '{status,conclusion}' 2>/dev/null || true)
-              if [[ "$(jq -r '.status // empty' <<< "${run_state:-null}")" == "completed" ]]; then
-                conclusion=$(jq -r '.conclusion // "unknown"' <<< "$run_state")
-                if [[ "$conclusion" != "success" ]]; then
-                  echo "Starter Kit run concluded $conclusion: $RUN_URL" >&2
-                  exit 1
-                fi
-              fi
-            fi
-            sleep 10
-          done
-          echo "Starter Kit did not publish $RESULT_NAME within 105 minutes." >&2
-          exit 1
-
-      - name: Create Starter Kit verification token
-        id: starter-kit-verification-token
-        if: needs.plan.outputs.dry_run != 'true' && vars.STARTER_KIT_COORDINATOR_APP_ID != ''
-        continue-on-error: true
-        uses: actions/create-github-app-token@v3
-        with:
-          app-id: ${{ vars.STARTER_KIT_COORDINATOR_APP_ID }}
-          private-key: ${{ secrets.STARTER_KIT_COORDINATOR_APP_PRIVATE_KEY }}
-          owner: Mentra-Community
-          repositories: |
-            MentraOS
-            Mentra-Bluetooth-SDK-Starter-Kit
-          permission-contents: read
-          permission-pull-requests: read
-
-      - name: Verify the exact Starter Kit release
-        id: coordinates
-        if: needs.plan.outputs.dry_run != 'true'
-        env:
-          STARTER_KIT_TOKEN: ${{ steps.starter-kit-verification-token.outputs.token || secrets.STARTER_KIT_COORDINATOR_TOKEN || secrets.MENTRA_BLUETOOTH_SDK_IOS_PUSH_TOKEN }}
-          STARTER_KIT_REPOSITORY: Mentra-Community/Mentra-Bluetooth-SDK-Starter-Kit
-          IDENTITY: ${{ steps.request.outputs.identity }}
-          RELEASE_SET_ID: ${{ steps.request.outputs.release_set_id }}
-          SOURCE_COMMIT: ${{ steps.request.outputs.source_commit }}
-          TARGET_BRANCH: ${{ steps.request.outputs.target_branch }}
-          RESULT_NAME: ${{ steps.request.outputs.result_name }}
-          CONTAINER_TAG: ${{ steps.request.outputs.container_tag }}
-          RESULT_URL: ${{ steps.request.outputs.result_url }}
-          RUN_URL: ${{ steps.request.outputs.run_url }}
-        run: |
-          set -euo pipefail
-          if [[ -z "$STARTER_KIT_TOKEN" ]]; then
-            echo "A Starter Kit GitHub App token is required in STARTER_KIT_COORDINATOR_TOKEN." >&2
-            exit 1
-          fi
-          export GH_TOKEN="$STARTER_KIT_TOKEN"
-
-          identity="$IDENTITY"
-          release_set_id="$RELEASE_SET_ID"
-          source_commit="$SOURCE_COMMIT"
-          target_branch="$TARGET_BRANCH"
-          result_name="$RESULT_NAME"
-          container_tag="$CONTAINER_TAG"
-          result_url="$RESULT_URL"
-          run_url="$RUN_URL"
-          result="starter-kit-result/$result_name"
-          test -s "$result"
-          [[ "$(jq -er .releaseSetId "$result")" == "$release_set_id" ]]
-          [[ "$(jq -er .releaseIdentity "$result")" == "$identity" ]]
-          [[ "$(jq -er .mentraos.sourceCommit "$result")" == "$source_commit" ]]
-          jq -er '.starterKit.baseCommit | select(test("^[0-9a-f]{40}$"))' "$result" >/dev/null
-          release_commit=$(jq -er '.starterKit.releaseCommit | select(test("^[0-9a-f]{40}$"))' "$result")
-          merge_commit=$(jq -er '.starterKit.mergeCommit | select(test("^[0-9a-f]{40}$"))' "$result")
-          pull_request_url=$(jq -er .starterKit.pullRequestUrl "$result")
-          [[ "$(jq -er .starterKit.sourceTag "$result")" == "sdk-$identity" ]]
-          pr_provenance=$(gh pr view "$pull_request_url" --repo "$STARTER_KIT_REPOSITORY" \
-            --json url,state,headRefOid,baseRefName,mergeCommit)
-          [[ "$(jq -r .url <<< "$pr_provenance")" == "$pull_request_url" ]]
-          [[ "$(jq -r .state <<< "$pr_provenance")" == "MERGED" ]]
-          [[ "$(jq -r .headRefOid <<< "$pr_provenance")" == "$release_commit" ]]
-          [[ "$(jq -r .baseRefName <<< "$pr_provenance")" == "$target_branch" ]]
-          [[ "$(jq -r .mergeCommit.oid <<< "$pr_provenance")" == "$merge_commit" ]]
-          [[ "$(gh api "repos/$STARTER_KIT_REPOSITORY/git/ref/tags/sdk-$identity" --jq .object.sha)" == "$release_commit" ]]
-          [[ "$(jq -er '.artifacts | length' "$result")" =~ ^(3|4)$ ]]
-          if [[ -z "$run_url" ]]; then
-            run_url=$(jq -er .starterKit.validationRunUrl "$result")
-          fi
-
-          release_id=$(gh api "repos/$STARTER_KIT_REPOSITORY/releases/tags/$container_tag" --jq .id)
-          assets_json=$(gh api --paginate --slurp \
-            "repos/$STARTER_KIT_REPOSITORY/releases/$release_id/assets?per_page=100" | jq -c add)
-          result_asset=$(jq -c --arg name "$result_name" '.[] | select(.name == $name)' <<< "$assets_json")
-          [[ -n "$result_asset" ]]
-          [[ "$(jq -r .browser_download_url <<< "$result_asset")" == "$result_url" ]]
-          [[ "$(jq -r .size <<< "$result_asset")" == "$(stat -c %s "$result")" ]]
-          [[ "$(jq -r .digest <<< "$result_asset")" == "sha256:$(sha256sum "$result" | cut -d' ' -f1)" ]]
-          while IFS= read -r artifact; do
-            name=$(jq -r .name <<< "$artifact")
-            url=$(jq -r .url <<< "$artifact")
-            size=$(jq -r .size <<< "$artifact")
-            digest="sha256:$(jq -r .sha256 <<< "$artifact")"
-            asset=$(jq -c --arg name "$name" '.[] | select(.name == $name)' <<< "$assets_json")
-            [[ -n "$asset" ]]
-            [[ "$(jq -r .browser_download_url <<< "$asset")" == "$url" ]]
-            [[ "$(jq -r .size <<< "$asset")" == "$size" ]]
-            [[ "$(jq -r .digest <<< "$asset")" == "$digest" ]]
-          done < <(jq -c '.artifacts[]' "$result")
-
-          react_native_apk_name=$(jq -er '.artifacts[] | select(.key == "reactNative") | .name' "$result")
-          react_native_apk_url=$(jq -er '.artifacts[] | select(.key == "reactNative") | .url' "$result")
-          release_url=$(jq -er .starterKit.releaseUrl "$result")
-          result_artifact="coordinated-starter-kit-$release_set_id"
-          {
-            echo "result_artifact=$result_artifact"
-            echo "result_url=$result_url"
-            echo "release_url=$release_url"
-            echo "run_url=$run_url"
-            echo "react_native_apk_name=$react_native_apk_name"
-            echo "react_native_apk_url=$react_native_apk_url"
-          } >> "$GITHUB_OUTPUT"
-
-      - uses: actions/upload-artifact@v4
-        if: needs.plan.outputs.dry_run != 'true'
-        with:
-          name: ${{ steps.coordinates.outputs.result_artifact }}
-          path: starter-kit-result
-          if-no-files-found: error
-          retention-days: 90
-
-      - name: Summarize Starter Kit release
-        if: needs.plan.outputs.dry_run != 'true'
-        run: |
-          {
-            echo "## Starter Kit"
-            echo
-            echo "- Result: ${{ steps.coordinates.outputs.result_url }}"
-            echo "- Validation: ${{ steps.coordinates.outputs.run_url }}"
-            echo "- React Native APK: ${{ steps.coordinates.outputs.react_native_apk_url }}"
-          } >> "$GITHUB_STEP_SUMMARY"
-
-  example-testflight:
-    name: Publish React Native example to TestFlight
-    needs: [plan, starter-kit]
-    if: needs.plan.outputs.dry_run != 'true' && needs.starter-kit.result == 'success'
-    uses: ./.github/workflows/reusable-coordinated-example-testflight.yml
-    with:
-      source_commit: ${{ needs.plan.outputs.source_commit }}
-      release_plan_artifact: ${{ needs.plan.outputs.plan_artifact }}
-      starter_kit_result_artifact: ${{ needs.starter-kit.outputs.result_artifact }}
-      testflight_group: ${{ needs.plan.outputs.example_testflight_group }}
-      testflight_audience: ${{ needs.plan.outputs.example_testflight_audience }}
     secrets: inherit
 
   finalize:
     name: Finalize immutable release bill of materials
-    needs:
-      [
-        plan,
-        cloud-v2,
-        runtime-image,
-        private-deployment,
-        ota,
-        npm,
-        sdk-native,
-        mobile,
-        engine-consumer,
-        starter-kit,
-        example-testflight,
-      ]
+    # A Mentra beta (Cloud V2, Mentra App, Engine, Bluetooth SDK) is complete
+    # when these succeed. Examples and the enterprise demo deploy independently.
+    needs: [plan, cloud-v2, runtime-image, ota, npm, sdk-native, mobile]
     if: >-
       always() &&
       needs.plan.result == 'success' &&
       needs.cloud-v2.result == 'success' &&
       needs.runtime-image.result == 'success' &&
-      (needs.private-deployment.result == 'success' ||
-        (needs.plan.outputs.cloud_environment != 'dev' && needs.private-deployment.result == 'skipped')) &&
       needs.ota.result == 'success' &&
       needs.npm.result == 'success' &&
       needs.sdk-native.result == 'success' &&
-      needs.mobile.result == 'success' &&
-      needs.engine-consumer.result == 'success' &&
-      needs.starter-kit.result == 'success' &&
-      (needs.example-testflight.result == 'success' ||
-        (needs.plan.outputs.dry_run == 'true' && needs.example-testflight.result == 'skipped'))
+      needs.mobile.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -762,53 +516,93 @@ jobs:
           name: ${{ needs.plan.outputs.plan_artifact }}
           path: release-input/plan
 
+      - name: Restore finalized release result from an earlier attempt
+        id: restore-result
+        if: needs.plan.outputs.dry_run != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          artifact_name="coordinated-release-result-${{ needs.plan.outputs.release_set_id }}"
+          artifacts=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100")
+          matches=$(jq --arg name "$artifact_name" '[.artifacts[] | select(.name == $name)]' <<< "$artifacts")
+          count=$(jq 'length' <<< "$matches")
+          if (( count > 1 )); then
+            echo "Run $GITHUB_RUN_ID has multiple finalized release results; refusing an ambiguous retry." >&2
+            exit 1
+          fi
+          if (( count == 0 )); then
+            echo "restored=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ "$(jq -r '.[0].expired' <<< "$matches")" != "false" ]]; then
+            echo "The finalized release result for run $GITHUB_RUN_ID has expired; refusing to regenerate immutable assets." >&2
+            exit 1
+          fi
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$artifact_name" --dir restored-release
+          plan=release-input/plan/release-plan.json
+          plan_name=$(jq -er .artifactNames.releasePlan "$plan")
+          manifest_name=$(jq -er .artifactNames.releaseManifest "$plan")
+          cmp "$plan" "restored-release/$plan_name"
+          manifest="restored-release/$manifest_name"
+          [[ -s "$manifest" ]]
+          [[ "$(jq -er .releaseSetId "$manifest")" == "$(jq -er .releaseSetId "$plan")" ]]
+          [[ "$(jq -er .sourceCommit "$manifest")" == "${{ needs.plan.outputs.source_commit }}" ]]
+          [[ -s "restored-release/$(jq -er .artifactNames.enginePackage "$plan")" ]]
+          [[ -s restored-release/publication-results.json ]]
+          mkdir -p finalized-release
+          cp -a restored-release/. finalized-release/
+          echo "restored=true" >> "$GITHUB_OUTPUT"
+
       - uses: actions/download-artifact@v4
+        if: steps.restore-result.outputs.restored != 'true'
         with:
           name: ${{ needs.cloud-v2.outputs.result_artifact }}
           path: release-input/cloud-v2
 
       - uses: actions/download-artifact@v4
+        if: steps.restore-result.outputs.restored != 'true'
         with:
           name: ${{ needs.runtime-image.outputs.result_artifact }}
           path: release-input/runtime-image
 
       - uses: actions/download-artifact@v4
-        if: needs.plan.outputs.cloud_environment == 'dev'
-        with:
-          name: ${{ needs.private-deployment.outputs.result_artifact }}
-          path: release-input/private-deployment
-
-      - uses: actions/download-artifact@v4
+        if: steps.restore-result.outputs.restored != 'true'
         with:
           name: ${{ needs.ota.outputs.result_artifact }}
           path: release-input/ota
 
       - uses: actions/download-artifact@v4
+        if: steps.restore-result.outputs.restored != 'true'
         with:
           name: ${{ needs.plan.outputs.npm_artifact }}
           path: release-input/npm
 
       - uses: actions/download-artifact@v4
+        if: steps.restore-result.outputs.restored != 'true'
         with:
           name: ${{ needs.sdk-native.outputs.result_artifact }}
           path: release-input/sdk-native
 
-      - uses: actions/download-artifact@v4
-        with:
-          name: ${{ needs.mobile.outputs.result_artifact }}
-          path: release-input/mobile
-
-      - uses: actions/download-artifact@v4
-        if: needs.plan.outputs.dry_run != 'true'
-        with:
-          name: ${{ needs.starter-kit.outputs.result_artifact }}
-          path: release-input/starter-kit
-
-      - uses: actions/download-artifact@v4
-        if: needs.plan.outputs.dry_run != 'true'
-        with:
-          name: ${{ needs.example-testflight.outputs.result_artifact }}
-          path: release-input/example-testflight
+      - name: Download and validate complete mobile publication evidence
+        if: steps.restore-result.outputs.restored != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MOBILE_ARTIFACT: ${{ needs.mobile.outputs.result_artifact }}
+          RELEASE_SET_ID: ${{ needs.plan.outputs.release_set_id }}
+        run: |
+          set -euo pipefail
+          # The large mobile archive must finish extracting before assembly can
+          # see it. Keep the CLI's original download/extraction failure intact.
+          test ! -e release-input/mobile
+          download=$(mktemp -d release-input/.mobile-download.XXXXXX)
+          trap 'rm -rf -- "$download"' EXIT
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --name "$MOBILE_ARTIFACT" --dir "$download"
+          test -s "$download/mobile-publications.json"
+          jq -e --arg release_set "$RELEASE_SET_ID" \
+            '.releaseSetId == $release_set' "$download/mobile-publications.json" > /dev/null
+          mv "$download" release-input/mobile
 
       - name: Assemble complete publication evidence
         id: results
@@ -818,50 +612,35 @@ jobs:
           plan=release-input/plan/release-plan.json
           identity=$(jq -er .releaseIdentity "$plan")
           tag=$(jq -er .artifactContainerTag "$plan")
-          asg_selection="release-input/ota/release-assets/$(jq -er .artifactNames.asgSelection "$plan")"
-          test -f "$asg_selection"
-          engine_package=$(find release-input/npm -type f -name 'mentra-engine-*.tgz' -print -quit)
-          test -n "$engine_package"
-          starter_kit_args=()
-          private_deployment_args=()
-          if [[ "${{ needs.plan.outputs.cloud_environment }}" == "dev" ]]; then
-            private_deployment_args=(
-              --private-deployment release-input/private-deployment/private-deployment.json
-            )
+          plan_name=$(jq -er .artifactNames.releasePlan "$plan")
+          manifest_name=$(jq -er .artifactNames.releaseManifest "$plan")
+          engine_name=$(jq -er .artifactNames.enginePackage "$plan")
+          if [[ "${{ steps.restore-result.outputs.restored }}" != "true" ]]; then
+            asg_selection="release-input/ota/release-assets/$(jq -er .artifactNames.asgSelection "$plan")"
+            test -f "$asg_selection"
+            engine_package=$(find release-input/npm -type f -name 'mentra-engine-*.tgz' -print -quit)
+            test -n "$engine_package"
+            node .github/scripts/assemble-coordinated-release-results.mjs \
+              --plan "$plan" \
+              --ota release-input/ota/ota-result.json \
+              --npm release-input/npm/npm-publications.json \
+              --native release-input/sdk-native/sdk-native-publications.json \
+              --mobile release-input/mobile/mobile-publications.json \
+              --cloud release-input/cloud-v2/cloud-v2-deployment.json \
+              --runtime-image release-input/runtime-image/runtime-image-publication.json \
+              --asg-selection "$asg_selection" \
+              --engine-package "$engine_package" \
+              --release-asset-base-url "https://artifactscdn.mentraglass.com/${GITHUB_REPOSITORY}/releases/$tag" \
+              --output finalized-release/publication-results.json
+            cp "$plan" "finalized-release/$plan_name"
+            cp "$engine_package" "finalized-release/$engine_name"
           fi
-          if [[ "${{ needs.plan.outputs.dry_run }}" != "true" ]]; then
-            starter_kit_result=$(find release-input/starter-kit -type f -name 'starter-kit-release-*.json' -print -quit)
-            example_testflight=$(find release-input/example-testflight -type f -name 'example-testflight-publication.json' -print -quit)
-            test -n "$starter_kit_result"
-            test -n "$example_testflight"
-            starter_kit_args=(
-              --starter-kit "$starter_kit_result"
-              --starter-kit-result-url "${{ needs.starter-kit.outputs.result_url }}"
-              --example-testflight "$example_testflight"
-            )
-          fi
-          node .github/scripts/assemble-coordinated-release-results.mjs \
-            --plan "$plan" \
-            --ota release-input/ota/ota-result.json \
-            --npm release-input/npm/npm-publications.json \
-            --native release-input/sdk-native/sdk-native-publications.json \
-            --mobile release-input/mobile/mobile-publications.json \
-            --cloud release-input/cloud-v2/cloud-v2-deployment.json \
-            --runtime-image release-input/runtime-image/runtime-image-publication.json \
-            "${private_deployment_args[@]}" \
-            "${starter_kit_args[@]}" \
-            --asg-selection "$asg_selection" \
-            --engine-package "$engine_package" \
-            --release-asset-base-url "https://github.com/${GITHUB_REPOSITORY}/releases/download/$tag" \
-            --output finalized-release/publication-results.json
-          cp "$plan" "finalized-release/$(jq -er .artifactNames.releasePlan "$plan")"
-          cp "$engine_package" "finalized-release/$(jq -er .artifactNames.enginePackage "$plan")"
           {
             echo "tag=$tag"
             echo "identity=$identity"
-            echo "plan_name=$(jq -er .artifactNames.releasePlan "$plan")"
-            echo "manifest_name=$(jq -er .artifactNames.releaseManifest "$plan")"
-            echo "engine_name=$(jq -er .artifactNames.enginePackage "$plan")"
+            echo "plan_name=$plan_name"
+            echo "manifest_name=$manifest_name"
+            echo "engine_name=$engine_name"
           } >> "$GITHUB_OUTPUT"
 
       - name: Resolve and verify the exact release container
@@ -880,7 +659,7 @@ jobs:
           echo "release_id=${{ needs.plan.outputs.release_id }}" >> "$GITHUB_OUTPUT"
 
       - name: Finalize release manifest
-        if: needs.plan.outputs.dry_run != 'true'
+        if: needs.plan.outputs.dry_run != 'true' && steps.restore-result.outputs.restored != 'true'
         run: >-
           node .github/scripts/finalize-release-manifest.mjs
           --plan release-input/plan/release-plan.json
@@ -888,9 +667,19 @@ jobs:
           --completed-at "$(date -u +%Y-%m-%dT%H:%M:%S.000Z)"
           --output "finalized-release/${{ steps.results.outputs.manifest_name }}"
 
+      - uses: actions/upload-artifact@v4
+        if: needs.plan.outputs.dry_run != 'true' && steps.restore-result.outputs.restored != 'true'
+        with:
+          name: coordinated-release-result-${{ needs.plan.outputs.release_set_id }}
+          path: finalized-release
+          if-no-files-found: error
+          retention-days: 90
+
       - name: Publish immutable plan, package, and manifest assets
         if: needs.plan.outputs.dry_run != 'true'
         env:
+          ARTIFACTS_R2_ACCESS_KEY_ID: ${{ secrets.ARTIFACTS_R2_ACCESS_KEY_ID }}
+          ARTIFACTS_R2_SECRET_ACCESS_KEY: ${{ secrets.ARTIFACTS_R2_SECRET_ACCESS_KEY }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -905,30 +694,34 @@ jobs:
               --repository "${{ github.repository }}"
           done
 
+      # GITHUB_TOKEN can never hold the workflows permission, so GitHub checks
+      # each new tag's workflow files against the default branch (dev). Staging
+      # has diverged far from dev, and that check times out as HTTP 403. The
+      # release coordinator App's token holds the permission and skips it.
+      - name: Mint release token
+        id: release-token
+        if: needs.plan.outputs.dry_run != 'true'
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ vars.STARTER_KIT_COORDINATOR_APP_ID }}
+          private-key: ${{ secrets.STARTER_KIT_COORDINATOR_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-workflows: write
+
       - name: Tag and verify the completed release set
         if: needs.plan.outputs.dry_run != 'true'
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.release-token.outputs.token }}
         run: |
           set -euo pipefail
           source_tag="mentra-v${{ steps.results.outputs.identity }}"
-          if ! ref=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/$source_tag" 2>/dev/null); then
-            ref=$(gh api --method POST "repos/${GITHUB_REPOSITORY}/git/refs" \
-              -f ref="refs/tags/$source_tag" \
-              -f sha="${{ needs.plan.outputs.source_commit }}")
-          fi
+          ref=$(node .github/scripts/github-release-create.mjs tag \
+            --repository "$GITHUB_REPOSITORY" --tag "$source_tag" --sha "${{ needs.plan.outputs.source_commit }}")
           [[ "$(jq -r .object.sha <<< "$ref")" == "${{ needs.plan.outputs.source_commit }}" ]]
-          url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${{ steps.results.outputs.tag }}/${{ steps.results.outputs.manifest_name }}"
+          url="https://artifactscdn.mentraglass.com/${GITHUB_REPOSITORY}/releases/${{ steps.results.outputs.tag }}/${{ steps.results.outputs.manifest_name }}"
           node .github/scripts/verify-public-release-asset.mjs \
             --file "finalized-release/${{ steps.results.outputs.manifest_name }}" \
             --url "$url"
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: coordinated-release-result-${{ needs.plan.outputs.release_set_id }}
-          path: finalized-release
-          if-no-files-found: error
-          retention-days: 90
 
       - name: Summarize completed release
         run: |
@@ -939,20 +732,108 @@ jobs:
             echo "- Source: \`${{ needs.plan.outputs.source_commit }}\`"
             echo "- Cloud deployment: \`$(jq -er .cloud.deploymentId finalized-release/publication-results.json 2>/dev/null || echo validated-only)\`"
             echo "- Runtime image: \`$(jq -er '.runtimeImage.reference // "validated-only"' finalized-release/publication-results.json)\`"
-            if [[ "${{ needs.plan.outputs.cloud_environment }}" == "dev" ]]; then
-              echo "- Private deployment Runtime: \`$(jq -er '.privateDeployment.azure.revision // "validated-only"' finalized-release/publication-results.json)\`"
-            fi
             echo "- OTA manifest: ${{ needs.ota.outputs.manifest_url }}"
             echo "- Dry run: \`${{ needs.plan.outputs.dry_run }}\`"
             if [[ "${{ needs.plan.outputs.dry_run }}" != "true" ]]; then
-              echo "- GitHub release: https://github.com/${GITHUB_REPOSITORY}/releases/tag/${{ steps.results.outputs.tag }}"
+              echo "- GitHub release: https://github.com/${GITHUB_REPOSITORY}/releases/tag/mentra-v${{ steps.results.outputs.identity }}"
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
+  # The one writer of the dev or beta download page: after finalize and the
+  # examples, so the page lists the example apps when they were published.
+  release-page:
+    name: Publish versioned release download page
+    needs: [plan, finalize, examples]
+    if: always() && needs.plan.outputs.dry_run != 'true' && needs.finalize.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      # Retry page creation from archived, completed evidence. It must never
+      # regenerate timestamps or republish immutable artifacts on a retry.
+      - uses: actions/download-artifact@v4
+        with:
+          name: coordinated-release-result-${{ needs.plan.outputs.release_set_id }}
+          path: release-page-input
+
+      # Page releases need the App token too; see "Mint release token" in finalize.
+      - name: Mint release token
+        id: release-token
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ vars.STARTER_KIT_COORDINATOR_APP_ID }}
+          private-key: ${{ secrets.STARTER_KIT_COORDINATOR_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-workflows: write
+
+      - name: Publish direct app downloads from the completed release
+        env:
+          GH_TOKEN: ${{ steps.release-token.outputs.token }}
+        run: >-
+          node .github/scripts/publish-coordinated-release-page.mjs
+          --plan "release-page-input/mentra-release-plan-${{ needs.plan.outputs.release_identity }}.json"
+          --manifest "release-page-input/mentra-release-${{ needs.plan.outputs.release_identity }}.json"
+          --examples "${{ needs.examples.result == 'success' }}"
+          --repository "${{ github.repository }}"
+
+  # The Bluetooth examples build from examples/bluetooth at the release's
+  # source, stamped with the same release metadata and OTA pin as the Mentra
+  # App, in parallel with the package and app builds, and upload their files
+  # to the release container. Finalize never waits for them.
+  examples:
+    name: Build the Bluetooth examples from source
+    needs: [plan, ota]
+    if: needs.plan.outputs.dry_run != 'true'
+    uses: ./.github/workflows/reusable-bluetooth-examples.yml
+    with:
+      source_commit: ${{ needs.plan.outputs.source_commit }}
+      release_plan_artifact: ${{ needs.plan.outputs.plan_artifact }}
+      ota_manifest_url: ${{ needs.ota.outputs.manifest_url }}
+      ota_manifest_sha256: ${{ needs.ota.outputs.manifest_sha256 }}
+      release_id: ${{ needs.plan.outputs.release_id }}
+      desktop: false
+    secrets: inherit
+
+  example-testflight:
+    name: Publish React Native example to TestFlight
+    needs: [plan, ota, finalize]
+    # A dry run publishes nothing to the stores.
+    if: needs.plan.outputs.dry_run != 'true'
+    uses: ./.github/workflows/reusable-coordinated-example-testflight.yml
+    with:
+      source_commit: ${{ needs.plan.outputs.source_commit }}
+      release_plan_artifact: ${{ needs.plan.outputs.plan_artifact }}
+      ota_manifest_url: ${{ needs.ota.outputs.manifest_url }}
+      ota_manifest_sha256: ${{ needs.ota.outputs.manifest_sha256 }}
+      testflight_group: ${{ needs.plan.outputs.testflight_group }}
+      testflight_audience: ${{ needs.plan.outputs.testflight_audience }}
+    secrets: inherit
+
+  example-google-play:
+    name: Publish React Native example to Google Play
+    needs: [plan, ota, finalize]
+    # A dry run publishes nothing to the stores.
+    if: needs.plan.outputs.dry_run != 'true'
+    uses: ./.github/workflows/reusable-coordinated-example-google-play.yml
+    with:
+      source_commit: ${{ needs.plan.outputs.source_commit }}
+      release_plan_artifact: ${{ needs.plan.outputs.plan_artifact }}
+      ota_manifest_url: ${{ needs.ota.outputs.manifest_url }}
+      ota_manifest_sha256: ${{ needs.ota.outputs.manifest_sha256 }}
+      release_id: ${{ needs.plan.outputs.release_id }}
+      play_track: ${{ needs.plan.outputs.play_track }}
+    secrets: inherit
+
   docs:
+    # Android docs link to the published example APK, so Play publication is
+    # not a prerequisite for this deployment.
     name: Publish release-matched documentation
-    needs: [plan, starter-kit, example-testflight, finalize]
-    if: needs.plan.result == 'success' && needs.starter-kit.result == 'success' && needs.example-testflight.result == 'success' && needs.finalize.result == 'success' && needs.plan.outputs.dry_run != 'true'
+    needs: [plan, examples, example-testflight]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:
@@ -974,11 +855,6 @@ jobs:
         with:
           name: ${{ needs.plan.outputs.plan_artifact }}
           path: release-input/plan
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: ${{ needs.starter-kit.outputs.result_artifact }}
-          path: release-input/starter-kit
 
       - uses: actions/download-artifact@v4
         with:
@@ -1014,7 +890,7 @@ jobs:
           --source mintlify-docs
           --output "$RUNNER_TEMP/mentraos-docs-source"
           --plan release-input/plan/release-plan.json
-          --starter-kit "$(find release-input/starter-kit -type f -name 'starter-kit-release-*.json' -print -quit)"
+          --example-apk-url "${{ needs.examples.outputs.react_native_url }}"
           --example-testflight "$(find release-input/example-testflight -type f -name 'example-testflight-publication.json' -print -quit)"
           --repository "${{ github.repository }}"
 
@@ -1027,7 +903,7 @@ jobs:
       - name: Prepare and verify the Cloudflare Pages artifact
         env:
           RELEASE_IDENTITY: ${{ needs.plan.outputs.release_identity }}
-          EXAMPLE_APK_URL: ${{ needs.starter-kit.outputs.react_native_apk_url }}
+          EXAMPLE_APK_URL: ${{ needs.examples.outputs.react_native_url }}
           EXAMPLE_IOS_URL: ${{ needs.example-testflight.outputs.install_url }}
         run: |
           set -euo pipefail
@@ -1101,7 +977,7 @@ jobs:
         env:
           DOCS_URL: ${{ steps.target.outputs.docs_url }}
           RELEASE_IDENTITY: ${{ needs.plan.outputs.release_identity }}
-          EXAMPLE_APK_URL: ${{ needs.starter-kit.outputs.react_native_apk_url }}
+          EXAMPLE_APK_URL: ${{ needs.examples.outputs.react_native_url }}
           EXAMPLE_IOS_URL: ${{ needs.example-testflight.outputs.install_url }}
         run: |
           set -euo pipefail
@@ -1142,10 +1018,11 @@ jobs:
         npm,
         sdk-native,
         mobile,
-        engine-consumer,
-        starter-kit,
-        example-testflight,
         finalize,
+        release-page,
+        examples,
+        example-testflight,
+        example-google-play,
         docs,
       ]
     if: always() && github.event_name == 'push'
@@ -1156,17 +1033,35 @@ jobs:
       - name: Post coordinated release result
         continue-on-error: true
         env:
+          GH_TOKEN: ${{ github.token }}
           STAGING_SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_NIGHTLY_BUILDS }}
           DEV_SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_DEV_BUILDS }}
+          RELEASE_PAGE_RESULT: ${{ needs.release-page.result }}
+          EXAMPLES_RESULT: ${{ needs.examples.result }}
+          EXAMPLE_APK_URL: ${{ needs.examples.outputs.react_native_url }}
+          EXAMPLE_TESTFLIGHT_RESULT: ${{ needs.example-testflight.result }}
+          EXAMPLE_TESTFLIGHT_INSTALL_URL: ${{ needs.example-testflight.outputs.install_url }}
+          EXAMPLE_GOOGLE_PLAY_RESULT: ${{ needs.example-google-play.result }}
+          EXAMPLE_GOOGLE_PLAY_INSTALL_URL: ${{ needs.example-google-play.outputs.install_url }}
+          DOCS_RESULT: ${{ needs.docs.result }}
+          DOCS_URL: ${{ needs.docs.outputs.docs_url }}
           BRANCH: ${{ github.ref_name }}
           REPOSITORY: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
           SHA: ${{ github.sha }}
           COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
           COMMIT_AUTHOR: ${{ github.event.head_commit.author.name }}
           RELEASE_IDENTITY: ${{ needs.plan.outputs.release_identity }}
           PLAY_TRACK: ${{ needs.plan.outputs.play_track }}
+          UPLOAD_GOOGLE_PLAY: ${{ needs.plan.outputs.upload_google_play }}
+          PLAY_INSTALL_URL: ${{ needs.mobile.outputs.play_install_url }}
+          ANDROID_VERSION_CODE: ${{ needs.mobile.outputs.android_version_code }}
+          IOS_BUILD_NUMBER: ${{ needs.mobile.outputs.ios_build_number }}
           TESTFLIGHT_GROUP: ${{ needs.plan.outputs.testflight_group }}
+          TESTFLIGHT_DISTRIBUTION_STATUS: ${{ needs.mobile.outputs.testflight_distribution_status }}
+          TESTFLIGHT_INSTALL_URL: ${{ needs.mobile.outputs.testflight_install_url }}
+          TESTFLIGHT_REVIEW_STATE: ${{ needs.mobile.outputs.testflight_review_state }}
           PLAN_RESULT: ${{ needs.plan.result }}
           CLOUD_V2_RESULT: ${{ needs.cloud-v2.result }}
           RUNTIME_IMAGE_RESULT: ${{ needs.runtime-image.result }}
@@ -1177,24 +1072,145 @@ jobs:
           MOBILE_RESULT: ${{ needs.mobile.result }}
           ANDROID_RESULT: ${{ needs.mobile.outputs.android_result }}
           IOS_RESULT: ${{ needs.mobile.outputs.ios_result }}
-          ENGINE_RESULT: ${{ needs.engine-consumer.result }}
-          STARTER_KIT_RESULT: ${{ needs.starter-kit.result }}
-          EXAMPLE_TESTFLIGHT_RESULT: ${{ needs.example-testflight.result }}
           FINALIZE_RESULT: ${{ needs.finalize.result }}
-          DOCS_RESULT: ${{ needs.docs.result }}
-          DOCS_URL: ${{ needs.docs.outputs.docs_url }}
           APK_NAME: ${{ needs.mobile.outputs.apk_name }}
           IPA_NAME: ${{ needs.mobile.outputs.ipa_name }}
-          MOBILE_ASSET_BASE_URL: ${{ needs.mobile.outputs.asset_base_url }}
+          MOBILE_APK_URL: ${{ needs.mobile.outputs.apk_url }}
+          IPHONE_MANIFEST_URL: ${{ needs.mobile.outputs.iphone_manifest_url }}
+          IPHONE_SHARE_URL: ${{ needs.mobile.outputs.iphone_share_url }}
+          MAC_URL: ${{ needs.mobile.outputs.mac_url }}
+          OTA_MANIFEST_URL: ${{ needs.ota.outputs.manifest_url }}
+          MOBILE_IPA_URL: ${{ needs.mobile.outputs.ipa_url }}
           ASG_APK_NAME: ${{ needs.ota.outputs.asg_apk_name }}
           ASG_APK_URL: ${{ needs.ota.outputs.asg_apk_url }}
-          STARTER_KIT_APK_NAME: ${{ needs.starter-kit.outputs.react_native_apk_name }}
-          STARTER_KIT_APK_URL: ${{ needs.starter-kit.outputs.react_native_apk_url }}
-          STARTER_KIT_RELEASE_URL: ${{ needs.starter-kit.outputs.release_url }}
-          STARTER_KIT_RUN_URL: ${{ needs.starter-kit.outputs.run_url }}
-          EXAMPLE_TESTFLIGHT_DISTRIBUTION_STATUS: ${{ needs.example-testflight.outputs.distribution_status }}
-          EXAMPLE_TESTFLIGHT_INSTALL_URL: ${{ needs.example-testflight.outputs.install_url }}
-          EXAMPLE_TESTFLIGHT_REVIEW_STATE: ${{ needs.example-testflight.outputs.review_state }}
-          EXAMPLE_TESTFLIGHT_MARKETING_VERSION: ${{ needs.example-testflight.outputs.marketing_version }}
-          EXAMPLE_TESTFLIGHT_BUILD_NUMBER: ${{ needs.example-testflight.outputs.build_number }}
-        run: .github/scripts/notify-coordinated-release-slack.sh
+        run: node .github/scripts/release-slack-post.mjs
+
+
+  # The npm family of a Mentra monorepo dev, beta or production release,
+  # dispatched by its release-npm.yml with the release plan already in the
+  # family container: the plan is read back and checked against the payload,
+  # the source commit must be on dev (a dev release), staging (a beta) or main
+  # (production X.Y.Z, to latest), then the same reusable job as this
+  # workflow's own releases publishes from that commit. Its npm-publications.json goes to the family
+  # container as monorepo-npm-publications-<identity>-<request id>.json (one
+  # per request, so a retry never collides), which the monorepo reads once this run (found by the intent job's name) succeeds.
+  monorepo-npm-intent:
+    name: npm for monorepo request ${{ github.event.client_payload.request_id }}
+    if: github.event_name == 'repository_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      source_commit: ${{ steps.intent.outputs.source_commit }}
+      plan_artifact: ${{ steps.intent.outputs.plan_artifact }}
+      result_artifact: ${{ steps.intent.outputs.result_artifact }}
+      ota_manifest_url: ${{ steps.intent.outputs.ota_manifest_url }}
+      ota_manifest_sha256: ${{ steps.intent.outputs.ota_manifest_sha256 }}
+      identity: ${{ steps.intent.outputs.identity }}
+      release_id: ${{ steps.intent.outputs.release_id }}
+      request_id: ${{ steps.intent.outputs.request_id }}
+    steps:
+      - name: Validate the request and read back the plan
+        id: intent
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PAYLOAD: ${{ toJSON(github.event.client_payload) }}
+        run: |
+          set -euo pipefail
+          field() { jq -er --arg k "$1" '.[$k] | strings' <<<"$PAYLOAD"; }
+          request_id=$(field request_id)
+          identity=$(field identity)
+          source_commit=$(field source_commit)
+          plan_url=$(field plan_url)
+          plan_sha256=$(field plan_sha256)
+          ota_url=$(field ota_manifest_url)
+          ota_sha256=$(field ota_manifest_sha256)
+          release_id=$(field release_id)
+          # Dev and beta share their base version's mentra-builds-v<X.Y.Z>;
+          # production has its own mentra-v<X.Y.Z>.
+          container='^https://artifactscdn\.mentraglass\.com/Mentra-Community/MentraOS/releases/mentra-(builds-)?v[0-9]+\.[0-9]+\.[0-9]+/[A-Za-z0-9._-]+\.json$'
+          [[ "$request_id" =~ ^[0-9]+-[0-9]+$ ]] || { echo "::error::Bad request_id"; exit 1; }
+          [[ "$identity" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-(dev|beta)\.[0-9]+)?$ ]] || { echo "::error::Not a release identity: $identity"; exit 1; }
+          case "${BASH_REMATCH[2]}" in
+            dev) branch=dev ;;
+            beta) branch=staging ;;
+            *) branch=main ;;
+          esac
+          [[ "$source_commit" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Bad source_commit"; exit 1; }
+          [[ "$release_id" =~ ^[0-9]+$ ]] || { echo "::error::Bad release_id"; exit 1; }
+          [[ "$plan_url" =~ $container && "$ota_url" =~ $container ]] || { echo "::error::Plan and OTA manifest must be in a family container"; exit 1; }
+          [[ "$plan_sha256" =~ ^[0-9a-f]{64}$ && "$ota_sha256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::Bad sha256"; exit 1; }
+          status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$source_commit...$branch" -q .status)
+          [[ "$status" == identical || "$status" == ahead ]] || { echo "::error::$source_commit is not on $branch ($status)"; exit 1; }
+          mkdir -p release-intent
+          curl -fsSL --retry 3 -o release-intent/release-plan.json "$plan_url"
+          echo "$plan_sha256  release-intent/release-plan.json" | sha256sum -c -
+          jq -e --arg identity "$identity" --arg commit "$source_commit" \
+            '.releaseIdentity == $identity and .sourceCommit == $commit' release-intent/release-plan.json >/dev/null ||
+            { echo "::error::The plan does not match the request"; exit 1; }
+          container_tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" -q .tag_name)
+          jq -e --arg tag "$container_tag" '.artifactContainerTag == $tag' release-intent/release-plan.json >/dev/null &&
+            [[ "$plan_url" == */releases/$container_tag/* ]] ||
+            { echo "::error::Release $release_id is not the plan's family container"; exit 1; }
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/ota.json" "$ota_url"
+          echo "$ota_sha256  $RUNNER_TEMP/ota.json" | sha256sum -c -
+          {
+            echo "source_commit=$source_commit"
+            echo "plan_artifact=monorepo-npm-plan-$request_id"
+            echo "result_artifact=monorepo-npm-result-$request_id"
+            echo "ota_manifest_url=$ota_url"
+            echo "ota_manifest_sha256=$ota_sha256"
+            echo "identity=$identity"
+            echo "release_id=$release_id"
+            echo "request_id=$request_id"
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.intent.outputs.plan_artifact }}
+          path: release-intent/release-plan.json
+          if-no-files-found: error
+          retention-days: 7
+
+  monorepo-npm:
+    name: Publish the monorepo release's npm family
+    needs: monorepo-npm-intent
+    uses: ./.github/workflows/reusable-coordinated-npm.yml
+    with:
+      source_commit: ${{ needs.monorepo-npm-intent.outputs.source_commit }}
+      release_plan_artifact: ${{ needs.monorepo-npm-intent.outputs.plan_artifact }}
+      members: all
+      result_artifact: ${{ needs.monorepo-npm-intent.outputs.result_artifact }}
+      ota_manifest_url: ${{ needs.monorepo-npm-intent.outputs.ota_manifest_url }}
+      ota_manifest_sha256: ${{ needs.monorepo-npm-intent.outputs.ota_manifest_sha256 }}
+      dry_run: false
+    secrets: inherit
+
+  monorepo-npm-record:
+    name: Publish the monorepo npm record
+    needs: [monorepo-npm-intent, monorepo-npm]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.monorepo-npm-intent.outputs.result_artifact }}
+          path: release-output
+      - name: Publish npm-publications.json to the family container
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACTS_R2_ACCESS_KEY_ID: ${{ secrets.ARTIFACTS_R2_ACCESS_KEY_ID }}
+          ARTIFACTS_R2_SECRET_ACCESS_KEY: ${{ secrets.ARTIFACTS_R2_SECRET_ACCESS_KEY }}
+          IDENTITY: ${{ needs.monorepo-npm-intent.outputs.identity }}
+          RELEASE_ID: ${{ needs.monorepo-npm-intent.outputs.release_id }}
+          REQUEST_ID: ${{ needs.monorepo-npm-intent.outputs.request_id }}
+        run: |
+          set -euo pipefail
+          name="monorepo-npm-publications-$IDENTITY-$REQUEST_ID.json"
+          node .github/scripts/publish-immutable-release-asset.mjs \
+            --file release-output/npm-publications.json --name "$name" \
+            --release-id "$RELEASE_ID" --repository "$GITHUB_REPOSITORY"

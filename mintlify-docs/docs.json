@@ -3,11 +3,11 @@
   "theme": "aspen",
   "name": "MentraOS",
   "variables": {
-    "release-version": "3.2.0",
-    "release-artifacts-url": "https://github.com/Mentra-Community/MentraOS/releases/tag/mentra-v3.2.0",
+    "release-version": "3.6.0",
+    "release-artifacts-url": "https://github.com/Mentra-Community/MentraOS/releases/tag/mentra-v3.6.0",
     "example-app-download-label": "Browse React Native example APK releases",
-    "example-app-url": "https://github.com/Mentra-Community/Mentra-Bluetooth-SDK-Starter-Kit/releases",
-    "example-app-ios-url": "https://appstoreconnect.apple.com/teams/52733bd2-726b-4742-b1e2-1cfc0174c696/apps/6792839366/testflight/groups/1b1daeae-9175-4020-9c1b-52fd6b14cc49"
+    "example-app-url": "https://github.com/Mentra-Community/MentraOS/releases",
+    "example-app-ios-url": "https://testflight.apple.com/join/NpSqBZnA"
   },
   "colors": {
     "primary": "#00b869",
@@ -41,6 +41,7 @@
               "app-devs/getting-started/quickstart",
               "app-devs/getting-started/example-apps",
               "app-devs/getting-started/distribution",
+              "app-devs/getting-started/publish",
               "app-devs/getting-started/ai-ide-integration"
             ]
           },
@@ -57,7 +58,11 @@
           {
             "group": "UI Layer",
             "icon": "browser",
-            "pages": ["app-devs/core-concepts/webviews/react-webviews", "app-devs/core-concepts/webviews/safe-areas"]
+            "pages": [
+              "app-devs/core-concepts/webviews/react-webviews",
+              "app-devs/core-concepts/webviews/safe-areas",
+              "app-devs/core-concepts/webviews/back-navigation"
+            ]
           },
           {
             "group": "Display",
@@ -92,7 +97,8 @@
             "pages": [
               "app-devs/core-concepts/camera/photos",
               "app-devs/core-concepts/camera/videos",
-              "app-devs/core-concepts/stream"
+              "app-devs/core-concepts/stream",
+              "app-devs/core-concepts/stream-preview"
             ]
           },
           {
@@ -100,6 +106,8 @@
             "icon": "mobile",
             "pages": [
               "app-devs/core-concepts/phone",
+              "app-devs/core-concepts/contacts",
+              "app-devs/core-concepts/profile",
               "app-devs/core-concepts/system",
               "app-devs/core-concepts/permissions"
             ]
@@ -111,7 +119,9 @@
               "app-devs/core-concepts/storage",
               "app-devs/core-concepts/blob",
               "app-devs/core-concepts/auth",
-              "app-devs/core-concepts/cloud"
+              "app-devs/core-concepts/sign-in-with-mentra",
+              "app-devs/core-concepts/cloud",
+              "app-devs/core-concepts/telemetry"
             ]
           },
           {
@@ -131,6 +141,7 @@
               "bluetooth-sdk/overview",
               "bluetooth-sdk/quickstart",
               "bluetooth-sdk/build-from-scratch",
+              "bluetooth-sdk/pairing",
               "bluetooth-sdk/software-update",
               "bluetooth-sdk/ai-ide-integration"
             ]
@@ -203,12 +214,7 @@
         "label": "Support",
         "href": "https://discord.gg/5ukNvkEAqT"
       }
-    ],
-    "primary": {
-      "type": "button",
-      "label": "Developer Portal",
-      "href": "https://console.mentra.glass"
-    }
+    ]
   },
   "contextual": {
     "options": ["copy", "view", "chatgpt", "claude", "perplexity", "cursor", "vscode"]

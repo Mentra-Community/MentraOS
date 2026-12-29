@@ -1,0 +1,311 @@
+---
+title: "Publish your miniapp"
+description: "Host your miniapp at an HTTPS URL and share it."
+icon: "rocket"
+---
+
+import BetaNote from '/snippets/beta-note.mdx'
+
+<BetaNote />
+
+A published miniapp is a folder of files on a website you control. There is no
+upload step and no account to create: the Mentra App installs a miniapp from its
+URL, and keeps it up to date from the same URL.
+
+## 1. Pack it
+
+From your project, run:
+
+```bash
+mentra-miniapp pack
+```
+
+(In a scaffolded project, `bun run pack` does the same. The `mentra` CLI's
+`mentra pack` is the same command.) It builds your miniapp and writes `build/`:
+
+| File | What it is |
+|---|---|
+| `<packageName>-<version>-<hash>.zip` | The bundle. `<hash>` is the first 8 hex digits of its SHA-256, so every build has its own file name. ZIPs of earlier builds stay beside it. |
+| `miniapp.json` | Your `miniapp.json` plus `bundle: {url, sha256}`, naming the ZIP and its SHA-256, and `versions`, the [versions people can pin](#versions-people-can-pin). |
+| The icon, such as `icon.png` | The file your `miniapp.json` `icon` names. |
+
+Your own `miniapp.json` must not declare `bundle` or `versions`; `pack` adds them
+to the copy it writes. See the [CLI reference](/app-devs/reference/cli#pack) for
+signing.
+
+To try the packed build on a phone before you upload it, run
+`bunx @mentra/cli dev --env prod --production`: it serves the same ZIP from your computer.
+See the [CLI reference](/app-devs/reference/cli#production-build).
+
+## 2. Host it
+
+Upload the contents of `build/` to any static host that serves HTTPS: GitHub
+Pages, Cloudflare Pages or R2, S3, or a plain web server. The folder's URL is
+your **miniapp URL**, for example `https://notes.example.com/`.
+
+For each release:
+
+1. Run `mentra-miniapp pack`.
+2. Upload the new ZIP first, and `miniapp.json` last, so your URL never names a
+   ZIP that isn't there yet. A ZIP never changes once published; each build is
+   a new file.
+
+The Mentra App updates an installed miniapp when the ZIP your URL names is not
+the one it has: it compares the ZIP's SHA-256, never the version. So a change
+reaches phones whether or not you bump `version` in `miniapp.json`, which is
+there for people to read (a semantic version, such as `1.4.2`). The same files
+always pack to the same ZIP, so packing unchanged code again updates nobody. To
+roll back, pack the earlier code again and upload it, or point `bundle` in the
+served `miniapp.json` back at the earlier ZIP.
+
+Have your host send an `ETag` or `Last-Modified` header. The Mentra App asks
+for `miniapp.json` conditionally, so an unchanged miniapp costs one small `304`
+response.
+
+### Versions people can pin
+
+A workspace can hold its phones on one version of your miniapp while you publish
+newer ones. A pinned phone looks that version up in the `versions` list of your
+`miniapp.json`, which `pack` writes:
+
+```json miniapp.json
+{
+  "packageName": "com.example.notes",
+  "version": "0.3.5",
+  "bundle": {"url": "com.example.notes-0.3.5-9f2c0e1a.zip", "sha256": "9f2c0e1a…"},
+  "versions": [
+    {"version": "0.3.5", "url": "com.example.notes-0.3.5-9f2c0e1a.zip", "sha256": "9f2c0e1a…"},
+    {"version": "0.3.4", "url": "com.example.notes-0.3.4-41ab77c3.zip", "sha256": "41ab77c3…"}
+  ]
+}
+```
+
+`bundle` is the latest build: what a phone without a pin runs. `versions` has
+one entry per version, highest version first, and at most 50; past that, the
+lowest versions leave the list. A miniapp without the list can't be pinned, and
+nothing else about it changes.
+
+- **Keep the old ZIPs online if you want them pinnable.** Every version in the
+  list needs its ZIP at your URL for as long as it is listed. A host you upload
+  files to, such as R2 or S3, keeps them unless you delete them. A host that
+  replaces the whole site on each deploy, such as GitHub Pages or Cloudflare
+  Pages, serves only what the deploy holds: keep `build/` from one pack to the
+  next and deploy all of it. A version whose ZIP is gone can no longer be
+  installed by a phone pinned to it.
+- **Tell `pack` what is already published.** `pack` adds the version it packed
+  and keeps the others. On your own computer it takes them from `build/`, from
+  the last pack, and lists only versions whose ZIPs are still there. A CI
+  checkout starts without `build/`, so pass your miniapp URL there:
+
+  ```bash
+  mentra-miniapp pack --url https://notes.example.com/
+  ```
+
+  `pack` then reads the `miniapp.json` your URL serves and keeps its versions.
+  If it can't read it, it stops and writes nothing, so a failed read never
+  publishes a shorter list. The first time, when your URL answers `404`, it
+  starts a new list.
+- **A version is one build.** Packing other bytes under a version already
+  listed replaces that version's entry with the new hash. Phones without a pin
+  update. A phone pinned to that version keeps the build it has, and the
+  workspace sees a pin that can't be met, because a pin never moves a phone to
+  code nobody chose. Give a version you want pinnable for good a number you
+  don't publish twice.
+
+## 3. Match the package name to your domain
+
+A package name is your miniapp's identity, so it can only be served from a
+domain that owns it. The name must start with the reversed registrable domain of
+the URL, plus at least one more part:
+
+| Served from | May use |
+|---|---|
+| `notes.example.com` | `com.example.*` |
+| `alice.github.io` | `io.github.alice.*` |
+| `tools.acme.co.uk` | `uk.co.acme.*` |
+
+- A hyphen in a domain label is an underscore in the package name:
+  `my-site.com` may use `com.my_site.*`.
+- A domain whose labels can't become package-name parts, such as a label that
+  starts with a digit, can't serve a miniapp.
+- Internationalized domains are written in their `xn--` form.
+- `com.mentra.*` is reserved for Mentra's own domain, `mentraglass.com`.
+
+The Mentra App checks this on every install and update. A miniapp that breaks it
+doesn't install: "This miniapp's name doesn't match its website."
+
+**Moving.** A permanent redirect (`301` or `308`) from your miniapp URL to
+another HTTPS URL on the same registrable domain moves the miniapp, and
+installed copies update from the new URL. Moving to another domain means a new
+package name.
+
+## 4. Share it
+
+Your miniapp URL is how you share it. Send it to someone and tell them to paste
+it into the search bar on the Mentra App's Home ("Search or type URL"): the
+miniapp opens, and it is on their Home from then on. Nothing needs approving
+first, and the link works the moment your host serves it.
+
+For a link people can tap, on a web page, in a message or as a QR code, use
+`https://apps.mentraglass.com/open?url=<your miniapp URL>`: it installs your
+miniapp and opens it in the Mentra App.
+
+The Mentra App still asks for the permissions your miniapp requires.
+
+### Get found in search
+
+People who don't have your link find miniapps by name, in the same search bar.
+To appear there, submit your miniapp URL once:
+
+1. Sign in to [Mentra Console](https://console.mentraglass.com/miniapps) with
+   your Mentra account and open **Submit miniapp**.
+2. Paste your miniapp URL and choose **Submit**.
+3. Mentra reviews it, to keep spam and harmful content out. Once approved, it
+   shows in the Mentra App's search and on
+   [apps.mentraglass.com](https://apps.mentraglass.com).
+
+The listing is your own `name`, `description` and `icon` from `miniapp.json`;
+there is nothing else to fill in. A miniapp is reviewed only once: new code and
+later changes to the listing need no review. After you publish a new version,
+phones update and the listing updates by itself, usually within a few hours. To
+update the listing right away, submit your miniapp URL again.
+
+Installed miniapps check for a new build when the Mentra App starts, when it
+comes to the foreground, when a miniapp opens, and every 15 minutes while it
+runs. A miniapp that isn't running updates with nothing to answer. Opening one
+waits for its check behind its splash, for up to 5 seconds, and a new build
+installs before your miniapp shows, for up to 30 seconds more, while the
+splash says "Updating…"; past either limit the installed build opens. Only a
+miniapp that is already running is asked "Update {name}?", because updating
+restarts it.
+
+## Age rating and listing
+
+Two optional fields in `miniapp.json` describe your miniapp to people.
+
+```json miniapp.json
+{
+  "ageRating": "13+",
+  "listing": { "category": "productivity" }
+}
+```
+
+- **`ageRating`** is one of `4+`, `9+`, `13+`, `16+` or `18+`. A miniapp rated
+  above the Mentra App's own App Store rating installs or opens only for a
+  person who has told the Mentra App they are old enough. Without `ageRating`
+  a miniapp is never gated. A value that isn't one of the five counts as
+  `18+`.
+- **`listing`** holds the category for the Mentra Miniapp Store. The rest of a
+  listing comes from fields you already have: `name`, `description` and `icon`.
+  A listing has no screenshots.
+
+## Private miniapps
+
+A miniapp's server can decide who gets its files, the way a website decides who
+gets its pages. Use `@mentra/auth` on the server that hosts them, with a worker
+in front of the static files if your host is only static:
+
+```ts
+import { createMentraAuth } from "@mentra/auth";
+import { serveStatic } from "hono/bun";
+
+const mentraAuth = createMentraAuth({ packageName: "com.example.tools" });
+
+app.use(
+  "/tools/*",
+  mentraAuth.miniappFiles({
+    authorize: (session) => session.workspaceId === "ws_your_workspace",
+  }),
+);
+app.use("/tools/*", serveStatic({ root: "./public" }));
+```
+
+- A request without a valid Mentra token gets `401` with
+  `WWW-Authenticate: Bearer realm="mentra", package="<packageName>"`. The
+  Mentra App answers with a token for that package only, and retries. A server
+  that never asks is public, and the Mentra App sends it no account, token or
+  cookie.
+- A token your `authorize` function refuses gets `403`. Only `true` admits a
+  request.
+- `session.workspaceId` names the person's workspace only when that workspace
+  assigned your miniapp through Fleet; otherwise it is `null`.
+- Admitted responses are marked `Cache-Control: private`, so shared caches never
+  serve a gated file to someone else.
+
+Often the ZIP doesn't need hiding. A miniapp that keeps its secrets in its
+backend can be an ordinary miniapp whose backend checks `workspaceId`.
+
+## Build against your own machine
+
+One command serves your project from your computer:
+
+```bash
+bunx @mentra/cli@dev dev --env prod --backend-port 3150   # --backend-port: your backend, if it runs on this computer
+```
+
+`--env prod` is the Mentra App everyone uses, from the App Store and Google
+Play: use it. `staging` and `dev` are Mentra's own test environments, for
+Mentra's beta and development builds of the app; `--env dev` doesn't mean "for
+development". The CLI never picks one for you. Run it with the environment of the Mentra App on your phone.
+
+The first time, it signs you in to that environment in your browser (or sign in
+ahead of time with `bunx @mentra/cli@dev login --env prod`). The Mentra App installs
+your build like any miniapp URL and, when you save, installs the new build and
+restarts the miniapp. `dev --production` serves the production build the same
+way, without watching for saves: the phone takes a new build the next time the
+miniapp opens. See the [CLI reference](/app-devs/reference/cli#dev).
+
+`dev` opens your build at a Mentra address, `https://mentra.run/<tunnel>/`,
+and prints a link that opens it in the Mentra App from any network the phone
+has, cellular included. It also prints a QR of its local-network URL,
+`http://<your-lan-ip>:<port>/`, for a phone on the same Wi-Fi. Saves reload through it, and your backend is at
+`<address>__backend/`. When your `backendUrl` setting's default names a
+variable (`"${EXAMPLE_BACKEND_URL}"`), `dev` sets it to that address for the
+build. Only your own Mentra
+account reaches that address, from the Mentra App you're signed in to: the
+relay checks every request, and your computer opens no port. The address stays
+the same for you and that package, so the phone keeps its install.
+
+To let someone else try it, run `dev --share` and send them the link: anyone
+who has it reaches your dev server and your backend from a Mentra App signed in
+to any account. Without `--share`, the address is yours alone again.
+
+An Android phone can also use a cable: `dev --usb`.
+
+Avoid a public tunnel (`cloudflared`, `ngrok`): anyone with its address
+reaches your dev server, and a public address isn't a local build: its package
+name must [match the domain](#3-match-the-package-name-to-your-domain).
+
+Nothing vouches for a local build's package name, so a local build could claim
+any name. Two rules make that useless:
+
+- A local build keeps its data apart from any other install of the same package
+  name.
+- The miniapp tokens it gets are marked as a local build's, and `@mentra/auth`
+  refuses them unless your backend allows local builds. Turn that on for your
+  development backend only:
+
+```bash
+MENTRA_AUTH_ALLOW_LOCAL_BUILDS=true
+```
+
+or `createMentraAuth({ packageName, allowLocalBuilds: true })`. On a backend that
+allows them, `session.localBuild` is `true` for a local build, and its
+`workspaceId` is always `null`. A local build never gets system privileges.
+
+## What persists on the phone
+
+A miniapp's `session.storage`, `session.blob` and its screen's `localStorage`
+(up to 5 MB) survive restarts. See [Storage](/app-devs/core-concepts/storage#what-the-phone-keeps)
+for what the phone keeps and what it doesn't.
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Distribution" icon="upload" href="/app-devs/getting-started/distribution">
+    Versioning, signing and installing test builds on your own phones.
+  </Card>
+  <Card title="The manifest" icon="file-code" href="/app-devs/core-concepts/miniapp-manifest">
+    `ageRating`, `listing` and every other `miniapp.json` field.
+  </Card>
+</CardGroup>

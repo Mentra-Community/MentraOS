@@ -5,13 +5,26 @@
  *
  *   POST /exchange      — RFC 8693 token exchange. OEM-signed JWT (or other
  *                         supported subject token) in, Mentra access + refresh
- *                         tokens out.
+ *                         tokens out. A company session from a Microsoft token
+ *                         ends with that token, and within an hour of its
+ *                         issue; a token with less than five minutes of that
+ *                         left is refused (`invalid_grant`): the app gets a
+ *                         fresh one from MSAL and exchanges it.
  *   POST /refresh       — RFC 6749 refresh flow. Old refresh token in, fresh
- *                         access + refresh out (rotated).
+ *                         access + refresh out (rotated). A company session
+ *                         (`entra:<tid>`) is not refreshed: the app exchanges
+ *                         a fresh Microsoft token instead.
+ *   POST /discover      — `{email}` in, the company to sign in with out
+ *                         (`services/microsoft/find-company.service.ts`).
+ *                         Public, rate-limited per IP.
  *   POST /runtime-token — Core access token (Bearer) in, short-lived Runtime
  *                         token out (`aud=cloud-runtime`).
- *   POST /miniapp-token — Access token (Bearer) + packageName in, a short-lived
- *                         miniapp-scoped Ed25519 JWT out.
+ *   POST /miniapp-token — Access token (Bearer) + `{packageName, localBuild?}`
+ *                         in, a short-lived miniapp-scoped Ed25519 JWT out. The
+ *                         phone decides which package is running and says when
+ *                         it is a local or development build (`localBuild:
+ *                         true`), which marks the token. What the token carries
+ *                         is `services/miniapp-token.service.ts`'s to decide.
  *
  * These are the paths the mobile client / device hits. Per auth/spec.md's
  * caller convention, device-called routes live under /api/client/*, while
@@ -27,39 +40,29 @@
  */
 
 import {Hono} from "hono"
-import type {ContentfulStatusCode} from "hono/utils/http-status"
 import {InvalidRequest, UnsupportedGrantType, type TokenResponse} from "../../types/oauth.types"
-import {
-  createSession,
-  refreshSession,
-  issueMiniappToken,
-  issueRuntimeToken,
-  revokeSession,
-} from "../../services/session.service"
-import {
-  DeveloperSigningService,
-  DeveloperSigningServiceError,
-  type DevMiniappAttestation,
-} from "../../services/miniapps/developer-signing.service"
-import {userAuth} from "../middleware/user-auth.middleware"
+import {MiniappTokenUnavailableError, mintMiniappTokenFor} from "../../services/miniapp-token.service"
+import {createSession, refreshSession, issueRuntimeToken, revokeSession} from "../../services/session.service"
+import {signOutAuth, userAuth} from "../middleware/user-auth.middleware"
+import {discoverResponse} from "../microsoft/discover"
 import type {AppContext, AppEnv} from "../../types/hono.types"
 
 const TOKEN_EXCHANGE_GRANT = "urn:ietf:params:oauth:grant-type:token-exchange"
 const JWT_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:jwt"
 
 const app = new Hono<AppEnv>()
-const developerSigning = new DeveloperSigningService()
 
 // === Routes ===
 
 app.post("/exchange", postExchange)
 app.post("/refresh", postRefresh)
+app.post("/discover", postDiscover)
 
 // miniapp-token requires a verified access token, so it sits behind userAuth,
 // which populates `c.var.user` (mentraUserId + tenantId) from the Bearer token.
 app.post("/runtime-token", userAuth, postRuntimeToken)
 app.post("/miniapp-token", userAuth, postMiniappToken)
-app.post("/revoke", userAuth, postRevoke)
+app.post("/revoke", signOutAuth, postRevoke)
 
 // === Handlers ===
 
@@ -102,6 +105,10 @@ async function postRefresh(c: AppContext) {
   return c.json<TokenResponse>(tokens)
 }
 
+async function postDiscover(c: AppContext) {
+  return discoverResponse(c)
+}
+
 async function postMiniappToken(c: AppContext) {
   // userAuth guarantees `user` is set; this guard is for the type system and
   // for defense in depth if the middleware chain ever changes.
@@ -115,26 +122,26 @@ async function postMiniappToken(c: AppContext) {
   if (!packageName) {
     throw new InvalidRequest("packageName is required")
   }
-
-  const devAttestation = typeof body.devAttestation === "string" ? parseDevAttestation(body.devAttestation) : null
-  if (devAttestation) {
-    try {
-      await developerSigning.verifyDevAttestation(packageName, devAttestation)
-    } catch (error) {
-      if (error instanceof DeveloperSigningServiceError) {
-        return c.json({error: error.code, error_description: error.message}, error.status as ContentfulStatusCode)
-      }
-      throw error
-    }
+  // Absent, as Mentra Apps from before local-build marking send it, is an unmarked token. Anything but
+  // a boolean, `null` included, is a malformed request.
+  const localBuild = body.localBuild === undefined ? false : body.localBuild
+  if (typeof localBuild !== "boolean") {
+    throw new InvalidRequest("localBuild must be a boolean")
   }
 
-  const {token, expiresAt} = await issueMiniappToken({
-    mentraUserId: user.mentraUserId,
-    tenantId: user.tenantId,
-    packageName,
-  })
-
-  return c.json({token, expiresAt})
+  try {
+    const {token, expiresAt} = await mintMiniappTokenFor({
+      mentraUserId: user.mentraUserId,
+      tenantId: user.tenantId,
+      packageName,
+      localBuild,
+    })
+    return c.json({token, expiresAt})
+  } catch (error) {
+    // A lookup the token cannot do without did not answer: nothing is minted and the phone asks again.
+    if (error instanceof MiniappTokenUnavailableError) return c.json({error: error.code}, 503)
+    throw error
+  }
 }
 
 async function postRuntimeToken(c: AppContext) {
@@ -188,25 +195,6 @@ async function readJsonBody(c: AppContext): Promise<Record<string, unknown>> {
     // fall through to the InvalidRequest below
   }
   throw new InvalidRequest("request body must be a JSON object")
-}
-
-function parseDevAttestation(value: string): DevMiniappAttestation {
-  try {
-    const parsed = JSON.parse(Buffer.from(value, "base64url").toString("utf8")) as Record<string, unknown>
-    if (
-      typeof parsed.packageName === "string" &&
-      typeof parsed.devServerUrl === "string" &&
-      typeof parsed.nonce === "string" &&
-      typeof parsed.expiresAt === "string" &&
-      typeof parsed.signingKeyId === "string" &&
-      typeof parsed.signature === "string"
-    ) {
-      return parsed as unknown as DevMiniappAttestation
-    }
-  } catch {
-    // fall through to InvalidRequest below
-  }
-  throw new InvalidRequest("devAttestation must be a signed mentra dev attestation")
 }
 
 export default app

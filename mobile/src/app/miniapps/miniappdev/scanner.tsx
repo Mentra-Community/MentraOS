@@ -8,15 +8,16 @@ import {useAppTheme} from "@/contexts/ThemeContext"
 import {useNavigationStore} from "@/stores/navigation"
 import {translate} from "@/i18n"
 import showAlert from "@/utils/AlertUtils"
-import {decideDevOpenRoute, engine} from "@mentra/engine"
-import {appRegistry, registerDevApp, type DevAppRecord} from "@mentra/engine-host-internal"
+import {engine} from "@mentra/engine"
+import {installMiniappFromJsonUrl, normalizeManifestPermissions} from "@mentra/engine-host-internal"
+import {startMiniappInstallFromLink} from "@/services/miniapps/miniappInstallFlow"
 import {askPermissionsUI, checkPermissionsUI, PERMISSION_CONFIG} from "@/utils/PermissionsUtils"
-import {storage} from "@/utils/storage/storage"
-import type {AppletInterface, AppletPermission} from "@mentra/engine"
+import {pickQrFromPhoto, showNoQrInPhotoAlert} from "@/utils/qrFromPhoto"
+import type {AppletInterface} from "@mentra/engine"
 
 export default function MiniappDeveloperScannerScreen() {
   const {theme} = useAppTheme()
-  const {goBack, push, clearHistoryAndGoHome} = useNavigationStore.getState()
+  const {goBack, clearHistoryAndGoHome} = useNavigationStore.getState()
   const [permission, requestPermission] = useCameraPermissions()
   const [scanned, setScanned] = useState(false)
 
@@ -25,6 +26,77 @@ export default function MiniappDeveloperScannerScreen() {
       requestPermission()
     }
   }, [permission, requestPermission])
+
+  // An older CLI's release QR opens its miniapp only once each required permission its
+  // miniapp.json declares is granted, the gate a home-tile tap applies. Asks for
+  // the missing ones; after a denial, names them and offers Settings. Every way
+  // out without opening runs onDecline, so the scanner never stays frozen.
+  const grantRequiredPermissions = async (app: AppletInterface, onDecline: () => void): Promise<boolean> => {
+    const result = await askPermissionsUI(app, theme)
+    if (result === 1) return true
+    if (result === 0) {
+      const stillNeeded = await checkPermissionsUI(app)
+      showAlert(
+        translate("debugSettings:miniappScanPermissionsRequiredTitle"),
+        translate("debugSettings:miniappScanPermissionsRequiredBody", {
+          name: app.name,
+          permissions: stillNeeded.map((p) => PERMISSION_CONFIG[p]?.name ?? p).join(", "),
+        }),
+        [
+          {
+            text: translate("debugSettings:miniappScanOpenSettings"),
+            onPress: () => {
+              onDecline()
+              void Linking.openSettings()
+            },
+          },
+          {text: translate("common:cancel"), onPress: onDecline, style: "cancel"},
+        ],
+      )
+    } else {
+      onDecline()
+    }
+    return false
+  }
+
+  // Open a freshly installed release the way a home-tile tap does, so the
+  // developer lands in the miniapp instead of backing out of Settings to find it.
+  const openInstalledRelease = async ({
+    packageName,
+    name,
+    version,
+  }: {
+    packageName: string
+    name: string
+    version: string
+  }) => {
+    const showOnHomeScreen = () =>
+      showAlert(
+        translate("debugSettings:miniappScanInstalledTitle"),
+        translate("debugSettings:miniappScanInstalledBody", {name, version}),
+        [{text: "OK", onPress: () => goBack()}],
+      )
+    let leftScanner = false
+    try {
+      await engine.miniapps.refresh()
+      const app = engine.miniapps.list().find((candidate) => candidate.packageName === packageName)
+      if (!app) return showOnHomeScreen()
+      // Normally a silent pass: the scan already granted what the release
+      // server's manifest declared. Only an installed manifest that differs asks again.
+      if (!(await grantRequiredPermissions(app, showOnHomeScreen))) {
+        if (app.running) await engine.miniapps.stop(packageName)
+        return
+      }
+      clearHistoryAndGoHome()
+      leftScanner = true
+      // Opening what they just scanned is the person's own choice.
+      if (await engine.miniapps.start(app, {skipNavigation: true, trigger: "user"}))
+        await engine.miniapps.setForeground(packageName)
+    } catch (error) {
+      console.warn(`Failed to open ${packageName} after installing it:`, error)
+      if (!leftScanner) showOnHomeScreen()
+    }
+  }
 
   const handleBarcodeScanned = async ({data}: {data: string}) => {
     if (scanned) return
@@ -41,180 +113,57 @@ export default function MiniappDeveloperScannerScreen() {
         const baseUrl = decodeURIComponent(url.searchParams.get("url") || "")
         if (!baseUrl) throw new Error("release QR missing url param")
 
-        const res = await appRegistry.installFromJsonUrl(baseUrl)
+        // Check the release's own miniapp.json before installing. Installing over
+        // a running copy restarts it, so a check after the install would let the
+        // new release run without its permissions; stopping it first would lose
+        // the installer's restore-on-failure.
+        const manifestRes = await fetch(`${baseUrl.replace(/\/$/, "")}/miniapp.json`)
+        if (!manifestRes.ok) throw new Error(`Failed to fetch miniapp.json: ${manifestRes.status}`)
+        const manifest = (await manifestRes.json()) as Record<string, unknown>
+        const releasePackage = typeof manifest.packageName === "string" ? manifest.packageName : ""
+        const release = {
+          packageName: releasePackage,
+          name: typeof manifest.name === "string" ? manifest.name : releasePackage,
+          permissions: normalizeManifestPermissions(
+            manifest.permissions as Parameters<typeof normalizeManifestPermissions>[0],
+          ),
+        } as unknown as AppletInterface
+        if (!(await grantRequiredPermissions(release, () => setScanned(false)))) return
+
+        const res = await installMiniappFromJsonUrl(baseUrl)
         if (res.is_error()) {
-          showAlert("Install failed", res.error.message ?? String(res.error), [
+          showAlert("Couldn't open", res.error.message ?? String(res.error), [
             {text: "OK", onPress: () => setScanned(false)},
           ])
           return
         }
-        showAlert("Installed", `${res.value.name} v${res.value.version} is on your home screen.`, [
-          {text: "OK", onPress: () => goBack()},
-        ])
+        await openInstalledRelease(res.value)
       } catch (err) {
-        showAlert("Install failed", String(err), [{text: "OK", onPress: () => setScanned(false)}])
+        showAlert("Couldn't open", String(err), [{text: "OK", onPress: () => setScanned(false)}])
       }
       return
     }
 
-    try {
-      let devUrl: string
-      let packageName: string | undefined
-      let name: string | undefined
-      let devPort: string | undefined
-      let mdnsHost: string | undefined
-      let devAttestation: string | undefined
+    // Everything else installs as any link does, through the install sheet: a miniapp's own URL, an open link, a
+    // package link, and a local address (the URL `mentra dev` prints, or an older CLI's `miniapp://dev` code), which
+    // installs as a development build.
+    const outcome = await startMiniappInstallFromLink(data, "scanner")
+    // Installed or opened, the flow has gone Home; otherwise the scanner resumes.
+    if (outcome === "cancelled" || outcome === "failed") setScanned(false)
+  }
 
-      if (data.startsWith("miniapp://dev")) {
-        const url = new URL(data)
-        devUrl = decodeURIComponent(url.searchParams.get("url") || "")
-        name = url.searchParams.get("name") || undefined
-        packageName = url.searchParams.get("package") || undefined
-        devPort = url.searchParams.get("dev") || undefined
-        mdnsHost = url.searchParams.get("mdns") || undefined
-        devAttestation = url.searchParams.get("attestation") || undefined
-      } else if (data.startsWith("http://") || data.startsWith("https://")) {
-        devUrl = data
-      } else {
-        showAlert(
-          translate("debugSettings:miniappScanInvalidQrTitle"),
-          translate("debugSettings:miniappScanInvalidQrBody"),
-          [{text: "OK", onPress: () => setScanned(false)}],
-        )
-        return
-      }
-
-      if (!devUrl) {
-        showAlert(
-          translate("debugSettings:miniappScanInvalidQrTitle"),
-          translate("debugSettings:miniappScanInvalidQrNoUrl"),
-          [{text: "OK", onPress: () => setScanned(false)}],
-        )
-        return
-      }
-
-      // Pass mDNS up front — storage hasn't been written yet on first scan, so
-      // decideDevOpenRoute can't read `_dev_mdns` until we persist below.
-      const launchResult = await decideDevOpenRoute(packageName ?? "", devUrl, {
-        alternateHosts: mdnsHost ? [mdnsHost] : undefined,
-      })
-
-      const manifest = launchResult.decision === "live" ? launchResult.manifest : null
-      // Keep an explicit identity separate from the offline-screen display
-      // fallback — never persist routing keys under the shared `com.dev.unknown`.
-      const knownPackageName = (manifest?.packageName || packageName)?.trim() || undefined
-      packageName = knownPackageName || "com.dev.unknown"
-      name = manifest?.name || name || "Dev Miniapp"
-      const iconPath = manifest?.icon as string | undefined
-      const manifestPermissions: AppletPermission[] = Array.isArray(manifest?.permissions)
-        ? (manifest!.permissions as AppletPermission[])
-        : []
-
-      const resolvedBase = (
-        (launchResult.decision === "live" ? launchResult.resolvedUrl : undefined) || devUrl
-      ).replace(/\/$/, "")
-      let iconUrl: string | undefined
-      if (iconPath) {
-        iconUrl = /^https?:\/\//.test(iconPath)
-          ? iconPath
-          : `${resolvedBase}/${iconPath.replace(/^\//, "")}`
-      }
-
-      const portNum = devPort ? parseInt(devPort, 10) : NaN
-
-      // Persist a package-keyed home tile and routing record so this dev
-      // miniapp remains independently launchable without rescanning. Its icon
-      // is copied locally while the server is reachable.
-      if (manifest && knownPackageName) {
-        const existing = engine.miniapps.list().find((app) => app.packageName === knownPackageName)
-        if (existing?.running) await engine.miniapps.stop(knownPackageName)
-        await registerDevApp({
-          packageName: knownPackageName,
-          name: name ?? knownPackageName,
-          iconUrl: iconUrl ?? `${resolvedBase}/icon.png`,
-          // Prefer the host that actually answered (may be mDNS / Metro failover).
-          devUrl: resolvedBase,
-          // Explicit empty clears a prior QR's sidecar port / mDNS for this package.
-          devPort: Number.isFinite(portNum) ? portNum : undefined,
-          mdnsHost: mdnsHost ?? "",
-          devAttestation,
-          type: manifest.type as DevAppRecord["type"],
-          permissions: manifest.permissions as DevAppRecord["permissions"],
-          hardwareRequirements: manifest.hardwareRequirements as DevAppRecord["hardwareRequirements"],
-          actions: manifest.actions as DevAppRecord["actions"],
-        })
-      } else if (knownPackageName) {
-        // Reachability failed — still stash URL + mDNS so "Try again" can recover
-        // after a laptop Wi-Fi IP change without forcing a re-scan. Only when the
-        // QR (or a prior identity) named a real package — never `com.dev.unknown`.
-        storage.save(`${knownPackageName}_dev_url`, devUrl)
-        if (mdnsHost) {
-          storage.save(`${knownPackageName}_dev_mdns`, mdnsHost)
-        } else {
-          storage.remove(`${knownPackageName}_dev_mdns`)
-        }
-        if (Number.isFinite(portNum)) {
-          storage.save(`${knownPackageName}_dev_port`, portNum)
-        } else {
-          storage.remove(`${knownPackageName}_dev_port`)
-        }
-        // Keep the QR attestation so offline "Try again" can register with the
-        // same auto-auth proof the live scanner path would have used.
-        if (devAttestation) {
-          storage.save(`${knownPackageName}_dev_attestation`, devAttestation)
-        } else {
-          storage.remove(`${knownPackageName}_dev_attestation`)
-        }
-      }
-
-      if (launchResult.decision === "offline") {
-        clearHistoryAndGoHome()
-        push("/applet/dev-offline", {packageName, name, iconUrl})
-        return
-      }
-
-      if (launchResult.decision === "cached") {
-        clearHistoryAndGoHome()
-        await engine.miniapps.refresh()
-        await engine.miniapps.setForeground(packageName)
-        return
-      }
-
-      const fakeApplet = {
-        packageName: packageName ?? "",
-        name: name ?? "",
-        permissions: manifestPermissions,
-      } as unknown as AppletInterface
-      const permResult = await askPermissionsUI(fakeApplet, theme)
-      if (permResult === -1) {
-        setScanned(false)
-        return
-      }
-      if (permResult === 0) {
-        const stillNeeded = await checkPermissionsUI(fakeApplet)
-        const friendlyNames = stillNeeded.map((p) => PERMISSION_CONFIG[p]?.name ?? p).join(", ")
-        showAlert(
-          "Required permissions denied",
-          `${name} can't run without these permissions: ${friendlyNames}. Open Settings to enable them, then try again.`,
-          [
-            {text: "Open Settings", onPress: () => Linking.openSettings()},
-            {text: "Cancel", onPress: () => setScanned(false), style: "cancel"},
-          ],
-        )
-        return
-      }
-
-      clearHistoryAndGoHome()
-      await engine.miniapps.refresh()
-      await engine.miniapps.setForeground(packageName)
-    } catch (error) {
-      showAlert("Error", String(error), [{text: "OK", onPress: () => setScanned(false)}])
-    }
+  // A QR that is on this phone's own screen (a screenshot, a photo someone sent)
+  // goes through the same flow as a camera scan.
+  const scanFromPhoto = async () => {
+    if (scanned) return
+    const result = await pickQrFromPhoto()
+    if ("data" in result) await handleBarcodeScanned(result)
+    else if ("notFound" in result) showNoQrInPhotoAlert()
   }
 
   if (!permission) {
     return (
-      <Screen preset="fixed">
+      <Screen preset="fixed" readableWidth={false}>
         <Header
           title={translate("debugSettings:miniappScanTitle")}
           leftIcon="chevron-left"
@@ -229,7 +178,7 @@ export default function MiniappDeveloperScannerScreen() {
 
   if (!permission.granted) {
     return (
-      <Screen preset="fixed">
+      <Screen preset="fixed" readableWidth={false}>
         <Header
           title={translate("debugSettings:miniappScanTitle")}
           leftIcon="chevron-left"
@@ -269,7 +218,7 @@ export default function MiniappDeveloperScannerScreen() {
   }
 
   return (
-    <Screen preset="fixed">
+    <Screen preset="fixed" readableWidth={false}>
       <Header
         title={translate("debugSettings:miniappScanTitle")}
         leftIcon="chevron-left"
@@ -281,7 +230,7 @@ export default function MiniappDeveloperScannerScreen() {
         <Text className="text-[13px] leading-[18px] text-muted-foreground" tx="debugSettings:miniappScanBody" />
       </View>
 
-      <View className="flex-1 mx-4 mt-4 mb-12 rounded-xl max-h-[420px] overflow-hidden bg-white">
+      <View className="flex-1 mx-4 mt-4 mb-4 rounded-xl max-h-[420px] overflow-hidden bg-white">
         <CameraView
           style={{flex: 1}}
           barcodeScannerSettings={{barcodeTypes: ["qr"]}}
@@ -313,6 +262,16 @@ export default function MiniappDeveloperScannerScreen() {
             </View>
           </View>
         )}
+      </View>
+
+      <View className="mx-4 mb-12">
+        <Button
+          tx="phoneCamera:choosePhoto"
+          onPress={scanFromPhoto}
+          disabled={scanned}
+          preset="alternate"
+          flexContainer={false}
+        />
       </View>
     </Screen>
   )

@@ -18,13 +18,16 @@ import type {
   GlassesNotReadyEvent,
   ScanDiagnostic,
 } from "@mentra/bluetooth-sdk"
+import {AppState} from "react-native"
 import {useCoreStore} from "../stores/core"
 import {useGlassesStore} from "../stores/glasses"
 import {SETTINGS, useSettingsStore} from "../stores/settings"
 import {hasDefaultDevice} from "../services/DeviceStoreHydration"
 import {
+  clearPendingSelection,
   markPendingSelection,
   projectPairingIdentity,
+  snapshotPendingSelection,
   subscribePairingIdentity,
   type IdentitySnapshot,
 } from "../services/PairingIdentity"
@@ -35,7 +38,7 @@ import {
   type AutomaticReportSubmissionStatus,
 } from "../services/AutomaticReportResult"
 import {pushAllBluetoothSettings} from "../services/GlassesSettingsSync"
-import {ControllerTypes} from "../types"
+import {ControllerTypes, DeviceTypes, mentraLiveModelForName} from "../types"
 import {submitAutomaticReport} from "./reports"
 
 export type {IdentitySnapshot} from "../services/PairingIdentity"
@@ -43,12 +46,19 @@ export type {IdentitySnapshot} from "../services/PairingIdentity"
 export interface PairingReadyWaitOptions {
   deviceModel?: string
   deviceName?: string
+  /** How long the glasses may stay silent: see {@link PAIRING_SILENCE_TIMEOUT_MS}. */
   timeoutMs?: number
   route?: string
   signal?: AbortSignal
 }
 
-const DEFAULT_PAIRING_BOOT_TIMEOUT_MS = 35_000
+/**
+ * A pairing fails when the glasses don't answer, never while the person answers the phone's pairing
+ * prompts. This deadline runs from the start of the wait, stops while a prompt can be up (the glasses
+ * report Android bonding, or a system prompt covers the app), and starts over when it ends. A prompt the
+ * person declines or leaves until the phone gives up ends the pairing through `pair_failure`.
+ */
+const PAIRING_SILENCE_TIMEOUT_MS = 35_000
 const DEFAULT_BT_CLASSIC_TIMEOUT_MS = 1_000
 const DEFAULT_PAIRING_ROUTE = "/pairing/loading"
 const LOG_TAG = "PairingTimeoutReport"
@@ -60,6 +70,9 @@ function projectReadiness() {
     connected: s.connection.state === "connected",
     fullyBooted: isGlassesReady(s.connection),
     bluetoothClassicConnected: s.bluetoothClassicConnected,
+    bluetoothClassicProfilesConnected: s.bluetoothClassicProfilesConnected,
+    bluetoothAudioRouted: s.bluetoothAudioRouted,
+    audioSetup: s.audioSetup ?? ({state: "idle"} as const),
     nativeLinkBusy: isGlassesLinkLayerBusy(s.connection),
   }
 }
@@ -105,6 +118,14 @@ function subscribeTargetReady(
   }
 }
 
+/** The phone may be showing a pairing prompt: Android is bonding, or a system prompt covers the app. */
+function pairingPromptPending(): boolean {
+  const appState = AppState.currentState
+  return (
+    useGlassesStore.getState().connection.state === "bonding" || appState === "inactive" || appState === "background"
+  )
+}
+
 async function waitForTargetReady(options: PairingReadyWaitOptions, timeoutMs: number): Promise<boolean> {
   return new Promise((resolve) => {
     if (options.signal?.aborted) {
@@ -118,25 +139,40 @@ async function waitForTargetReady(options: PairingReadyWaitOptions, timeoutMs: n
 
     let settled = false
     let timeout: ReturnType<typeof setTimeout> | null = null
-    let unsubscribe: (() => void) | null = null
-    let onAbort: (() => void) | null = null
+    const cleanups: (() => void)[] = []
     const finish = (ready: boolean) => {
       if (settled) return
       settled = true
       if (timeout) clearTimeout(timeout)
-      if (unsubscribe) unsubscribe()
-      if (onAbort && options.signal) options.signal.removeEventListener("abort", onAbort)
+      cleanups.forEach((cleanup) => cleanup())
       resolve(ready)
     }
-
-    unsubscribe = subscribeTargetReady(options, (ready) => {
-      if (ready) finish(true)
-    })
-    if (options.signal) {
-      onAbort = () => finish(false)
-      options.signal.addEventListener("abort", onAbort)
+    // The deadline: stopped while a prompt can be up, started over once it's gone.
+    const updateDeadline = () => {
+      if (settled) return
+      if (pairingPromptPending()) {
+        if (timeout) clearTimeout(timeout)
+        timeout = null
+      } else if (!timeout) {
+        timeout = setTimeout(() => finish(projectTargetReady(options)), timeoutMs)
+      }
     }
-    timeout = setTimeout(() => finish(projectTargetReady(options)), timeoutMs)
+
+    cleanups.push(
+      subscribeTargetReady(options, (ready) => {
+        if (ready) finish(true)
+      }),
+    )
+    cleanups.push(useGlassesStore.subscribe(updateDeadline))
+    const appStateSubscription = AppState.addEventListener("change", updateDeadline)
+    cleanups.push(() => appStateSubscription.remove())
+    if (options.signal) {
+      const signal = options.signal
+      const onAbort = () => finish(false)
+      signal.addEventListener("abort", onAbort)
+      cleanups.push(() => signal.removeEventListener("abort", onAbort))
+    }
+    updateDeadline()
   })
 }
 
@@ -181,7 +217,7 @@ export async function submitPairingBootTimeoutReport(params: {
 }
 
 async function waitForReadyDuringPairing(options: PairingReadyWaitOptions = {}): Promise<boolean> {
-  const timeoutMs = options.timeoutMs ?? DEFAULT_PAIRING_BOOT_TIMEOUT_MS
+  const timeoutMs = options.timeoutMs ?? PAIRING_SILENCE_TIMEOUT_MS
   let showGlassesBooting = false
   const notReadySub = BluetoothSdk.addListener("glasses_not_ready", () => {
     showGlassesBooting = true
@@ -290,6 +326,21 @@ export const pairing = {
 
   /** Start scanning for nearby glasses. Results land on `searchResults()`/`onFound()`. */
   scan: (model: DeviceModel): Promise<void> => BluetoothSdk.startScan(model),
+  /** Stop a scan started with `scan()`. */
+  stopScan: (): Promise<void> => BluetoothSdk.stopScan(),
+  /** The glasses this phone is still bonded with, which never unpaired. Android only: iOS can't read its bonds. */
+  bondedGlasses: async (): Promise<Device | null> => {
+    try {
+      const bonded = await BluetoothSdk.getBondedGlasses?.()
+      // A bond says nothing about firmware: the session finds out whether they support secure pairing.
+      const model = bonded?.name ? mentraLiveModelForName(bonded.name) : null
+      return bonded?.name && model
+        ? {id: bonded.address, model, name: bonded.name, address: bonded.address}
+        : null
+    } catch {
+      return null
+    }
+  },
   /** Best-effort advisory after a caller-managed scan completes empty. */
   diagnoseEmptyScan: async (model: DeviceModel): Promise<ScanDiagnostic | null> => {
     try {
@@ -337,7 +388,9 @@ export const pairing = {
    * failed attempt can't leave a default identity with no paired device behind.
    */
   pair: async (device: Device, options?: ConnectOptions): Promise<void> => {
-    await pushAllBluetoothSettings()
+    // Pairing is the person asking for these glasses: a disconnect they made earlier no longer holds.
+    await useSettingsStore.getState().setSetting(SETTINGS.glasses_user_disconnected.key, false, false)
+    await pushAllBluetoothSettings(device.model)
     return BluetoothSdk.connect(device, {...options, saveAsDefault: false})
   },
   /** Set a device as the default for subsequent `glasses.connectDefault()`. */
@@ -368,21 +421,37 @@ export const pairing = {
    *   connectDefault() would otherwise target the abandoned device.
    * - No default device (genuinely unpaired attempt): also forget, clearing
    *   the partial native pairing state.
-   * The read fails OPEN to "preserve" — a transient failure must never wipe a
-   * real pairing. The `pending_wearable` marker is deliberately left alone —
-   * the host renders it as a finish-pairing affordance.
+   * Native read failures preserve identity; explicit cancellation rejects so
+   * the host can offer retry. The `pending_wearable` marker is left for "finish
+   * pairing" unless the user explicitly cancels the unfinished selection.
    */
-  abandonAttempt: async (): Promise<void> => {
-    const nativeHasDefault = await hasDefaultDevice().catch(() => true)
+  abandonAttempt: async (options?: {clearPendingSelection?: boolean}): Promise<void> => {
+    const selection = snapshotPendingSelection()
+    const identity = projectPairingIdentity()
+    if (identity.kind === "paired" && identity.model.includes(DeviceTypes.SIMULATED)) {
+      // Phone Mode: the scan swapped the native Simulated glasses out for the
+      // scanned model's driver, which stopped the phone mic and left no glasses
+      // (the store still reads "connected", so the branch below would only stop
+      // the scan). Put the phone back in Phone Mode.
+      console.log("PairingIdentity: abandonAttempt — Phone Mode; stopping scan and restoring the simulated glasses")
+      await BluetoothSdk.stopScan()
+      await BluetoothSdk.connectSimulated()
+      if (options?.clearPendingSelection && selection) await clearPendingSelection(selection)
+      return
+    }
+    const nativeHasDefault = await hasDefaultDevice().catch((error) => {
+      // Explicit cancellation must show its retry affordance when cleanup
+      // cannot establish ownership; ordinary back-out still preserves pairing.
+      if (options?.clearPendingSelection) throw error
+      return true
+    })
     if (nativeHasDefault && isGlassesConnected(useGlassesStore.getState().connection)) {
       // Still connected means no connect attempt is in flight (an attempt drops
       // the existing link first): the user browsed the scan and backed out.
       // Stop the scan and leave the live pairing untouched.
       console.log("PairingIdentity: abandonAttempt — pairing intact and connected; stopping scan only")
       await BluetoothSdk.stopScan()
-      return
-    }
-    if (projectPairingIdentity().kind === "paired") {
+    } else if (projectPairingIdentity().kind === "paired") {
       // The persisted settings describe a COMPLETE pairing: restore it to
       // native (the attempt's connect-by-name overwrote the native
       // device_name; and if native somehow lost its default entirely, this
@@ -390,21 +459,22 @@ export const pairing = {
       console.log("PairingIdentity: abandonAttempt — preserving pairing; attempt cancelled, native identity re-seeded")
       await BluetoothSdk.disconnect()
       await pushAllBluetoothSettings()
-      return
-    }
-    if (nativeHasDefault) {
+    } else if (nativeHasDefault) {
       // Mid-relay: native promoted and its echoes are still landing — the
       // incomplete JS snapshot must not be pushed over the fresher native
       // identity (the on-connect replay's race). Native holds the truth.
       console.log("PairingIdentity: abandonAttempt — preserving pairing; JS identity mid-relay, native kept as-is")
       await BluetoothSdk.disconnect()
-      return
+    } else {
+      // Partial attempt: forget owns teardown. Do NOT disconnect() first — that
+      // nulls the MentraLive SGC and used to skip Classic removeBond, leaving
+      // IBRT ACL up so glasses never re-advertise for the next scan.
+      console.log("PairingIdentity: abandonAttempt — no pairing on either layer; forgetting the partial attempt")
+      await BluetoothSdk.forget()
     }
-    // Partial attempt: forget owns teardown. Do NOT disconnect() first — that
-    // nulls the MentraLive SGC and used to skip Classic removeBond, leaving
-    // IBRT ACL up so glasses never re-advertise for the next scan.
-    console.log("PairingIdentity: abandonAttempt — no pairing on either layer; forgetting the partial attempt")
-    await BluetoothSdk.forget()
+    if (options?.clearPendingSelection && selection) {
+      await clearPendingSelection(selection)
+    }
   },
 
   /** Subscribe to pairing failures; returns an unsubscribe. */
@@ -417,7 +487,10 @@ export const pairing = {
     const sub = BluetoothSdk.addListener("glasses_not_ready", cb)
     return () => sub.remove()
   },
-  /** Wait for paired glasses to finish booting; engine files the timeout diagnostic. */
+  /**
+   * Wait for the selected glasses to be ready. False once they stay silent past the deadline, which never
+   * runs while the person answers the phone's pairing prompts; engine files the timeout diagnostic.
+   */
   waitForReady: waitForReadyDuringPairing,
   /** Wait briefly for Bluetooth Classic to come up after BLE pairing. */
   waitForBluetoothClassic,

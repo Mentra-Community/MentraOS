@@ -7,8 +7,8 @@
 
 import Combine
 import CoreBluetooth
-import Foundation
 import CoreGraphics
+import Foundation
 
 extension Data {
     func chunked(into size: Int) -> [Data] {
@@ -232,7 +232,8 @@ actor ReconnectionManager {
     }
 
     func start(onAttempt: @escaping @Sendable () async -> Bool) {
-        stop()
+        // Multiple command failures must not restart the delay between attempts.
+        guard !isRunning else { return }
         attempts = 0
 
         task = Task {
@@ -258,6 +259,9 @@ actor ReconnectionManager {
                     break
                 }
             }
+            if !Task.isCancelled {
+                task = nil
+            }
         }
     }
 
@@ -268,6 +272,13 @@ actor ReconnectionManager {
     }
 }
 
+/// G1 UART UUIDs, outside the main-actor class so the nonisolated BLE callbacks can read them.
+private enum G1BLE {
+    static let UART_SERVICE_UUID = CBUUID(string: "6E400001-B5A3-F393-E0A9-E50E24DCCA9E")
+    static let UART_TX_CHAR_UUID = CBUUID(string: "6E400002-B5A3-F393-E0A9-E50E24DCCA9E")
+    static let UART_RX_CHAR_UUID = CBUUID(string: "6E400003-B5A3-F393-E0A9-E50E24DCCA9E")
+}
+
 @MainActor
 class G1: NSObject, SGCManager {
     func sendIncidentId(_: String, apiBaseUrl _: String?) {}
@@ -276,13 +287,11 @@ class G1: NSObject, SGCManager {
 
     func sendButtonMaxRecordingTime(_: Int) {}
 
-    func requestPhoto(_: PhotoRequest) {}
+    func uploadPhoto(_: PhotoRequest) {}
 
     func startStream(_: [String: Any]) {}
 
     func stopStream() {}
-
-    func sendStreamKeepAlive(_: [String: Any]) {}
 
     func startVideoRecording(requestId _: String, save _: Bool, sound _: Bool) {}
 
@@ -312,7 +321,7 @@ class G1: NSObject, SGCManager {
 
     func queryGalleryStatus() {}
 
-    func sendOtaStart(otaVersionUrl: String?) {}
+    func sendOtaStart(otaVersionUrl _: String?) {}
     func sendOtaQueryStatus() {}
 
     func ping() {}
@@ -425,10 +434,6 @@ class G1: NSObject, SGCManager {
         case AI_IDLE
     }
 
-    let UART_SERVICE_UUID = CBUUID(string: "6E400001-B5A3-F393-E0A9-E50E24DCCA9E")
-    let UART_TX_CHAR_UUID = CBUUID(string: "6E400002-B5A3-F393-E0A9-E50E24DCCA9E")
-    let UART_RX_CHAR_UUID = CBUUID(string: "6E400003-B5A3-F393-E0A9-E50E24DCCA9E")
-
     // Constants
     var DEVICE_SEARCH_ID = "NOT_SET"
     let DELAY_BETWEEN_CHUNKS_SEND: UInt64 = 16_000_000 // 16ms
@@ -450,13 +455,12 @@ class G1: NSObject, SGCManager {
     }
 
     private var centralManager: CBCentralManager?
+    private var scanRequested = false
 
     private var leftPeripheral: CBPeripheral?
     private var rightPeripheral: CBPeripheral?
     private var connectedDevices: [String: (CBPeripheral?, CBPeripheral?)] = [:]
     var lastConnectionTimestamp: Date = .distantPast
-    private var leftInitialized: Bool = false
-    private var rightInitialized: Bool = false
 
     private var leftGlassUUID: UUID? {
         get {
@@ -468,8 +472,10 @@ class G1: NSObject, SGCManager {
         set {
             if let newValue = newValue {
                 UserDefaults.standard.set(newValue.uuidString, forKey: "leftGlassUUID")
+                UserDefaults.standard.set(DEVICE_SEARCH_ID, forKey: "leftGlassSearchID")
             } else {
                 UserDefaults.standard.removeObject(forKey: "leftGlassUUID")
+                UserDefaults.standard.removeObject(forKey: "leftGlassSearchID")
             }
         }
     }
@@ -484,8 +490,10 @@ class G1: NSObject, SGCManager {
         set {
             if let newValue = newValue {
                 UserDefaults.standard.set(newValue.uuidString, forKey: "rightGlassUUID")
+                UserDefaults.standard.set(DEVICE_SEARCH_ID, forKey: "rightGlassSearchID")
             } else {
                 UserDefaults.standard.removeObject(forKey: "rightGlassUUID")
+                UserDefaults.standard.removeObject(forKey: "rightGlassSearchID")
             }
         }
     }
@@ -497,6 +505,8 @@ class G1: NSObject, SGCManager {
     }
 
     func forget() {
+        isDisconnecting = true
+        stopScan()
         Task {
             await heartbeatManager.stop()
             await reconnectionManager.stop()
@@ -673,11 +683,11 @@ class G1: NSObject, SGCManager {
                 if name.contains("_L_") && name.contains(DEVICE_SEARCH_ID) {
                     leftPeripheral = device
                     device.delegate = self
-                    device.discoverServices([UART_SERVICE_UUID])
+                    device.discoverServices([G1BLE.UART_SERVICE_UUID])
                 } else if name.contains("_R_") && name.contains(DEVICE_SEARCH_ID) {
                     rightPeripheral = device
                     device.delegate = self
-                    device.discoverServices([UART_SERVICE_UUID])
+                    device.discoverServices([G1BLE.UART_SERVICE_UUID])
                 }
                 emitDiscoveredDevice(name)
             }
@@ -700,11 +710,13 @@ class G1: NSObject, SGCManager {
 
     func connectById(_ id: String) {
         DEVICE_SEARCH_ID = "_" + id + "_"
+        scanRequested = true
         startScan()
     }
 
     func findCompatibleDevices() {
         DEVICE_SEARCH_ID = "NOT_SET"
+        scanRequested = true
         startScan()
     }
 
@@ -732,8 +744,7 @@ class G1: NSObject, SGCManager {
         )
         stopScan()
 
-        // get battery status:
-        getBatteryStatus()
+        // Battery requests start after both arms acknowledge initialization.
         return true
     }
 
@@ -981,11 +992,15 @@ class G1: NSObject, SGCManager {
         connected = leftReady && rightReady
         if fullyBooted {
             stopReconnectionTimer()
+            if !prevLeftReady || !prevRightReady {
+                getBatteryStatus()
+            }
         }
     }
 
     func stopScan() {
-        centralManager!.stopScan()
+        scanRequested = false
+        centralManager?.stopScan()
         Bridge.log("G1: Stopped scanning for devices")
     }
 
@@ -1007,6 +1022,7 @@ class G1: NSObject, SGCManager {
 
     func disconnect() {
         isDisconnecting = true
+        stopScan()
         leftGlassUUID = nil
         rightGlassUUID = nil
         stopReconnectionTimer()
@@ -1038,10 +1054,13 @@ class G1: NSObject, SGCManager {
             let data = Data(chunks[0])
             // CoreCommsService.log("SEND (\(side)) \(data.hexEncodedString())")
 
-            if isDisconnecting {
-                // forget whatever we were doing since we're disconnecting:
-                break
-            }
+            // A queued command can outlive the link that enqueued it. Missing
+            // transport during discovery/pairing is not an ACK timeout and must
+            // not start a reconnect loop before CoreBluetooth finishes connecting.
+            let peripheral = side == "L" ? leftPeripheral : rightPeripheral
+            guard !isDisconnecting, peripheral?.state == .connected,
+                  getWriteCharacteristic(for: peripheral) != nil
+            else { return }
 
             for i in 0 ..< chunks.count - 1 {
                 let chunk = chunks[i]
@@ -1164,7 +1183,7 @@ class G1: NSObject, SGCManager {
 
     private func getConnectedDevices() -> [CBPeripheral] {
         return centralManager!.retrieveConnectedPeripherals(withServices: [
-            UART_SERVICE_UUID,
+            G1BLE.UART_SERVICE_UUID,
         ])
     }
 
@@ -1502,18 +1521,9 @@ extension G1 {
     /// don't call semaphore signals here as it's handled elswhere:
     private func handleInitResponse(from peripheral: CBPeripheral, success: Bool) {
         if peripheral == leftPeripheral {
-            leftInitialized = success
-            // CoreCommsService.log("G1: Left arm initialized: \(success)")
-            setReadiness(left: true, right: nil)
+            setReadiness(left: success, right: nil)
         } else if peripheral == rightPeripheral {
-            rightInitialized = success
-            // CoreCommsService.log("G1: Right arm initialized: \(success)")
-            setReadiness(left: nil, right: true)
-        }
-
-        // Only proceed if both glasses are initialized
-        if leftInitialized, rightInitialized {
-            setReadiness(left: true, right: true)
+            setReadiness(left: nil, right: success)
         }
     }
 
@@ -1554,9 +1564,9 @@ extension G1 {
             // send to left
             if let leftPeripheral = leftPeripheral,
                let characteristic = leftPeripheral.services?
-               .first(where: { $0.uuid == UART_SERVICE_UUID })?
+               .first(where: { $0.uuid == G1BLE.UART_SERVICE_UUID })?
                .characteristics?
-               .first(where: { $0.uuid == UART_TX_CHAR_UUID })
+               .first(where: { $0.uuid == G1BLE.UART_TX_CHAR_UUID })
             {
                 leftPeripheral.writeValue(commandData, for: characteristic, type: .withResponse)
             }
@@ -1564,9 +1574,9 @@ extension G1 {
             // send to right
             if let rightPeripheral = rightPeripheral,
                let characteristic = rightPeripheral.services?
-               .first(where: { $0.uuid == UART_SERVICE_UUID })?
+               .first(where: { $0.uuid == G1BLE.UART_SERVICE_UUID })?
                .characteristics?
-               .first(where: { $0.uuid == UART_TX_CHAR_UUID })
+               .first(where: { $0.uuid == G1BLE.UART_TX_CHAR_UUID })
             {
                 rightPeripheral.writeValue(commandData, for: characteristic, type: .withResponse)
             }
@@ -1588,15 +1598,15 @@ extension G1 {
         if side == "L" {
             peripheral = leftPeripheral
             characteristic = leftPeripheral?.services?
-                .first(where: { $0.uuid == UART_SERVICE_UUID })?
+                .first(where: { $0.uuid == G1BLE.UART_SERVICE_UUID })?
                 .characteristics?
-                .first(where: { $0.uuid == UART_TX_CHAR_UUID })
+                .first(where: { $0.uuid == G1BLE.UART_TX_CHAR_UUID })
         } else {
             peripheral = rightPeripheral
             characteristic = rightPeripheral?.services?
-                .first(where: { $0.uuid == UART_SERVICE_UUID })?
+                .first(where: { $0.uuid == G1BLE.UART_SERVICE_UUID })?
                 .characteristics?
-                .first(where: { $0.uuid == UART_TX_CHAR_UUID })
+                .first(where: { $0.uuid == G1BLE.UART_TX_CHAR_UUID })
         }
 
         guard let peripheral, let characteristic else {
@@ -1624,9 +1634,9 @@ extension G1 {
             // send to left
             if let leftPeripheral = leftPeripheral,
                let characteristic = leftPeripheral.services?
-               .first(where: { $0.uuid == UART_SERVICE_UUID })?
+               .first(where: { $0.uuid == G1BLE.UART_SERVICE_UUID })?
                .characteristics?
-               .first(where: { $0.uuid == UART_TX_CHAR_UUID })
+               .first(where: { $0.uuid == G1BLE.UART_TX_CHAR_UUID })
             {
                 // Fast approach: .withoutResponse for speed
                 leftPeripheral.writeValue(commandData, for: characteristic, type: .withoutResponse)
@@ -1635,9 +1645,9 @@ extension G1 {
             // send to right
             if let rightPeripheral = rightPeripheral,
                let characteristic = rightPeripheral.services?
-               .first(where: { $0.uuid == UART_SERVICE_UUID })?
+               .first(where: { $0.uuid == G1BLE.UART_SERVICE_UUID })?
                .characteristics?
-               .first(where: { $0.uuid == UART_TX_CHAR_UUID })
+               .first(where: { $0.uuid == G1BLE.UART_TX_CHAR_UUID })
             {
                 // Fast approach: .withoutResponse for speed
                 rightPeripheral.writeValue(commandData, for: characteristic, type: .withoutResponse)
@@ -1733,6 +1743,7 @@ extension G1 {
     }
 
     func getBatteryStatus() {
+        guard !isDisconnecting, leftReady, rightReady else { return }
         Bridge.log("G1: getBatteryStatus()")
         let command: [UInt8] = [Commands.BLE_REQ_BATTERY.rawValue, 0x01]
         queueChunks([command])
@@ -2207,13 +2218,16 @@ extension G1 {
 
 // MARK: BLE Stubs
 
+// CoreBluetooth calls the delegate methods below on G1._bluetoothQueue. Each one copies what it
+// needs from its arguments and hops to the main actor once: G1's state, DeviceStore and Bridge are
+// main-actor state. Only CoreBluetooth calls on the peripheral itself stay on the Bluetooth queue.
 extension G1: CBCentralManagerDelegate, CBPeripheralDelegate {
     func getWriteCharacteristic(for peripheral: CBPeripheral?) -> CBCharacteristic? {
         guard let peripheral = peripheral else { return nil }
         for service in peripheral.services ?? [] {
-            if service.uuid == UART_SERVICE_UUID {
+            if service.uuid == G1BLE.UART_SERVICE_UUID {
                 for characteristic in service.characteristics ?? []
-                    where characteristic.uuid == UART_TX_CHAR_UUID
+                    where characteristic.uuid == G1BLE.UART_TX_CHAR_UUID
                 {
                     return characteristic
                 }
@@ -2262,21 +2276,25 @@ extension G1: CBCentralManagerDelegate, CBPeripheralDelegate {
     }
 
     /// On BT discovery, automatically connect to both arms if we have them:
-    func centralManager(
+    nonisolated func centralManager(
         _: CBCentralManager, didDiscover peripheral: CBPeripheral, advertisementData: [String: Any],
         rssi _: NSNumber
     ) {
         guard let name = peripheral.name else { return }
         guard name.contains("Even G1") else { return }
+        let manufacturerData = advertisementData[CBAdvertisementDataManufacturerDataKey] as? Data
+        DispatchQueue.main.async { [weak self] in
+            self?.handleDiscovered(peripheral, name: name, manufacturerData: manufacturerData)
+        }
+    }
 
+    private func handleDiscovered(_ peripheral: CBPeripheral, name: String, manufacturerData: Data?) {
         Bridge.log("G1: found peripheral: \(name) - SEARCH_ID: \(DEVICE_SEARCH_ID)")
 
         // Only process serial number for devices that match our search ID
         if name.contains(DEVICE_SEARCH_ID) {
             // Extract manufacturer data to decode serial number
-            if let manufacturerData = advertisementData[CBAdvertisementDataManufacturerDataKey]
-                as? Data
-            {
+            if let manufacturerData {
                 Bridge.log("G1: 📱 Found manufacturer data: \(manufacturerData.hexEncodedString())")
 
                 // Try to decode serial number from manufacturer data
@@ -2315,10 +2333,10 @@ extension G1: CBCentralManagerDelegate, CBPeripheralDelegate {
         }
     }
 
-    func centralManager(_: CBCentralManager, didConnect peripheral: CBPeripheral) {
+    nonisolated func centralManager(_: CBCentralManager, didConnect peripheral: CBPeripheral) {
         // BLE operations stay on _bluetoothQueue (where this callback runs)
         peripheral.delegate = self
-        peripheral.discoverServices([UART_SERVICE_UUID])
+        peripheral.discoverServices([G1BLE.UART_SERVICE_UUID])
 
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
@@ -2340,9 +2358,15 @@ extension G1: CBCentralManagerDelegate, CBPeripheralDelegate {
         }
     }
 
-    func centralManager(
+    nonisolated func centralManager(
         _: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error _: (any Error)?
     ) {
+        DispatchQueue.main.async { [weak self] in
+            self?.handleDisconnected(peripheral)
+        }
+    }
+
+    private func handleDisconnected(_ peripheral: CBPeripheral) {
         let side =
             peripheral == leftPeripheral
                 ? "LEFT" : peripheral == rightPeripheral ? "RIGHT" : "unknown"
@@ -2364,6 +2388,7 @@ extension G1: CBCentralManagerDelegate, CBPeripheralDelegate {
 
     private func startReconnectionTimer() {
         Task {
+            guard !isDisconnecting else { return }
             await reconnectionManager.start { [weak self] in
                 guard let self else { return false }
 
@@ -2377,6 +2402,8 @@ extension G1: CBCentralManagerDelegate, CBPeripheralDelegate {
 
                 // Attempt to reconnect
                 await MainActor.run {
+                    guard !self.isDisconnecting else { return }
+                    self.scanRequested = true
                     self.startScan()
                 }
 
@@ -2401,17 +2428,22 @@ extension G1: CBCentralManagerDelegate, CBPeripheralDelegate {
         }
 
         Bridge.log("G1: 🔵 Attempting to connect by UUID")
-        var foundAny = false
+        var foundSides = 0
 
         if let leftUUID = leftGlassUUID {
             Bridge.log("G1: 🔵 Found stored left glass UUID: \(leftUUID.uuidString)")
             let leftDevices = centralManager!.retrievePeripherals(withIdentifiers: [leftUUID])
 
-            if let leftDevice = leftDevices.first {
+            if let leftDevice = leftDevices.first,
+               G1ConnectionTarget.matchesCachedPeripheral(
+                   name: leftDevice.name, searchID: DEVICE_SEARCH_ID,
+                   cachedSearchID: UserDefaults.standard.string(forKey: "leftGlassSearchID")
+               )
+            {
                 Bridge.log(
                     "G1: 🔵 Successfully retrieved left glass: \(leftDevice.name ?? "Unknown")"
                 )
-                foundAny = true
+                foundSides += 1
                 leftPeripheral = leftDevice
                 leftDevice.delegate = self
                 centralManager!.connect(
@@ -2428,11 +2460,16 @@ extension G1: CBCentralManagerDelegate, CBPeripheralDelegate {
             Bridge.log("G1: 🔵 Found stored right glass UUID: \(rightUUID.uuidString)")
             let rightDevices = centralManager!.retrievePeripherals(withIdentifiers: [rightUUID])
 
-            if let rightDevice = rightDevices.first {
+            if let rightDevice = rightDevices.first,
+               G1ConnectionTarget.matchesCachedPeripheral(
+                   name: rightDevice.name, searchID: DEVICE_SEARCH_ID,
+                   cachedSearchID: UserDefaults.standard.string(forKey: "rightGlassSearchID")
+               )
+            {
                 Bridge.log(
                     "G1: 🔵 Successfully retrieved right glass: \(rightDevice.name ?? "Unknown")"
                 )
-                foundAny = true
+                foundSides += 1
                 rightPeripheral = rightDevice
                 rightDevice.delegate = self
                 centralManager!.connect(
@@ -2445,31 +2482,34 @@ extension G1: CBCentralManagerDelegate, CBPeripheralDelegate {
             }
         }
 
-        return foundAny
+        // Continue scanning if only one matching cached half was available.
+        return foundSides == 2
     }
 
-    func peripheral(_ peripheral: CBPeripheral, didDiscoverServices _: Error?) {
+    nonisolated func peripheral(_ peripheral: CBPeripheral, didDiscoverServices _: Error?) {
         if let services = peripheral.services {
-            for service in services where service.uuid == UART_SERVICE_UUID {
+            for service in services where service.uuid == G1BLE.UART_SERVICE_UUID {
                 peripheral.discoverCharacteristics(
-                    [UART_TX_CHAR_UUID, UART_RX_CHAR_UUID], for: service
+                    [G1BLE.UART_TX_CHAR_UUID, G1BLE.UART_RX_CHAR_UUID], for: service
                 )
             }
         }
     }
 
     /// Update peripheral(_:didDiscoverCharacteristicsFor:error:) to set services waiters
-    func peripheral(
+    nonisolated func peripheral(
         _ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService,
         error _: Error?
     ) {
         guard let characteristics = service.characteristics else { return }
 
-        if service.uuid.isEqual(UART_SERVICE_UUID) {
+        if service.uuid.isEqual(G1BLE.UART_SERVICE_UUID) {
             for characteristic in characteristics {
-                if characteristic.uuid == UART_TX_CHAR_UUID {
-                    sendInitCommand(to: peripheral)
-                } else if characteristic.uuid == UART_RX_CHAR_UUID {
+                if characteristic.uuid == G1BLE.UART_TX_CHAR_UUID {
+                    DispatchQueue.main.async { [weak self] in
+                        self?.sendInitCommand(to: peripheral)
+                    }
+                } else if characteristic.uuid == G1BLE.UART_RX_CHAR_UUID {
                     peripheral.setNotifyValue(true, for: characteristic)
 
                     // enable notification (needed for pairing from scracth!)
@@ -2500,25 +2540,32 @@ extension G1: CBCentralManagerDelegate, CBPeripheralDelegate {
     }
 
     /// called whenever bluetooth is initialized / turned on or off:
-    func centralManagerDidUpdateState(_ central: CBCentralManager) {
+    nonisolated func centralManagerDidUpdateState(_ central: CBCentralManager) {
+        let state = central.state
         DispatchQueue.main.async { [weak self] in
-            guard let self = self else { return }
+            self?.handleBluetoothState(state)
+        }
+    }
 
-            if central.state == .poweredOn {
-                Bridge.log("G1: Bluetooth was powered on")
-                self.setReadiness(left: false, right: false)
+    func handleBluetoothState(_ state: CBManagerState) {
+        if state == .poweredOn {
+            Bridge.log("G1: Bluetooth was powered on")
+            setReadiness(left: false, right: false)
 
-                if self.DEVICE_SEARCH_ID != "NOT_SET", !self.DEVICE_SEARCH_ID.isEmpty {
-                    self.startScan()
-                }
-            } else {
-                Bridge.log("G1: Bluetooth was turned off.")
+            // Discovery has no search ID, but still needs to resume after the
+            // central manager's initial .unknown state. Preserve selected-pair
+            // reconnects after a power cycle, unless intentionally disconnected.
+            let hasConnectionTarget = DEVICE_SEARCH_ID != "NOT_SET" && !DEVICE_SEARCH_ID.isEmpty
+            if !isDisconnecting, scanRequested || hasConnectionTarget {
+                startScan()
             }
+        } else {
+            Bridge.log("G1: Bluetooth was turned off.")
         }
     }
 
     /// called when we get data from the glasses:
-    func peripheral(
+    nonisolated func peripheral(
         _ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic,
         error: Error?
     ) {
@@ -2539,7 +2586,7 @@ extension G1: CBCentralManagerDelegate, CBPeripheralDelegate {
     }
 
     /// L/R Synchronization - Handle BLE write completions
-    func peripheral(_ peripheral: CBPeripheral, didWriteValueFor _: CBCharacteristic, error: Error?) {
+    nonisolated func peripheral(_ peripheral: CBPeripheral, didWriteValueFor _: CBCharacteristic, error: Error?) {
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
 

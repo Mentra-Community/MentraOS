@@ -11,10 +11,10 @@ export function EmptyState({className = ""}: EmptyStateProps) {
         <div className="w-12 h-12 rounded-full bg-zinc-100 dark:bg-zinc-800 flex items-center justify-center">
           <Languages className="w-6 h-6 text-zinc-700 dark:text-zinc-200" />
         </div>
-        <h2 className="text-gray-900 dark:text-zinc-50 text-3xl sm:text-4xl font-normal font-['Red_Hat_Display'] leading-tight">
+        <h2 className="text-gray-900 dark:text-zinc-50 text-3xl sm:text-4xl font-normal font-['Inter'] leading-tight">
           Waiting for speech.
         </h2>
-        <p className="text-gray-600 dark:text-zinc-300 text-lg sm:text-xl font-normal font-['Red_Hat_Display'] leading-relaxed">
+        <p className="text-gray-600 dark:text-zinc-300 text-lg sm:text-xl font-normal font-['Inter'] leading-relaxed">
           Translations appear here as people speak. They&apos;re transient and won&apos;t be saved afterwards.
         </p>
       </div>

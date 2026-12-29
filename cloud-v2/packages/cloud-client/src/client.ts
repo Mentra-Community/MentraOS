@@ -33,6 +33,7 @@ import {RuntimeEmitter} from "./modules/runtime/emitter"
 import {Subscriptions} from "./modules/runtime/subscriptions"
 import {Camera} from "./modules/runtime/camera"
 import {Maps} from "./modules/runtime/maps"
+import {Meetings} from "./modules/runtime/meetings"
 import {Tts} from "./modules/runtime/tts"
 import {UdpAudio} from "./modules/runtime/audio-udp"
 import {Core} from "./modules/core/core"
@@ -215,6 +216,7 @@ export class CloudClient {
       audio: {
         codec: config.audio?.codec ?? DEFAULT_AUDIO_CODEC,
         sampleRate: config.audio?.sampleRate ?? DEFAULT_AUDIO_SAMPLE_RATE,
+        frameTimelineVersion: 1,
         // Only LC3 carries a frame size; the config type forces LC3 hosts to
         // state theirs explicitly (decoder is sized from this — no safe guess).
         ...(config.audio?.codec === "lc3" ? {frameSizeBytes: config.audio.frameSizeBytes} : {}),
@@ -236,9 +238,16 @@ export class CloudClient {
       logger,
     })
     const camera = new Camera({http: runtimeHttp, timers})
-    const tts = new Tts({http: runtimeHttp})
+    const tts = new Tts({http: runtimeHttp, getToken: (opts) => auth.getRuntimeToken(opts), timers})
     const maps = new Maps({http: runtimeHttp})
-    const audio = new UdpAudio({udp: config.transports.udp})
+    const audio = new UdpAudio({
+      udp: config.transports.udp,
+      audio: {
+        codec: config.audio?.codec ?? DEFAULT_AUDIO_CODEC,
+        sampleRate: config.audio?.sampleRate ?? DEFAULT_AUDIO_SAMPLE_RATE,
+        ...(config.audio?.codec === "lc3" ? {frameSizeBytes: config.audio.frameSizeBytes} : {}),
+      },
+    })
 
     const runtime = new Runtime({
       connection,
@@ -247,6 +256,7 @@ export class CloudClient {
       camera,
       tts,
       maps,
+      meetings: new Meetings(runtimeHttp),
       audio,
       timers,
       logger,
@@ -257,7 +267,7 @@ export class CloudClient {
     })
 
     // Core is last: stateless REST on the core service, Bearer from auth.
-    const core = coreHttp ? new Core({http: coreHttp}) : undefined
+    const core = coreHttp ? new Core({http: coreHttp, auth}) : undefined
 
     this.auth = auth
     this.runtime = runtime

@@ -1,4 +1,5 @@
-import type {PhotoRequestParams, PhotoSize, PhotoTransferMethod} from "../BluetoothSdk.types"
+import {parsePhotoCompression} from "@mentra/cloud-protocol/photo-compression"
+import type {PhotoCaptureParams, PhotoUploadParams, PhotoSize, PhotoTransferMethod} from "../BluetoothSdk.types"
 
 const PHOTO_TRANSFER_METHODS = new Set<PhotoTransferMethod>(["auto", "direct", "ble"])
 
@@ -10,9 +11,12 @@ function photoTransferMethodForNative(value: unknown): PhotoTransferMethod {
   throw new TypeError(`Invalid transferMethod ${JSON.stringify(value)}. Expected "auto", "direct", or "ble".`)
 }
 
-/** Maps unknown/legacy size strings to the current wire format. */
+/** Maps unknown/legacy size strings to the current wire format; no size is `auto`. */
 export function normalizePhotoSizeTier(size: string | undefined): PhotoSize {
   switch (size) {
+    case undefined:
+    case "auto":
+      return "auto"
     case "small":
       return "low"
     case "large":
@@ -35,13 +39,25 @@ function nonBlankString(value?: string | null): string | undefined {
 }
 
 /** Expo Android bridge rejects null values in Map<String, Any> — omit optional nullish fields. */
-export function photoRequestParamsForNative(params: PhotoRequestParams): Record<string, string | number | boolean> {
+export function photoUploadParamsForNative(params: PhotoUploadParams): Record<string, string | number | boolean> {
+  const payload = photoCaptureParamsForNative(params)
+  payload.transferMethod = photoTransferMethodForNative(params.transferMethod)
+  if (params.streamPhoto != null) {
+    payload.streamPhoto = params.streamPhoto
+  }
+  payload.webhookUrl = params.webhookUrl ?? ""
+  if (params.authToken != null && params.authToken.length > 0) {
+    payload.authToken = params.authToken
+  }
+  return payload
+}
+
+/** The capture settings of either kind of photo request, for the native bridge. */
+export function photoCaptureParamsForNative(params: PhotoCaptureParams): Record<string, string | number | boolean> {
   const payload: Record<string, string | number | boolean> = {
     size: normalizePhotoSizeTier(params.size),
     mode: params.mode ?? "photo",
-    transferMethod: photoTransferMethodForNative(params.transferMethod),
-    webhookUrl: params.webhookUrl ?? "",
-    compress: params.compress,
+    compress: parsePhotoCompression(params.compress),
     sound: params.sound,
   }
   const requestId = nonBlankString(params.requestId)
@@ -50,9 +66,6 @@ export function photoRequestParamsForNative(params: PhotoRequestParams): Record<
   }
   if (params.save != null) {
     payload.save = params.save
-  }
-  if (params.authToken != null && params.authToken.length > 0) {
-    payload.authToken = params.authToken
   }
   const exposureTimeNs = params.exposureTimeNs
   const hasManualExposure = exposureTimeNs != null && Number.isFinite(exposureTimeNs) && exposureTimeNs > 0

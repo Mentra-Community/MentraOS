@@ -1,349 +1,150 @@
-import {useFocusEffect} from "@react-navigation/native"
-import {useCallback, useEffect, useRef, useState} from "react"
-import {ActivityIndicator, BackHandler, Platform, ScrollView, View} from "react-native"
+import {useCallback, useEffect, useState} from "react"
+import {ActivityIndicator, ScrollView, View} from "react-native"
 
 import {Header, Screen, Text} from "@/components/ignite"
 import LanguageSelector, {LanguageRow} from "@/components/settings/LanguageSelector"
+import {Group} from "@/components/ui/Group"
+import {RouteButton} from "@/components/ui/RouteButton"
 import {Spacer} from "@/components/ui/Spacer"
 import {useAppTheme} from "@/contexts/ThemeContext"
-import {useNavigationStore} from "@/stores/navigation"
 import {translate} from "@/i18n"
-import {engine, useStopAll} from "@mentra/engine"
+import {useNavigationStore} from "@/stores/navigation"
+import showAlert from "@/utils/AlertUtils"
+import {languageName} from "@/utils/languageNames"
+import {SETTINGS, useSetting} from "@mentra/engine"
 import {
   offlineSpeechModelService,
+  phoneLanguage,
+  registryLanguage,
   sttModelManager as STTModelManager,
   ttsModelManager as TTSModelManager,
+  wakeWordModelManager as WakeWordModelManager,
   type OfflineModelDownloadStatus as DownloadStatus,
 } from "@mentra/engine-host-internal"
-import {SETTINGS, useSetting} from "@mentra/engine"
-import showAlert from "@/utils/AlertUtils"
 
+/**
+ * The person's language, and the on-device speech models that follow it. The language is the one answer for the
+ * Mentra App, its speech and every miniapp; the models are downloaded for it, so there is nothing else to pick.
+ */
 export default function SpeechSettingsScreen() {
   const {theme} = useAppTheme()
-  const {goBack} = useNavigationStore.getState()
+  const {goBack, push} = useNavigationStore.getState()
 
-  const [sttCurrent, setSttCurrent] = useState(STTModelManager.getCurrentLanguage())
-  const [sttLanguages, setSttLanguages] = useState<LanguageRow[]>([])
-  const [sttDownloading, setSttDownloading] = useState<string | undefined>(undefined)
-  const [sttDownloadPercent, setSttDownloadPercent] = useState(0)
-  const [sttExtractPercent, setSttExtractPercent] = useState(0)
+  const [preferred, setPreferred] = useSetting<string>(SETTINGS.preferred_language.key)
+  const language = registryLanguage(preferred) ?? phoneLanguage()
+  const sttModel = STTModelManager.findModelForLanguage(language)
+  const ttsCode = language.split("-")[0]
+  const ttsSpeaks = TTSModelManager.getAvailableLanguages().some((l) => l.code === ttsCode)
 
-  const [ttsCurrent, setTtsCurrent] = useState(TTSModelManager.getCurrentLanguage())
-  const [ttsLanguages, setTtsLanguages] = useState<LanguageRow[]>([])
-  const [ttsDownloading, setTtsDownloading] = useState<string | undefined>(undefined)
-  const [ttsDownloadPercent, setTtsDownloadPercent] = useState(0)
-  const [ttsExtractPercent, setTtsExtractPercent] = useState(0)
-
-  // Auto-download status from the background service. Falls back to per-screen
-  // state below when the user kicks a download manually via tap.
-  const [autoStatus, setAutoStatus] = useState<DownloadStatus | null>(offlineSpeechModelService.getStatus())
-
+  const [sttRow, setSttRow] = useState<LanguageRow | null>(null)
+  const [ttsRow, setTtsRow] = useState<LanguageRow | null>(null)
+  const [wakeWordRows, setWakeWordRows] = useState<LanguageRow[]>([])
   const [isLoading, setIsLoading] = useState(true)
-  const [_enforceLocalTranscription, setEnforceLocalTranscription] = useSetting(
-    SETTINGS.enforce_local_transcription.key,
-  )
-  const [offlineMode, setOfflineMode] = useSetting(SETTINGS.offline_mode.key)
+  const [statuses, setStatuses] = useState<Partial<Record<DownloadStatus["kind"], DownloadStatus>>>(() => {
+    const status = offlineSpeechModelService.getStatus()
+    return status ? {[status.kind]: status} : {}
+  })
 
-  // Tracks the most-recently requested language per kind. The background
-  // activation runs serialized via the chain ref; when the user taps another
-  // language mid-flight, the new tap is queued behind the in-flight one and
-  // only the final tap's selection sticks.
-  const sttDesiredRef = useRef<string | null>(null)
-  const ttsDesiredRef = useRef<string | null>(null)
-  const sttChainRef = useRef<Promise<void>>(Promise.resolve())
-  const ttsChainRef = useRef<Promise<void>>(Promise.resolve())
-
-  const stopAllApps = useStopAll()
-
-  const _handleToggleOfflineMode = () => {
-    const title = offlineMode ? "Disable Offline Mode?" : "Enable Offline Mode?"
-    const message = offlineMode
-      ? "Switching to online mode will close all offline-only apps and allow you to use all online apps."
-      : "Enabling offline mode will close all running online apps. You'll only be able to use apps that work without an internet connection, and all other apps will be shut down."
-    const confirmText = offlineMode ? "Go Online" : "Go Offline"
-
-    showAlert(
-      title,
-      message,
-      [
-        {text: "Cancel", style: "cancel"},
-        {
-          text: confirmText,
-          onPress: async () => {
-            if (!offlineMode) {
-              await stopAllApps()
-            }
-            setOfflineMode(!offlineMode)
-          },
-        },
-      ],
-      {
-        iconName: offlineMode ? "wifi" : "wifi-off",
-        iconColor: theme.colors.icon,
-      },
-    )
-  }
-
-  const refreshLists = useCallback(async () => {
-    const [sttInfos, ttsInfos] = await Promise.all([
-      STTModelManager.getAllLanguageInfo(),
-      TTSModelManager.getAllLanguageInfo(),
+  const refresh = useCallback(async () => {
+    const [stt, tts, wakeWord] = await Promise.all([
+      sttModel ? STTModelManager.getLanguageInfo(sttModel.code) : null,
+      ttsSpeaks ? TTSModelManager.getLanguageInfo(ttsCode) : null,
+      WakeWordModelManager.getInfo(),
     ])
-    setSttLanguages(
-      sttInfos.map((i) => ({
-        code: i.code,
-        displayName: i.displayName,
-        size: i.size,
-        downloaded: i.downloaded,
-      })),
-    )
-    setTtsLanguages(
-      ttsInfos.map((i) => ({
-        code: i.code,
-        displayName: i.displayName,
-        size: i.size,
-        downloaded: i.downloaded,
-      })),
-    )
-  }, [])
-
-  const initSelected = useCallback(async () => {
-    setIsLoading(true)
-    try {
-      const sttPref = await STTModelManager.getCurrentLanguageFromPreferences()
-      if (sttPref) setSttCurrent(sttPref)
-      const ttsPref = await TTSModelManager.getCurrentLanguageFromPreferences()
-      if (ttsPref) setTtsCurrent(ttsPref)
-      await refreshLists()
-    } catch (error) {
-      console.error("Error initializing speech settings:", error)
-    } finally {
-      setIsLoading(false)
-    }
-  }, [refreshLists])
+    setSttRow(stt && {...stt, displayName: languageName(language)})
+    setTtsRow(tts && {...tts, displayName: languageName(language)})
+    setWakeWordRows([wakeWord])
+    setIsLoading(false)
+  }, [language, sttModel, ttsSpeaks, ttsCode])
 
   useEffect(() => {
-    initSelected()
-  }, [initSelected])
+    void refresh()
+  }, [refresh])
 
-  useEffect(() => {
-    return offlineSpeechModelService.subscribe(setAutoStatus)
-  }, [])
-
-  // When the background auto-download completes, refresh the rows so the
-  // downloaded flag/icon updates without needing to leave + re-enter the screen.
-  useEffect(() => {
-    if (autoStatus?.stage === "complete") {
-      void refreshLists()
-      if (autoStatus.kind === "stt") {
-        setSttCurrent(STTModelManager.getCurrentLanguage())
-      } else {
-        setTtsCurrent(TTSModelManager.getCurrentLanguage())
-      }
-    }
-  }, [autoStatus?.stage, autoStatus?.kind, refreshLists])
-
-  // Merge auto-download status with the manually-driven per-screen state.
-  // Manual tap state wins when set (user is in control); otherwise surface the
-  // background service's progress on the matching row.
-  const sttAuto =
-    autoStatus?.kind === "stt" && (autoStatus.stage === "downloading" || autoStatus.stage === "extracting")
-  const ttsAuto =
-    autoStatus?.kind === "tts" && (autoStatus.stage === "downloading" || autoStatus.stage === "extracting")
-  const sttRowDownloading = sttDownloading ?? (sttAuto ? autoStatus!.languageCode : undefined)
-  const sttRowDownloadPercent = sttDownloading
-    ? sttDownloadPercent
-    : sttAuto && autoStatus!.stage === "downloading"
-      ? autoStatus!.percent
-      : 0
-  const sttRowExtractPercent = sttDownloading
-    ? sttExtractPercent
-    : sttAuto && autoStatus!.stage === "extracting"
-      ? autoStatus!.percent
-      : 0
-  const ttsRowDownloading = ttsDownloading ?? (ttsAuto ? autoStatus!.languageCode : undefined)
-  const ttsRowDownloadPercent = ttsDownloading
-    ? ttsDownloadPercent
-    : ttsAuto && autoStatus!.stage === "downloading"
-      ? autoStatus!.percent
-      : 0
-  const ttsRowExtractPercent = ttsDownloading
-    ? ttsExtractPercent
-    : ttsAuto && autoStatus!.stage === "extracting"
-      ? autoStatus!.percent
-      : 0
-
-  const handleCancelDownload = async () => {
-    try {
-      if (sttDownloading) {
-        await STTModelManager.cancelDownload()
-        setSttDownloading(undefined)
-        setSttDownloadPercent(0)
-        setSttExtractPercent(0)
-      }
-      if (ttsDownloading) {
-        await TTSModelManager.cancelDownload()
-        setTtsDownloading(undefined)
-        setTtsDownloadPercent(0)
-        setTtsExtractPercent(0)
-      }
-    } catch (error) {
-      console.error("Error canceling download:", error)
-    }
-  }
-
-  const handleBackPress = useCallback(() => {
-    if (sttDownloading || ttsDownloading) {
-      showAlert(
-        "Download in Progress",
-        "A language is currently downloading. Are you sure you want to cancel and go back?",
-        [
-          {text: "Stay", style: "cancel"},
-          {
-            text: "Cancel Download",
-            style: "destructive",
-            onPress: async () => {
-              try {
-                await handleCancelDownload()
-              } finally {
-                goBack()
-              }
-            },
-          },
-        ],
-      )
-      return true
-    }
-    return false
-  }, [sttDownloading, ttsDownloading, goBack])
-
-  useFocusEffect(
-    useCallback(() => {
-      if (Platform.OS === "android") {
-        const handler = BackHandler.addEventListener("hardwareBackPress", handleBackPress)
-        return () => handler.remove()
-      }
-      return undefined
-    }, [handleBackPress]),
+  useEffect(
+    () =>
+      offlineSpeechModelService.subscribe((status) => {
+        if (!status) return
+        setStatuses((current) => ({...current, [status.kind]: status}))
+        if (status.stage === "complete" || status.stage === "failed") void refresh()
+      }),
+    [refresh],
   )
 
-  const handleGoBack = () => {
-    if (!handleBackPress()) goBack()
+  const inProgress = (status?: DownloadStatus) =>
+    status?.stage === "downloading" || status?.stage === "extracting" ? status : undefined
+  const progressFor = (status: DownloadStatus | undefined, stage: DownloadStatus["stage"]) =>
+    status?.stage === stage ? status.percent : 0
+
+  /** A tap on a model row downloads it again after a failure; the models otherwise follow the language. */
+  const retry = (kind: "stt" | "tts") => {
+    const ensure =
+      kind === "stt" ? offlineSpeechModelService.ensureSttModel() : offlineSpeechModelService.ensureTtsModel()
+    ensure
+      .catch((error: Error) =>
+        showAlert(translate("settings:speechModelDownloadFailed"), error?.message ?? "", [
+          {text: translate("common:ok")},
+        ]),
+      )
+      .finally(() => void refresh())
   }
 
-  const handlePickStt = async (code: string) => {
-    if (sttDownloading || sttAuto) {
-      showAlert("Download in Progress", "Please wait for the current download to finish.", [
-        {text: "OK", style: "cancel"},
-      ])
+  const handlePickWakeWord = async () => {
+    if (inProgress(statuses.wakeword)) return
+    const info = await WakeWordModelManager.getInfo()
+    if (!info.downloaded) {
+      try {
+        await offlineSpeechModelService.downloadWakeWordModel()
+      } catch (error: any) {
+        showAlert(
+          translate("settings:speechModelDownloadFailed"),
+          error?.message ?? translate("settings:wakeWordModelDownloadFailedMessage"),
+          [{text: translate("common:ok")}],
+        )
+      } finally {
+        void refresh()
+      }
       return
     }
-
-    const info = await STTModelManager.getLanguageInfo(code)
-
-    if (info.downloaded) {
-      // Optimistic: commit the UI selection immediately, then activate +
-      // restart the transcriber in the background. Subsequent taps queue
-      // behind the in-flight call so the last tap wins.
-      setSttCurrent(code)
-      STTModelManager.setCurrentLanguage(code)
-      sttDesiredRef.current = code
-
-      sttChainRef.current = sttChainRef.current
-        .catch(() => undefined)
-        .then(async () => {
-          const target = sttDesiredRef.current
-          if (target == null) return
+    showAlert(translate("settings:wakeWordModelDeleteTitle"), translate("settings:wakeWordModelDeleteMessage"), [
+      {text: translate("common:cancel"), style: "cancel"},
+      {
+        text: translate("common:delete"),
+        style: "destructive",
+        onPress: async () => {
           try {
-            await STTModelManager.activateLanguage(target)
-            await engine.speech.restartTranscriber()
-          } catch (error: any) {
-            console.error("STT activation failed:", error)
-            showAlert("Error", error?.message ?? "Failed to switch language", [{text: "OK"}])
+            await WakeWordModelManager.deleteModel()
+          } finally {
+            void refresh()
           }
-        })
-      return
-    }
-
-    try {
-      setSttDownloading(code)
-      setSttDownloadPercent(0)
-      setSttExtractPercent(0)
-      await STTModelManager.downloadModel(
-        code,
-        (p) => setSttDownloadPercent(p.percentage),
-        (p) => setSttExtractPercent(p.percentage),
-      )
-      await refreshLists()
-      await STTModelManager.activateLanguage(code)
-      await engine.speech.restartTranscriber()
-      setSttCurrent(code)
-      STTModelManager.setCurrentLanguage(code)
-      sttDesiredRef.current = code
-      await setEnforceLocalTranscription(true)
-    } catch (error: any) {
-      showAlert("Download Failed", error?.message ?? "Failed to download language. Please try again.", [{text: "OK"}])
-    } finally {
-      setSttDownloading(undefined)
-      setSttDownloadPercent(0)
-      setSttExtractPercent(0)
-    }
+        },
+      },
+    ])
   }
 
-  const handlePickTts = async (code: string) => {
-    if (ttsDownloading || ttsAuto) {
-      showAlert("Download in Progress", "Please wait for the current download to finish.", [
-        {text: "OK", style: "cancel"},
-      ])
-      return
-    }
-
-    const info = await TTSModelManager.getLanguageInfo(code)
-
-    if (info.downloaded) {
-      // Optimistic: same pattern as STT.
-      setTtsCurrent(code)
-      TTSModelManager.setCurrentLanguage(code)
-      ttsDesiredRef.current = code
-
-      ttsChainRef.current = ttsChainRef.current
-        .catch(() => undefined)
-        .then(async () => {
-          const target = ttsDesiredRef.current
-          if (target == null) return
-          try {
-            await TTSModelManager.activateLanguage(target)
-          } catch (error: any) {
-            console.error("TTS activation failed:", error)
-            showAlert("Error", error?.message ?? "Failed to switch voice language", [{text: "OK"}])
-          }
-        })
-      return
-    }
-
-    try {
-      setTtsDownloading(code)
-      setTtsDownloadPercent(0)
-      setTtsExtractPercent(0)
-      await TTSModelManager.downloadModel(
-        code,
-        (p) => setTtsDownloadPercent(p.percentage),
-        (p) => setTtsExtractPercent(p.percentage),
+  const modelSection = (kind: "stt" | "tts", title: string, row: LanguageRow | null, current: string) => {
+    if (!row) {
+      return (
+        <Group title={title}>
+          <View style={{padding: theme.spacing.s4}}>
+            <Text text={translate("settings:noOnDeviceModel", {name: languageName(language)})} />
+          </View>
+        </Group>
       )
-      await refreshLists()
-      await TTSModelManager.activateLanguage(code)
-      setTtsCurrent(code)
-      TTSModelManager.setCurrentLanguage(code)
-      ttsDesiredRef.current = code
-    } catch (error: any) {
-      showAlert("Download Failed", error?.message ?? "Failed to download voice language. Please try again.", [
-        {text: "OK"},
-      ])
-    } finally {
-      setTtsDownloading(undefined)
-      setTtsDownloadPercent(0)
-      setTtsExtractPercent(0)
     }
+    const status = inProgress(statuses[kind])
+    return (
+      <LanguageSelector
+        title={title}
+        languages={[row]}
+        currentLanguage={current}
+        downloadingLanguage={status?.languageCode}
+        downloadPercent={progressFor(status, "downloading")}
+        extractionPercent={progressFor(status, "extracting")}
+        onPickLanguage={() => retry(kind)}
+        formatBytes={(b) => STTModelManager.formatBytes(b)}
+      />
+    )
   }
 
   return (
@@ -351,44 +152,45 @@ export default function SpeechSettingsScreen() {
       <Header
         title={translate("settings:speechSettings")}
         leftIcon="chevron-left"
-        onLeftPress={handleGoBack}
+        onLeftPress={() => goBack()}
         titleMode="flex"
         titleStyle={{textAlign: "left", paddingLeft: theme.spacing.s3}}
       />
 
       <ScrollView className="pt-6 px-6 -mx-6">
+        <RouteButton
+          label={translate("settings:language")}
+          subtitle={languageName(language)}
+          onPress={() => push("/miniapps/settings/language")}
+        />
+        <Text text={translate("settings:languageFooter")} size="xs" style={{marginTop: theme.spacing.s2}} />
+
+        <Spacer height={theme.spacing.s6} />
+
         {isLoading ? (
-          <View style={{alignItems: "center", padding: theme.spacing.s6}}>
-            <ActivityIndicator size="large" color={theme.colors.foreground} />
-            <Spacer height={theme.spacing.s3} />
-            <Text>Checking languages…</Text>
-          </View>
+          <ActivityIndicator size="large" color={theme.colors.foreground} />
         ) : (
           <>
-            <LanguageSelector
-              title="Captions Language (Speech-to-Text)"
-              languages={sttLanguages}
-              currentLanguage={sttCurrent}
-              downloadingLanguage={sttRowDownloading}
-              downloadPercent={sttRowDownloadPercent}
-              extractionPercent={sttRowExtractPercent}
-              onPickLanguage={handlePickStt}
-              formatBytes={(b) => STTModelManager.formatBytes(b)}
-            />
-
+            {modelSection(
+              "stt",
+              translate("settings:speechRecognitionModel"),
+              sttRow,
+              STTModelManager.getCurrentLanguage(),
+            )}
             <Spacer height={theme.spacing.s6} />
-
+            {modelSection("tts", translate("settings:voiceModel"), ttsRow, TTSModelManager.getCurrentLanguage())}
+            <Spacer height={theme.spacing.s6} />
             <LanguageSelector
-              title="Voice Language (Text-to-Speech)"
-              languages={ttsLanguages}
-              currentLanguage={ttsCurrent}
-              downloadingLanguage={ttsRowDownloading}
-              downloadPercent={ttsRowDownloadPercent}
-              extractionPercent={ttsRowExtractPercent}
-              onPickLanguage={handlePickTts}
-              formatBytes={(b) => TTSModelManager.formatBytes(b)}
+              title={translate("settings:wakeWordModel")}
+              languages={wakeWordRows}
+              currentLanguage=""
+              downloadingLanguage={inProgress(statuses.wakeword)?.languageCode}
+              downloadPercent={progressFor(statuses.wakeword, "downloading")}
+              extractionPercent={progressFor(statuses.wakeword, "extracting")}
+              onPickLanguage={handlePickWakeWord}
+              formatBytes={(b) => STTModelManager.formatBytes(b)}
+              downloadedHint={translate("settings:wakeWordModelDownloadedHint")}
             />
-
             <Spacer height={theme.spacing.s10} />
           </>
         )}

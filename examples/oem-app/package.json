@@ -1,0 +1,74 @@
+{
+  "name": "example-oem-app",
+  "version": "1.0.0",
+  "main": "index.ts",
+  "private": true,
+  "scripts": {
+    "start": "expo start",
+    "android": "expo run:android",
+    "ios": "expo run:ios",
+    "prebuild": "expo prebuild"
+  },
+  "dependencies": {
+    "@craftzdog/react-native-buffer": "^6.1.2",
+    "@dr.pogodin/react-native-fs": "2.38.2",
+    "@mentra/acs-meeting": "workspace:*",
+    "@mentra/bluetooth-sdk": "workspace:*",
+    "@mentra/cloud-client": "workspace:*",
+    "@mentra/cloud-protocol": "workspace:*",
+    "@mentra/crust": "workspace:*",
+    "@mentra/engine": "workspace:*",
+    "@mentra/jspolyfill": "workspace:*",
+    "@mentra/miniapp": "workspace:*",
+    "@react-native-community/netinfo": "12.0.1",
+    "axios": "^1.13.6",
+    "expo": "~58.1.1",
+    "expo-application": "~58.1.2",
+    "expo-asset": "~58.0.21",
+    "expo-audio": "~58.0.12",
+    "expo-battery": "~58.0.4",
+    "expo-build-properties": "~58.0.12",
+    "expo-calendar": "~58.0.8",
+    "expo-clipboard": "~58.0.4",
+    "expo-constants": "~58.0.16",
+    "expo-device": "~58.0.5",
+    "expo-document-picker": "~58.0.5",
+    "expo-file-system": "~58.0.16",
+    "expo-location": "~58.0.24",
+    "expo-notifications": "~58.1.11",
+    "expo-secure-store": "~58.0.3",
+    "expo-status-bar": "~58.0.5",
+    "expo-task-manager": "~58.0.15",
+    "react": "19.3.0",
+    "react-native": "0.88.1",
+    "react-native-ble-manager": "^12.4.4",
+    "react-native-localize": "^3.7.0",
+    "react-native-mmkv": "4.3.2",
+    "react-native-nitro-bg-timer": "^0.2.0",
+    "react-native-nitro-modules": "^0.37.2",
+    "react-native-permissions": "^5.5.1",
+    "react-native-reanimated": "4.7.1",
+    "react-native-share": "^12.2.5",
+    "react-native-udp": "^4.1.7",
+    "react-native-wifi-reborn": "4.14.1",
+    "react-native-worklets": "0.13.0",
+    "react-native-zip-archive": "7.1.1",
+    "semver": "^7.7.4",
+    "zustand": "^5.0.11"
+  },
+  "devDependencies": {
+    "@babel/core": "^7.25.2",
+    "@types/react": "~19.3.0",
+    "@types/semver": "^7.7.1",
+    "babel-preset-expo": "~58.0.28",
+    "typescript": "~6.0.3"
+  },
+  "expo": {
+    "autolinking": {
+      "nativeModulesDir": "../../mobile/modules",
+      "exclude": [
+        "@mentra/entra-auth"
+      ]
+    }
+  }
+}

@@ -2,21 +2,35 @@ package com.mentra.crust
 
 import android.content.BroadcastReceiver
 import android.util.Log
+import com.mentra.crust.services.DebugSettingsReceiver
 import com.mentra.crust.services.NotificationListener
 import com.mentra.crust.services.NotificationProcessBridge
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
+import expo.modules.kotlin.functions.Queues
+import expo.modules.kotlin.functions.Coroutine
 import java.net.URL
+import java.util.concurrent.Executors
+import kotlinx.coroutines.CoroutineName
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancel
 
 import com.mentra.crust.navigation.NavigationManager
 import com.mentra.crust.heading.HeadingManager
+import com.mentra.crust.preview.PixelCopyPreview
 import com.mentra.crust.jsc.JSCRuntime
 import com.mentra.crust.jsc.InstalledMiniappManifest
 import com.mentra.crust.jsc.JSCPolyfillBridge
+import com.mentra.crust.http.NativeHttpRequests
+import com.mentra.crust.http.nativeHttpFailureCode
+import com.mentra.crust.utils.CanonicalFilePath
 
 class CrustModule : Module() {
   companion object {
     private const val TAG = "CrustModule"
+    private const val WIFI_PANEL_REQUEST_CODE = 0x57F1
 
     @Volatile private var eventEmitter: ((String, Map<String, Any>) -> Unit)? = null
 
@@ -50,10 +64,6 @@ class CrustModule : Module() {
       NotificationProcessBridge.emitDismissed(context, notificationKey, packageName)
     }
 
-    fun emitCaptionsTesterIncident(data: Map<String, Any>) {
-      emitEvent("captions_tester_incident", data)
-    }
-
     private fun emitEvent(eventName: String, data: Map<String, Any>) {
       val emitter = eventEmitter
       if (emitter == null) {
@@ -69,6 +79,50 @@ class CrustModule : Module() {
     }
   }
 
+  private val wifiPanelHandler = android.os.Handler(android.os.Looper.getMainLooper())
+  private val wifiPanelWatch =
+          WifiPanelWatch(
+                  schedule = { r, ms -> wifiPanelHandler.postDelayed(r, ms) },
+                  cancel = { r -> wifiPanelHandler.removeCallbacks(r) },
+                  now = { android.os.SystemClock.uptimeMillis() },
+          )
+
+  private fun watchWifiPanel(activity: android.app.Activity) {
+    val wifi =
+            activity.applicationContext.getSystemService(android.content.Context.WIFI_SERVICE) as
+                    android.net.wifi.WifiManager
+    wifiPanelHandler.post {
+      wifiPanelWatch.start({ wifi.isWifiEnabled }) {
+        Log.i(TAG, "Wi-Fi is on; closing the Wi-Fi panel")
+        closeWifiPanel(activity)
+      }
+    }
+  }
+
+  private fun closeWifiPanel(activity: android.app.Activity) {
+    wifiPanelWatch.stop()
+    try {
+      activity.finishActivity(WIFI_PANEL_REQUEST_CODE)
+    } catch (e: Exception) {
+      Log.w(TAG, "finishActivity for the Wi-Fi panel failed", e)
+    }
+    try {
+      val am =
+              activity.getSystemService(android.content.Context.ACTIVITY_SERVICE) as
+                      android.app.ActivityManager
+      am.moveTaskToFront(activity.taskId, 0)
+    } catch (e: Exception) {
+      Log.w(TAG, "moveTaskToFront failed; relaunching the task", e)
+      activity.packageManager.getLaunchIntentForPackage(activity.packageName)?.let { intent ->
+        intent.addFlags(
+                android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
+                        android.content.Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
+        )
+        activity.startActivity(intent)
+      }
+    }
+  }
+
   // Whether the JSCRuntime's onOutbound sink + polyfill bridge have been wired
   // up. We try in OnCreate, but `appContext.reactContext` is often null that
   // early — in that case we re-attempt the install on the first AsyncFunction
@@ -76,8 +130,25 @@ class CrustModule : Module() {
   // __dispatch from a per-miniapp QuickJS context (SUBSCRIBE, mic, location,
   // display, send, etc.) would be silently dropped on Android.
   @Volatile private var runtimeInstalled: Boolean = false
+
+  // MentraJS calls get their own serial queue. Expo runs every module's default-queue
+  // AsyncFunction on one shared thread, so a blocking call in another module held every
+  // host→miniapp message behind it: the ACS scoped Wi-Fi join waits on the glasses hotspot for
+  // tens of seconds, the miniapp never saw the host's PING, and the host respawned Mentra Call
+  // mid-join. Serial, so spawn, dispatch and kill still run in the order JS issued them.
+  private val mentraJsExecutor =
+          Executors.newSingleThreadExecutor { r ->
+            Thread(r, "MentraJS-bridge").apply { isDaemon = true }
+          }
+  private val mentraJsQueue =
+          CoroutineScope(
+                  mentraJsExecutor.asCoroutineDispatcher() +
+                          SupervisorJob() +
+                          CoroutineName("MentraJS-bridge"),
+          )
   private var notificationEventReceiver: BroadcastReceiver? = null
   private var notificationBridgeContext: android.content.Context? = null
+  private val nativeHttpRequests = NativeHttpRequests(JSCPolyfillBridge.httpClient)
 
   private fun registerNotificationBridgeIfPossible(): Boolean {
     if (notificationEventReceiver != null) return true
@@ -120,7 +191,6 @@ class CrustModule : Module() {
       "onChange",
       "phone_notification",
       "phone_notification_dismissed",
-      "captions_tester_incident",
       "onNavManeuver",
       "onNavRerouting",
       "onNavArrived",
@@ -132,15 +202,25 @@ class CrustModule : Module() {
       // MentraJS — per-miniapp JSContext outbound message bus.
       // MentraJSRouter subscribes via Crust.addListener.
       "mentrajs_message",
+      // Debug settings provided over adb (DebugSettingsReceiver), for the app's JS to hold.
+      DebugSettingsReceiver.EVENT,
     )
 
     OnCreate {
       eventEmitter = { eventName, data -> sendEvent(eventName, data) }
+      DebugSettingsReceiver.emitter = { data -> sendEvent(DebugSettingsReceiver.EVENT, data) }
       registerNotificationBridgeIfPossible()
       installRuntimeIfPossible("OnCreate")
     }
 
+    // The Wi-Fi panel returned, however it was closed: stop watching the radio, so Wi-Fi turned on later (from quick
+    // settings) doesn't pull Mentra to the front.
+    OnActivityResult { _, payload ->
+      if (payload.requestCode == WIFI_PANEL_REQUEST_CODE) wifiPanelHandler.post { wifiPanelWatch.stop() }
+    }
+
     OnDestroy {
+      wifiPanelHandler.post { wifiPanelWatch.stop() }
       val context = notificationBridgeContext
       val receiver = notificationEventReceiver
       if (context != null && receiver != null) {
@@ -149,7 +229,14 @@ class CrustModule : Module() {
       notificationEventReceiver = null
       notificationBridgeContext = null
       eventEmitter = null
+      DebugSettingsReceiver.emitter = null
+      nativeHttpRequests.cancelAll()
+      mentraJsQueue.cancel()
+      mentraJsExecutor.shutdown()
     }
+
+    /** The JS's answer to a DebugSettingsReceiver request: the debug settings it holds as JSON, or why not. */
+    Function("answerDebugSettings") { id: String, held: String?, error: String? -> DebugSettingsReceiver.answer(id, held, error) }
 
     Function("hello") {
       "Hello world! 👋"
@@ -159,15 +246,44 @@ class CrustModule : Module() {
       sendEvent("onChange", mapOf("value" to value))
     }
 
+    // Where a path really is, symlinks resolved; the engine checks miniapp-named paths with it.
+    Function("canonicalFilePath") { path: String ->
+      CanonicalFilePath.of(path)
+    }
+
+    AsyncFunction("captureMiniappPreview") Coroutine { viewTag: Int ->
+      val activity = appContext.currentActivity ?: error("No activity available for screenshot")
+      PixelCopyPreview.capture(activity, viewTag)
+    }
+
     AsyncFunction("nativeHttpRequest") {
-      method: String, url: String, headers: Map<String, String>, body: String? ->
-      val result = JSCPolyfillBridge.executeHttp(method, url, headers, body)
-      mapOf(
-        "status" to result.status,
-        "statusText" to result.statusText,
-        "headers" to result.headers,
-        "body" to result.body,
+      requestId: String, method: String, url: String, headers: Map<String, String>, body: String?, promise: expo.modules.kotlin.Promise ->
+      val request = try {
+        JSCPolyfillBridge.buildHttpRequest(method, url, headers, body)
+      } catch (error: Throwable) {
+        promise.reject("E_NATIVE_HTTP", error.message ?: "Native HTTP request failed", error)
+        return@AsyncFunction
+      }
+      nativeHttpRequests.enqueue(
+        requestId,
+        request,
+        onResult = { result ->
+          promise.resolve(
+            mapOf(
+              "status" to result.status,
+              "statusText" to result.statusText,
+              "headers" to result.headers,
+              "body" to result.body,
+            )
+          )
+        },
+        onError = { error -> promise.reject(nativeHttpFailureCode(error), error.message ?: "Native HTTP request failed", error) },
       )
+    }
+
+    // Same serial Expo queue as nativeHttpRequest: cancellation cannot precede registration.
+    AsyncFunction("cancelNativeHttpRequest") { requestId: String ->
+      nativeHttpRequests.cancel(requestId)
     }
 
     Function("showAVRoutePicker") { _: String? ->
@@ -254,7 +370,7 @@ class CrustModule : Module() {
           polyfillBundleOverride = polyfillBundle.takeIf { it.isNotEmpty() },
           miniappJs = miniappJs,
       )
-    }
+    }.runOnQueue(mentraJsQueue)
 
     AsyncFunction("mentraJsEvaluate") { packageName: String, source: String ->
       val ctx =
@@ -262,7 +378,7 @@ class CrustModule : Module() {
                       ?: appContext.currentActivity
                               ?: throw IllegalStateException("MentraJS: no context")
       JSCRuntime.shared(ctx).evaluate(packageName, source)
-    }
+    }.runOnQueue(mentraJsQueue)
 
     AsyncFunction("mentraJsKill") { packageName: String ->
       val ctx =
@@ -270,7 +386,7 @@ class CrustModule : Module() {
                       ?: appContext.currentActivity
                               ?: throw IllegalStateException("MentraJS: no context")
       JSCRuntime.shared(ctx).kill(packageName)
-    }
+    }.runOnQueue(mentraJsQueue)
 
     AsyncFunction("mentraJsDispatchToJs") { packageName: String, envelope: Map<String, Any?> ->
       val ctx =
@@ -278,8 +394,9 @@ class CrustModule : Module() {
                       ?: appContext.currentActivity
                               ?: throw IllegalStateException("MentraJS: no context")
       val json = org.json.JSONObject(envelope as Map<*, *>).toString()
-      JSCRuntime.shared(ctx).dispatchToJs(packageName, json)
-    }
+      val deliveryId = (envelope["deliveryId"] as? Number)?.toLong()?.takeIf { it > 0 }
+      JSCRuntime.shared(ctx).dispatchToJs(packageName, json, deliveryId)
+    }.runOnQueue(mentraJsQueue)
 
     AsyncFunction("mentraJsSetManifest") { packageName: String, permissions: List<String> ->
       val ctx =
@@ -290,7 +407,7 @@ class CrustModule : Module() {
           packageName,
           InstalledMiniappManifest(permissions.toSet()),
       )
-    }
+    }.runOnQueue(mentraJsQueue)
 
     Function("mentraJsAlivePackages") {
       val ctx =
@@ -308,7 +425,7 @@ class CrustModule : Module() {
                       ?: appContext.currentActivity
                               ?: return@AsyncFunction false
       JSCRuntime.shared(ctx).debugForceGC(packageName)
-    }
+    }.runOnQueue(mentraJsQueue)
 
     Function("mentraJsLoadPolyfillBundle") {
       val ctx =
@@ -323,6 +440,8 @@ class CrustModule : Module() {
     // MARK: - Build Environment
 
     AsyncFunction("isBetaBuild") { false }
+
+    AsyncFunction("isScreenCaptured") { false }
 
     View(CrustView::class) {
       Prop("url") { view: CrustView, url: URL -> view.webView.loadUrl(url.toString()) }
@@ -339,6 +458,28 @@ class CrustModule : Module() {
       val intent = android.content.Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS)
       intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
       context.startActivity(intent)
+      true
+    }
+
+    // MARK: - Phone Wi-Fi
+
+    // The Wi-Fi panel, started for a result so it can be finished. JS timers stop while
+    // the panel is up, so the radio is watched here: every 500 ms, and the moment it reads on the
+    // panel is finished and Mentra's task is brought back to the front.
+    AsyncFunction("openWifiPanel") {
+      val activity = appContext.currentActivity ?: throw IllegalStateException("No activity available")
+      activity.startActivityForResult(
+              android.content.Intent(android.provider.Settings.Panel.ACTION_WIFI),
+              WIFI_PANEL_REQUEST_CODE,
+      )
+      watchWifiPanel(activity)
+      true
+    }
+
+    // Wi-Fi reads on: finish the panel and bring Mentra's task back in front of it.
+    AsyncFunction("closeWifiPanel") {
+      val activity = appContext.currentActivity ?: return@AsyncFunction false
+      activity.runOnUiThread { closeWifiPanel(activity) }
       true
     }
 
@@ -390,6 +531,14 @@ class CrustModule : Module() {
       intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
       context.startActivity(intent)
       true
+    }
+
+    AsyncFunction("bringAppToFront") { message: String? ->
+      val context =
+              appContext.reactContext
+                      ?: appContext.currentActivity
+                              ?: throw IllegalStateException("No context available")
+      HostForeground.bring(context, message)
     }
 
     AsyncFunction("openAppSettings") {
@@ -597,21 +746,13 @@ class CrustModule : Module() {
         val isVideo = mimeType.startsWith("video/")
         val collection =
                 if (isVideo) {
-                  if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-                    android.provider.MediaStore.Video.Media.getContentUri(
-                            android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY
-                    )
-                  } else {
-                    android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-                  }
+                  android.provider.MediaStore.Video.Media.getContentUri(
+                          android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY
+                  )
                 } else {
-                  if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-                    android.provider.MediaStore.Images.Media.getContentUri(
-                            android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY
-                    )
-                  } else {
-                    android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-                  }
+                  android.provider.MediaStore.Images.Media.getContentUri(
+                          android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY
+                  )
                 }
 
         val mediaDisplayName =
@@ -630,12 +771,7 @@ class CrustModule : Module() {
                           }
                         }
 
-        val relativePath =
-                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-                  if (isVideo) "Movies/Mentra" else "Pictures/Mentra"
-                } else {
-                  null
-                }
+        val relativePath = if (isVideo) "Movies/Mentra" else "Pictures/Mentra"
         val resolver = context.contentResolver
         val stableDisplayName =
                 mediaDisplayName.takeIf {
@@ -697,10 +833,8 @@ class CrustModule : Module() {
                     )
                   }
 
-                  if (relativePath != null) {
-                    put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
-                    put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1)
-                  }
+                  put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
+                  put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1)
                 }
 
         val uri =
@@ -713,11 +847,15 @@ class CrustModule : Module() {
           }
                   ?: throw IllegalStateException("Failed to open output stream")
 
-          if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-            values.clear()
-            values.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0)
-            resolver.update(uri, values, null, null)
+          if (captureTimeMillis != null) {
+            // Publishing rescans the file and replaces the DATE_TAKEN set above with the file's
+            // own metadata, so the capture time has to be in the file before it is published.
+            stampGalleryCaptureTime(resolver, uri, mimeType, captureTimeMillis)
           }
+
+          values.clear()
+          values.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0)
+          resolver.update(uri, values, null, null)
 
           android.util.Log.d(
                   "CrustModule",
@@ -791,7 +929,7 @@ class CrustModule : Module() {
           sendEvent("onNavArrived", emptyMap<String, Any?>())
         }
         override fun onError(message: String) {
-          sendEvent("onNavError", mapOf("message" to message))
+          sendEvent("onNavError", mapOf("message" to message, "terminal" to true))
         }
         override fun onLocation(payload: NavigationManager.LocationPayload) {
           sendEvent(
@@ -851,7 +989,10 @@ class CrustModule : Module() {
           )
           sendEvent(
             "onNavError",
-            mapOf("message" to "ACCESS_FINE_LOCATION not granted — accept the prompt and tap Start again"),
+            mapOf(
+              "message" to "ACCESS_FINE_LOCATION not granted — accept the prompt and tap Start again",
+              "terminal" to true,
+            ),
           )
           return@runOnUiThread
         }
@@ -922,7 +1063,7 @@ class CrustModule : Module() {
         android.util.Log.e("CrustModule", "stopNavigation failed", e)
         mapOf("ok" to false, "error" to (e.message ?: "stop failed"))
       }
-    }
+    }.runOnQueue(Queues.MAIN)
 
     // Dev-only: nudge the simulated position ~offsetMeters off-route to
     // exercise the Nav SDK's onRerouting() pipeline without having to
@@ -978,6 +1119,65 @@ class CrustModule : Module() {
   }
 
   /**
+   * Put the capture time into a pending gallery file so MediaProvider's publish scan derives the
+   * right DATE_TAKEN and DATE_MODIFIED (see [com.mentra.crust.utils.GalleryCaptureTime]).
+   *
+   * - JPEG: add the UTC offset of DateTimeOriginal (and DateTime, DateTimeDigitized) when the
+   *   camera left it out, or write DateTimeOriginal in UTC when there is none.
+   * - Every file: set its mtime to the capture time, which becomes DATE_MODIFIED.
+   *
+   * Android 11+ only. Best effort: a failure leaves the export as it was before and is only logged.
+   */
+  private fun stampGalleryCaptureTime(
+          resolver: android.content.ContentResolver,
+          uri: android.net.Uri,
+          mimeType: String,
+          captureTimeMillis: Long,
+  ) {
+    // The EXIF offset tags and pending-row queries are Android 11 APIs.
+    if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R) return
+    if (mimeType == "image/jpeg") {
+      try {
+        resolver.openFileDescriptor(uri, "rw")?.use { descriptor ->
+          com.mentra.crust.utils.GalleryCaptureExif.addCaptureTimeOffsets(
+                  descriptor.fileDescriptor,
+                  captureTimeMillis,
+          )
+        }
+      } catch (e: Exception) {
+        android.util.Log.w("CrustModule", "Could not write the capture time offset to EXIF", e)
+      }
+    }
+
+    // DATE_MODIFIED is the file's mtime. Without this it is the time of the copy to the phone.
+    // The pending file belongs to this app, so its path is writable through the media FUSE mount.
+    // A pending row is only returned when asked for.
+    try {
+      val pendingIncluded =
+              android.os.Bundle().apply {
+                putInt(
+                        android.provider.MediaStore.QUERY_ARG_MATCH_PENDING,
+                        android.provider.MediaStore.MATCH_INCLUDE,
+                )
+              }
+      @Suppress("DEPRECATION")
+      val path =
+              resolver.query(
+                              uri,
+                              arrayOf(android.provider.MediaStore.MediaColumns.DATA),
+                              pendingIncluded,
+                              null,
+                      )
+                      ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+      if (path == null || !java.io.File(path).setLastModified(captureTimeMillis)) {
+        android.util.Log.w("CrustModule", "Could not set the gallery file's modified time")
+      }
+    } catch (e: Exception) {
+      android.util.Log.w("CrustModule", "Could not set the gallery file's modified time", e)
+    }
+  }
+
+  /**
    * Find a completed export from a previous attempt. A crash can happen after MediaStore commits
    * but before JavaScript persists the URI receipt; the stable capture display name, size, and
    * capture time, and Mentra album path let the retry return that receipt instead of inserting a
@@ -990,7 +1190,7 @@ class CrustModule : Module() {
           displayNames: List<String>,
           size: Long,
           captureTimeMillis: Long?,
-          relativePath: String?,
+          relativePath: String,
           ownerPackageName: String,
           requireUniqueMatch: Boolean,
   ): android.net.Uri? {
@@ -1006,33 +1206,25 @@ class CrustModule : Module() {
       selectionParts.add("$dateColumn = ?")
       selectionArgs.add(captureTimeMillis.toString())
     }
-    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q &&
-                    relativePath != null
-    ) {
-      val pathWithoutTrailingSlash = relativePath.trimEnd('/')
-      selectionParts.add(
-              "(${android.provider.MediaStore.MediaColumns.RELATIVE_PATH} = ? OR " +
-                      "${android.provider.MediaStore.MediaColumns.RELATIVE_PATH} = ?)"
-      )
-      // MediaProvider normally canonicalizes RELATIVE_PATH with a trailing slash. Accept the
-      // caller's original representation too so exports created by older Android builds remain
-      // reconcilable, while still requiring an exact Mentra album match.
-      selectionArgs.add(pathWithoutTrailingSlash)
-      selectionArgs.add("$pathWithoutTrailingSlash/")
-      // Never reconcile or delete another application's pending MediaStore row.
-      selectionParts.add("${android.provider.MediaStore.MediaColumns.OWNER_PACKAGE_NAME} = ?")
-      selectionArgs.add(ownerPackageName)
-    }
+    val pathWithoutTrailingSlash = relativePath.trimEnd('/')
+    selectionParts.add(
+            "(${android.provider.MediaStore.MediaColumns.RELATIVE_PATH} = ? OR " +
+                    "${android.provider.MediaStore.MediaColumns.RELATIVE_PATH} = ?)"
+    )
+    // MediaProvider normally canonicalizes RELATIVE_PATH with a trailing slash. Accept the
+    // caller's original representation too so exports created by older Android builds remain
+    // reconcilable, while still requiring an exact Mentra album match.
+    selectionArgs.add(pathWithoutTrailingSlash)
+    selectionArgs.add("$pathWithoutTrailingSlash/")
+    // Never reconcile or delete another application's pending MediaStore row.
+    selectionParts.add("${android.provider.MediaStore.MediaColumns.OWNER_PACKAGE_NAME} = ?")
+    selectionArgs.add(ownerPackageName)
     val projection =
-            mutableListOf(
-                            android.provider.BaseColumns._ID,
-                            android.provider.MediaStore.MediaColumns.SIZE,
-                    )
-                    .apply {
-              if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-                add(android.provider.MediaStore.MediaColumns.IS_PENDING)
-              }
-            }
+            listOf(
+                    android.provider.BaseColumns._ID,
+                    android.provider.MediaStore.MediaColumns.SIZE,
+                    android.provider.MediaStore.MediaColumns.IS_PENDING,
+            )
 
     return try {
       resolver
@@ -1049,11 +1241,7 @@ class CrustModule : Module() {
                 val sizeColumn =
                         cursor.getColumnIndexOrThrow(android.provider.MediaStore.MediaColumns.SIZE)
                 val pendingColumn =
-                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-                          cursor.getColumnIndex(android.provider.MediaStore.MediaColumns.IS_PENDING)
-                        } else {
-                          -1
-                        }
+                        cursor.getColumnIndex(android.provider.MediaStore.MediaColumns.IS_PENDING)
                 while (cursor.moveToNext()) {
                   val uri =
                           android.content.ContentUris.withAppendedId(

@@ -11,8 +11,12 @@ import {
   selectIssyncing,
   selectGlassesGalleryStatus,
 } from "../stores/gallerySync"
+import {cameraRollExportCoordinator} from "../services/asg/cameraRollExportCoordinator"
 import {gallerySyncService} from "../services/asg/gallerySyncService"
 import {onGalleryNotice, type GalleryNotice} from "../services/asg/galleryNotices"
+import {phoneReadiness, type PhoneReadiness} from "../services/asg/phoneReadiness"
+
+export type {PhoneReadiness}
 
 function projectStatus() {
   const s = useGallerySyncStore.getState()
@@ -21,6 +25,10 @@ function projectStatus() {
     ...progress,
     processingFiles: Array.from(progress.processingFiles),
     processedFiles: s.processedFiles,
+    // Why the last sync ended in error, as the sync service set it; null while none has.
+    lastError: s.lastError,
+    // Why each transfer the engine resumed by itself died, in this sync: a sync can complete after some.
+    interruptions: [...s.interruptions],
     isSyncing: selectIssyncing(s),
     isStarting: s.syncStarting,
     glassesGallery: selectGlassesGalleryStatus(s),
@@ -54,12 +62,16 @@ export const gallery = {
   /** Subscribe to user-actionable notices (host renders alerts / settings deep-links). */
   onNotice: (cb: (notice: GalleryNotice) => void): (() => void) => onGalleryNotice(cb),
 
+  /** The phone settings a sync needs (Location Services, Wi-Fi, 500 MB free), read as the sync's own pre-flight reads them. */
+  phoneReadiness: (): Promise<PhoneReadiness> => phoneReadiness(),
   /** Start a gallery sync (the host gates connectivity/permissions first). */
   sync: (): Promise<void> => gallerySyncService.startSync(),
   /** Cancel an in-progress sync. */
   cancel: (): Promise<void> => gallerySyncService.cancelSync(),
   /** Ask glasses to refresh their gallery summary counts. */
   refreshStatus: (): Promise<void> => gallerySyncService.queryGlassesGalleryStatus(),
+  /** Whether synced photos and videos are also saved to the phone's camera roll (on by default; the app keeps them either way). */
+  setSaveToCameraRoll: (enabled: boolean): Promise<void> => cameraRollExportCoordinator.setEnabled(enabled),
   /** Remove local files from the current gallery queue after host-owned deletion UI completes. */
   removeFilesFromQueue: (fileNames: string[]): void => useGallerySyncStore.getState().removeFilesFromQueue(fileNames),
   /** Clear the current gallery sync queue after host-owned bulk deletion completes. */

@@ -1,17 +1,40 @@
 import {NativeModule, requireNativeModule} from "expo"
 
-import {CrustModuleEvents, InstalledApp} from "./Crust.types"
+import {
+  type AppPermissionReceipt,
+  type AppPermissionSnapshot,
+  type CrustModuleEvents,
+  type InstalledApp,
+} from "./Crust.types"
 
 declare class CrustModule extends NativeModule<CrustModuleEvents> {
+  /** True for the native iOS app running on an Apple Silicon Mac. */
+  readonly isIOSAppOnMac?: boolean
+  /** iOS: passive actual-app authorization status; never requests consent. */
+  getPermissionStatus(requestId: null): Promise<AppPermissionSnapshot>
+  /** iOS: a nonce publishes fresh status at the fixed managed-cache path. */
+  getPermissionStatus(requestId: string): Promise<AppPermissionReceipt>
   PI: number
   hello(): string
+  /** Android: answer a debug_settings request, with the debug settings now held as JSON, or why not. */
+  answerDebugSettings(id: string, held: string | null, error: string | null): void
+  /**
+   * The canonical path of an existing file or directory: absolute, with `.`,
+   * `..` and every symlink resolved. Null when nothing is there. The engine
+   * checks that a path a miniapp names stays inside the directory it may use.
+   */
+  canonicalFilePath(path: string): string | null
   setValueAsync(value: string): Promise<void>
+  /** Android: copy the displayed view's window pixels to a temporary JPEG URI. */
+  captureMiniappPreview(viewTag: number): Promise<string>
   nativeHttpRequest(
+    requestId: string,
     method: string,
     url: string,
     headers: Record<string, string>,
     body?: string | null,
   ): Promise<{status: number; statusText: string; headers: Record<string, string>; body: string}>
+  cancelNativeHttpRequest(requestId: string): Promise<void>
   showAVRoutePicker(tintColor?: string | null): void
 
   /**
@@ -33,12 +56,24 @@ declare class CrustModule extends NativeModule<CrustModuleEvents> {
   refreshNotificationListener(): Promise<boolean>
   openNotificationListenerSettings(): Promise<boolean>
   isBetaBuild(): Promise<boolean>
+  /** iOS: whether the screen is being recorded, mirrored or captured right now. Always false elsewhere. */
+  isScreenCaptured(): Promise<boolean>
   // location services commands
   showLocationServicesDialog(): Promise<boolean>
   isLocationServicesEnabled(): Promise<boolean>
   openLocationSettings(): Promise<boolean>
   openAppSettings(): Promise<boolean>
+  /**
+   * Android: bring the Mentra App's task to the front from the background, as a launcher tap does. When Android keeps
+   * it in the background, a notification whose tap opens it shows `message`. "already", "started" or "failed".
+   * Not on iOS, where an app can't bring itself to the front.
+   */
+  bringAppToFront?(message?: string | null): Promise<"already" | "started" | "failed">
   openBluetoothSettings(): Promise<boolean>
+  /** Android: opens the system Wi-Fi panel, started for a result so closeWifiPanel can close it. */
+  openWifiPanel(): Promise<boolean>
+  /** Android: closes the Wi-Fi panel opened by openWifiPanel and brings Mentra back in front. */
+  closeWifiPanel(): Promise<boolean>
 
   // Image Processing Commands
   processGalleryImage(

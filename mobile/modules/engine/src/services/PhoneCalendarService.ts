@@ -1,4 +1,4 @@
-import * as Calendar from "expo-calendar"
+import * as Calendar from "expo-calendar/legacy"
 import {Platform} from "react-native"
 import {check, PERMISSIONS, RESULTS} from "react-native-permissions"
 

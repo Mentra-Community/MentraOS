@@ -32,6 +32,7 @@ export type SyncState =
   | "idle"
   | "requesting_hotspot"
   | "connecting_wifi"
+  | "preparing"
   | "syncing"
   | "complete"
   | "error"
@@ -41,6 +42,8 @@ export interface HotspotInfo {
   ssid: string
   password: string
   ip: string
+  /** The AP's channel in MHz, when the glasses report it. */
+  frequency?: number
 }
 
 export interface SyncQueue {
@@ -68,9 +71,9 @@ export interface GallerySyncInfo {
 
   // Hotspot info
   hotspotInfo: HotspotInfo | null
-  syncServiceOpenedHotspot: boolean
 
   // Gallery status from glasses
+  glassesGalleryStatusKnown: boolean
   glassesPhotoCount: number
   glassesVideoCount: number
   glassesTotalCount: number
@@ -78,6 +81,8 @@ export interface GallerySyncInfo {
 
   // Error tracking
   lastError: string | null
+  // Why each transfer the engine resumed by itself died, in this sync the person started.
+  interruptions: string[]
 }
 
 export interface GallerySyncState extends GallerySyncInfo {
@@ -90,6 +95,8 @@ export interface GallerySyncState extends GallerySyncInfo {
   setSyncComplete: () => void
   setSyncError: (error: string) => void
   setSyncCancelled: () => void
+  addInterruption: (reason: string) => void
+  clearInterruptions: () => void
 
   // Progress updates
   setCurrentFile: (fileName: string | null, progress: number) => void
@@ -107,7 +114,6 @@ export interface GallerySyncState extends GallerySyncInfo {
 
   // Hotspot management
   setHotspotInfo: (info: HotspotInfo | null) => void
-  setSyncServiceOpenedHotspot: (opened: boolean) => void
 
   // Gallery status from glasses
   setGlassesGalleryStatus: (photos: number, videos: number, total: number, hasContent: boolean) => void
@@ -133,12 +139,13 @@ const initialState: GallerySyncInfo & {processingFiles: Set<string>; processedFi
   queue: [],
   queueIndex: 0,
   hotspotInfo: null,
-  syncServiceOpenedHotspot: false,
+  glassesGalleryStatusKnown: false,
   glassesPhotoCount: 0,
   glassesVideoCount: 0,
   glassesTotalCount: 0,
   glassesHasContent: false,
   lastError: null,
+  interruptions: [],
   processingFiles: new Set<string>(),
   processedFiles: 0,
 }
@@ -195,6 +202,9 @@ export const useGallerySyncStore = create<GallerySyncState>()(
         currentFile: null,
         currentFileProgress: 0,
       }),
+
+    addInterruption: (reason: string) => set({interruptions: [...get().interruptions, reason]}),
+    clearInterruptions: () => set({interruptions: []}),
 
     setSyncCancelled: () =>
       set({
@@ -307,8 +317,6 @@ export const useGallerySyncStore = create<GallerySyncState>()(
     // Hotspot management
     setHotspotInfo: (info: HotspotInfo | null) => set({hotspotInfo: info}),
 
-    setSyncServiceOpenedHotspot: (opened: boolean) => set({syncServiceOpenedHotspot: opened}),
-
     // Gallery status from glasses
     setGlassesGalleryStatus: (photos: number, videos: number, total: number, hasContent: boolean) => {
       const state = get()
@@ -318,6 +326,7 @@ export const useGallerySyncStore = create<GallerySyncState>()(
         hasContent && (state.syncState === "complete" || state.syncState === "error" || state.syncState === "cancelled")
 
       set({
+        glassesGalleryStatusKnown: true,
         glassesPhotoCount: photos,
         glassesVideoCount: videos,
         glassesTotalCount: total,
@@ -328,6 +337,7 @@ export const useGallerySyncStore = create<GallerySyncState>()(
 
     clearGlassesGalleryStatus: () =>
       set({
+        glassesGalleryStatusKnown: false,
         glassesPhotoCount: 0,
         glassesVideoCount: 0,
         glassesTotalCount: 0,
@@ -374,9 +384,13 @@ export const selectSyncProgress = (state: GallerySyncState) => ({
 })
 
 export const selectIssyncing = (state: GallerySyncState) =>
-  state.syncState === "syncing" || state.syncState === "requesting_hotspot" || state.syncState === "connecting_wifi"
+  state.syncState === "syncing" ||
+  state.syncState === "preparing" ||
+  state.syncState === "requesting_hotspot" ||
+  state.syncState === "connecting_wifi"
 
 export const selectGlassesGalleryStatus = (state: GallerySyncState) => ({
+  known: state.glassesGalleryStatusKnown,
   photos: state.glassesPhotoCount,
   videos: state.glassesVideoCount,
   total: state.glassesTotalCount,

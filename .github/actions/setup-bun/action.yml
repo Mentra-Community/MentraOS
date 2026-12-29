@@ -1,0 +1,40 @@
+name: "Setup Bun"
+description: >
+  oven-sh/setup-bun@v2 with an install of Bun of its own for each self-hosted
+  runner. setup-bun always installs into $HOME/.bun/bin. Several runners share
+  each Mac as one user, and jobs ask for different Bun versions, so with one
+  $HOME one job's setup-bun rewrote the binary under another job's bun (seen as
+  "spawnSync bun Unknown system error -88", EBADMACHO, a half-written
+  Mach-O). Elsewhere (a fresh VM per job) it installs where it always did.
+inputs:
+  bun-version:
+    description: "The Bun version to install, as oven-sh/setup-bun's bun-version."
+    required: true
+outputs:
+  bun-path:
+    description: "The path to the Bun executable."
+    value: ${{ steps.setup.outputs.bun-path }}
+runs:
+  using: "composite"
+  steps:
+    - name: Choose this runner's Bun install
+      id: home
+      shell: bash
+      run: |
+        # setup-bun reads only $HOME for where to install: give it this
+        # runner's own home for that one step. Every later step keeps the
+        # real $HOME and finds Bun first on PATH (setup-bun prepends it).
+        if [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then
+          home="$RUNNER_TOOL_CACHE/bun-home/$RUNNER_NAME"
+          mkdir -p "$home"
+        else
+          home="$HOME"
+        fi
+        echo "home=$home" >> "$GITHUB_OUTPUT"
+    - name: Setup Bun
+      id: setup
+      uses: oven-sh/setup-bun@v2
+      env:
+        HOME: ${{ steps.home.outputs.home }}
+      with:
+        bun-version: ${{ inputs.bun-version }}

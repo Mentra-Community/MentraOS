@@ -1,0 +1,15 @@
+<!doctype html>
+<html>
+  <body style="margin: 0">
+    <!-- A modal sheet the page takes out of the document while it's open; Under is fixed where the small phone's
+         capsule menu sits, so the capsule, back in the document, takes its tap. -->
+    <button style="position: fixed; top: 28px; right: 16px; width: 80px; height: 32px">Under</button>
+    <dialog id="sheet">
+      <button onclick="document.getElementById('sheet').remove()">Remove</button>
+    </dialog>
+    <button style="margin-top: 100px" onclick="document.getElementById('sheet').showModal()">Open</button>
+    <script>
+      mentra.ready()
+    </script>
+  </body>
+</html>

@@ -1,4 +1,4 @@
-import {DeviceTypes} from "@mentra/engine"
+import {DeviceTypes, isMentraLive} from "@mentra/engine"
 import {useEffect, useRef, useState} from "react"
 import {Platform, ScrollView, View} from "react-native"
 
@@ -7,9 +7,11 @@ import OtaVersionUrl from "@/components/dev/OtaVersionUrl"
 import {Header, Icon, Screen, Text} from "@/components/ignite"
 import SelectSetting from "@/components/settings/SelectSetting"
 import ToggleSetting from "@/components/settings/ToggleSetting"
+import IosMiniappSettings from "@/components/settings/IosMiniappSettings"
 import {Group} from "@/components/ui/Group"
 import {RouteButton} from "@/components/ui/RouteButton"
 import {Spacer} from "@/components/ui/Spacer"
+import {settingsPackageName} from "@/constants/miniapps"
 import {useAppTheme} from "@/contexts/ThemeContext"
 import {useNavigationStore} from "@/stores/navigation"
 import {translate} from "@/i18n"
@@ -43,6 +45,7 @@ export default function DebugSettingsScreen() {
   const [appearanceMenuEnabled, setAppearanceMenuEnabled] = useSetting(SETTINGS.appearance_menu_enabled.key)
   const [appBootExtraInfo, setAppBootExtraInfo] = useSetting(SETTINGS.app_boot_extra_info.key)
   const [debugConsole, setDebugConsole] = useSetting(SETTINGS.debug_console.key)
+  const [cloudSpeechGate, setCloudSpeechGate] = useSetting(SETTINGS.cloud_speech_gate_enabled.key)
   const [_onboardingOsCompleted, setOnboardingOsCompleted] = useSetting(SETTINGS.onboarding_os_completed.key)
   const [_onboardingLiveCompleted, setOnboardingLiveCompleted] = useSetting(SETTINGS.onboarding_live_completed.key)
   const [lc3FrameSize, setLc3FrameSize] = useSetting(SETTINGS.lc3_frame_size.key)
@@ -85,6 +88,7 @@ export default function DebugSettingsScreen() {
                 onValueChange={(value) => setAndroidNotificationListenerEnabled(value)}
               />
             )}
+            <IosMiniappSettings />
             <ToggleSetting
               label={translate("settings:reconnectOnAppForeground")}
               subtitle={translate("settings:reconnectOnAppForegroundSubtitle")}
@@ -97,6 +101,13 @@ export default function DebugSettingsScreen() {
               subtitle={translate("debugSettings:debugConsoleSubtitle")}
               value={debugConsole}
               onValueChange={(value) => setDebugConsole(value)}
+            />
+
+            <ToggleSetting
+              label="Send Only Speech to Cloud Transcription"
+              subtitle="Hold back microphone audio while the phone hears no speech. The cloud can also turn this off."
+              value={cloudSpeechGate}
+              onValueChange={(value) => setCloudSpeechGate(value)}
             />
 
             <ToggleSetting
@@ -122,6 +133,11 @@ export default function DebugSettingsScreen() {
           </Group>
 
           <Group title="Quick Links">
+            <RouteButton
+              label={translate("debugSettings:otaPreview")}
+              subtitle={translate("debugSettings:otaPreviewSubtitle")}
+              onPress={() => push("/miniapps/settings/ota-preview")}
+            />
             <RouteButton label="Sitemap" subtitle="View the app's route map" onPress={() => push("/_sitemap")} />
 
             <RouteButton
@@ -151,6 +167,15 @@ export default function DebugSettingsScreen() {
             />
 
             <RouteButton
+              label="Glasses Wi-Fi"
+              subtitle="Scan for, join or forget a Wi-Fi network on the glasses"
+              onPress={() => {
+                // The page is outside the Settings miniapp: without this, its Back lands on Home.
+                push("/wifi/scan", {backToMiniapp: settingsPackageName})
+              }}
+            />
+
+            <RouteButton
               label="Mentra Live Onboarding"
               subtitle="Start the Mentra Live onboarding"
               onPress={() => {
@@ -172,7 +197,7 @@ export default function DebugSettingsScreen() {
           </Group>
 
           <Group title="Misc">
-            <RouteButton label="Test Mini App" subtitle="Test the Mini App" onPress={() => push("/test/mini-app")} />
+            <RouteButton label="Test miniapp" subtitle="Test the miniapp" onPress={() => push("/test/mini-app")} />
 
             <RouteButton
               label={navRunning ? "Stop Test Nav" : "Start Test Nav"}
@@ -237,6 +262,16 @@ export default function DebugSettingsScreen() {
               }}
             />
           </Group>
+
+          {isMentraLive(defaultWearable) && (
+            <Group title="Mentra Live">
+              <RouteButton
+                label="Wear Detection"
+                subtitle="Wear sound, unworn audio and shutdown, sensor tuning"
+                onPress={() => push("/miniapps/settings/wear-tuning")}
+              />
+            </Group>
+          )}
 
           {/* Even Realities Specific Settings - Only show when connected to G1 or G2 */}
           {(defaultWearable?.includes(DeviceTypes.G1) || defaultWearable?.includes(DeviceTypes.G2)) && (

@@ -22,6 +22,8 @@ export const MTK_INSTALL_TIMEOUT_MS = 300_000
 export const GLOBAL_OTA_TIMEOUT_MS = 20 * 60 * 1000
 /** BLE keepalive during OTA */
 export const PING_INTERVAL_MS = 10_000
+/** Version request cadence while a version-change detour waits on a live link */
+export const VERSION_CHANGE_VERSION_POLL_MS = 5_000
 /**
  * If we sent ota_query_status (e.g. on reconnect) and the glasses haven't
  * replied with an ota_status by then, fall back to ota_start. This recovers
@@ -123,12 +125,9 @@ export function selectOtaProtocolProfile(
 }
 
 export const OtaProgressMessages = {
-  stalledOrStuck: "Update may have failed. Ensure glasses have internet access and try again.",
-  globalTimeout: "Update took too long. Please try again.",
-  restartTimeout: "Glasses did not finish restarting. Restart them before trying the update again.",
   sendOtaStartFailed: "Failed to communicate with glasses.",
-  hotspotArtifactDownloadFailed: "Could not download the update to your phone. Check phone internet and try again.",
-  hotspotArtifactVerifyFailed: "The update package could not be verified. Please try again later.",
+  hotspotArtifactDownloadFailed: "The update could not be downloaded to your phone. Please try again.",
+  hotspotArtifactVerifyFailed: "The update file could not be verified. Please try again later.",
   hotspotWifiPermissionDenied: "Allow nearby devices access so the phone can connect to the glasses hotspot.",
   hotspotStartFailed: "Could not start the glasses hotspot. Please try again.",
   hotspotJoinFailed: "Could not connect the phone to the glasses hotspot. Please try again.",

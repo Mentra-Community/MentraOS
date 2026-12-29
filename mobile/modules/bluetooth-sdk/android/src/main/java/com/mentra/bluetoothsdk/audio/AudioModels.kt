@@ -7,6 +7,35 @@ enum class MicPreference(val value: String) {
     BLUETOOTH("bluetooth"),
 }
 
+/** What the Mentra Live 2 microphones pick up. See [MentraBluetoothSdk.setMicPickupMode]. */
+enum class MicPickupMode(val value: String) {
+    /** The wearer's voice, with the surroundings suppressed. */
+    VOICE_ISOLATION("voice_isolation"),
+    /** Everything around the glasses: the three microphones added together. */
+    EVERYWHERE("everywhere");
+
+    companion object {
+        fun fromValue(value: String): MicPickupMode? = entries.firstOrNull { it.value == value }
+    }
+}
+
+/**
+ * How sure Voice Activity Detection must be that someone is speaking before the glasses send audio.
+ * [levelScale] multiplies the microphone level the firmware asks for by default.
+ */
+enum class VoiceActivityDetectionStrictness(val value: String, internal val levelScale: Double) {
+    /** Half the default level: quiet speech passes, and so does more noise. */
+    LOW("low", 0.5),
+    /** The firmware's own levels. */
+    MEDIUM("medium", 1.0),
+    /** Twice the default level: less noise passes, and quiet speech may be cut. */
+    HIGH("high", 2.0);
+
+    companion object {
+        fun fromValue(value: String): VoiceActivityDetectionStrictness? = entries.firstOrNull { it.value == value }
+    }
+}
+
 data class MicPcmEvent(
     val pcm: ByteArray,
     val sampleRate: Int,
@@ -14,6 +43,28 @@ data class MicPcmEvent(
     val channels: Int,
     val encoding: String,
     val voiceActivityDetectionEnabled: Boolean,
+    /**
+     * Which microphone produced this buffer, as [MicTypes]: `"glasses"`, `"phone"`, `"bluetooth"`.
+     *
+     * Carried per frame rather than inferred, because the SDK can move the source mid-stream when
+     * one becomes unavailable. A consumer that promised the far end a specific microphone — an ACS
+     * call, for instance — has no other way to tell that the audio it is forwarding is still the
+     * one it advertised. Empty when the SDK has not selected a microphone.
+     */
+    val source: String,
+    /**
+     * The app's own speech may be in this buffer: it was playing where this microphone hears it, and the phone mic's
+     * echo canceller wasn't removing it ([com.mentra.bluetoothsdk.utils.audio.OwnSpeechPlayback]). A consumer that
+     * sends the microphone on while the app speaks, like a voice assistant the user can talk over, holds such a
+     * buffer back, or it hears itself.
+     */
+    val ownSpeechAudible: Boolean = false,
+    /**
+     * Where this buffer's first sample is on the microphone timeline: how many samples the SDK had handled before it,
+     * from every microphone, since it started. A "Hey Mentra" detection says where its phrase began on the same
+     * timeline (`phraseStartPosition`). Null from SDKs that predate it.
+     */
+    val position: Long? = null,
 ) {
     constructor(values: Map<String, Any>) : this(
         pcm = values["pcm"] as? ByteArray ?: ByteArray(0),
@@ -24,10 +75,13 @@ data class MicPcmEvent(
         voiceActivityDetectionEnabled =
             boolValue(values, "voiceActivityDetectionEnabled")
                 ?: BluetoothSdkDefaults.VOICE_ACTIVITY_DETECTION_ENABLED,
+        source = stringValue(values, "source") ?: "",
+        ownSpeechAudible = boolValue(values, "ownSpeechAudible") ?: false,
+        position = longValue(values, "position"),
     )
 
     fun toMap(): Map<String, Any> =
-        mapOf(
+        listOfNotNull(position?.let { "position" to it }).toMap() + mapOf(
             "type" to "mic_pcm",
             "pcm" to pcm,
             "sampleRate" to sampleRate,
@@ -35,6 +89,8 @@ data class MicPcmEvent(
             "channels" to channels,
             "encoding" to encoding,
             "voiceActivityDetectionEnabled" to voiceActivityDetectionEnabled,
+            "source" to source,
+            "ownSpeechAudible" to ownSpeechAudible,
         )
 
     companion object {

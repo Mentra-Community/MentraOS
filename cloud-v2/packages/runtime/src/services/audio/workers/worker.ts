@@ -24,13 +24,17 @@
  */
 
 import {Redis} from "ioredis"
+import {workerData} from "node:worker_threads"
+import {transcriptBehindMs, type AudioPosition, type TranscriptionToken} from "@mentra/cloud-protocol"
 import {createLogger} from "@mentra/cloud-shared"
 import {AUDIO_STREAM_GROUP, audioStreamKey} from "../../session/stream"
 import {CONTROL_STREAM_GROUP, controlStreamKey} from "../../session/control-stream"
 import type {SubscriptionRecord} from "../../session/subscriptions-store"
+import {resolveWorkerIdentity} from "./identity"
 import {LC3Decoder} from "./lc3"
+import {Lc3Decoders} from "./decoders"
 import {createMockProvider} from "../providers/mock"
-import {createSonioxProvider} from "../providers/soniox"
+import {createSonioxProvider, sonioxClientReferenceId} from "../providers/soniox"
 import type {TranscriptionProvider, TranscriptEvent} from "../providers/provider"
 import {
   subscriptionKey,
@@ -108,6 +112,8 @@ export interface TranscriptStubMessage {
  * Same shape for both so clients can route via a single handler.
  */
 export interface TranscriptMessage {
+  frameTimelineVersion?: 1
+  tokens?: TranscriptionToken[]
   type: "TRANSCRIPT"
   kind: "transcription" | "translation"
   mentraUserId: string
@@ -146,6 +152,10 @@ export interface TranscriptMessage {
 
 export interface WorkerReadyMessage {
   type: "WORKER_READY"
+  /** Identity this worker resolved at boot (see identity.ts). */
+  workerId: string
+  podId: string
+  consumerName: string
 }
 
 export interface UdpLivenessAckMessage {
@@ -157,17 +167,16 @@ export interface UdpLivenessAckMessage {
   receivedAt: number
 }
 
-export type WorkerOutMessage =
-  | TranscriptStubMessage
-  | TranscriptMessage
-  | UdpLivenessAckMessage
-  | WorkerReadyMessage
+export type WorkerOutMessage = TranscriptStubMessage | TranscriptMessage | UdpLivenessAckMessage | WorkerReadyMessage
 
 // === Worker state ===
 
 const ownedUsers = new Set<string>()
-/** Per-user LC3 decoder. Created on ATTACH_USER, disposed on DETACH_USER. */
-const decoders = new Map<string, LC3Decoder>()
+/** Per-user LC3 decoder, for the frame size SET_CODEC names. Built on ATTACH_USER, dropped on DETACH_USER. */
+const decoders = new Lc3Decoders<LC3Decoder>(
+  (frameBytes) => LC3Decoder.create(frameBytes),
+  (err) => logger.error({err}, "LC3Decoder.create failed"),
+)
 /**
  * Per-user transcription providers, keyed by subscription identity. A user
  * can have multiple active subscriptions; we keep one provider instance per
@@ -186,7 +195,8 @@ const userSubs = new Map<string, AudioSubscription[]>()
  * providers without decoding. Set from the client's connection.init.
  */
 const userCodecs = new Map<string, AudioCodec>()
-const userLc3FrameSizes = new Map<string, Lc3FrameSizeBytes>()
+/** Each user's latest audio received, its end: what a final's delay is measured against. */
+const receivedPositions = new Map<string, AudioPosition>()
 let running = true
 
 /**
@@ -195,16 +205,26 @@ let running = true
  * exercise routing / scaling / failover without depending on transcription.
  */
 const PROVIDER_KIND = process.env.AUDIO_PROVIDER ?? "soniox"
+/**
+ * The deployment these streams bill to, for Soniox's `client_reference_id`:
+ * the Doppler config (`prod`, `staging`, `dev`, `dev_debug`, ...), else the
+ * Core environment name Doppler syncs to every Cloud V2 config.
+ */
+const DEPLOYMENT = process.env.DOPPLER_CONFIG || process.env.CLOUD_CORE_ENVIRONMENT || "unknown"
 
 const REDIS_URL = process.env.REDIS_URL ?? "redis://127.0.0.1:6379"
-const WORKER_ID = process.env.WORKER_ID ?? "worker"
-const POD_ID = process.env.POD_ID ?? "pod"
+// Identity comes from `workerData` (set by pool.ts); see identity.ts for why
+// the `env` option of `new Worker` is not used.
+const IDENTITY = resolveWorkerIdentity(workerData, {
+  WORKER_ID: process.env.WORKER_ID,
+  POD_ID: process.env.POD_ID,
+})
 /**
  * Consumer name combines pod + worker so the consumer-group view in Redis
  * shows distinct entries per worker. Useful for ops + lets XAUTOCLAIM
  * reassign entries from a dead worker to a peer on the same pod.
  */
-const CONSUMER_NAME = `${POD_ID}:${WORKER_ID}`
+const CONSUMER_NAME = IDENTITY.consumerName
 
 const XREAD_COUNT_PER_STREAM = 100
 const XREAD_IDLE_SLEEP_MS = 50
@@ -257,13 +277,7 @@ async function handleAttach(mentraUserId: string): Promise<void> {
   // first packet has somewhere to land. Providers are NOT created until the
   // subscription set names one (or never, if the session only wants raw audio
   // routing).
-  if (!decoders.has(mentraUserId)) {
-    try {
-      decoders.set(mentraUserId, await LC3Decoder.create(userLc3FrameSizes.get(mentraUserId) ?? 20))
-    } catch (err) {
-      logger.error({err}, "LC3Decoder.create failed")
-    }
-  }
+  await decoders.attach(mentraUserId)
   const ok = await ensureConsumerGroup(mentraUserId)
   // Control-stream group too, so subscription-change nudges for this user land
   // in our consumer once we own them. Independent of the audio group result;
@@ -407,6 +421,10 @@ async function createProvider(mentraUserId: string, sub: AudioSubscription): Pro
       : undefined
 
   const onTranscript = (event: TranscriptEvent) => {
+    if (event.isFinal && event.tokens) {
+      const behindMs = transcriptBehindMs(receivedPositions.get(mentraUserId), event.tokens)
+      if (behindMs !== undefined) logger.info({mentraUserId, kind: sub.kind, behindMs}, "final behind audio")
+    }
     const out: TranscriptMessage = {
       type: "TRANSCRIPT",
       kind: sub.kind,
@@ -424,6 +442,8 @@ async function createProvider(mentraUserId: string, sub: AudioSubscription): Pro
       originalText: event.originalText,
       startMs: event.startMs,
       endMs: event.endMs,
+      tokens: event.tokens,
+      frameTimelineVersion: event.frameTimelineVersion,
       source: PROVIDER_KIND,
       subscription: sub,
     }
@@ -450,6 +470,7 @@ async function createProvider(mentraUserId: string, sub: AudioSubscription): Pro
         language: isTranslation ? (sourceLanguage as string) : langCode((sub as TranscriptionSubscription).language),
         languageHints,
         targetLanguage: isTranslation ? (target as string) : undefined,
+        clientReferenceId: sonioxClientReferenceId(DEPLOYMENT, subscriptionKey(sub)),
         onTranscript,
         onError,
       })
@@ -466,27 +487,15 @@ self.onmessage = (e: MessageEvent<WorkerInMessage>) => {
       break
     case "SET_CODEC":
       userCodecs.set(msg.mentraUserId, msg.codec)
-      if (msg.frameSizeBytes) {
-        userLc3FrameSizes.set(msg.mentraUserId, msg.frameSizeBytes)
-        const existing = decoders.get(msg.mentraUserId)
-        if (existing && existing.frameBytes !== msg.frameSizeBytes) {
-          void LC3Decoder.create(msg.frameSizeBytes)
-            .then((decoder) => {
-              decoders.set(msg.mentraUserId, decoder)
-            })
-            .catch((err) => {
-              logger.error({err}, "LC3Decoder.create failed")
-            })
-        }
-      }
+      if (msg.frameSizeBytes) void decoders.setFrameBytes(msg.mentraUserId, msg.frameSizeBytes)
       break
     case "DETACH_USER": {
       ownedUsers.delete(msg.mentraUserId)
       readyUsers.delete(msg.mentraUserId)
       controlReadyUsers.delete(msg.mentraUserId)
-      decoders.delete(msg.mentraUserId)
-      userLc3FrameSizes.delete(msg.mentraUserId)
+      decoders.detach(msg.mentraUserId)
       userSubs.delete(msg.mentraUserId)
+      receivedPositions.delete(msg.mentraUserId)
       userCodecs.delete(msg.mentraUserId)
       userProviderCreates.delete(msg.mentraUserId)
       const providers = userProviders.get(msg.mentraUserId)
@@ -798,11 +807,16 @@ async function processBatch(
       let pcmBytesLen = 0
       if (pcm) {
         pcmBytesLen = pcm.byteLength
+        const offsetMs = map.offsetMs === "" || map.offsetMs == null ? NaN : Number(map.offsetMs)
+        const sessionTag = Number(map.sessionTag)
+        const position =
+          Number.isFinite(offsetMs) && offsetMs >= 0 && Number.isInteger(sessionTag) ? {sessionTag, offsetMs} : undefined
+        if (position) receivedPositions.set(mentraUserId, {sessionTag, offsetMs: offsetMs + pcm.length / 16})
         const providers = userProviders.get(mentraUserId)
         if (providers) {
           for (const provider of providers.values()) {
             try {
-              provider.writeAudio(pcm)
+              provider.writeAudio(pcm, position)
             } catch (err) {
               logger.error({err}, "provider.writeAudio failed")
             }
@@ -816,11 +830,11 @@ async function processBatch(
       if (seq % 128 === 0) {
         logger.info(
           {
-            user: mentraUserId.slice(-6),
+            mentraUserId,
             seq,
             payloadBytes: payloadLen,
             codec,
-            hasDecoder: decoders.has(mentraUserId),
+            frameBytes: decoders.get(mentraUserId)?.frameBytes,
             pcmBytes: pcmBytesLen,
             providers: userProviders.get(mentraUserId)?.size ?? 0,
           },
@@ -877,7 +891,12 @@ async function shutdown(): Promise<void> {
 // clients are up would hit "Stream isn't writeable."
 async function bootstrap(): Promise<void> {
   await Promise.all([waitForReady(streamsClient), waitForReady(mainClient), waitForReady(controlClient)])
-  self.postMessage({type: "WORKER_READY"} satisfies WorkerReadyMessage)
+  self.postMessage({
+    type: "WORKER_READY",
+    workerId: IDENTITY.workerId,
+    podId: IDENTITY.podId,
+    consumerName: IDENTITY.consumerName,
+  } satisfies WorkerReadyMessage)
   void freshReadLoop()
   void autoclaimLoop()
   void controlReadLoop()

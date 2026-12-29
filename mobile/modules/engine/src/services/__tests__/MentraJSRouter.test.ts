@@ -4,6 +4,7 @@ import {afterEach, beforeEach, describe, expect, test, jest} from "bun:test"
 
 import type localMiniappRuntime from "../LocalMiniappRuntime"
 import {MentraJSRouter, type MentraJSCrustBinding} from "../MentraJSRouter"
+import {MentraUIRouter} from "../MentraUIRouter"
 
 type LocalMiniappRuntime = typeof localMiniappRuntime
 
@@ -81,7 +82,7 @@ function buildMockRuntime() {
   }> = []
   const handleRawCalls: Array<{packageName: string; raw: string}> = []
   const unregisterCalls: string[] = []
-  const probeCalls: Array<{packageName: string; reason?: string}> = []
+  const probeCalls: Array<{packageName: string; reason?: string; timeoutMs?: number}> = []
   const setManifestCalls: Array<{packageName: string; installedManifest: unknown}> = []
   const resetHandshakeCalls: string[] = []
   const runtime = {
@@ -94,8 +95,8 @@ function buildMockRuntime() {
     unregisterApp(packageName: string) {
       unregisterCalls.push(packageName)
     },
-    probeForegroundLiveness(packageName: string, reason?: string) {
-      probeCalls.push({packageName, reason})
+    probeForegroundLiveness(packageName: string, reason?: string, timeoutMs?: number) {
+      probeCalls.push({packageName, reason, timeoutMs})
     },
     setInstalledManifest(packageName: string, installedManifest: unknown) {
       setManifestCalls.push({packageName, installedManifest})
@@ -305,6 +306,41 @@ describe("MentraJSRouter", () => {
     ])
   })
 
+  test("PING delivery gets correlated metadata without recording the raw payload", () => {
+    router.registerApp("com.foo")
+    const raw = JSON.stringify({payload: {type: "miniapp_ping", token: "private-value"}})
+    runtimeMock.registerCalls[0]!.sendFn(raw)
+    expect(crust.dispatchCalls[0]!.envelope).toEqual({kind: "bridge", raw, deliveryId: 1})
+    expect(logger.log.mock.calls).toContainEqual(["PING submitted for com.foo", {deliveryId: 1}])
+    expect(JSON.stringify(logger.log.mock.calls)).not.toContain("private-value")
+  })
+
+  test("native delivery rejection is caught and preserves safe error identity", async () => {
+    router.registerApp("com.foo")
+    crust.binding.mentraJsDispatchToJs = () => Promise.reject(new TypeError("token=private-value"))
+    runtimeMock.registerCalls[0]!.sendFn(JSON.stringify({payload: {type: "miniapp_ping"}}))
+    await Promise.resolve()
+    expect(logger.warn.mock.calls).toContainEqual([
+      "Native delivery rejected for com.foo",
+      {deliveryId: 1, errorClass: "TypeError"},
+    ])
+    expect(JSON.stringify(logger.warn.mock.calls)).not.toContain("private-value")
+  })
+
+  test("native delivery diagnostics use the existing host and crash-report log path", () => {
+    router.start()
+    const metadata = {event: "native-ping-delivery", deliveryId: 5, phase: "evaluate-failed", errorClass: "IOException"}
+    crust.emit("mentrajs_message", {
+      packageName: "com.foo",
+      iface: "__log",
+      method: "warn",
+      argsJson: JSON.stringify([metadata]),
+    })
+    expect(logger.warn.mock.calls).toContainEqual(["[com.foo] console.warn", [metadata]])
+    expect(router.logRing.snapshot("com.foo")[0]).toContain("evaluate-failed")
+    expect(router.logRing.snapshot("com.foo")[0]).toContain("IOException")
+  })
+
   test("spawnAndRegister spawns + sets manifest + registers + dispatches init", async () => {
     const installedManifest = {
       permissions: [{type: "MICROPHONE", description: "transcription"}],
@@ -345,7 +381,10 @@ describe("MentraJSRouter", () => {
     await router.spawnAndRegister("com.foo", "console.log(1)")
     router.probeForegroundLiveness("com.foo", "foreground-open")
 
-    expect(runtimeMock.probeCalls).toEqual([{packageName: "com.foo", reason: "foreground-open"}])
+    expect(runtimeMock.probeCalls).toEqual([{packageName: "com.foo", reason: "foreground-open", timeoutMs: undefined}])
+
+    router.probeForegroundLiveness("com.foo", "app-active", 12_000)
+    expect(runtimeMock.probeCalls[1]).toEqual({packageName: "com.foo", reason: "app-active", timeoutMs: 12_000})
   })
 
   test("spawnAndRegister returns false when native spawn fails", async () => {
@@ -360,6 +399,19 @@ describe("MentraJSRouter", () => {
     await router.unregister("com.foo")
     expect(runtimeMock.unregisterCalls).toEqual(["com.foo"])
     expect(crust.killCalls).toEqual(["com.foo"])
+  })
+
+  test("every live context, a hidden one too, is in the context registry until it is torn down", async () => {
+    const {miniappContextRegistry, miniappRunningRegistry} = await import("../MiniappRunningRegistry")
+    const stopped: string[] = []
+    const unsubscribe = miniappContextRegistry.onRemoved((packageName) => stopped.push(packageName))
+    router.registerApp("com.hidden", undefined, false, false)
+    expect(miniappContextRegistry.has("com.hidden")).toBe(true)
+    expect(miniappRunningRegistry.has("com.hidden")).toBe(false)
+    await router.unregister("com.hidden")
+    unsubscribe()
+    expect(miniappContextRegistry.has("com.hidden")).toBe(false)
+    expect(stopped).toEqual(["com.hidden"])
   })
 
   test("registeredPackages tracks registered packages", () => {
@@ -438,6 +490,52 @@ describe("MentraJSRouter", () => {
     expect(crust.spawnCalls).toHaveLength(0)
   })
 
+  describe("crash respawn on the injected timer", () => {
+    const RESPAWN_MS = 2_000
+    let armed: Array<{id: number; ms: number; callback: () => void}>
+    let cleared: number[]
+
+    beforeEach(async () => {
+      const {MentraJSCrashController} = await import("../MentraJSCrashController")
+      router.crashController = new MentraJSCrashController({now: () => 0, backoffMs: [RESPAWN_MS], maxRetries: 3})
+      armed = []
+      cleared = []
+      // Plain JS timers pause while the Android app is backgrounded, so the
+      // respawn must use the engine's BgTimer. Native timer ids can be 0.
+      router.timer = {
+        setTimeout(callback, ms) {
+          const id = ms === RESPAWN_MS ? 0 : armed.length + 1
+          armed.push({id, ms, callback})
+          return id
+        },
+        clearTimeout(id) {
+          cleared.push(id)
+        },
+      }
+      router.start()
+      await router.spawnAndRegister("com.foo", "/* miniapp js */")
+      crust.spawnCalls.length = 0
+    })
+
+    test("a liveness-timeout respawn is scheduled on it", async () => {
+      ;(runtimeMock.runtime as unknown as {onLivenessTimeout: (p: string) => void}).onLivenessTimeout("com.foo")
+      const respawns = armed.filter((entry) => entry.ms === RESPAWN_MS)
+      expect(respawns).toHaveLength(1)
+      expect(crust.spawnCalls).toHaveLength(0)
+
+      respawns[0]!.callback()
+      await new Promise((r) => setTimeout(r, 20))
+      expect(crust.spawnCalls).toHaveLength(1)
+      expect(crust.dispatchCalls.at(-1)).toMatchObject({packageName: "com.foo", envelope: {kind: "init"}})
+    })
+
+    test("unregister cancels a pending respawn whose id is 0", async () => {
+      ;(runtimeMock.runtime as unknown as {onLivenessTimeout: (p: string) => void}).onLivenessTimeout("com.foo")
+      await router.unregister("com.foo")
+      expect(cleared).toContain(0)
+    })
+  })
+
   test("liveness timeout respawn re-registers the runtime app", async () => {
     const {MentraJSCrashController} = await import("../MentraJSCrashController")
     const controller = new MentraJSCrashController({
@@ -464,6 +562,43 @@ describe("MentraJSRouter", () => {
       packageName: "com.foo",
       envelope: {kind: "init"},
     })
+  })
+
+  test("recovery reopens mounted UI once the replacement connects, not at init", async () => {
+    const {MentraJSCrashController} = await import("../MentraJSCrashController")
+    router.crashController = new MentraJSCrashController({backoffMs: [1], maxRetries: 3})
+    router.uiRouter = new MentraUIRouter(crust.binding)
+    router.uiRouter.bindWebView("com.foo", () => {})
+    router.start()
+    await router.spawnAndRegister("com.foo", "/* miniapp */")
+    crust.dispatchCalls.length = 0
+    ;(runtimeMock.runtime as unknown as {onLivenessTimeout: (p: string) => void}).onLivenessTimeout("com.foo")
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    // UI_OPEN before the fresh SDK session exists would be dropped.
+    expect(crust.dispatchCalls.map((call) => call.envelope.kind)).toEqual(["init"])
+    crust.emit("mentrajs_message", {
+      packageName: "com.foo",
+      iface: "__bridge",
+      method: "send",
+      args: [JSON.stringify({payload: {type: "miniapp_connect", packageName: "com.foo"}})],
+    })
+    const reopen = crust.dispatchCalls.filter((call) => call.envelope.kind === "bridge")
+    expect(reopen).toHaveLength(1)
+    expect(JSON.parse(reopen[0]!.envelope.raw as string)).toMatchObject({
+      payload: {streamType: "_ui", data: {type: "UI_OPEN"}},
+    })
+  })
+
+  test("recovery does not announce an unmounted UI", async () => {
+    const {MentraJSCrashController} = await import("../MentraJSCrashController")
+    router.crashController = new MentraJSCrashController({backoffMs: [1], maxRetries: 3})
+    router.uiRouter = new MentraUIRouter(crust.binding)
+    router.start()
+    await router.spawnAndRegister("com.foo", "/* miniapp */")
+    crust.dispatchCalls.length = 0
+    ;(runtimeMock.runtime as unknown as {onLivenessTimeout: (p: string) => void}).onLivenessTimeout("com.foo")
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(crust.dispatchCalls.map((call) => call.envelope.kind)).toEqual(["init"])
   })
 
   test("listener throwing does not poison subsequent events", () => {

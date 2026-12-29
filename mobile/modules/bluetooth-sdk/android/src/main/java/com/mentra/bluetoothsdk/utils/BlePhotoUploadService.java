@@ -11,7 +11,7 @@ import androidx.exifinterface.media.ExifInterface;
 
 import com.mentra.bluetoothsdk.debug.BleTraceLogger;
 import com.mentra.bluetoothsdk.photoreceiver.LocalPhotoReceiverRegistry;
-import com.radzivon.bartoshyk.avif.coder.HeifCoder;
+import com.radzivon.bartoshyk.avif.coder.Coder;
 import com.radzivon.bartoshyk.avif.coder.PreferredColorConfig;
 
 import org.json.JSONArray;
@@ -74,6 +74,44 @@ public class BlePhotoUploadService {
 
             } catch (Exception e) {
                 NativeLog.e(TAG, "Error processing BLE photo for requestId: " + requestId, e);
+                callback.onError(requestId, e.getMessage());
+            }
+        }).start();
+    }
+
+    public interface SaveCallback {
+        void onSaved(String requestId, File file);
+        void onError(String requestId, String error);
+    }
+
+    /**
+     * Process image data and keep it on the phone as a JPEG file in {@code directory}.
+     * Nothing is uploaded; the caller owns the file from then on.
+     * @param imageData Raw image data (AVIF or JPEG)
+     * @param requestId Original request ID for tracking
+     * @param directory Where the file goes; created when missing
+     * @param callback Callback with the saved file, or the error
+     */
+    public static void processAndSavePhoto(byte[] imageData, String requestId,
+                                           File directory, SaveCallback callback) {
+        new Thread(() -> {
+            try {
+                byte[] jpegData = convertToJpegPreservingExif(imageData);
+                if (!directory.isDirectory() && !directory.mkdirs()) {
+                    throw new IOException("Could not create " + directory.getAbsolutePath());
+                }
+                File file = File.createTempFile("photo_", ".jpg", directory);
+                try (FileOutputStream fos = new FileOutputStream(file)) {
+                    fos.write(jpegData);
+                } catch (IOException e) {
+                    file.delete();
+                    throw e;
+                }
+                NativeLog.d(TAG, "Saved BLE photo on the phone for requestId: " + requestId
+                        + " (" + jpegData.length + " bytes)");
+                callback.onSaved(requestId, file);
+            } catch (Exception e) {
+                NativeLog.e(TAG, "Error saving BLE photo for requestId: " + requestId, e);
                 callback.onError(requestId, e.getMessage());
             }
         }).start();
@@ -371,12 +409,12 @@ public class BlePhotoUploadService {
     @Nullable
     private static Bitmap decodeAvifBytes(byte[] avifBytes) {
         try {
-            Bitmap bmp = new HeifCoder().decode(avifBytes, PreferredColorConfig.RGBA_8888);
+            Bitmap bmp = new Coder().decode(avifBytes, PreferredColorConfig.RGBA_8888);
             if (bmp != null) {
                 return bmp;
             }
         } catch (Exception | LinkageError e) {
-            NativeLog.w(TAG, "HeifCoder AVIF decode unavailable/failed, trying BitmapFactory: " + e.getMessage());
+            NativeLog.w(TAG, "AVIF Coder decode unavailable/failed, trying BitmapFactory: " + e.getMessage());
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             return BitmapFactory.decodeByteArray(avifBytes, 0, avifBytes.length);

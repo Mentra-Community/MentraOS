@@ -2,13 +2,13 @@
  * @fileoverview GlassesModule — device-state events for the glasses themselves.
  *
  * Reports on the glasses hardware: battery level + charging state, connection
- * status (connected/disconnected, model name). The phone has its own battery
+ * status (connected/disconnected, model name), Wi-Fi, and whether they are worn. The phone has its own battery
  * + connection events on `session.phone`.
  */
 
 import {MiniappRequestType, MiniappStreamType} from "../protocol"
 import {MiniappSession} from "../session"
-import type {BatteryData, ConnectionData, UnsubscribeFn, WifiData} from "./events"
+import type {BatteryData, ConnectionData, UnsubscribeFn, WearData, WifiData} from "./events"
 
 export class GlassesModule {
   constructor(private readonly session: MiniappSession) {}
@@ -31,15 +31,23 @@ export class GlassesModule {
   }
 
   /**
+   * Subscribe to whether the glasses are worn, with their wear settings (wear detection, the unworn
+   * power-off and its timeout). Fires the current value on subscribe and on every change. `state` is
+   * `"unknown"` while the glasses are disconnected, on glasses without a wear sensor, and until the
+   * sensor has a confirmed reading. Read only: the person changes these settings in the Mentra App.
+   * Needs no permission. On a Mentra App older than this stream the handler never fires.
+   */
+  onWearState(handler: (data: WearData) => void): UnsubscribeFn {
+    return this.session._subscribe(MiniappStreamType.GLASSES_WEAR, handler as (data: unknown) => void)
+  }
+
+  /**
    * Ask the host to open the glasses Wi-Fi setup flow on the phone. Mirrors the
    * cloud SDK's `session.requestWifiSetup(reason)`. `reason` is a user-facing
    * line shown in the setup prompt (e.g. "Streaming needs your glasses on Wi-Fi").
    */
   async requestWifiSetup(reason?: string): Promise<void> {
-    await this.session.sendRequest<void>({
-      type: MiniappRequestType.REQUEST_WIFI_SETUP,
-      reason,
-    })
+    await this.session.sendRequest<void>({type: MiniappRequestType.REQUEST_WIFI_SETUP, reason})
   }
 
   /**

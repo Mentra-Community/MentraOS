@@ -8,9 +8,11 @@
  *   - SSE broadcast(type, payload)  ->  session.ui.send(channel, payload)
  *   - REST GET/POST settings        ->  mentra.send(set-* / clear)
  *
- * All channels here are broadcast (`mentra.send` / `session.ui.on`); the
- * captions UI never needs request/response RPC.
+ * All channels here are broadcast (`mentra.send` / `session.ui.on`), but for
+ * `ui:take-navigate`, the one request/response RPC.
  */
+
+import type {Rpc} from "@mentra/miniapp/ui"
 
 import type {
   CaptionSettings,
@@ -19,6 +21,7 @@ import type {
   CloudClientStatus,
   DisplayPreview,
   LiveTranscript,
+  OfflineModelStatus,
   Transcript,
 } from "./types"
 
@@ -39,6 +42,10 @@ export interface Channels {
   "captions:display-capabilities": CaptionsDisplayCapabilities
   /** Phone-owned cloud-client status update. */
   "captions:cloud-status": CloudClientStatus
+  /** On-device speech model state, for offline captions. */
+  "captions:offline-model-status": OfflineModelStatus
+  /** Show this route (the `ui_navigate` action; see background/uiNavigate.ts). */
+  "ui:navigate": {route: string}
 
   // ── UI → background ────────────────────────────────────────────────────
 
@@ -53,6 +60,8 @@ export interface Channels {
   "captions:clear": Record<string, never>
   /** Explicit hydration request after the WebView has registered listeners. */
   "captions:request-snapshot": Record<string, never>
+  /** On load: the route `ui_navigate` queued before this screen was up, once; null when none. */
+  "ui:take-navigate": Rpc<void, {route: string} | null>
 }
 
 declare global {

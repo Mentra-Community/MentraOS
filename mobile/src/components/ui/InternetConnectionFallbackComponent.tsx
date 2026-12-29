@@ -1,7 +1,6 @@
 import {View, TouchableOpacity, ViewStyle, TextStyle} from "react-native"
-import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons"
 
-import {Text} from "@/components/ignite"
+import {Icon, Text} from "@/components/ignite"
 import {useAppTheme} from "@/contexts/ThemeContext"
 import {ThemedStyle} from "@/theme"
 
@@ -18,7 +17,7 @@ export default function InternetConnectionFallbackComponent({
 
   return (
     <View style={themed($fallbackContainer)}>
-      <MaterialCommunityIcons name="wifi-off" size={60} color={theme.colors.text} />
+      <Icon name="wifi-off" size={60} color={theme.colors.text} />
       <Text text={message} style={themed($fallbackText)} />
       <TouchableOpacity style={themed($retryButton)} onPress={retry}>
         <Text text="Retry" style={themed($retryButtonText)} />

@@ -7,7 +7,9 @@
     "build": "bun run build.ts",
     "release": "mentra-miniapp release",
     "pack": "mentra-miniapp pack",
-    "test": "bun test"
+    "test": "bun test ./src",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "scenarios": "PUBLIC_MAPBOX_TOKEN= EXPO_PUBLIC_MAPBOX_ACCESS_TOKEN= bun run build && bun scenarios/run.ts"
   },
   "dependencies": {
     "@mentra/miniapp": "workspace:*",
@@ -22,6 +24,7 @@
   },
   "devDependencies": {
     "@mentra/miniapp-cli": "workspace:*",
+    "@mentra/miniapp-harness": "workspace:*",
     "@types/node": "^25.8.0",
     "@types/react": "^19",
     "@types/react-dom": "^19",

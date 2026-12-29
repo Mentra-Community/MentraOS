@@ -1,5 +1,8 @@
 package com.mentra.bluetoothsdk
 
+import com.mentra.bluetoothsdk.sgcs.GlassesAudioSetupPolicy
+import com.mentra.bluetoothsdk.sgcs.GlassesAudioSetupState
+
 data class WifiScanResult(
     val ssid: String,
     val requiresPassword: Boolean,
@@ -35,6 +38,8 @@ internal data class GlassesStatus(
     val voiceActivityDetectionEnabled: Boolean,
     val connectionState: GlassesConnectionState,
     val bluetoothClassicConnected: Boolean,
+    val bluetoothClassicProfilesConnected: Boolean,
+    val bluetoothAudioRouted: Boolean,
     val signalStrength: Int,
     val signalStrengthUpdatedAt: Long,
     val deviceModel: String,
@@ -58,6 +63,12 @@ internal data class GlassesStatus(
      */
     val packageName: String,
     val hotspotOtaVersion: Int,
+    /**
+     * Deferred photos (capturePhoto): the glasses' version, 0 without. Null until the glasses'
+     * service app has said, in this connection's version_info.
+     */
+    val deferredPhotosVersion: Int? = null,
+    /** The glasses transport's envelope version the glasses serve; null or 0 without (Mentra Live). */
     val bluetoothName: String,
     val serialNumber: String,
     val style: String,
@@ -65,10 +76,15 @@ internal data class GlassesStatus(
     val wifi: WifiStatus,
     val batteryLevel: Int,
     val charging: Boolean,
+    /** A cable powers the glasses' charger, charging or full; null from glasses that don't say (Mentra Live 2 does). */
+    val chargerConnected: Boolean? = null,
     val caseBatteryLevel: Int,
     val caseCharging: Boolean,
     val caseOpen: Boolean,
     val caseRemoved: Boolean,
+    val heat: GlassesHeat = GlassesHeat.OK,
+    /** Whether the glasses are worn; see [WearState]. */
+    val wearState: WearState = WearState.UNKNOWN,
     val hotspot: HotspotStatus,
     val headUp: Boolean,
     val controllerConnected: Boolean,
@@ -77,6 +93,14 @@ internal data class GlassesStatus(
     val controllerBatteryLevel: Int,
     val controllerSignalStrength: Int,
     val ringSignalStrength: Int,
+    /** Mentra Live `MentraLivePairingState` map (`{state, windowId?, endsAtMs?}`); absent for other glasses. */
+    val pairingState: Map<String, Any>? = null,
+    /**
+     * `GlassesAudioSetupState` map, on every model. Derived from [fullyBooted] by
+     * [GlassesAudioSetupPolicy] rather than stored, so a snapshot that reports ready never
+     * carries a stale `idle`.
+     */
+    val audioSetup: Map<String, Any> = GlassesAudioSetupPolicy.state(fullyBooted).toMap(),
 ) {
     internal fun toMap(): Map<String, Any> {
         val values =
@@ -85,6 +109,8 @@ internal data class GlassesStatus(
             "micEnabled" to micEnabled,
             "voiceActivityDetectionEnabled" to voiceActivityDetectionEnabled,
             "bluetoothClassicConnected" to bluetoothClassicConnected,
+            "bluetoothClassicProfilesConnected" to bluetoothClassicProfilesConnected,
+            "bluetoothAudioRouted" to bluetoothAudioRouted,
             "signalStrength" to signalStrength,
             "signalStrengthUpdatedAt" to signalStrengthUpdatedAt,
             "deviceModel" to deviceModel,
@@ -113,6 +139,8 @@ internal data class GlassesStatus(
             "caseCharging" to caseCharging,
             "caseOpen" to caseOpen,
             "caseRemoved" to caseRemoved,
+            "heat" to heat.value,
+            "wearState" to wearState.value,
             "hotspot" to hotspot.toMap(),
             "headUp" to headUp,
             "controllerConnected" to controllerConnected,
@@ -123,6 +151,10 @@ internal data class GlassesStatus(
             "ringSignalStrength" to ringSignalStrength,
         )
         systemTimeMs?.let { values["systemTimeMs"] = it }
+        deferredPhotosVersion?.let { values["deferredPhotosVersion"] = it }
+        chargerConnected?.let { values["chargerConnected"] = it }
+        pairingState?.let { values["pairingState"] = it }
+        values["audioSetup"] = audioSetup
         return values
     }
 
@@ -137,6 +169,9 @@ internal data class GlassesStatus(
                         ?: BluetoothSdkDefaults.VOICE_ACTIVITY_DETECTION_ENABLED,
                 connectionState = GlassesConnectionState.fromValue(stringValue(values, "connectionState")),
                 bluetoothClassicConnected = boolValue(values, "bluetoothClassicConnected") ?: false,
+                // Android has no separate profile/route signal; both mirror the Classic audio state.
+                bluetoothClassicProfilesConnected = boolValue(values, "bluetoothClassicConnected") ?: false,
+                bluetoothAudioRouted = boolValue(values, "bluetoothClassicConnected") ?: false,
                 signalStrength = numberValue(values, "signalStrength") ?: -1,
                 signalStrengthUpdatedAt = longValue(values, "signalStrengthUpdatedAt") ?: 0L,
                 deviceModel = stringValue(values, "deviceModel") ?: "",
@@ -155,6 +190,7 @@ internal data class GlassesStatus(
                 appVersion = stringValue(values, "appVersion") ?: "",
                 packageName = stringValue(values, "packageName") ?: "",
                 hotspotOtaVersion = numberValue(values, "hotspotOtaVersion") ?: 0,
+                deferredPhotosVersion = numberValue(values, "deferredPhotosVersion"),
                 bluetoothName = stringValue(values, "bluetoothName") ?: "",
                 serialNumber = stringValue(values, "serialNumber") ?: "",
                 style = stringValue(values, "style") ?: "",
@@ -162,10 +198,13 @@ internal data class GlassesStatus(
                 wifi = WifiStatus.fromStoreMap(values) ?: WifiStatus.Disconnected,
                 batteryLevel = numberValue(values, "batteryLevel") ?: -1,
                 charging = boolValue(values, "charging") ?: false,
+                chargerConnected = boolValue(values, "chargerConnected"),
                 caseBatteryLevel = numberValue(values, "caseBatteryLevel") ?: -1,
                 caseCharging = boolValue(values, "caseCharging") ?: false,
                 caseOpen = boolValue(values, "caseOpen") ?: true,
                 caseRemoved = boolValue(values, "caseRemoved") ?: true,
+                heat = GlassesHeat.fromValue(stringValue(values, "heat")),
+                wearState = WearState.fromValue(stringValue(values, WearStore.STATE)),
                 hotspot = HotspotStatus.fromStoreMap(values) ?: HotspotStatus.Disabled,
                 headUp = boolValue(values, "headUp") ?: false,
                 controllerConnected = boolValue(values, "controllerConnected") ?: false,
@@ -174,8 +213,23 @@ internal data class GlassesStatus(
                 controllerBatteryLevel = numberValue(values, "controllerBatteryLevel") ?: -1,
                 controllerSignalStrength = numberValue(values, "controllerSignalStrength") ?: -1,
                 ringSignalStrength = numberValue(values, "ringSignalStrength") ?: -1,
+                pairingState = pairingStateValue(values),
             )
     }
+}
+
+/** `audioSetup` from an event or update map, keeping only a known state and its action. */
+internal fun audioSetupValue(values: Map<String, Any>): Map<String, Any>? =
+    GlassesAudioSetupState.fromMap(values["audioSetup"])?.toMap()
+
+/** `pairingState` from a store or event map, keeping only string keys. */
+internal fun pairingStateValue(values: Map<String, Any>): Map<String, Any>? {
+    val raw = values["pairingState"] as? Map<*, *> ?: return null
+    val state = raw["state"] as? String ?: return null
+    val result = mutableMapOf<String, Any>("state" to state)
+    (raw["windowId"] as? Number)?.let { result["windowId"] = it.toInt() }
+    (raw["endsAtMs"] as? Number)?.let { result["endsAtMs"] = it.toLong() }
+    return result
 }
 
 data class VersionInfoResult(
@@ -189,24 +243,34 @@ data class VersionInfoResult(
     val appVersion: String,
     val packageName: String,
     val hotspotOtaVersion: Int,
+    val wifiForgetResultVersion: Int? = null,
+    val savedWifiNetworksVersion: Int? = null,
+    val versionInfoType: String? = null,
+    val sid: String? = null,
+    /** Mentra Live 2: the board parts that failed, by the BES's names (empty when every part answered); null when not reported. */
+    val boardFaults: List<String>? = null,
 ) {
     internal fun toMap(): Map<String, Any> =
         buildMap {
             put("androidVersion", androidVersion)
             put("firmwareVersion", firmwareVersion)
             put("besFirmwareVersion", besFirmwareVersion)
+            boardFaults?.let { put("boardFaults", it) }
             put("mtkFirmwareVersion", mtkFirmwareVersion)
             put("buildNumber", buildNumber)
             systemTimeMs?.let { put("systemTimeMs", it) }
             put("otaVersionUrl", otaVersionUrl)
             put("appVersion", appVersion)
-            // Only when known. requestVersionInfo() resolves from ANY version_info chunk, and
-            // only chunk 1 carries package_name — emitting "" from a chunk-3 resolution would
-            // overwrite a known identity with "absent", which the OTA guard reads as stock.
+            // Only when known: per-chunk events may omit package identity. Emitting an empty
+            // value would overwrite a known identity, which the OTA guard uses to identify stock.
             if (packageName.isNotEmpty()) {
                 put("packageName", packageName)
             }
             put("hotspotOtaVersion", hotspotOtaVersion)
+            wifiForgetResultVersion?.let { put("wifiForgetResultVersion", it) }
+            savedWifiNetworksVersion?.let { put("savedWifiNetworksVersion", it) }
+            versionInfoType?.let { put("versionInfoType", it) }
+            sid?.let { put("sid", it) }
         }
 
     companion object {
@@ -237,6 +301,14 @@ data class VersionInfoResult(
                 packageName = stringValue(values, "packageName", "package_name") ?: "",
                 hotspotOtaVersion =
                     numberValue(values, "hotspotOtaVersion", "hotspot_ota_version") ?: 0,
+                wifiForgetResultVersion =
+                    numberValue(values, "wifiForgetResultVersion", "wifi_forget_result_version"),
+                savedWifiNetworksVersion =
+                    numberValue(values, "savedWifiNetworksVersion", "saved_wifi_networks_version"),
+                versionInfoType = stringValue(values, "versionInfoType", "version_info_type"),
+                sid = stringValue(values, "sid"),
+                boardFaults =
+                    ((values["boardFaults"] ?: values["board_faults"]) as? List<*>)?.map { it.toString() },
             )
     }
 }
@@ -293,6 +365,7 @@ internal data class BluetoothStatus(
                     model = DeviceModel.fromDeviceType(it),
                     name = deviceName,
                     address = deviceAddress.takeIf(String::isNotBlank),
+                    productName = it,
                 )
             }
 
@@ -393,6 +466,8 @@ internal data class GlassesStatusUpdate(
     val voiceActivityDetectionEnabled: Boolean? = null,
     val connectionState: GlassesConnectionState? = null,
     val bluetoothClassicConnected: Boolean? = null,
+    val bluetoothClassicProfilesConnected: Boolean? = null,
+    val bluetoothAudioRouted: Boolean? = null,
     val signalStrength: Int? = null,
     val signalStrengthUpdatedAt: Long? = null,
     val deviceModel: String? = null,
@@ -410,6 +485,7 @@ internal data class GlassesStatusUpdate(
     val appVersion: String? = null,
     val packageName: String? = null,
     val hotspotOtaVersion: Int? = null,
+    val deferredPhotosVersion: Int? = null,
     val bluetoothName: String? = null,
     val serialNumber: String? = null,
     val style: String? = null,
@@ -417,6 +493,7 @@ internal data class GlassesStatusUpdate(
     val wifi: WifiStatus? = null,
     val batteryLevel: Int? = null,
     val charging: Boolean? = null,
+    val chargerConnected: Boolean? = null,
     val caseBatteryLevel: Int? = null,
     val caseCharging: Boolean? = null,
     val caseOpen: Boolean? = null,
@@ -429,6 +506,9 @@ internal data class GlassesStatusUpdate(
     val controllerBatteryLevel: Int? = null,
     val controllerSignalStrength: Int? = null,
     val ringSignalStrength: Int? = null,
+    val pairingState: Map<String, Any>? = null,
+    /** Explicit `GlassesAudioSetupState` map. When absent, an update that sets [fullyBooted] carries the matching state. */
+    val audioSetup: Map<String, Any>? = null,
 ) {
     internal fun toMap(): Map<String, Any> =
         buildMap {
@@ -445,6 +525,8 @@ internal data class GlassesStatusUpdate(
             putIfNotNull("micEnabled", micEnabled)
             putIfNotNull("voiceActivityDetectionEnabled", voiceActivityDetectionEnabled)
             putIfNotNull("bluetoothClassicConnected", bluetoothClassicConnected)
+            putIfNotNull("bluetoothClassicProfilesConnected", bluetoothClassicProfilesConnected)
+            putIfNotNull("bluetoothAudioRouted", bluetoothAudioRouted)
             putIfNotNull("signalStrength", signalStrength)
             putIfNotNull("signalStrengthUpdatedAt", signalStrengthUpdatedAt)
             putIfNotNull("deviceModel", deviceModel)
@@ -462,6 +544,7 @@ internal data class GlassesStatusUpdate(
             putIfNotNull("appVersion", appVersion)
             putIfNotNull("packageName", packageName)
             putIfNotNull("hotspotOtaVersion", hotspotOtaVersion)
+            putIfNotNull("deferredPhotosVersion", deferredPhotosVersion)
             putIfNotNull("bluetoothName", bluetoothName)
             putIfNotNull("serialNumber", serialNumber)
             putIfNotNull("style", style)
@@ -471,6 +554,7 @@ internal data class GlassesStatusUpdate(
             }
             putIfNotNull("batteryLevel", batteryLevel)
             putIfNotNull("charging", charging)
+            putIfNotNull("chargerConnected", chargerConnected)
             putIfNotNull("caseBatteryLevel", caseBatteryLevel)
             putIfNotNull("caseCharging", caseCharging)
             putIfNotNull("caseOpen", caseOpen)
@@ -485,6 +569,10 @@ internal data class GlassesStatusUpdate(
             putIfNotNull("controllerBatteryLevel", controllerBatteryLevel)
             putIfNotNull("controllerSignalStrength", controllerSignalStrength)
             putIfNotNull("ringSignalStrength", ringSignalStrength)
+            pairingState?.let { put("pairingState", it) }
+            (audioSetup ?: fullyBooted?.let { GlassesAudioSetupPolicy.state(it).toMap() })?.let {
+                put("audioSetup", it)
+            }
         }
 
     companion object {
@@ -496,6 +584,8 @@ internal data class GlassesStatusUpdate(
                 voiceActivityDetectionEnabled = optionalBoolValue(values, "voiceActivityDetectionEnabled"),
                 connectionState = GlassesConnectionState.optionalFromValue(optionalStringValue(values, "connectionState")),
                 bluetoothClassicConnected = optionalBoolValue(values, "bluetoothClassicConnected"),
+                bluetoothClassicProfilesConnected = optionalBoolValue(values, "bluetoothClassicProfilesConnected"),
+                bluetoothAudioRouted = optionalBoolValue(values, "bluetoothAudioRouted"),
                 signalStrength = optionalNumberValue(values, "signalStrength"),
                 signalStrengthUpdatedAt = optionalLongValue(values, "signalStrengthUpdatedAt"),
                 deviceModel = optionalStringValue(values, "deviceModel"),
@@ -513,6 +603,7 @@ internal data class GlassesStatusUpdate(
                 appVersion = optionalStringValue(values, "appVersion"),
                 packageName = optionalStringValue(values, "packageName"),
                 hotspotOtaVersion = optionalNumberValue(values, "hotspotOtaVersion"),
+                deferredPhotosVersion = optionalNumberValue(values, "deferredPhotosVersion"),
                 bluetoothName = optionalStringValue(values, "bluetoothName"),
                 serialNumber = optionalStringValue(values, "serialNumber"),
                 style = optionalStringValue(values, "style"),
@@ -527,6 +618,7 @@ internal data class GlassesStatusUpdate(
                     },
                 batteryLevel = optionalNumberValue(values, "batteryLevel"),
                 charging = optionalBoolValue(values, "charging"),
+                chargerConnected = optionalBoolValue(values, "chargerConnected"),
                 caseBatteryLevel = optionalNumberValue(values, "caseBatteryLevel"),
                 caseCharging = optionalBoolValue(values, "caseCharging"),
                 caseOpen = optionalBoolValue(values, "caseOpen"),
@@ -546,6 +638,8 @@ internal data class GlassesStatusUpdate(
                 controllerBatteryLevel = optionalNumberValue(values, "controllerBatteryLevel"),
                 controllerSignalStrength = optionalNumberValue(values, "controllerSignalStrength"),
                 ringSignalStrength = optionalNumberValue(values, "ringSignalStrength"),
+                pairingState = pairingStateValue(values),
+                audioSetup = audioSetupValue(values),
             )
     }
 }

@@ -6,9 +6,9 @@
  * helper, which attaches the access token from `cloud.auth` as the Bearer, so
  * core never touches credentials itself.
  *
- * Today it exposes the miniapp lookups the device needs at launch plus the
- * unified report submission surface. It is meant to grow as miniapp-service and
- * other core resources are specced.
+ * Today it exposes the unified report submission surface, the support
+ * profile update, the Fleet report, the workspace calls, the miniapp
+ * registry calls and the person's declared age.
  *
  * Guardrail: this is device-facing only. It deliberately carries none of the
  * Dev Console / OEM Portal / store web UI surface; those are separate clients.
@@ -17,11 +17,36 @@
  * ("src/modules/core/core.ts").
  */
 import type { HttpClient } from "../../http";
+import type {
+  DeclaredAge,
+  FleetDesiredStateWithPins,
+  FleetReport,
+  RegistryRegisterRequest,
+  RegistryRegisterResponse,
+  RegistryStatusRequest,
+  RegistryStatusResponse,
+} from "@mentra/cloud-protocol";
+import type {
+  AcceptInvitationResult,
+  DeclineInvitationResult,
+  LeaveWorkspaceRequest,
+  MyWorkspaceResponse,
+  PendingInvitationsResponse,
+} from "./workspace-types";
+import type { AccountCallOptions, CoreTokenSource } from "./account-call";
+import { Account } from "./account";
+import { Fleet, type FleetReportOutcome } from "./fleet";
+import { Registry } from "./registry";
+import { Workspaces } from "./workspaces";
 import {
   Reports,
   type AddReportArtifactsResult,
+  type AddReportLogsOptions,
   type ReportAttachmentInput,
   type ReportLogEntry,
+  type ReportLogCollectionUpdate,
+  type ReportLogCollectionSnapshot,
+  type ReportLogSource,
   type ReportStatus,
   type SubmitReportInput,
   type SubmitReportResult,
@@ -34,186 +59,174 @@ import {
 
 export type {
   AddReportArtifactsResult,
+  AddReportLogsOptions,
   ReportAttachmentInput,
   ReportContext,
   ReportDetails,
   ReportKind,
   ReportLogEntry,
+  ReportLogCollectionUpdate,
+  ReportLogCollection,
+  ReportLogCollectionSnapshot,
+  ReportLogSource,
   ReportStatus,
   ReportSystemPriority,
   ReportTrigger,
   SubmitReportInput,
   SubmitReportResult,
 } from "./reports";
+export type { FleetAck, FleetAckResult, FleetReportOutcome } from "./fleet";
+export {
+  CoreRequestError,
+  CoreResponseError,
+  SessionChangedError,
+  type AccountCallOptions,
+  type CoreTokenSource,
+} from "./account-call";
 export type {
   SupportConnectionState,
   SupportProfileUpdateResult,
   SupportStateInput,
 } from "./support-profile";
 
-/**
- * A single miniapp entry as returned by the listing.
- *
- * These shapes are owned by miniapp-service, which is not finalized yet, so they
- * are defined here against the spec rather than imported. They are intentionally
- * NOT taken from `@mentra/cloud-protocol`: that package is the live
- * session wire contract (subscriptions, transcripts, the message unions), while
- * a miniapp listing is a core REST resource with no place on the runtime wire.
- * When miniapp-service locks its schema, move these to the shared package and
- * import them here instead.
- */
-export interface MiniappListing {
-  /** The reverse-DNS identifier, for example "com.example.notes". */
-  packageName: string;
-  /** Human-readable name shown to the user. */
-  name: string;
-  /** The version offered to this user (the latest the user is entitled to). */
-  version: string;
-  /** Optional one-line summary for a launcher list. */
-  description?: string;
-  /** Optional icon URL for a launcher list. */
-  iconUrl?: string;
-}
-
-/**
- * The manifest that ships inside a miniapp bundle.
- *
- * Same ownership note as `MiniappListing`: this is a miniapp-service shape,
- * defined here against the spec until that schema is locked. The fields below
- * are the minimum the device needs to identify and describe a fetched bundle;
- * miniapp-service is expected to add permission and capability declarations.
- */
-export interface MiniappManifest {
-  packageName: string;
-  name: string;
-  version: string;
-  /** Optional permissions the miniapp declares it needs. */
-  permissions?: string[];
-}
-
-/** What `getBundle` resolves to: where to download the bundle, plus its manifest. */
-export interface MiniappBundle {
-  /** A (typically signed, short-lived) URL the device downloads the bundle from. */
-  downloadUrl: string;
-  /** The concrete version resolved, important when the caller omitted `version`. */
-  version: string;
-  manifest: MiniappManifest;
-}
-
-export type PreinstalledInstallPolicy =
-  | "install_once"
-  | "keep_updated"
-  | "mandatory";
-
-export interface PreinstalledMiniappRegistryEntry {
-  packageName: string;
-  version: string;
-  bundleUrl: string;
-  bundleSha256: string;
-  required: boolean;
-  installPolicy: PreinstalledInstallPolicy;
-  channel: string;
-  minMobileVersion?: string;
-  maxMobileVersion?: string;
-  tenantId?: string;
-}
-
-export interface PreinstalledMiniappRegistry {
-  generatedAt: string;
-  entries: PreinstalledMiniappRegistryEntry[];
-}
-
 /** The dependencies `cloud.core` is wired with. */
 export interface CoreDeps {
   http: HttpClient;
+  /**
+   * Where workspace, desired-state, registry and account calls get the signed-in account's Core token (`cloud.auth`).
+   * Without it those calls reject, because they must be made as one account.
+   */
+  auth?: CoreTokenSource;
 }
 
 /**
- * `cloud.core`. Stateless REST grouped by resource (only `miniapps` so far).
+ * `cloud.core`. Stateless REST grouped by resource.
  *
- * The grouping is exposed as a plain object so callers write
- * `cloud.core.miniapps.list()`, matching the public `CoreModule` contract in the
- * spec. Methods are bound in the constructor so destructuring `miniapps` keeps
- * working.
+ * Each group is exposed as a plain object so callers write
+ * `cloud.core.reports.submit()`. Methods are bound in the constructor so
+ * destructuring a group keeps working.
  */
 export class Core {
-  readonly miniapps: {
-    list(): Promise<MiniappListing[]>;
-    getBundle(packageName: string, version?: string): Promise<MiniappBundle>;
-    getRegistry(opts?: { environment?: string }): Promise<PreinstalledMiniappRegistry>;
-  };
   readonly reports: {
-    submit(input: SubmitReportInput): Promise<SubmitReportResult>;
+    getLogCollection(reportId: string, signal?: AbortSignal): Promise<ReportLogCollectionSnapshot>;
+    submit(input: SubmitReportInput, signal?: AbortSignal): Promise<SubmitReportResult>;
+    updateLogCollection(
+      reportId: string,
+      source: ReportLogSource,
+      update: ReportLogCollectionUpdate,
+      signal?: AbortSignal,
+    ): Promise<void>;
     addLogs(
       reportId: string,
       source: string,
       entries: ReportLogEntry[],
+      options?: AddReportLogsOptions,
     ): Promise<AddReportArtifactsResult>;
     addScreenshots(
       reportId: string,
       images: ReportAttachmentInput[],
+      signal?: AbortSignal,
     ): Promise<AddReportArtifactsResult>;
-    complete(reportId: string): Promise<{ status: ReportStatus }>;
+    addVideos(
+      reportId: string,
+      source: string,
+      videos: ReportAttachmentInput[],
+    ): Promise<AddReportArtifactsResult>;
+    complete(reportId: string, signal?: AbortSignal): Promise<{ status: ReportStatus }>;
   };
   readonly supportProfile: {
     update(input: SupportStateInput): Promise<SupportProfileUpdateResult>;
   };
+  readonly fleet: {
+    /**
+     * Rejects only for an authentication failure (`AuthExpiredError`, or an `HttpError` with status 401) or an abort.
+     * Every other result, including any network or unexpected failure, is a `FleetReportOutcome`. `opts.bearer` sends
+     * that Core token instead of the token source's.
+     */
+    report(batch: FleetReport, opts?: { signal?: AbortSignal; bearer?: string }): Promise<FleetReportOutcome>;
+    /**
+     * `GET /api/client/fleet/desired-state?pins=1&configuration=1`, validated; entries may be pinned and carry their
+     * workspace's managed settings. Resolves only with a complete `managed` or `unmanaged` answer;
+     * every failure rejects (`CoreRequestError`, `CoreResponseError`, `SessionChangedError`, auth errors, abort), so
+     * none can be read as an empty set.
+     */
+    desiredState(opts?: AccountCallOptions): Promise<FleetDesiredStateWithPins>;
+    /** `GET /api/client/fleet/configuration-files/<sha256>`: a managed setting's file, its bytes unchecked. */
+    configurationFile(sha256: string, opts?: AccountCallOptions): Promise<Uint8Array>;
+  };
+  readonly workspaces: {
+    /** `GET /api/client/workspaces/mine`. */
+    mine(opts?: AccountCallOptions): Promise<MyWorkspaceResponse>;
+    /** `GET /api/client/workspaces/invitations/mine`. */
+    pendingInvitations(opts?: AccountCallOptions): Promise<PendingInvitationsResponse>;
+    /** `POST /api/client/workspaces/invitations/:invitationId/accept`. */
+    acceptInvitation(invitationId: string, opts?: AccountCallOptions): Promise<AcceptInvitationResult>;
+    /** `POST /api/client/workspaces/invitations/:invitationId/decline`. */
+    declineInvitation(invitationId: string, opts?: AccountCallOptions): Promise<DeclineInvitationResult>;
+    /** `POST /api/client/workspaces/leave`, naming `opts.workspaceId` when given. */
+    leave(opts?: AccountCallOptions & LeaveWorkspaceRequest): Promise<void>;
+  };
+  /** The miniapp registry (`registry.ts`). Each call is made as one account. */
+  readonly registry: {
+    /** `POST /api/client/registry/register`, at each install of a miniapp URL. */
+    registerMiniappUrl(request: RegistryRegisterRequest, opts?: AccountCallOptions): Promise<RegistryRegisterResponse>;
+    /** `POST /api/client/registry/status`: one batch of installed URLs. */
+    registryStatus(request: RegistryStatusRequest, opts?: AccountCallOptions): Promise<RegistryStatusResponse>;
+  };
+  /** What the phone keeps on the signed-in person's account (`account.ts`). Each call is made as one account. */
+  readonly account: {
+    /** `GET /api/account/declared-age`: the age the person declared and when, both null until they answer. */
+    declaredAge(opts?: AccountCallOptions): Promise<DeclaredAge>;
+    /** `PUT /api/account/declared-age`: keep `age` as the person's declared age, dated now. */
+    setDeclaredAge(age: number, opts?: AccountCallOptions): Promise<DeclaredAge>;
+    /**
+     * `POST /api/account/delete/company`: delete a company account's Mentra data, confirmed by a Microsoft token for
+     * the same person issued in the last ten minutes.
+     */
+    deleteCompanyAccount(microsoftToken: string, opts?: AccountCallOptions): Promise<void>;
+  };
 
   constructor(deps: CoreDeps) {
-    const { http } = deps;
+    const { http, auth } = deps;
     const reports = new Reports({ http });
     const supportProfiles = new SupportProfiles(http);
+    const fleet = new Fleet(http, auth);
+    const workspaces = new Workspaces(http, auth);
+    const registry = new Registry(http, auth);
+    const account = new Account(http, auth);
 
-    this.miniapps = {
-      /**
-       * List the miniapps available to the authenticated user.
-       *
-       * A GET so it is naturally safe to retry on a transient network error,
-       * which the shared HTTP helper does for us.
-       */
-      list(): Promise<MiniappListing[]> {
-        return http.get<MiniappListing[]>("/api/client/miniapps");
-      },
-
-      /**
-       * Fetch the downloadable bundle for one miniapp.
-       *
-       * When `version` is omitted the cloud resolves the version the user is
-       * entitled to (usually the latest); the resolved value comes back in the
-       * response so the caller can record exactly what it got. The version is
-       * passed as a query parameter and URL-encoded so an unusual version string
-       * cannot break the path.
-       */
-      getBundle(packageName: string, version?: string): Promise<MiniappBundle> {
-        const base = `/api/client/miniapps/${encodeURIComponent(packageName)}/bundle`;
-        const path =
-          version === undefined
-            ? base
-            : `${base}?version=${encodeURIComponent(version)}`;
-        return http.get<MiniappBundle>(path);
-      },
-
-      /**
-       * Fetch the admin-managed preinstalled miniapp registry for this device.
-       *
-       * The mobile client owns reconciliation: Core only returns the desired
-       * bundle versions and install policy for the current user/OEM/channel.
-       */
-      getRegistry(opts?: { environment?: string }): Promise<PreinstalledMiniappRegistry> {
-        const query = opts?.environment
-          ? `?environment=${encodeURIComponent(opts.environment)}`
-          : "";
-        return http.get<PreinstalledMiniappRegistry>(`/api/client/miniapps/registry${query}`);
-      },
-    };
     this.reports = {
       submit: reports.submit.bind(reports),
+      getLogCollection: reports.getLogCollection.bind(reports),
+      updateLogCollection: reports.updateLogCollection.bind(reports),
       addLogs: reports.addLogs.bind(reports),
       addScreenshots: reports.addScreenshots.bind(reports),
+      addVideos: reports.addVideos.bind(reports),
       complete: reports.complete.bind(reports),
     };
     this.supportProfile = {
       update: supportProfiles.update.bind(supportProfiles),
+    };
+    this.fleet = {
+      report: fleet.report.bind(fleet),
+      desiredState: fleet.desiredState.bind(fleet),
+      configurationFile: fleet.configurationFile.bind(fleet),
+    };
+    this.workspaces = {
+      mine: workspaces.mine.bind(workspaces),
+      pendingInvitations: workspaces.pendingInvitations.bind(workspaces),
+      acceptInvitation: workspaces.acceptInvitation.bind(workspaces),
+      declineInvitation: workspaces.declineInvitation.bind(workspaces),
+      leave: workspaces.leave.bind(workspaces),
+    };
+    this.registry = {
+      registerMiniappUrl: registry.registerMiniappUrl.bind(registry),
+      registryStatus: registry.registryStatus.bind(registry),
+    };
+    this.account = {
+      declaredAge: account.declaredAge.bind(account),
+      setDeclaredAge: account.setDeclaredAge.bind(account),
+      deleteCompanyAccount: account.deleteCompanyAccount.bind(account),
     };
   }
 }

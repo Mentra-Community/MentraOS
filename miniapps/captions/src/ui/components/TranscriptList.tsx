@@ -1,11 +1,12 @@
-import { ChevronDown } from "lucide-react"
-import { useRef, useEffect, useState } from "react"
+import {ChevronDown} from "lucide-react"
+import {useRef, useEffect, useState} from "react"
+import {MiniappColumn} from "@mentra/miniapp/ui"
 
 // eslint-disable-next-line no-restricted-imports
-import { Transcript } from "../hooks/useTranscripts"
+import {Transcript} from "../hooks/useTranscripts"
 
-import { TranscriptItem } from "./TranscriptItem"
-import { EmptyState } from "./EmptyState"
+import {TranscriptItem} from "./TranscriptItem"
+import {EmptyState} from "./EmptyState"
 // import {Button} from "./ui/button"
 
 interface TranscriptListProps {
@@ -29,7 +30,7 @@ export function TranscriptList({
   const handleScroll = () => {
     if (!scrollContainerRef.current) return
 
-    const { scrollTop, scrollHeight, clientHeight } = scrollContainerRef.current
+    const {scrollTop, scrollHeight, clientHeight} = scrollContainerRef.current
     const isAtBottom = scrollHeight - scrollTop - clientHeight < 50
 
     setAutoScroll(isAtBottom)
@@ -52,22 +53,22 @@ export function TranscriptList({
 
   return (
     <div className="h-full w-full flex flex-col relative">
-      <div ref={scrollContainerRef} onScroll={handleScroll} className="h-full overflow-y-auto px-6 py-3 space-y-1.5">
+      <div ref={scrollContainerRef} onScroll={handleScroll} className="h-full overflow-y-auto">
         {transcripts.length === 0 ? (
-          (
-            <>
-              <EmptyState />
-            </>
-          )
+          <MiniappColumn className="h-full px-6 py-3">
+            <EmptyState />
+          </MiniappColumn>
         ) : (
-          transcripts.map((transcript, index) => (
-            <TranscriptItem
-              key={transcript.id}
-              transcript={transcript}
-              isFirst={index === 0}
-              isLast={index === transcripts.length - 1}
-            />
-          ))
+          <MiniappColumn className="px-6 py-3 space-y-1.5">
+            {transcripts.map((transcript, index) => (
+              <TranscriptItem
+                key={transcript.id}
+                transcript={transcript}
+                isFirst={index === 0}
+                isLast={index === transcripts.length - 1}
+              />
+            ))}
+          </MiniappColumn>
         )}
       </div>
 

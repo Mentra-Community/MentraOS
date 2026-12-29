@@ -9,7 +9,16 @@ internal fun generatedCameraRequestId(prefix: String): String =
 internal fun nonBlankRequestId(requestId: String?): String? =
     requestId?.trim()?.takeIf { it.isNotEmpty() }
 
+/**
+ * A photo's size. [AUTO] is a size for the link the photo is sent over, which the glasses decide
+ * when they send it: 1280x960 over Bluetooth (the largest that arrives in about 2 seconds),
+ * 2560x1920 (5 MP) over the glasses Wi-Fi link. [LOW] is 640x480, [MEDIUM] 1280x960, [HIGH] 2560x1920 and [MAX]
+ * the full sensor, 4032x3024, except that over Bluetooth [HIGH] arrives at 1600x1200 and [MAX] at
+ * 1920x1440. Glasses from before [AUTO]
+ * take it as [MEDIUM].
+ */
 enum class PhotoSize(val value: String) {
+    AUTO("auto"),
     LOW("low"),
     MEDIUM("medium"),
     HIGH("high"),
@@ -53,13 +62,15 @@ enum class ButtonPhotoSize(val value: String) {
 
 enum class PhotoCompression(val value: String) {
     NONE("none"),
+    LOW("low"),
     MEDIUM("medium"),
-    HEAVY("heavy");
+    HIGH("high");
 
     companion object {
         @JvmStatic
-        fun fromValue(value: String?): PhotoCompression =
-            values().firstOrNull { it.value == value } ?: NONE
+        fun fromValue(value: Any?): PhotoCompression =
+            values().firstOrNull { it.value == value }
+                ?: throw IllegalArgumentException("Invalid photo compression $value. Expected none, low, medium, or high.")
     }
 }
 
@@ -73,10 +84,29 @@ data class PhotoCaptureDefaults(
     val ispAnalogGain: String? = null,
     val aeExposureDivisor: Int? = null,
     val isoCap: Int? = null,
-    val compress: String? = null,
+    val compress: PhotoCompression? = null,
     val sound: Boolean? = null,
     val resetCaptureTuning: Boolean = false,
-)
+) {
+    companion object {
+        @JvmStatic
+        fun fromMap(values: Map<String, Any?>): PhotoCaptureDefaults =
+            PhotoCaptureDefaults(
+                size = (values["size"] as? String)?.let { PhotoSize.fromValue(it) },
+                mfnr = values["mfnr"] as? Boolean,
+                zsl = values["zsl"] as? Boolean,
+                noiseReduction = values["noiseReduction"] as? Boolean,
+                edgeEnhancement = values["edgeEnhancement"] as? Boolean,
+                ispDigitalGain = (values["ispDigitalGain"] as? Number)?.toInt(),
+                ispAnalogGain = values["ispAnalogGain"] as? String,
+                aeExposureDivisor = (values["aeExposureDivisor"] as? Number)?.toInt(),
+                isoCap = (values["isoCap"] as? Number)?.toInt(),
+                compress = if (values.containsKey("compress")) PhotoCompression.fromValue(values["compress"]) else null,
+                sound = values["sound"] as? Boolean,
+                resetCaptureTuning = values["resetCaptureTuning"] as? Boolean == true,
+            )
+    }
+}
 
 data class VideoRecordingDefaults(
     val width: Int,
@@ -100,13 +130,11 @@ enum class CameraRoiPosition(val value: Int, val label: String) {
     }
 }
 
+/** Mentra Live 2 refuses a [fov] outside [MIN_FOV]..[MAX_FOV]; Mentra Live takes the nearest one. */
 class CameraFov @JvmOverloads constructor(
-    fov: Int = DEFAULT_FOV,
-    roiPosition: CameraRoiPosition = DEFAULT_ROI_POSITION,
+    val fov: Int = DEFAULT_FOV,
+    val roiPosition: CameraRoiPosition = DEFAULT_ROI_POSITION,
 ) {
-    val fov: Int = fov.coerceIn(MIN_FOV, MAX_FOV)
-    val roiPosition: CameraRoiPosition = roiPosition
-
     companion object {
         const val MIN_FOV = 62
         const val MAX_FOV = 118
@@ -181,10 +209,11 @@ enum class PhotoMode(val value: String) {
 
 data class PhotoRequest @JvmOverloads constructor(
     val requestId: String = generatedCameraRequestId("photo"),
-    val size: PhotoSize,
-    val webhookUrl: String,
+    val size: PhotoSize = PhotoSize.AUTO,
+    /** Where the glasses (or the phone, over BLE) upload the photo; ignored by `capturePhoto`. */
+    val webhookUrl: String = "",
     val authToken: String? = null,
-    val compress: PhotoCompression = PhotoCompression.MEDIUM,
+    val compress: PhotoCompression = PhotoCompression.NONE,
     val save: Boolean = false,
     val sound: Boolean = true,
     /** Sensor exposure time for this capture only (ns), or null for auto exposure */
@@ -203,6 +232,14 @@ data class PhotoRequest @JvmOverloads constructor(
     val mode: PhotoMode = PhotoMode.PHOTO,
     /** `direct` disables BLE fallback; `ble` skips direct upload; `auto` tries both. */
     val transferMethod: String = "auto",
+    /** `capturePhoto` only: the glasses send a small preview after the capture ([PhotoCapture.preview]). */
+    val preview: Boolean = false,
+    /**
+     * `capturePhoto` only: wait in the glasses camera's queue while another photo is being taken,
+     * instead of being refused (`CAMERA_BUSY`); up to 10 wait. For back-to-back photos, not presses.
+     */
+    val queue: Boolean = false,
+    val streamPhoto: Boolean = false,
 ) {
     companion object {
         private fun transferMethodFromValue(value: Any?): String {
@@ -219,17 +256,17 @@ data class PhotoRequest @JvmOverloads constructor(
 
         /** Mirrors iOS `BluetoothSdkModule` defaults for keys omitted from the JS bridge. */
         @JvmStatic
-        fun fromMap(values: Map<String, Any>): PhotoRequest {
+        fun fromMap(values: Map<String, Any?>): PhotoRequest {
             val rawExp = values["exposureTimeNs"] ?: values["exposure_time_ns"]
             val exposureTimeNs: Double? =
                 when (rawExp) {
-                    is Number -> rawExp.toDouble().takeIf { it.isFinite() && it > 0 }
+                    is Number -> rawExp.toDouble().takeIf { it.isFinite() }
                     else -> null
                 }
             val rawIso = values["iso"]
             val iso: Int? =
                 when (rawIso) {
-                    is Number -> rawIso.toDouble().takeIf { it.isFinite() && it > 0 }?.let { value ->
+                    is Number -> rawIso.toDouble().takeIf { it.isFinite() }?.let { value ->
                         when {
                             value > Int.MAX_VALUE.toDouble() -> Int.MAX_VALUE
                             else -> value.toInt()
@@ -237,19 +274,18 @@ data class PhotoRequest @JvmOverloads constructor(
                     }
                     else -> null
                 }
-            val aeDivisor =
-                numberValue(values, "aeExposureDivisor")?.takeIf { it > 1 }
-            val isoCap = numberValue(values, "isoCap")?.takeIf { it > 0 }
+            val aeDivisor = numberValue(values, "aeExposureDivisor")
+            val isoCap = numberValue(values, "isoCap")
             val ispDigitalGain = numberValue(values, "ispDigitalGain")
             val ispAnalogGain = stringValue(values, "ispAnalogGain")
 
             return PhotoRequest(
                 requestId = nonBlankRequestId(stringValue(values, "requestId", "request_id"))
                     ?: generatedCameraRequestId("photo"),
-                size = PhotoSize.fromValue(stringValue(values, "size") ?: "medium"),
+                size = PhotoSize.fromValue(stringValue(values, "size") ?: PhotoSize.AUTO.value),
                 webhookUrl = stringValue(values, "webhookUrl", "webhook_url").orEmpty(),
                 authToken = stringValue(values, "authToken", "auth_token")?.takeIf { it.isNotBlank() },
-                compress = PhotoCompression.fromValue(stringValue(values, "compress") ?: "none"),
+                compress = if (values.containsKey("compress")) PhotoCompression.fromValue(values["compress"]) else PhotoCompression.NONE,
                 save = boolValue(values, "save", "saveToGallery") ?: false,
                 sound = boolValue(values, "sound") ?: true,
                 mode = PhotoMode.fromValue(stringValue(values, "mode")),
@@ -264,6 +300,9 @@ data class PhotoRequest @JvmOverloads constructor(
                 zsl = boolValue(values, "zsl"),
                 ispDigitalGain = ispDigitalGain,
                 ispAnalogGain = ispAnalogGain,
+                preview = boolValue(values, "preview") ?: false,
+                queue = boolValue(values, "queue") ?: false,
+                streamPhoto = boolValue(values, "streamPhoto") ?: false,
             )
         }
 
@@ -324,10 +363,10 @@ data class VideoRecordingRequest(
     val requestId: String,
     val save: Boolean,
     val sound: Boolean,
-    // Optional per-recording overrides; 0 means "use the saved button-video default".
-    val width: Int = 0,
-    val height: Int = 0,
-    val fps: Int = 0,
+    // Optional per-recording overrides; null means "use the saved button-video default".
+    val width: Int? = null,
+    val height: Int? = null,
+    val fps: Int? = null,
     // Optional auto-stop timer in minutes; 0 = record until stopped/interrupted.
     val maxRecordingTimeMinutes: Int = 0,
 )
@@ -452,13 +491,26 @@ private fun Map<String, Any>.withOptionalPhotoMetadata(
         success.fileSizeBytes?.let { this["fileSizeBytes"] = it }
     }
 
+/** A photo's preview: the glasses' at most 500 px JPEG, as a `data:image/jpeg;base64,` URL. */
+data class PhotoPreview(val url: String, val width: Int?, val height: Int?) {
+    val values: Map<String, Any>
+        get() = buildMap {
+            put("url", url)
+            width?.let { put("width", it) }
+            height?.let { put("height", it) }
+        }
+}
+
 data class PhotoResponseEvent(
     val response: PhotoResponse,
+    /** A full photo kept on the phone ([PhotoCapture.photo]): its small copy, made on the phone. */
+    val thumbnail: PhotoThumbnail? = null,
 ) {
     constructor(values: Map<String, Any>) : this(PhotoResponse.fromMap(values))
 
     val requestId: String get() = response.requestId
-    val values: Map<String, Any> get() = response.toEventMap()
+    val values: Map<String, Any>
+        get() = response.toEventMap().let { map -> thumbnail?.let { map + ("thumbnail" to it.values) } ?: map }
 }
 
 data class PhotoStatusEvent(

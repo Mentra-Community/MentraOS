@@ -1,0 +1,20 @@
+{
+  "name": "@mentra/dev-relay",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Mentra's dev relay: carries `mentra dev` from a developer's computer to their own phone over the internet.",
+  "type": "module",
+  "scripts": {
+    "test": "bun test src",
+    "typecheck": "tsc --noEmit",
+    "deploy": "wrangler deploy --env"
+  },
+  "dependencies": {
+    "@mentra/miniapp-cli": "file:../../sdk/miniapp-cli",
+    "jose": "^5.9.6"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20251201.0",
+    "wrangler": "4.86.0"
+  }
+}

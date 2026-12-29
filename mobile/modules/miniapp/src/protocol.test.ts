@@ -28,19 +28,34 @@ describe("MiniappRequestType wire values", () => {
   test("LOCATION_POLL", () => expect(MiniappRequestType.LOCATION_POLL).toBe("miniapp_location_poll"))
   test("CALENDAR_LIST_EVENTS", () =>
     expect(MiniappRequestType.CALENDAR_LIST_EVENTS).toBe("miniapp_calendar_list_events"))
+  test("CONTACTS_SEARCH", () => expect(MiniappRequestType.CONTACTS_SEARCH).toBe("miniapp_contacts_search"))
+  test("CONTACTS_LIST", () => expect(MiniappRequestType.CONTACTS_LIST).toBe("miniapp_contacts_list"))
+  test("CONTACTS_GET_SOURCES", () =>
+    expect(MiniappRequestType.CONTACTS_GET_SOURCES).toBe("miniapp_contacts_get_sources"))
+  test("CONTACTS_GET_PRESENCE", () =>
+    expect(MiniappRequestType.CONTACTS_GET_PRESENCE).toBe("miniapp_contacts_get_presence"))
+  test("PROFILE_GET", () => expect(MiniappRequestType.PROFILE_GET).toBe("miniapp_profile_get"))
+  test("MEETING_CALL", () => expect(MiniappRequestType.MEETING_CALL).toBe("miniapp_meeting_call"))
+  test("MEETING_ADD_CONTACT", () =>
+    expect(MiniappRequestType.MEETING_ADD_CONTACT).toBe("miniapp_meeting_add_contact"))
   test("STORAGE_GET", () => expect(MiniappRequestType.STORAGE_GET).toBe("miniapp_storage_get"))
   test("STORAGE_SET", () => expect(MiniappRequestType.STORAGE_SET).toBe("miniapp_storage_set"))
   test("STORAGE_DELETE", () => expect(MiniappRequestType.STORAGE_DELETE).toBe("miniapp_storage_delete"))
   test("STORAGE_LIST", () => expect(MiniappRequestType.STORAGE_LIST).toBe("miniapp_storage_list"))
   test("CAMERA_FOV", () => expect(MiniappRequestType.CAMERA_FOV).toBe("miniapp_camera_fov"))
   test("IMU_SET_ENABLED", () => expect(MiniappRequestType.IMU_SET_ENABLED).toBe("miniapp_imu_set_enabled"))
-  test("MIC_SET_VAD_ENABLED", () =>
-    expect(MiniappRequestType.MIC_SET_VAD_ENABLED).toBe("miniapp_mic_set_vad_enabled"))
+  test("MIC_SET_VAD_ENABLED", () => expect(MiniappRequestType.MIC_SET_VAD_ENABLED).toBe("miniapp_mic_set_vad_enabled"))
   test("MIC_SET_LOUDNESS_GATE_ENABLED", () =>
     expect(MiniappRequestType.MIC_SET_LOUDNESS_GATE_ENABLED).toBe("miniapp_mic_set_loudness_gate_enabled"))
-  test("SET_WIFI_ADB_STATE", () =>
-    expect(MiniappRequestType.SET_WIFI_ADB_STATE).toBe("miniapp_set_wifi_adb_state"))
+  test("MIC_SET_WAKE_WORD_SENSITIVITY", () =>
+    expect(MiniappRequestType.MIC_SET_WAKE_WORD_SENSITIVITY).toBe("miniapp_mic_set_wake_word_sensitivity"))
+  test("SET_WIFI_ADB_STATE", () => expect(MiniappRequestType.SET_WIFI_ADB_STATE).toBe("miniapp_set_wifi_adb_state"))
   test("PING", () => expect(MiniappRequestType.PING).toBe("miniapp_ping"))
+  test("MINIAPPS_INSTALL", () => expect(MiniappRequestType.MINIAPPS_INSTALL).toBe("miniapp_apps_install"))
+  test("MINIAPPS_INSTALL_CHECK", () =>
+    expect(MiniappRequestType.MINIAPPS_INSTALL_CHECK).toBe("miniapp_apps_install_check"))
+  test("MINIAPPS_UNINSTALL", () => expect(MiniappRequestType.MINIAPPS_UNINSTALL).toBe("miniapp_apps_uninstall"))
+  test("HOST_SCREEN_OPEN", () => expect(MiniappRequestType.HOST_SCREEN_OPEN).toBe("miniapp_host_screen_open"))
   test("DASHBOARD_CONTENT_UPDATE", () =>
     expect(MiniappRequestType.DASHBOARD_CONTENT_UPDATE).toBe("miniapp_dashboard_content_update"))
   test("PHOTO", () => expect(MiniappRequestType.PHOTO).toBe("miniapp_photo"))
@@ -54,12 +69,23 @@ describe("MiniappRequestType wire values", () => {
   test("COPY_CLIPBOARD", () => expect(MiniappRequestType.COPY_CLIPBOARD).toBe("miniapp_copy_clipboard"))
   test("DOWNLOAD", () => expect(MiniappRequestType.DOWNLOAD).toBe("miniapp_download"))
   test("SCAN_QR", () => expect(MiniappRequestType.SCAN_QR).toBe("miniapp_scan_qr"))
+  test("SCAN_CODE", () => expect(MiniappRequestType.SCAN_CODE).toBe("miniapp_scan_code"))
+  test("PHOTO_V2", () => expect(MiniappRequestType.PHOTO_V2).toBe("miniapp_photo_v2"))
   test("MEETING_JOIN", () => expect(MiniappRequestType.MEETING_JOIN).toBe("miniapp_meeting_join"))
   test("MEETING_LEAVE", () => expect(MiniappRequestType.MEETING_LEAVE).toBe("miniapp_meeting_leave"))
   test("MEETING_SET_MUTED", () => expect(MiniappRequestType.MEETING_SET_MUTED).toBe("miniapp_meeting_set_muted"))
+  test("MEETING_SET_VIDEO_ENABLED", () =>
+    expect(MiniappRequestType.MEETING_SET_VIDEO_ENABLED).toBe("miniapp_meeting_set_video_enabled"))
   test("MEETING_UPDATE_VIDEO_SOURCE", () =>
     expect(MiniappRequestType.MEETING_UPDATE_VIDEO_SOURCE).toBe("miniapp_meeting_update_video_source"))
   test("MEETING_GET_STATE", () => expect(MiniappRequestType.MEETING_GET_STATE).toBe("miniapp_meeting_get_state"))
+  test("MEETING_PAUSE_VIDEO_PUBLISHER", () =>
+    expect(MiniappRequestType.MEETING_PAUSE_VIDEO_PUBLISHER).toBe("miniapp_meeting_pause_video_publisher"))
+  test("MEETING_RESUME_VIDEO_PUBLISHER", () =>
+    expect(MiniappRequestType.MEETING_RESUME_VIDEO_PUBLISHER).toBe("miniapp_meeting_resume_video_publisher"))
+  test("MEETING_SHOW_CARD", () => expect(MiniappRequestType.MEETING_SHOW_CARD).toBe("miniapp_meeting_show_card"))
+  test("MEETING_SHOW_IMAGE", () => expect(MiniappRequestType.MEETING_SHOW_IMAGE).toBe("miniapp_meeting_show_image"))
+  test("MEETING_SHOW_LIVE", () => expect(MiniappRequestType.MEETING_SHOW_LIVE).toBe("miniapp_meeting_show_live"))
 })
 
 describe("MiniappResponseType wire values", () => {
@@ -71,6 +97,8 @@ describe("MiniappResponseType wire values", () => {
   test("PONG", () => expect(MiniappResponseType.PONG).toBe("miniapp_pong"))
   test("ACTION_CALL", () => expect(MiniappResponseType.ACTION_CALL).toBe("miniapp_action_call"))
   test("MEETING_STATE", () => expect(MiniappResponseType.MEETING_STATE).toBe("miniapp_meeting_state"))
+  test("MEETING_VIDEO_PUBLISHER", () =>
+    expect(MiniappResponseType.MEETING_VIDEO_PUBLISHER).toBe("miniapp_meeting_video_publisher"))
   test("ERROR", () => expect(MiniappResponseType.ERROR).toBe("miniapp_error"))
 })
 
@@ -82,6 +110,7 @@ describe("MiniappStreamType wire values", () => {
   test("GLASSES_BATTERY", () => expect(MiniappStreamType.GLASSES_BATTERY).toBe("glasses_battery"))
   test("PHONE_BATTERY", () => expect(MiniappStreamType.PHONE_BATTERY).toBe("phone_battery"))
   test("GLASSES_CONNECTION", () => expect(MiniappStreamType.GLASSES_CONNECTION).toBe("glasses_connection"))
+  test("GLASSES_WEAR", () => expect(MiniappStreamType.GLASSES_WEAR).toBe("glasses_wear"))
   test("TRANSCRIPTION", () => expect(MiniappStreamType.TRANSCRIPTION).toBe("transcription"))
   test("TRANSLATION", () => expect(MiniappStreamType.TRANSLATION).toBe("translation"))
   test("AUDIO_CHUNK", () => expect(MiniappStreamType.AUDIO_CHUNK).toBe("audio_chunk"))
@@ -100,6 +129,7 @@ describe("MiniappErrorCode wire values", () => {
   test("NOT_IMPLEMENTED", () => expect(MiniappErrorCode.NOT_IMPLEMENTED).toBe("NOT_IMPLEMENTED"))
   test("REQUEST_ABORTED", () => expect(MiniappErrorCode.REQUEST_ABORTED).toBe("REQUEST_ABORTED"))
   test("INTERNAL", () => expect(MiniappErrorCode.INTERNAL).toBe("INTERNAL"))
+  test("INSTALL_FAILED", () => expect(MiniappErrorCode.INSTALL_FAILED).toBe("INSTALL_FAILED"))
   test("TTS_TEXT_TOO_LONG", () => expect(MiniappErrorCode.TTS_TEXT_TOO_LONG).toBe("TTS_TEXT_TOO_LONG"))
   test("TTS_INVALID_VOICE", () => expect(MiniappErrorCode.TTS_INVALID_VOICE).toBe("TTS_INVALID_VOICE"))
   test("TTS_UPSTREAM_ERROR", () => expect(MiniappErrorCode.TTS_UPSTREAM_ERROR).toBe("TTS_UPSTREAM_ERROR"))

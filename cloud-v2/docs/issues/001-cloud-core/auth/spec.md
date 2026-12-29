@@ -59,6 +59,46 @@ Ed25519 JWT, signed with a **separate miniapp-token key**. Claims:
 only ever valid against that miniapp's developer backend, which verifies it via
 JWKS. This is the only token a miniapp ever holds.
 
+Optional `email` + `email_verified: true`, for every miniapp audience, when Core
+can resolve the user's verified Mentra account email from the account directory
+(first-party `tenantId: "mentra"` users only). Both are omitted for OEM users,
+unverified addresses, deployments without an account directory, or a failed
+lookup; the lookup never blocks issuance. Core never takes the email from the
+request. `sub` stays the stable key: backends should store data against it and
+treat the email as a mutable attribute.
+
+Optional `name`: the account's full name, from the same account lookup, when it
+has one (GoTrue's `user_metadata.full_name` or `name`, which Google sign-in
+sets). Omitted when there is none: never empty, never the email. The token goes
+to every miniapp backend, so it carries only the name, nothing else from the
+profile (no avatar or locale); a miniapp that ever needs more would get it from
+an endpoint of its own.
+
+Optional `features`: the licensed feature keys the user holds for this audience's
+package (sorted, unique), omitted when there are none. A failed lookup, or one
+that takes longer than 1.5 s, answers `503 {"error":"features_unavailable"}` and
+issues no token. See
+[Licenses](../../../licenses.md#features-in-miniapp-tokens).
+
+Optional `workspaceId`: the user's workspace, only when that workspace assigned
+this audience's package through Fleet. A company's miniapp can then admit
+exactly its own workspace's members, and no other miniapp learns which
+workspace anyone belongs to. Core learns each workspace's assigned packages
+from Fleet's pushes ([Fleet integration](../../../fleet-integration.md#assigned-miniapps)),
+never by asking Fleet at mint time. The claim leaves the user's next token when
+they leave the workspace or Fleet withdraws the miniapp. A failed lookup, or
+one that takes longer than 1.5 s (run beside the features lookup), answers
+`503 {"error":"workspace_unavailable"}` and issues no token.
+
+Optional `localBuild: true`: the token is for a local or development build,
+whose package name no domain vouches for. Such a token never carries
+`workspaceId`. `@mentra/auth` refuses it unless the backend allows local
+builds, so a local build claiming another miniapp's package name gets nothing
+that miniapp's production backend accepts.
+
+A token with neither claim has exactly the claims a miniapp token has always
+had, so backends that verify tokens offline keep working unchanged.
+
 ## Endpoints
 
 ### `POST /api/client/auth/exchange`
@@ -87,7 +127,7 @@ refresh token (the old one is invalidated). The OEM backend is not in this path.
 
 ```
 Authorization: Bearer <cloud-core token>
-{ "packageName": "com.dev.app" }
+{ "packageName": "com.dev.app", "localBuild": true }
 ->  { "token": "<ed25519 jwt>", "expiresAt": <unix seconds> }
 ```
 
@@ -95,8 +135,11 @@ Verifies the Core token, reads `mentraUserId` + `tenantId`, and mints the
 miniapp-scoped token with `aud = packageName`. **No install or entitlement
 check**: a valid Core token plus the requested packageName is sufficient, and
 the on-device Runtime enforces that a bundle can only request its own packageName.
+`localBuild` is optional (a boolean; anything else is `400 invalid_request`):
+the phone sends `true` for a local or development build, and the token says so.
 TTL is configurable (default 1h) so tests can shorten it. This is what
-`cloud.auth.getMiniappToken` calls.
+`cloud.auth.getMiniappToken(packageName, {localBuild})` calls; it caches an
+installed miniapp's token and a local build's apart.
 
 ### `POST /api/client/auth/runtime-token`
 

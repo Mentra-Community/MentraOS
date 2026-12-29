@@ -1,6 +1,6 @@
 {
   "name": "@mentra/crust",
-  "version": "3.2.0",
+  "version": "3.6.0",
   "description": "Mentra Native Module",
   "main": "build/index.js",
   "types": "build/index.d.ts",
@@ -10,7 +10,7 @@
     "clean": "expo-module clean",
     "lint": "expo-module lint",
     "test": "expo-module test",
-    "prepare": "expo-module prepare && EXPO_NONINTERACTIVE=1 expo-module build plugin",
+    "prepare": "expo-module clean && expo-module build && expo-module build plugin",
     "prepublishOnly": "expo-module prepublishOnly",
     "expo-module": "expo-module",
     "open:ios": "xed example/ios",
@@ -35,12 +35,12 @@
   "license": "Apache-2.0",
   "homepage": "https://github.com/Mentra-Community/MentraOS/tree/dev/mobile/modules/crust#readme",
   "dependencies": {
-    "@mentra/jspolyfill": "3.2.0"
+    "@mentra/jspolyfill": "3.6.0"
   },
   "devDependencies": {
     "@expo/config-plugins": ">=8.0.0",
     "@types/node": "^25.9.3",
-    "expo-module-scripts": "^55.0.2",
+    "expo-module-scripts": "56.0.8",
     "typescript": "~5.9.2"
   },
   "peerDependencies": {
@@ -63,6 +63,8 @@
     "!ios/build/**",
     "!ios/Pods",
     "!ios/Pods/**",
+    "!ios/MiniappPolicyKit/.build",
+    "!ios/MiniappPolicyKit/.build/**",
     "app.plugin.js",
     "build",
     "plugin/build",

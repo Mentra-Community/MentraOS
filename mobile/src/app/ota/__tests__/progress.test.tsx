@@ -1,4 +1,5 @@
 import React from "react"
+import {BackHandler} from "react-native"
 import {render, act, fireEvent, waitFor} from "@testing-library/react-native"
 
 import {useGlassesStore} from "../../../../modules/engine/src/stores/glasses"
@@ -10,7 +11,7 @@ import GlobalEventEmitter from "@/utils/GlobalEventEmitter"
 import {initI18n} from "@/i18n"
 
 import OtaProgressScreen from "@/app/ota/progress"
-import {BES_RESTART_TIMEOUT_MS, MINIMUM_OTA_STATUS_BUILD, OtaProgressMessages} from "@mentra/engine"
+import {BES_RESTART_TIMEOUT_MS, MINIMUM_OTA_STATUS_BUILD, OTA_ERROR_ENGLISH_COPY, OtaProgressMessages} from "@mentra/engine"
 import {BES_INSTALL_RESTART_MESSAGE} from "@/utils/otaErrorMapping"
 import {beginOtaAutoChain, isOtaAutoChainActive, stopOtaAutoChain} from "@/services/otaAutoChain"
 
@@ -22,6 +23,25 @@ const AUTO_CHAIN_RELEASE_RANGE = {fromVersion: "3.0.0", toVersion: "3.1.0-dev.1"
 // store-backed hook through.
 import {useSettingsStore} from "../../../../modules/engine/src/stores/settings"
 const setSuperMode = (enabled: boolean) => useSettingsStore.getState().setSetting("super_mode", enabled, false)
+
+// The screen navigates through the real navigation store; expo-router's imperative router
+// throws before a navigator has rendered, and none renders here.
+jest.mock("expo-router", () => ({
+  ...jest.requireActual("expo-router"),
+  router: {
+    back: jest.fn(),
+    canGoBack: () => true,
+    dismissAll: jest.fn(),
+    dismissTo: jest.fn(),
+    navigate: jest.fn(),
+    push: jest.fn(),
+    replace: jest.fn(),
+  },
+}))
+
+// Change Wi-Fi pushes its screens over this one, which stays mounted but loses focus.
+let mockFocused = true
+jest.mock("expo-router/react-navigation", () => ({useIsFocused: () => mockFocused}))
 
 jest.mock("@/contexts/NavigationHistoryContext", () => ({
   focusEffectLockScreen: jest.fn(),
@@ -88,10 +108,22 @@ beforeAll(async () => {
   await initI18n()
 })
 
+const realFetch = global.fetch
+afterAll(() => {
+  global.fetch = realFetch
+})
+
 beforeEach(() => {
   jest.useFakeTimers()
+  // The release pin is a Mentra Live manifest, not an index: the update starts from the pin itself.
+  global.fetch = jest.fn(async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({versionCode: 1}),
+  })) as unknown as typeof fetch
   setSuperMode(false)
   useGlassesStore.getState().reset()
+  void useSettingsStore.getState().setSetting("default_wearable", "Mentra Live", false)
   useConnectionOverlayConfig.getState().clearConfig()
   mockReplace.mockClear()
   BluetoothSdk.queryOtaStatus.mockClear()
@@ -108,12 +140,12 @@ describe("progress.tsx display states", () => {
   it("starts in starting state", () => {
     setGlassesConnected()
     const {getByText} = render(<OtaProgressScreen />)
-    expect(getByText("Starting update...")).toBeDefined()
+    expect(getByText("Starting update…")).toBeDefined()
   })
 
   it("transitions to updating on in_progress ota_status", () => {
     setGlassesConnected()
-    const {getByText} = render(<OtaProgressScreen />)
+    const {getByText, getAllByText} = render(<OtaProgressScreen />)
 
     act(() => {
       useGlassesStore.getState().setOtaStatus({
@@ -128,13 +160,14 @@ describe("progress.tsx display states", () => {
       })
     })
 
-    expect(getByText("Downloading...")).toBeDefined()
-    expect(getByText("25%")).toBeDefined()
+    expect(getByText("Downloading…")).toBeDefined()
+    // The transfer is the first half of the part's work: its row reads 12%.
+    expect(getAllByText("12%")).toHaveLength(1)
   })
 
-  it("clamps displayed percent to 100 when overallPercent exceeds 100", () => {
+  it("stays below 100% until the update completes, whatever the glasses report", () => {
     setGlassesConnected()
-    const {getByText} = render(<OtaProgressScreen />)
+    const {getByText, getAllByText} = render(<OtaProgressScreen />)
 
     act(() => {
       useGlassesStore.getState().setOtaStatus({
@@ -149,7 +182,7 @@ describe("progress.tsx display states", () => {
       })
     })
 
-    expect(getByText("100%")).toBeDefined()
+    expect(getAllByText("99%")).toHaveLength(1)
   })
 
   it("transitions to complete on complete ota_status even when a target build is known in store", () => {
@@ -373,8 +406,60 @@ describe("progress.tsx display states", () => {
     })
 
     expect(getByText("Update Failed")).toBeDefined()
-    expect(getByText("Glasses WiFi has no internet connection")).toBeDefined()
+    expect(getByText("Glasses Wi-Fi has no internet connection")).toBeDefined()
     expect(getByText("Retry")).toBeDefined()
+  })
+
+  it("in a developer build, leaves a failed update for Home on Back, but not from the Wi-Fi screens Change Wi-Fi opens", async () => {
+    setGlassesConnected()
+    const handlers = new Set<Parameters<typeof BackHandler.addEventListener>[1]>()
+    const addListener = jest.spyOn(BackHandler, "addEventListener").mockImplementation((_event, handler) => {
+      handlers.add(handler)
+      return {remove: () => handlers.delete(handler)}
+    })
+    const pushSpy = jest.spyOn(useNavigationStore.getState(), "push")
+    const homeSpy = jest.spyOn(useNavigationStore.getState(), "clearHistoryAndGoHome")
+    // Home, or the next onboarding page while onboarding lasts.
+    const replaceSpy = jest.spyOn(useNavigationStore.getState(), "replace")
+    const left = () => homeSpy.mock.calls.length + replaceSpy.mock.calls.length > 0
+    const pressBack = () => [...handlers].reverse().some((handler) => handler({} as never))
+    try {
+      mockFocused = true
+      const {getByText, rerender} = render(<OtaProgressScreen />)
+      act(() => {
+        useGlassesStore.getState().setOtaStatus({
+          sessionId: "s1",
+          totalSteps: 1,
+          currentStep: 1,
+          stepType: "apk",
+          phase: "download",
+          stepPercent: 0,
+          overallPercent: 0,
+          status: "failed",
+          error: "no_internet",
+        })
+      })
+
+      fireEvent.press(getByText("Change Wi-Fi"))
+      expect(pushSpy).toHaveBeenCalledWith("/wifi/scan")
+      mockFocused = false
+      rerender(<OtaProgressScreen />)
+      pressBack()
+      await act(async () => {})
+      expect(left()).toBe(false)
+      expect(getByText("Update Failed")).toBeDefined()
+
+      mockFocused = true
+      rerender(<OtaProgressScreen />)
+      expect(pressBack()).toBe(true)
+      await waitFor(() => expect(left()).toBe(true))
+    } finally {
+      mockFocused = true
+      addListener.mockRestore()
+      pushSpy.mockRestore()
+      homeSpy.mockRestore()
+      replaceSpy.mockRestore()
+    }
   })
 
   it("stops automatic chaining when leaving a failed pass to change WiFi", () => {
@@ -398,7 +483,7 @@ describe("progress.tsx display states", () => {
         })
       })
 
-      fireEvent.press(getByText("Change WiFi"))
+      fireEvent.press(getByText("Change Wi-Fi"))
 
       expect(isOtaAutoChainActive()).toBe(false)
       expect(useConnectionOverlayConfig.getState().suppressOverlay).toBe(false)
@@ -406,6 +491,44 @@ describe("progress.tsx display states", () => {
     } finally {
       pushSpy.mockRestore()
     }
+  })
+
+  const failRequiredUpdate = () => {
+    setGlassesConnected()
+    const {getByText, queryByText} = render(<OtaProgressScreen />)
+
+    act(() => {
+      useGlassesStore.getState().setOtaStatus({
+        sessionId: "s1",
+        totalSteps: 1,
+        currentStep: 1,
+        stepType: "apk",
+        phase: "install",
+        stepPercent: 0,
+        overallPercent: 0,
+        status: "failed",
+        error: "downgrade_handoff_failed",
+      })
+    })
+
+    expect(getByText("Update Failed")).toBeDefined()
+    expect(getByText("Retry")).toBeDefined()
+    expect(queryByText("Done")).toBeNull()
+    return queryByText
+  }
+
+  it("offers only Retry when a required update fails in production", () => {
+    const dev = (global as {__DEV__?: boolean}).__DEV__
+    ;(global as {__DEV__?: boolean}).__DEV__ = false
+    try {
+      expect(failRequiredUpdate()("Later")).toBeNull()
+    } finally {
+      ;(global as {__DEV__?: boolean}).__DEV__ = dev
+    }
+  })
+
+  it("offers Later, which leaves for Home, when a required update fails in a developer build", () => {
+    expect(failRequiredUpdate()("Later")).not.toBeNull()
   })
 
   it("restores overlay suppression when retrying after WiFi setup", () => {
@@ -426,7 +549,7 @@ describe("progress.tsx display states", () => {
       })
     })
 
-    fireEvent.press(getByText("Change WiFi"))
+    fireEvent.press(getByText("Change Wi-Fi"))
     expect(useConnectionOverlayConfig.getState().suppressOverlay).toBe(false)
 
     fireEvent.press(getByText("Retry"))
@@ -454,6 +577,56 @@ describe("progress.tsx display states", () => {
     expect(getByText(BES_INSTALL_RESTART_MESSAGE)).toBeDefined()
     expect(getByText("Done")).toBeDefined()
     expect(queryByText("Retry")).toBeNull()
+  })
+
+  it("explains a failed downgrade handoff instead of echoing the glasses code", () => {
+    setGlassesConnected()
+    const {getByText, queryByTestId, queryByText} = render(<OtaProgressScreen />)
+
+    act(() => {
+      useGlassesStore.getState().setOtaStatus({
+        sessionId: "s1",
+        totalSteps: 1,
+        currentStep: 1,
+        stepType: "apk",
+        phase: "install",
+        stepPercent: 0,
+        overallPercent: 0,
+        status: "failed",
+        error: "downgrade_handoff_failed",
+      })
+    })
+
+    expect(getByText("Update Failed")).toBeDefined()
+    expect(
+      getByText("The recovery service on your glasses did not respond. Restart your glasses and try again."),
+    ).toBeDefined()
+    // Technical codes stay in private incident evidence.
+    expect(queryByTestId("ota-error-code")).toBeNull()
+    expect(queryByText("downgrade_handoff_failed")).toBeNull()
+    expect(getByText("Retry")).toBeDefined()
+  })
+
+  it("falls back to plain unknown-error copy without exposing the technical code", () => {
+    setGlassesConnected()
+    const {getByText, queryByTestId} = render(<OtaProgressScreen />)
+
+    act(() => {
+      useGlassesStore.getState().setOtaStatus({
+        sessionId: "s1",
+        totalSteps: 1,
+        currentStep: 1,
+        stepType: "apk",
+        phase: "install",
+        stepPercent: 0,
+        overallPercent: 0,
+        status: "failed",
+        error: "brand_new_code",
+      })
+    })
+
+    expect(getByText("Something went wrong. Please try again.")).toBeDefined()
+    expect(queryByTestId("ota-error-code")).toBeNull()
   })
 
   it("shows disconnected state when not connected and not terminal", () => {
@@ -618,7 +791,7 @@ describe("progress.tsx watchdog timers", () => {
     })
 
     expect(getByText("Update Failed")).toBeDefined()
-    expect(getByText(OtaProgressMessages.stalledOrStuck)).toBeDefined()
+    expect(getByText(OTA_ERROR_ENGLISH_COPY["ota:errorStalledGlassesInternet"])).toBeDefined()
   })
 
   it("fails progress stall after PROGRESS_TIMEOUT_MS with frozen ota_status", async () => {
@@ -651,6 +824,9 @@ describe("progress.tsx watchdog timers", () => {
   it("queries the resumed session without starting a second OTA after a multi-step APK reconnect", async () => {
     useGlassesStore.getState().setGlassesInfo(connectedGlassesInfo({buildNumber: sb(MINIMUM_OTA_STATUS_BUILD + 3)}))
     render(<OtaProgressScreen />)
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(0)
+    })
     BluetoothSdk.startOtaUpdate.mockClear()
 
     act(() => {
@@ -749,14 +925,17 @@ describe("progress.tsx progress heartbeat", () => {
       await jest.advanceTimersByTimeAsync(60_000)
     })
 
-    expect(queryByText(OtaProgressMessages.stalledOrStuck)).toBeNull()
+    expect(queryByText(OTA_ERROR_ENGLISH_COPY["ota:errorStalledGlassesInternet"])).toBeNull()
   })
 })
 
 describe("progress.tsx reconnect", () => {
-  it("starts OTA on mount when connected (no session yet)", () => {
+  it("starts OTA on mount when connected (no session yet)", async () => {
     setGlassesConnected()
     render(<OtaProgressScreen />)
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(0)
+    })
     expect(BluetoothSdk.startOtaUpdate).toHaveBeenCalled()
   })
 
@@ -765,8 +944,7 @@ describe("progress.tsx reconnect", () => {
     const {getByTestId} = render(<OtaProgressScreen />)
 
     await act(async () => {
-      await Promise.resolve()
-      await Promise.resolve()
+      await jest.advanceTimersByTimeAsync(0)
     })
     BluetoothSdk.startOtaUpdate.mockClear()
 
@@ -785,6 +963,9 @@ describe("progress.tsx reconnect", () => {
     })
 
     fireEvent.press(getByTestId("button-Retry"))
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(0)
+    })
     expect(BluetoothSdk.startOtaUpdate).toHaveBeenCalledTimes(1)
   })
 })

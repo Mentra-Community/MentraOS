@@ -10,7 +10,13 @@ func nonBlankRequestId(_ requestId: String?) -> String? {
     return trimmed.isEmpty ? nil : trimmed
 }
 
+/// A photo's size. `auto` is a size for the link the photo is sent over, which the glasses decide
+/// when they send it: 1280x960 over Bluetooth (the largest that arrives in about 2 seconds),
+/// 2560x1920 (5 MP) over the glasses Wi-Fi link. The others: `low` is 640x480, `medium` 1280x960, `high` 2560x1920
+/// and `max` the full sensor, 4032x3024, except that over Bluetooth `high` arrives at 1600x1200 and
+/// `max` at 1920x1440. Glasses from before `auto` take it as `medium`.
 public enum PhotoSize: String {
+    case auto
     case low
     case medium
     case high
@@ -62,8 +68,18 @@ public enum ButtonPhotoSize: String {
 
 public enum PhotoCompression: String {
     case none
+    case low
     case medium
-    case heavy
+    case high
+
+    static func parse(_ value: Any?) throws -> PhotoCompression {
+        guard let value else { return .none }
+        guard let raw = value as? String, let compression = PhotoCompression(rawValue: raw) else {
+            throw BluetoothSdkError(code: "invalid_photo_compression",
+                                    message: "Invalid photo compression \(value). Expected none, low, medium, or high.")
+        }
+        return compression
+    }
 }
 
 public struct PhotoCaptureDefaults {
@@ -76,7 +92,7 @@ public struct PhotoCaptureDefaults {
     public let ispAnalogGain: String?
     public let aeExposureDivisor: Int?
     public let isoCap: Int?
-    public let compress: String?
+    public let compress: PhotoCompression?
     public let sound: Bool?
     public let resetCaptureTuning: Bool?
 
@@ -90,7 +106,7 @@ public struct PhotoCaptureDefaults {
         ispAnalogGain: String? = nil,
         aeExposureDivisor: Int? = nil,
         isoCap: Int? = nil,
-        compress: String? = nil,
+        compress: PhotoCompression? = nil,
         sound: Bool? = nil,
         resetCaptureTuning: Bool? = nil
     ) {
@@ -108,12 +124,9 @@ public struct PhotoCaptureDefaults {
         self.resetCaptureTuning = resetCaptureTuning
     }
 
-    static func from(params: [String: Any]) -> PhotoCaptureDefaults {
+    static func from(params: [String: Any]) throws -> PhotoCaptureDefaults {
         let size = (params["size"] as? String).map { PhotoSize(normalizedRawValue: $0) }
-        let aeExposureDivisor =
-            optionalIntValue(params, "aeExposureDivisor").flatMap { $0 > 1 ? $0 : nil }
-        let isoCap = optionalIntValue(params, "isoCap").flatMap { $0 > 0 ? $0 : nil }
-        return PhotoCaptureDefaults(
+        return try PhotoCaptureDefaults(
             size: size,
             mfnr: optionalBoolValue(params, "mfnr"),
             zsl: optionalBoolValue(params, "zsl"),
@@ -121,9 +134,9 @@ public struct PhotoCaptureDefaults {
             edgeEnhancement: optionalBoolValue(params, "edgeEnhancement"),
             ispDigitalGain: optionalIntValue(params, "ispDigitalGain"),
             ispAnalogGain: optionalStringValue(params, "ispAnalogGain"),
-            aeExposureDivisor: aeExposureDivisor,
-            isoCap: isoCap,
-            compress: optionalStringValue(params, "compress"),
+            aeExposureDivisor: optionalIntValue(params, "aeExposureDivisor"),
+            isoCap: optionalIntValue(params, "isoCap"),
+            compress: params["compress"].map { try PhotoCompression.parse($0) },
             sound: optionalBoolValue(params, "sound"),
             resetCaptureTuning: optionalBoolValue(params, "resetCaptureTuning")
         )
@@ -166,6 +179,7 @@ public enum CameraRoiPosition: Int {
     }
 }
 
+/// Mentra Live 2 refuses a `fov` outside `minFov`...`maxFov`; Mentra Live takes the nearest one.
 public struct CameraFov {
     public static let minFov = 62
     public static let maxFov = 118
@@ -190,7 +204,7 @@ public struct CameraFov {
     public let roiPosition: CameraRoiPosition
 
     public init(fov: Int = CameraFov.defaultFov, roiPosition: CameraRoiPosition = CameraFov.defaultRoiPosition) {
-        self.fov = min(max(fov, CameraFov.minFov), CameraFov.maxFov)
+        self.fov = fov
         self.roiPosition = roiPosition
     }
 
@@ -241,35 +255,54 @@ public struct CameraFovResult: CustomStringConvertible {
     }
 }
 
+/// A photo's preview: the glasses' at most 500 px JPEG, as a `data:image/jpeg;base64,` URL.
+public struct PhotoPreview {
+    public let url: String
+    public let width: Int?
+    public let height: Int?
+
+    public var values: [String: Any] {
+        var values: [String: Any] = ["url": url]
+        if let width { values["width"] = width }
+        if let height { values["height"] = height }
+        return values
+    }
+}
+
 public struct PhotoRequest {
-    public let requestId: String
+    public internal(set) var requestId: String
     public let size: PhotoSize
     public let mode: PhotoMode
     public let transferMethod: String
     public let webhookUrl: String?
     public let authToken: String?
-    public let compress: PhotoCompression?
+    public let compress: PhotoCompression
     public let save: Bool
     public let sound: Bool
     /// Sensor exposure time for this capture only (ns), or nil for auto exposure
-    public let exposureTimeNs: Double?
+    public internal(set) var exposureTimeNs: Double?
     /// Sensor ISO for this capture only. Only used when exposureTimeNs enables manual exposure.
-    public let iso: Int?
-    public let aeExposureDivisor: Int?
-    public let isoCap: Int?
+    public internal(set) var iso: Int?
+    public internal(set) var aeExposureDivisor: Int?
+    public internal(set) var isoCap: Int?
     public let noiseReduction: Bool?
     public let edgeEnhancement: Bool?
     public let mfnr: Bool?
     public let zsl: Bool?
     public let ispDigitalGain: Int?
     public let ispAnalogGain: String?
+    /// `capturePhoto` only: the glasses send a small preview after the capture (`PhotoCapture.preview()`).
+    public internal(set) var preview: Bool
+    /// `capturePhoto` only: wait in the glasses camera's queue while another photo is being taken,
+    /// instead of being refused (`CAMERA_BUSY`); up to 10 wait. For back-to-back photos, not presses.
+    public internal(set) var queue: Bool
 
     public init(
         requestId: String? = nil,
-        size: PhotoSize,
+        size: PhotoSize = .auto,
         webhookUrl: String? = nil,
         authToken: String? = nil,
-        compress: PhotoCompression? = nil,
+        compress: PhotoCompression = .none,
         save: Bool = false,
         sound: Bool,
         exposureTimeNs: Double? = nil,
@@ -283,7 +316,9 @@ public struct PhotoRequest {
         ispDigitalGain: Int? = nil,
         ispAnalogGain: String? = nil,
         mode: PhotoMode = .photo,
-        transferMethod: String = "auto"
+        transferMethod: String = "auto",
+        preview: Bool = false,
+        queue: Bool = false
     ) {
         self.requestId = nonBlankRequestId(requestId) ?? generatedCameraRequestId("photo")
         self.size = size
@@ -304,11 +339,13 @@ public struct PhotoRequest {
         self.ispAnalogGain = ispAnalogGain
         self.mode = mode
         self.transferMethod = transferMethod
+        self.preview = preview
+        self.queue = queue
     }
 
     public static func from(params: [String: Any]) throws -> PhotoRequest {
-        let sizeRaw = params["size"] as? String ?? "medium"
-        let compressRaw = params["compress"] as? String ?? "none"
+        let sizeRaw = params["size"] as? String ?? PhotoSize.auto.rawValue
+        let compress = try PhotoCompression.parse(params["compress"])
         let transferMethod: String
         if let rawValue = params["transferMethod"] {
             guard let rawString = rawValue as? String,
@@ -326,41 +363,25 @@ public struct PhotoRequest {
         let exposureTimeNs: Double?
         switch params["exposureTimeNs"] {
         case let value as Double:
-            exposureTimeNs = value.isFinite && value > 0 ? value : nil
+            exposureTimeNs = value.isFinite ? value : nil
         case let value as Int:
-            exposureTimeNs = value > 0 ? Double(value) : nil
+            exposureTimeNs = Double(value)
         case let value as NSNumber:
             let d = value.doubleValue
-            exposureTimeNs = d.isFinite && d > 0 ? d : nil
+            exposureTimeNs = d.isFinite ? d : nil
         default:
             exposureTimeNs = nil
         }
         let iso: Int?
         switch params["iso"] {
         case let value as Int:
-            iso = value > 0 ? value : nil
+            iso = value
         case let value as Double:
-            iso = value.isFinite && value > 0 && value < Double(Int.max) ? Int(value) : nil
+            iso = Int(exactly: value.rounded(.towardZero))
         case let value as NSNumber:
-            let intValue = value.intValue
-            iso = intValue > 0 ? intValue : nil
+            iso = value.intValue
         default:
             iso = nil
-        }
-        func optionalInt(_ key: String, min: Int = Int.min, filter: (Int) -> Bool = { _ in true }) -> Int? {
-            guard params.keys.contains(key) else { return nil }
-            switch params[key] {
-            case let value as Int:
-                return filter(value) ? value : nil
-            case let value as Double:
-                guard value.isFinite, value >= Double(min) else { return nil }
-                return filter(Int(value)) ? Int(value) : nil
-            case let value as NSNumber:
-                let intValue = value.intValue
-                return filter(intValue) ? intValue : nil
-            default:
-                return nil
-            }
         }
         func optionalBool(_ key: String) -> Bool? {
             guard params.keys.contains(key) else { return nil }
@@ -372,21 +393,23 @@ public struct PhotoRequest {
             size: PhotoSize(normalizedRawValue: sizeRaw),
             webhookUrl: params["webhookUrl"] as? String,
             authToken: (params["authToken"] as? String)?.nilIfBlank,
-            compress: PhotoCompression(rawValue: compressRaw),
+            compress: compress,
             save: (params["save"] as? Bool) ?? (params["saveToGallery"] as? Bool) ?? false,
             sound: params["sound"] as? Bool ?? true,
             exposureTimeNs: exposureTimeNs,
             iso: iso,
-            aeExposureDivisor: optionalInt("aeExposureDivisor", min: 2) { $0 > 1 },
-            isoCap: optionalInt("isoCap", min: 1) { $0 > 0 },
+            aeExposureDivisor: optionalIntValue(params, "aeExposureDivisor"),
+            isoCap: optionalIntValue(params, "isoCap"),
             noiseReduction: optionalBool("noiseReduction"),
             edgeEnhancement: optionalBool("edgeEnhancement"),
             mfnr: optionalBool("mfnr"),
             zsl: optionalBool("zsl"),
-            ispDigitalGain: optionalInt("ispDigitalGain"),
+            ispDigitalGain: optionalIntValue(params, "ispDigitalGain"),
             ispAnalogGain: params["ispAnalogGain"] as? String,
             mode: PhotoMode(normalizedRawValue: params["mode"] as? String),
-            transferMethod: transferMethod
+            transferMethod: transferMethod,
+            preview: params["preview"] as? Bool ?? false,
+            queue: params["queue"] as? Bool ?? false
         )
     }
 
@@ -418,27 +441,34 @@ public struct PhotoRequest {
     }
 
     func withRequestId(_ requestId: String) -> PhotoRequest {
-        PhotoRequest(
-            requestId: requestId,
-            size: size,
-            webhookUrl: webhookUrl,
-            authToken: authToken,
-            compress: compress,
-            save: save,
-            sound: sound,
-            exposureTimeNs: exposureTimeNs,
-            iso: iso,
-            aeExposureDivisor: aeExposureDivisor,
-            isoCap: isoCap,
-            noiseReduction: noiseReduction,
-            edgeEnhancement: edgeEnhancement,
-            mfnr: mfnr,
-            zsl: zsl,
-            ispDigitalGain: ispDigitalGain,
-            ispAnalogGain: ispAnalogGain,
-            mode: mode,
-            transferMethod: transferMethod
-        )
+        var request = self
+        request.requestId = requestId
+        return request
+    }
+
+    /// The same request with or without a preview.
+    func withPreview(_ preview: Bool) -> PhotoRequest {
+        var request = self
+        request.preview = preview
+        return request
+    }
+
+    /// The same request, waiting its turn while the camera is busy.
+    func queued() -> PhotoRequest {
+        var request = self
+        request.queue = true
+        return request
+    }
+
+    /// The request as Mentra Live takes it: a manual ISO only with a manual exposure, and no value
+    /// that means nothing.
+    func possibleOnMentraLive() -> PhotoRequest {
+        var request = self
+        if let exposureTimeNs, exposureTimeNs <= 0 { request.exposureTimeNs = nil }
+        if request.exposureTimeNs == nil || (iso ?? 0) <= 0 { request.iso = nil }
+        if let aeExposureDivisor, aeExposureDivisor <= 1 { request.aeExposureDivisor = nil }
+        if let isoCap, isoCap <= 0 { request.isoCap = nil }
+        return request
     }
 }
 
@@ -493,15 +523,15 @@ public struct VideoRecordingRequest {
     public let requestId: String
     public let save: Bool
     public let sound: Bool
-    // Optional per-recording overrides; 0 means "use the saved button-video default".
-    public let width: Int
-    public let height: Int
-    public let fps: Int
-    // Optional auto-stop timer in minutes; 0 = record until stopped/interrupted.
+    // Optional per-recording overrides; nil means "use the saved button-video default".
+    public let width: Int?
+    public let height: Int?
+    public let fps: Int?
+    /// Optional auto-stop timer in minutes; 0 = record until stopped/interrupted.
     public let maxRecordingTimeMinutes: Int
 
     public init(
-        requestId: String, save: Bool, sound: Bool, width: Int = 0, height: Int = 0, fps: Int = 0,
+        requestId: String, save: Bool, sound: Bool, width: Int? = nil, height: Int? = nil, fps: Int? = nil,
         maxRecordingTimeMinutes: Int = 0
     ) {
         self.requestId = requestId
@@ -706,9 +736,12 @@ public enum PhotoResponse: CustomStringConvertible, Equatable {
 
 public struct PhotoResponseEvent: CustomStringConvertible {
     public let response: PhotoResponse
+    /// A full photo kept on the phone (`PhotoCapture.photo()`): its small copy, made on the phone.
+    public var thumbnail: PhotoThumbnail?
 
-    public init(response: PhotoResponse) {
+    public init(response: PhotoResponse, thumbnail: PhotoThumbnail? = nil) {
         self.response = response
+        self.thumbnail = thumbnail
     }
 
     public init(values: [String: Any]) {
@@ -722,6 +755,7 @@ public struct PhotoResponseEvent: CustomStringConvertible {
     public var values: [String: Any] {
         var values = response.values
         values["type"] = "photo_response"
+        if let thumbnail { values["thumbnail"] = thumbnail.values }
         return values
     }
 
@@ -863,4 +897,3 @@ public struct GalleryStatusEvent: CustomStringConvertible {
         "GalleryStatusEvent(total: \(total), photos: \(photos), videos: \(videos))"
     }
 }
-

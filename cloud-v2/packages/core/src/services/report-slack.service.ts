@@ -1,24 +1,19 @@
 /**
- * @fileoverview Slack notifications for Cloud V2 reports.
- *
- * Cloud V2 replacement for the retired V1 feedback Slack path: bug reports
- * and feedback submitted through /api/client/reports post a summary to the
- * team channel via a Slack Incoming Webhook. Automatic reports can be
- * routed to their own channel via CLOUD_REPORTS_SLACK_WEBHOOK_AUTOMATIC_URL,
- * falling back to the main webhook when unset — the same routing V1 used for
- * SLACK_WEBHOOK_AUTOMATIC_INCIDENTS.
- *
- * Best-effort by design: an unset webhook (local dev, tests) is a silent
- * skip, and send failures are logged, never thrown, so a notification can
- * never delay or fail the report API response. Callers fire-and-forget.
+ * Slack notifications for Cloud V2 reports, posted through the existing report
+ * bot so the agent can update its messages. Each dashboard category has one
+ * configured channel. Missing configuration or a failed post is logged and
+ * returned as a failure; there is no webhook or cross-channel fallback.
+ * Callers fire-and-forget so Slack never blocks report submission.
  */
 
 import { createLogger } from "@mentra/cloud-shared";
 import { createHmac } from "node:crypto";
+import { reportCategory, type ReportCategory } from "./report-category";
 
 const logger = createLogger("core").child({ service: "report-slack.service" });
 
 const SLACK_TIMEOUT_MS = 10_000;
+const SLACK_POST_MESSAGE_URL = "https://slack.com/api/chat.postMessage";
 const REPORT_AGENT_ACTION_TTL_SECONDS = 7 * 24 * 60 * 60;
 
 /** How much user-authored text a Slack field keeps, mirroring V1 limits. */
@@ -62,11 +57,14 @@ export interface ReportSlackNotification {
   context?: Record<string, unknown> | null;
   /** Set on ready-time notifications: how many artifacts were attached. */
   artifactCount?: number;
+  /** Follow-up post: the BES firmware log arrived after the report was announced. */
+  firmwareLogAttached?: boolean;
 }
 
 export interface ReportSlackResult {
   ok: boolean;
-  skipped?: boolean;
+  receipt?: {channel: string; ts: string};
+  retryable?: boolean;
 }
 
 interface SlackBlock {
@@ -85,64 +83,97 @@ type SlackButton = {
   | { action_id: string; value: string; url?: never }
 );
 
-/**
- * Post a report summary to the reports Slack channel. Resolves with
- * `{ok: false, skipped: true}` when CLOUD_REPORTS_SLACK_WEBHOOK_URL is unset
- * and `{ok: false}` on send failure; it never rejects.
- */
+const CHANNEL_ENV_BY_CATEGORY: Record<ReportCategory, string> = {
+  bug: "CLOUD_REPORTS_SLACK_CHANNEL_ID",
+  feedback: "CLOUD_REPORTS_SLACK_CHANNEL_ID",
+  automatic: "CLOUD_REPORTS_SLACK_CHANNEL_ID_AUTOMATIC",
+  internal: "CLOUD_REPORTS_SLACK_CHANNEL_ID_INTERNAL",
+  testing: "CLOUD_REPORTS_SLACK_CHANNEL_ID_TESTING",
+};
+
+/** Post to exactly one category channel. Configuration/send failures never reject. */
 export async function notifyReportSlack(
   notification: ReportSlackNotification,
+  delivery?: {clientMessageId: string},
 ): Promise<ReportSlackResult> {
-  const webhookUrl = webhookUrlFor(notification.kind);
-  if (!webhookUrl) {
-    logger.debug(
-      { reportId: notification.reportId, kind: notification.kind },
-      "no Slack webhook configured for this report kind; skipping notification",
+  const category = reportCategory(notification);
+  const channelKey = CHANNEL_ENV_BY_CATEGORY[category];
+  const token = process.env.CLOUD_REPORTS_SLACK_BOT_TOKEN?.trim();
+  const channel = process.env[channelKey]?.trim();
+  if (!token || !channel) {
+    logger.error(
+      { reportId: notification.reportId, category,
+        missing: [!token && "CLOUD_REPORTS_SLACK_BOT_TOKEN", !channel && channelKey].filter(Boolean) },
+      "report Slack notification not sent: missing configuration",
     );
-    return { ok: false, skipped: true };
+    return { ok: false, ...(delivery ? {retryable: true} : {}) };
   }
 
   try {
-    const res = await fetch(webhookUrl, {
+    const message = buildSlackMessage(notification);
+    const res = await fetch(SLACK_POST_MESSAGE_URL, {
       method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(buildSlackMessage(notification)),
+      headers: {
+        "content-type": "application/json; charset=utf-8",
+        authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ channel, ...message, ...(delivery ? {client_msg_id: delivery.clientMessageId,
+        metadata: {event_type: "mentra_report", event_payload: {report_id: notification.reportId}}} : {}) }),
       signal: AbortSignal.timeout(SLACK_TIMEOUT_MS),
     });
     if (!res.ok) {
       logger.error(
-        {
-          reportId: notification.reportId,
-          status: res.status,
-          body: await res.text().catch(() => ""),
-        },
+        { reportId: notification.reportId, category, channel, status: res.status,
+          body: await res.text().catch(() => "") },
         "report Slack notification failed",
       );
-      return { ok: false };
+      return { ok: false, ...(delivery ? {retryable: res.status >= 400 && res.status < 500 && res.status !== 408} : {}) };
     }
-    logger.info({ reportId: notification.reportId }, "report Slack notification sent");
-    return { ok: true };
+    // The Web API also answers 200 with {ok:false} on refusal.
+    const body = (await res.json().catch(() => null)) as
+      | { ok?: boolean; error?: string; ts?: string }
+      | null;
+    if (!body?.ok) {
+      logger.error(
+        { reportId: notification.reportId, category, channel, error: body?.error ?? "unknown_error" },
+        "report Slack notification rejected by chat.postMessage",
+      );
+      return { ok: false, ...(delivery ? {retryable: body?.ok === false} : {}) };
+    }
+    logger.info({ reportId: notification.reportId, category, channel, ts: body.ts }, "report Slack notification sent");
+    return { ok: true, ...(delivery && typeof body.ts === 'string' && /^\d+\.\d+$/.test(body.ts) ? {receipt: {channel, ts: body.ts}} : {}) };
   } catch (error) {
     logger.error(
-      { reportId: notification.reportId, error: (error as Error)?.message },
+      { reportId: notification.reportId, category, channel, error: (error as Error)?.message },
       "report Slack notification error",
     );
-    return { ok: false };
+    return { ok: false, ...(delivery ? {retryable: false} : {}) };
   }
 }
 
-/**
- * Automatic reports post to their own channel when
- * CLOUD_REPORTS_SLACK_WEBHOOK_AUTOMATIC_URL is set, falling back to the main
- * webhook otherwise, so the feedback channel stays free of watchdog noise
- * without making the split mandatory.
- */
-function webhookUrlFor(kind: ReportSlackNotification["kind"]): string | undefined {
-  const main = process.env.CLOUD_REPORTS_SLACK_WEBHOOK_URL;
-  if (kind === "automatic") {
-    return process.env.CLOUD_REPORTS_SLACK_WEBHOOK_AUTOMATIC_URL || main;
-  }
-  return main;
+/** An uncertain write is read back before retrying; unavailable read access never authorizes a duplicate post. */
+export async function reconcileReportSlack(reportId: string, clientMessageId: string, startedAt: string): Promise<ReportSlackResult> {
+  const token = process.env.CLOUD_REPORTS_SLACK_BOT_TOKEN?.trim();
+  const channel = process.env.CLOUD_REPORTS_SLACK_CHANNEL_ID_TESTING?.trim();
+  if (!token || !channel) return {ok: false};
+  const url = new URL("https://slack.com/api/conversations.history");
+  url.searchParams.set("channel", channel); url.searchParams.set("limit", "100");
+  url.searchParams.set("oldest", String((Date.parse(startedAt) - 1000) / 1000));
+  url.searchParams.set("include_all_metadata", "true");
+  try {
+    const response = await fetch(url, {headers: {authorization: `Bearer ${token}`}, signal: AbortSignal.timeout(SLACK_TIMEOUT_MS)});
+    const body = await response.json() as {ok?: boolean; messages?: {ts?: string; client_msg_id?: string;
+      metadata?: {event_type?: string; event_payload?: {report_id?: string}}}[]; has_more?: boolean};
+    if (!response.ok || !body.ok || !Array.isArray(body.messages)) return {ok: false};
+    const matches = body.messages.filter(message => message.client_msg_id === clientMessageId
+      || message.metadata?.event_type === "mentra_report" && message.metadata.event_payload?.report_id === reportId);
+    if (matches.length === 1 && matches[0]!.ts) return {ok: true, receipt: {channel, ts: matches[0]!.ts}};
+    // Only a complete history window after the request's settlement period can
+    // prove an unsent/crashed attempt. Missing scope, pagination or ambiguity
+    // cannot authorize another write.
+    return {ok: false, ...(matches.length === 0 && body.has_more === false && Date.now() - Date.parse(startedAt) >= 60_000
+      ? {retryable: true} : {})};
+  } catch {return {ok: false};}
 }
 
 function buildSlackMessage(notification: ReportSlackNotification): {
@@ -153,7 +184,9 @@ function buildSlackMessage(notification: ReportSlackNotification): {
   const userLabel = notification.userEmail || mentraUserId;
   const env = environmentLabel();
   const header =
-    kind === "bug"
+    notification.firmwareLogAttached
+      ? ":floppy_disk: BES Crash Log Attached"
+      : kind === "bug"
       ? ":bug: New Bug Report"
       : kind === "feedback"
         ? ":bulb: New Feedback"
@@ -253,6 +286,7 @@ function buildSlackMessage(notification: ReportSlackNotification): {
       ? [`Trigger: ${truncate(trigger.reason, TRIGGER_TEXT_MAX)}`]
       : []),
     ...(artifactCount !== undefined ? [`Artifacts: ${artifactCount}`] : []),
+    ...(notification.firmwareLogAttached ? ["BES firmware log attached"] : []),
   ];
 
   return { text: fallbackParts.join("\n"), blocks };

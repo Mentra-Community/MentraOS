@@ -2,6 +2,9 @@
 
 import {mock} from "bun:test"
 
+import {bluetoothSdk} from "./bluetoothSdkTestMock"
+import {cloudClientService} from "./cloudClientServiceTestMock"
+
 type Lc3Event = {lc3: number[]}
 
 let onLc3Frame: ((event: Lc3Event) => void) | null = null
@@ -16,8 +19,19 @@ export const pcmStreamOpen = mock(async () => {})
 export const pcmStreamWrite = mock(async () => ({bufferedMs: 120}))
 export const pcmStreamClose = mock(async () => ({durationMs: 1_500}))
 export const pcmStreamAbort = mock(async () => {})
+export const pcmStreamPlayUrl = mock(
+  async (
+    _id: string,
+    _url: string,
+    _rate: number,
+    _volume: number,
+    _jitterMs?: number,
+    _headers?: Record<string, string>,
+  ) => ({durationMs: 2_000}),
+)
 export const setGlassesMediaVolume = mock(async () => ({level: 10, statusCode: 0}))
 export const setOwnAppAudioPlaying = mock(async () => {})
+export const configureAudioSessionForPlayback = mock(async (): Promise<boolean> => false)
 export const sendAudioFrame = mock(() => {})
 export const setCameraFovOverride = mock(async (request: Record<string, unknown>) => ({
   requestId: "ack-1",
@@ -26,47 +40,47 @@ export const setCameraFovOverride = mock(async (request: Record<string, unknown>
   timestamp: 1,
 }))
 export const releaseCameraFovOverride = mock(async (_leaseId: string) => ({ready: true}))
-export const restoreLegacyCameraFov = mock(async () => {})
-export const setLegacyCameraFov = mock(async (request: Record<string, unknown>) => ({
-  requestId: "legacy",
-  fov: request.fov,
-  roiPosition: request.roiPosition ?? "center",
-  timestamp: 1,
-}))
 export const updateBluetoothSettings = mock(async (_patch: Record<string, unknown>) => {})
-
-mock.module("@mentra/bluetooth-sdk/internal", () => ({
-  __esModule: true,
-  default: {
-    addListener: addAudioListener,
-    getGlassesMediaVolume,
-    pcmStreamAbort,
-    pcmStreamClose,
-    pcmStreamOpen,
-    pcmStreamWrite,
-    releaseCameraFovOverride,
-    restoreLegacyCameraFov,
-    setCameraFovOverride,
-    setGlassesMediaVolume,
-    setLegacyCameraFov,
-    setOwnAppAudioPlaying,
-    updateBluetoothSettings,
-  },
-}))
-
-mock.module("../CloudClientService", () => ({
-  cloudClientService: {
-    hasAudioSubscriptions: () => true,
-    isConnected: () => true,
-    sendAudioFrame,
-  },
-}))
 
 export function emitLc3Frame(lc3: number[]): void {
   onLc3Frame?.({lc3})
 }
 
+function installAudioBluetoothSdk(): void {
+  Object.assign(bluetoothSdk, {
+    addListener: addAudioListener,
+    configureAudioSessionForPlayback,
+    getGlassesMediaVolume,
+    pcmStreamAbort,
+    pcmStreamClose,
+    pcmStreamOpen,
+    pcmStreamPlayUrl,
+    pcmStreamWrite,
+    releaseCameraFovOverride,
+    setCameraFovOverride,
+    setGlassesMediaVolume,
+    setOwnAppAudioPlaying,
+    updateBluetoothSettings,
+  })
+}
+
+function installAudioCloudClient(): void {
+  Object.assign(cloudClientService, {
+    hasAudioSubscriptions: () => true,
+    isConnected: () => true,
+    sendAudioFrame,
+    getSpeechGate: () => null,
+    onAudioSubscriptionsChange: () => () => {},
+    onConnectionChange: () => () => {},
+  })
+}
+
+installAudioBluetoothSdk()
+installAudioCloudClient()
+
 export function resetAudioTestMocks(): void {
+  installAudioBluetoothSdk()
+  installAudioCloudClient()
   onLc3Frame = null
   addAudioListener.mockClear()
   removeAudioListener.mockClear()
@@ -74,13 +88,14 @@ export function resetAudioTestMocks(): void {
   pcmStreamAbort.mockClear()
   pcmStreamClose.mockClear()
   pcmStreamOpen.mockClear()
+  pcmStreamPlayUrl.mockClear()
   pcmStreamWrite.mockClear()
   setGlassesMediaVolume.mockClear()
   setOwnAppAudioPlaying.mockClear()
+  configureAudioSessionForPlayback.mockClear()
+  configureAudioSessionForPlayback.mockImplementation(async () => false)
   sendAudioFrame.mockClear()
   setCameraFovOverride.mockClear()
   releaseCameraFovOverride.mockClear()
-  restoreLegacyCameraFov.mockClear()
-  setLegacyCameraFov.mockClear()
   updateBluetoothSettings.mockClear()
 }

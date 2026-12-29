@@ -1,21 +1,41 @@
 import {Platform} from "react-native"
 import BluetoothSdk from "@mentra/bluetooth-sdk-internal"
 import CrustModule from "@mentra/crust"
-import {Asset} from "expo-asset"
-import * as Calendar from "expo-calendar"
+import * as Calendar from "expo-calendar/legacy"
+import Constants from "expo-constants"
 import {router} from "expo-router"
 
 import {bootstrapMentraJS} from "@/services/mentraJsBootstrap"
-import {preinstalledMiniappSync} from "@/services/miniapps/preinstalledMiniappSync"
 import {deploymentManagedMiniappSync} from "@/services/miniapps/deploymentManagedMiniappSync"
 import builtInMiniappCatalog from "@/services/miniapps/BuiltInMiniappCatalog"
-import {BUNDLED_MINIAPPS} from "@/generated/bundledMiniapps"
-import {CHINA_HIDDEN_APPS, isChinaBuild, notifyPackageName} from "@/constants/miniapps"
+import {miniappUpdateScheduler} from "@/services/miniapps/miniappUpdateScheduler"
+import {defaultMiniapps, installDefaultMiniapp} from "@/services/miniapps/defaultMiniapps"
+import {installDevMiniapp, installDevMiniapps} from "@/services/miniapps/devMiniapps"
+import {workspaceManifestScheduler} from "@/services/deployment/workspaceManifestScheduler"
+import {installCloudWorkspaceApi} from "@/services/fleet/cloudWorkspaceApi"
+import {
+  CHINA_HIDDEN_APPS,
+  linkLingoPackageName,
+  mentraCallPackageName,
+  notifyPackageName,
+  SYSTEM_MINIAPP_PACKAGES,
+} from "@/constants/miniapps"
+import {IosMiniappVisibility} from "@/services/miniapps/IosMiniappVisibility"
+import {mentraAppAgeRating} from "@/services/miniapps/mentraAppAgeRating"
+import {askDeclaredAge} from "@/components/miniapps/DeclaredAgeSheet"
+import {showMiniappAgeRestrictedAlert} from "@/utils/miniappAgeRestrictedAlert"
+import {isSuperModeMiniappAllowed, shouldHideMiniapp} from "@/services/miniapps/miniappVisibility"
+import {isMentraAppLink, MENTRA_APP_SCHEME_PATTERNS} from "@/services/miniapps/miniappInstallLinks"
+import {storage} from "@/utils/storage"
 import {migrate} from "@/services/Migrations"
 import {buildSpokenNotification} from "@/services/notifications/spokenNotification"
 import {deploymentCloudConfigValues} from "@/services/cloudClient"
-import {requestPhoneQrScan} from "@/services/qrScanRequest"
-import {engine, BgTimer, SETTINGS} from "@mentra/engine"
+import {requestPhoneCodeScan, requestPhonePhoto} from "@/services/phoneCameraRequest"
+import {isPhoneWifiEnabled, requestPhoneWifiEnable} from "@/services/phoneWifi"
+import {captureMiniappScreen} from "@/utils/captureMiniappScreen"
+import {canSetGlassesWifiNetwork} from "@/utils/wifi/glassesWifiNetwork"
+import {appDataProtection} from "@/services/dataProtection"
+import {engine, BgTimer, DirectoryNotApprovedError, SETTINGS, SignInEndedError, getAppBuildInfo} from "@mentra/engine"
 import {
   appRegistry,
   audioPlaybackService,
@@ -26,50 +46,26 @@ import {
   micStateCoordinator,
   miniappLauncher,
   offlineSpeechModelService,
-  phoneLocationService,
+  saveLocalAppRunningState,
   ttsModelManager,
   useAppStatusStore,
 } from "@mentra/engine-host-internal"
 import GlobalEventEmitter from "@/utils/GlobalEventEmitter"
 import {useDebugStore} from "@/stores/debug"
-import {checkFeaturePermissions, PermissionFeatures} from "@/utils/PermissionsUtils"
 import {attemptReconnectToDefaultWearable} from "@/effects/Reconnect"
 import {ensureDevModeForUser} from "@/utils/dev/devModeAllowlist"
 import mentraAuth from "@/utils/auth/authClient"
 import {showAlert} from "@/utils/AlertUtils"
 import {translate} from "@/i18n"
 import {Buffer} from "@craftzdog/react-native-buffer"
-import {createDeploymentAuthProvider, deploymentStore} from "@/services/deployment"
-
-/**
- * Miniapp bundles shipped inside the app binary, installed on first launch by
- * MantleManager.installBundledMiniapps(). BUNDLED_MINIAPPS is code-generated
- * from every *.zip in assets/miniapps/ by scripts/generate-bundled-miniapps.mjs
- * (Metro can only bundle assets referenced by a literal string require(), so the
- * list must be static) — to ship an update, just drop a new zip in that
- * directory; the generator runs on `bun start`/prebuild.
- *
- * The filename encodes packageName + version (e.g.
- * `com.mentra.navigation-1.0.2.zip`), so we read those straight off the asset
- * name to decide whether the bundle is already installed and up to date — no
- * need to unzip just to check. See src/generated/bundledMiniapps.ts.
- */
-
-/**
- * Parse `<packageName>-<version>` out of a bundled miniapp asset name like
- * `com.mentra.navigation-1.0.2.zip`. Splits on the last hyphen so dotted
- * package names (which contain no hyphens) stay intact. Returns null if the
- * name doesn't match the expected shape.
- */
-function parseBundledMiniappName(name: string): {packageName: string; version: string} | null {
-  const base = name.replace(/\.zip$/i, "")
-  const lastHyphen = base.lastIndexOf("-")
-  if (lastHyphen <= 0 || lastHyphen === base.length - 1) return null
-  return {
-    packageName: base.slice(0, lastHyphen),
-    version: base.slice(lastHyphen + 1),
-  }
-}
+import {
+  deploymentStore,
+  isMicrosoftConsentRequired,
+  companySessionEndedCode,
+  microsoftSignInProvider,
+  microsoftSource,
+  microsoftUserId,
+} from "@/services/deployment"
 
 // The background phone-location task + its tier control moved into island
 // (PhoneLocationService). MantleManager now drives it through the island service
@@ -93,6 +89,7 @@ const SPOKEN_NOTIFICATION_MAX_MS = 30_000
 const SPOKEN_NOTIFICATION_GAP_MS = 10_000
 
 class MantleManager {
+  private miniappVisibility = new Map<string, IosMiniappVisibility>()
   private static instance: MantleManager | null = null
   private calendarSyncTimer: ReturnType<typeof BgTimer.setInterval> | null = null
   private micDataTimeout: ReturnType<typeof BgTimer.setTimeout> | null = null
@@ -101,6 +98,12 @@ class MantleManager {
   private lastMicDataAt: number = 0
   private subs: Array<any> = []
   private initialized: boolean = false
+  private miniappGeneration = 0
+  private initialization: Promise<void> | null = null
+  private initializationGeneration = 0
+  private cleanupTask: Promise<void> | null = null
+  private miniappInitialization: Promise<void> | null = null
+  private foregroundMiniappSyncNeeded = false
   private activePhoneNotificationId: string | null = null
   /** A notification is being read aloud right now. */
   private speakingNotification: boolean = false
@@ -339,45 +342,192 @@ class MantleManager {
   // run at app start on the init.tsx screen:
   // should only ever be run once
   // sets up the bridge and initializes app state
-  public async init() {
-    console.log("MANTLE: init()")
-
-    if (this.initialized) {
-      console.log("MANTLE: already initialized")
-      return
+  public async init(options: {background?: boolean} = {}): Promise<void> {
+    const generation = this.miniappGeneration
+    if (this.cleanupTask) await this.cleanupTask
+    // An obsolete startup may still be inside a native call. Let it settle
+    // before configuring the next session, but never reuse it as that session.
+    if (this.initialization && this.initializationGeneration !== generation) {
+      await this.initialization.catch(() => {})
     }
-    this.initialized = true
+    this.assertInitializationCurrent(generation)
+    if (!this.initialization && !this.initialized) {
+      this.initializationGeneration = generation
+      const initialization = this.initialize(options)
+        .then(() => {
+          this.assertInitializationCurrent(generation)
+          this.initialized = true
+        })
+        .finally(() => {
+          if (this.initialization === initialization) this.initialization = null
+        })
+      this.initialization = initialization
+    }
+    if (this.initialization) await this.initialization
+    this.assertInitializationCurrent(generation)
+    if (!options.background) this.resumeForegroundMiniappSync(generation)
+  }
+
+  private assertInitializationCurrent(generation: number): void {
+    if (generation !== this.miniappGeneration) throw new Error("MANTLE: initialization cancelled by cleanup")
+  }
+
+  private resumeForegroundMiniappSync(generation: number): void {
+    if (!this.foregroundMiniappSyncNeeded) return
+    this.foregroundMiniappSyncNeeded = false
+    const previous = this.miniappInitialization
+    const synchronization = (async () => {
+      // Finish local restoration before reconciling remote releases. A failed
+      // prior reconciliation can be retried by a later foreground init.
+      await previous?.catch(() => {})
+      this.assertInitializationCurrent(generation)
+      await this.restoreMiniapps()
+    })()
+    this.miniappInitialization = synchronization
+    void synchronization.catch((error) => {
+      if (generation === this.miniappGeneration && this.miniappInitialization === synchronization) {
+        this.foregroundMiniappSyncNeeded = true
+      }
+      console.warn("MANTLE: foreground miniapp synchronization failed", error)
+    })
+  }
+
+  /** True once Engine is being or has been configured from the active deployment. */
+  public isInitialized(): boolean {
+    return this.initialized || this.initialization !== null
+  }
+
+  /**
+   * Bring a running session up to date with the miniapp catalog of a refreshed
+   * workspace manifest: Engine's catalog policy first, then the managed
+   * miniapps. An open miniapp asks before it updates. Before the first init()
+   * this does nothing; init() reads the new manifest.
+   */
+  public async applyDeploymentUpdate(): Promise<void> {
+    if (!this.isInitialized()) return
+    const generation = this.miniappGeneration
+    // init() configures Engine from the deployment active when it starts.
+    await this.initialization?.catch(() => {})
+    this.assertInitializationCurrent(generation)
+    const config = deploymentCloudConfigValues(deploymentStore.getActive())
+    engine.updateMiniappPolicy({
+      localMiniappAllowlist: config.localMiniappAllowlist,
+      localMiniappPolicy: config.localMiniappPolicy,
+      miniappConfiguration: config.miniappConfiguration,
+    })
+    await this.resyncMiniapps(generation)
+  }
+
+  /** Reconcile installations again, after any reconciliation already in progress. */
+  private resyncMiniapps(generation = this.miniappGeneration): Promise<void> {
+    const previous = this.miniappInitialization
+    const update = (async () => {
+      await previous?.catch(() => {})
+      this.assertInitializationCurrent(generation)
+      await this.restoreMiniapps()
+    })()
+    this.miniappInitialization = update
+    return update
+  }
+
+  public async waitForMiniapps(): Promise<void> {
+    // A reconciliation that a deployment update superseded hands over to the
+    // one that update started; wait for whichever runs last.
+    let current: Promise<void> | null
+    do {
+      current = this.miniappInitialization
+      await current
+    } while (current !== this.miniappInitialization)
+  }
+
+  private async initialize(options: {background?: boolean}) {
+    console.log("MANTLE: init()", {background: !!options.background})
+    const miniappGeneration = this.miniappGeneration
 
     // Island front door: hand island the host's auth provider and config, then
     // start the runtime. The remaining work below is Mentra-app UI/v1-cloud
     // startup, not an island configuration seam.
     const deployment = deploymentStore.getActive()
-    const workspaceAuth = deployment.kind === "workspace" ? createDeploymentAuthProvider(deployment) : null
+    // A workspace's Microsoft sign-in, or hosted Mentra's company sign-in: Core gets its token from MSAL either way,
+    // and a refused refresh (company sessions renew only so) is answered by exchanging a fresh one silently.
+    const microsoftAuth = microsoftSignInProvider(deployment)
+    const microsoft = microsoftSource(deployment.manifest)
+    const directoryScopes = microsoft?.directoryScopes ?? []
     engine.configure({
-      auth: workspaceAuth
+      auth: microsoftAuth
         ? {
-            getSubjectToken: async () => ({
-              token: await workspaceAuth.getAccessToken({
-                scopes:
-                  deployment.kind === "workspace" && deployment.manifest.auth.mode === "microsoft-entra"
-                    ? deployment.manifest.auth.sessionScopes
-                    : [],
-              }),
-              type: "oidc",
-            }),
+            // `session.profile`: the name Entra has for the person, as Profile shows it.
+            getProfile: async () => {
+              const session = await microsoftAuth.getSession()
+              return {name: session?.identity.displayName?.trim() || null}
+            },
+            // Teams as the person: Runtime exchanges their token for their own Teams identity, in a workspace's
+            // directory, and for company sign-in in any connected one.
+            getMeetingAccount: async () => {
+              const session = await microsoftAuth.getSession()
+              if (!session) throw new Error("Sign in to your organization to use Teams")
+              const {displayName, email} = session.identity
+              return {displayName, email}
+            },
+            getTeamsToken: async () => {
+              if (!microsoft) throw new Error("This organization does not have a Microsoft Entra identity")
+              return microsoftAuth.getAccessToken({scopes: microsoft.teamsScopes})
+            },
+            // The person's work directory for `session.contacts`, searched with their own Graph token. Its scopes are
+            // asked for here, when a miniapp first searches, never at sign-in: a directory that approved Mentra
+            // before they were added still signs in, and its search says the IT admin has to approve them. Left out
+            // for a deployment without a directory, which is how Engine knows there is none.
+            ...(directoryScopes.length > 0
+              ? {
+                  getDirectoryAccess: async () => {
+                    const session = await microsoftAuth.getSession()
+                    if (!session) return null
+                    const token = await microsoftAuth
+                      .getAccessToken({scopes: directoryScopes})
+                      .catch((error: unknown) => {
+                        if (isMicrosoftConsentRequired(error)) throw new DirectoryNotApprovedError()
+                        throw error
+                      })
+                    return {
+                      token,
+                      // The person's directory, from their issuer (`<authority origin>/<directory>[/v2.0]`).
+                      tenantId: new URL(session.identity.issuer).pathname.split("/").filter(Boolean)[0] ?? "",
+                      objectId: session.identity.subject,
+                    }
+                  },
+                }
+              : {}),
+            getSubjectToken: async () => {
+              try {
+                return {
+                  token: await microsoftAuth.getAccessToken({scopes: microsoft?.sessionScopes ?? []}),
+                  type: "oidc",
+                }
+              } catch (error) {
+                // Microsoft won't renew this company sign-in without the person: Engine tells the app, which signs
+                // them out and says why. Anything else (offline, a timeout, a workspace's sign-in) is retried.
+                const ended = companySessionEndedCode(deployment, error)
+                if (ended) throw new SignInEndedError(ended)
+                throw error
+              }
+            },
             getUserId: async () => {
-              const current = await workspaceAuth.getSession()
-              if (!current) throw new Error("engine.configure: no workspace identity available")
-              const {identity} = current
-              return `workspace:${identity.deploymentId}:${encodeURIComponent(identity.issuer)}:${identity.subject}`
+              const current = await microsoftAuth.getSession()
+              if (!current) throw new Error("engine.configure: no Microsoft identity available")
+              return microsoftUserId(current.identity)
             },
             onStateChange: (callback) => ({
-              unsubscribe: workspaceAuth.onStateChange((session) =>
+              unsubscribe: microsoftAuth.onStateChange((session) =>
                 callback(session ? "SIGNED_IN" : "SIGNED_OUT", session ? {token: session.accessToken ?? null} : null),
               ),
             }),
           }
         : {
+            // `session.profile`: the name Core has for the account (Google's or Apple's), never its email instead.
+            getProfile: async () => {
+              const user = await mentraAuth.getUser()
+              return {name: user.is_error() ? null : (user.value.fullName ?? null)}
+            },
             getSubjectToken: async () => {
               // Cloud V2 (issue 019): the provider mints a fresh `mentra` OEM subject
               // token which cloud-client exchanges at /api/client/auth/exchange.
@@ -428,12 +578,28 @@ class MantleManager {
           },
       // Resolved cloud endpoints + LC3 frame size. island builds its cloud
       // client from these; the host keeps the dev/settings URL resolution.
-      config: deploymentCloudConfigValues(deployment),
+      config: {
+        ...deploymentCloudConfigValues(deployment),
+        isLocalMiniappAllowed: isSuperModeMiniappAllowed,
+        systemMiniappPackages: SYSTEM_MINIAPP_PACKAGES,
+        hostVersion: Constants.expoConfig?.version ?? getAppBuildInfo().appVersion,
+        // Miniapps rated above the Mentra App's own App Store rating need the person's declared age.
+        hostAgeRating: mentraAppAgeRating(),
+        // A miniapp's openUrl never opens the Mentra App's own links (its install sheet, sign-in, test commands).
+        isHostLink: isMentraAppLink,
+        hostLinkPatterns: MENTRA_APP_SCHEME_PATTERNS,
+      },
+      // The company's Intune app protection, where a policy manages the signed-in work account: saving glasses
+      // media to the photo library, and files brought in by miniapps.
+      dataProtection: appDataProtection(),
       // Named host-UI seams: island dispatches the miniapp request, the host
       // owns the screen (branding/navigation).
       ui: {
+        isPhoneWifiEnabled,
+        requestPhoneWifiEnable,
+        captureMiniappScreen,
         requestWifiSetup: (reason?: string, packageName?: string) =>
-          new Promise<void>((resolve) => {
+          new Promise<void>((resolve, reject) => {
             // Wi-Fi setup drives the glasses over Bluetooth (scan, credentials,
             // status), so with the link down the wizard cannot succeed and the
             // reconnecting overlay would cover it anyway. Tell the user the real
@@ -444,6 +610,12 @@ class MantleManager {
                 translate("glasses:wifiSetupNeedsGlassesMessage"),
                 [{text: translate("common:ok"), onPress: resolve}],
               )
+              return
+            }
+            // Mentra Live 2 has no Wi-Fi network to choose: the miniapp's request fails
+            // instead of opening a page these glasses don't have.
+            if (!canSetGlassesWifiNetwork(engine.settings.get<string>(SETTINGS.default_wearable.key))) {
+              reject(Object.assign(new Error("These glasses don't join a Wi-Fi network"), {code: "NOT_IMPLEMENTED"}))
               return
             }
             showAlert("Connect to Wi-Fi", reason || "This miniapp needs your glasses to be connected to Wi-Fi.", [
@@ -465,10 +637,17 @@ class MantleManager {
             ])
           }),
         // Overlay only — never clearForeground. UI_CLOSE hangs up live calls.
-        scanQr: (options) => requestPhoneQrScan(options),
+        scanCode: requestPhoneCodeScan,
+        takePhonePhoto: requestPhonePhoto,
+        askDeclaredAge,
+        showAgeRestricted: showMiniappAgeRestrictedAlert,
       },
     })
+    installCloudWorkspaceApi()
     await engine.start()
+    this.assertInitializationCurrent(miniappGeneration)
+    this.setupIosMiniappVisibility()
+    this.setupSuperModeMiniappVisibility()
 
     // iOS: require a second swipe across the bottom edge to invoke the Home
     // indicator / app switcher, so users don't accidentally background the
@@ -495,6 +674,7 @@ class MantleManager {
     builtInMiniappCatalog.init()
 
     await migrate() // do any local migrations here
+    this.assertInitializationCurrent(miniappGeneration)
 
     // Cloud V1 settings pull removed with the login cutover: the endpoint only
     // exists on V1 and authenticated with a token the app no longer mints.
@@ -503,8 +683,10 @@ class MantleManager {
 
     if (deployment.kind === "consumer") {
       const userRes = await mentraAuth.getUser()
+      this.assertInitializationCurrent(miniappGeneration)
       if (userRes.is_ok()) {
         await ensureDevModeForUser(userRes.value.email)
+        this.assertInitializationCurrent(miniappGeneration)
       }
     }
 
@@ -516,30 +698,54 @@ class MantleManager {
     // the device-store hydration (the persisted-settings seed to native), so the
     // reconnect decision's hasDefaultDevice read is trustworthy whenever this
     // fires. The delay just keeps auto-connect off the critical boot path.
-    BgTimer.setTimeout(() => {
-      attemptReconnectToDefaultWearable()
-    }, 1000)
+    if (!options.background) {
+      BgTimer.setTimeout(() => {
+        if (miniappGeneration !== this.miniappGeneration) return
+        attemptReconnectToDefaultWearable()
+      }, 1000)
+    }
     // (Initial notification-config push now happens in island's
     // PhoneNotificationsSync, started by engine.start().)
 
-    this.initServices()
-    this.initMiniapps()
+    this.assertInitializationCurrent(miniappGeneration)
+    await this.initServices()
+    this.assertInitializationCurrent(miniappGeneration)
+    this.foregroundMiniappSyncNeeded = !!options.background
+    this.miniappInitialization = this.initMiniapps(!!options.background)
+    void this.miniappInitialization.catch((error) => console.warn("MANTLE: miniapp initialization failed", error))
     this.setupPeriodicTasks()
     this.setupSubscriptions()
+    if (options.background) await this.miniappInitialization
   }
 
-  public async cleanup() {
+  public cleanup(): Promise<void> {
+    if (this.cleanupTask) return this.cleanupTask
+    this.miniappGeneration += 1
+    this.initialized = false
+    this.foregroundMiniappSyncNeeded = false
+    const cleanup = this.cleanupRuntime().finally(() => {
+      if (this.cleanupTask === cleanup) this.cleanupTask = null
+    })
+    this.cleanupTask = cleanup
+    return cleanup
+  }
+
+  private async cleanupRuntime(): Promise<void> {
+    const managedSyncStopped = deploymentManagedMiniappSync.cancel()
+    for (const visibility of this.miniappVisibility.values()) visibility.dispose()
+    this.miniappVisibility.clear()
     // Stop timers
     if (this.calendarSyncTimer) {
-      clearInterval(this.calendarSyncTimer)
+      BgTimer.clearInterval(this.calendarSyncTimer)
       this.calendarSyncTimer = null
     }
     // Remove all event subscriptions
     this.subs.forEach((sub) => sub.remove())
     this.subs = []
+    miniappUpdateScheduler.stop()
+    workspaceManifestScheduler.stop()
+    defaultMiniapps.reset()
     this.activePhoneNotificationId = null
-
-    phoneLocationService.stopPhoneLocation()
 
     // Spoken notifications: a queued summary would otherwise synthesize and play
     // after the subscriptions that produced it are gone, or carry its count and
@@ -565,6 +771,7 @@ class MantleManager {
     this.speakingNotification = false
     this.lastSpokenAt = 0
 
+    await managedSyncStopped
     localMiniappRuntime.cleanup()
     micStateCoordinator.cleanup()
 
@@ -572,14 +779,15 @@ class MantleManager {
     // logout→login-in-the-same-process path and the dev backend-URL
     // cleanup()→init() cycle both depend on init() re-running after cleanup().
     this.initialized = false
+    this.miniappInitialization = null
   }
 
   private async initServices() {
     gallerySyncService.initialize()
 
     // Bootstrap MentraJS — wires MentraJSRouter + MentraUIRouter +
-    // MentraJSCrashController. The /applet/local route binds the UI
-    // router to its inline WebView via getMentraJS().uiRouter directly.
+    // MentraJSCrashController. A miniapp's screen binds the UI router to
+    // its WebView via getMentraJS().uiRouter directly.
     try {
       bootstrapMentraJS()
     } catch (e) {
@@ -587,121 +795,201 @@ class MantleManager {
     }
   }
 
-  private async initMiniapps() {
+  private async initMiniapps(background = false) {
+    const generation = this.miniappGeneration
+    const deployment = deploymentStore.getActive()
+    const isCurrent = () => generation === this.miniappGeneration && deploymentStore.getActive() === deployment
+    // Reconcile resources before disk restoration, including an empty registry.
+    localMiniappRuntime.initialize()
+
     // Warm the local miniapp registry by reading lmas/ off disk. Cheap call —
     // it populates AppRegistry's cache so the first refreshApplets() doesn't
     // pay the disk-walk cost in the UI thread.
     await appRegistry.getInstalledMiniapps()
+    if (!isCurrent()) return
 
-    // Initialize local miniapp runtime
-    localMiniappRuntime.initialize()
+    await this.restoreMiniapps(background)
+  }
 
-    // Install any bundled miniapps that ship with the app and aren't on disk
-    // yet (or are an older version). Runs after the registry is warm so the
-    // already-installed check below sees the real on-disk state.
-    await this.installBundledMiniapps()
+  /** Reconcile installations without reinitializing the running miniapp runtime. */
+  private async restoreMiniapps(background = false): Promise<void> {
+    const generation = this.miniappGeneration
+    const deployment = deploymentStore.getActive()
+    const isCurrent = () => generation === this.miniappGeneration && deploymentStore.getActive() === deployment
 
-    // Reconcile customer-owned userland bundles independently from SYSTEM
-    // miniapps embedded in the Mentra App binary.
-    await deploymentManagedMiniappSync.sync(deploymentStore.getActive())
+    // Remove previous workspace releases before installing the defaults, and
+    // install the workspace's pinned ones.
+    if (!background) await deploymentManagedMiniappSync.sync(deployment)
+    if (!isCurrent()) return
 
-    // Then reconcile the admin-managed preinstall registry from Cloud V2. This
-    // lets Core move users to newer bundled miniapp releases without shipping a
-    // new mobile binary.
-    if (deploymentStore.getActive().kind === "consumer") {
-      await preinstalledMiniappSync.sync()
+    // Install the deployment's default miniapps that aren't on disk yet, from
+    // its miniapp host. Runs after the registry is warm so the already-installed
+    // check sees the real on-disk state. Offline, they wait for the update
+    // scheduler's next pass; Home shows them installing or waiting.
+    if (!background) {
+      await defaultMiniapps
+        .sync(isCurrent)
+        .catch((error) => console.warn("MANTLE: default miniapp installation failed", error))
+      if (!isCurrent()) return
     }
+    // A debug build also runs the miniapps served from this checkout, live, as dev apps beside their releases.
+    await installDevMiniapps(isCurrent)
+    if (!isCurrent()) return
+
+    // Publish iOS enablement only after managed installation has finished.
+    // Every startup/retry follows this order, including recovery from a failed
+    // download with a previously forced-hidden Call entry.
+    for (const visibility of this.miniappVisibility.values()) {
+      await visibility.reconcile().catch((error) => this.reportMiniappVisibilityError(error))
+      if (!isCurrent()) return
+    }
+
+    // Region-restricted miniapps must not surface or autostart from an old install.
+    this.hidePlatformBlockedMiniapps()
+    for (const visibility of this.miniappVisibility.values()) visibility.applyRestriction()
 
     // Re-spawn local miniapps that were running when the app was last killed.
     // Cloud apps get resurrected by the cloud on reconnect; local (phone-hosted)
     // miniapps have no server to bring them back, so the launcher restarts them
     // here from the persisted running flags. Runs last so newly installed/
-    // upgraded bundles are on disk first. Best-effort — never block miniapp
-    // init on it.
-    miniappLauncher.autostartLocalMiniapps().catch((e) => console.warn("MANTLE: autostartLocalMiniapps failed", e))
+    // upgraded bundles are on disk first. Already-running contexts are left
+    // alone when foreground reconciliation follows background recovery.
+    // Before they start, the launcher checks each for an update, as before
+    // any start: one found installs while it is still stopped, silently,
+    // instead of asking to restart it once it runs.
+    await miniappLauncher
+      .autostartLocalMiniapps()
+      .catch((e) => console.warn("MANTLE: autostartLocalMiniapps failed", e))
+    if (!isCurrent()) return
+
+    // Each miniapp updates from its own URL. Start after the user's sessions
+    // are restored, so the miniapps they run were checked first.
+    void miniappUpdateScheduler.start()
+  }
+
+  private async prepareIosCall() {
+    const deployment = deploymentStore.getActive()
+    if (deployment.kind === "workspace") {
+      // Managed releases must retain manifest ownership and digest verification;
+      // the consumer binary's ZIP is outside the workspace system-app allowlist.
+      // initMiniapps owns managed synchronization; never start an independent
+      // retry that could install a bundle without publishing its visibility.
+      if (shouldHideMiniapp(mentraCallPackageName)) {
+        throw new Error("The organization's Call bundle could not be installed and verified")
+      }
+      return
+    }
+    // The defaults install Call from the deployment's host (restoreMiniapps), before this runs; a debug build also
+    // installs the one served from this checkout, as its dev app beside it.
+    await installDevMiniapp(mentraCallPackageName)
   }
 
   /**
-   * Install the miniapp zips bundled into the app binary under
-   * @assets/miniapps. Metro's `require` needs static string literals, so the
-   * BUNDLED_MINIAPPS require() list is code-generated from the directory
-   * (see src/generated/bundledMiniapps.ts) rather than globbed at runtime.
-   *
-   * The asset name carries packageName + version, so we read those off the
-   * filename and skip the bundle entirely when that exact version is already
-   * installed — no unzip needed to check. Otherwise we materialize the asset
-   * to disk (expo-asset gives us a file:// URI, but `File.downloadFileAsync`
-   * is HTTP-only) and hand the local zip to AppRegistry, which unzips and
-   * installs it.
+   * Install the package from the deployment's miniapp host and, in a debug build that serves it, its dev app from this
+   * checkout beside it.
    */
-  private async installBundledMiniapps() {
-    const deployment = deploymentStore.getActive()
-    const approved = deployment.manifest.systemMiniapps.approvedPackageNamesOverride
-    for (const module of BUNDLED_MINIAPPS) {
-      try {
-        const asset = Asset.fromModule(module)
-        const parsed = parseBundledMiniappName(asset.name)
-        if (parsed && approved !== null && !approved.includes(parsed.packageName)) {
-          console.log(`MANTLE: skipping bundled miniapp outside workspace allowlist: ${parsed.packageName}`)
-          continue
-        }
-        if (!parsed) {
-          console.warn(`MANTLE: bundled miniapp asset name "${asset.name}" is not <packageName>-<version>`)
-          continue
-        }
-        const {packageName, version} = parsed
+  private async installDefaultOrDevMiniapp(packageName: string): Promise<void> {
+    await installDevMiniapp(packageName)
+    // An installed release from that host stays: the installer opens it instead.
+    await installDefaultMiniapp(packageName)
+  }
 
-        // China build: don't install hidden bundled miniapps (e.g. Mentra Map).
-        if (isChinaBuild() && CHINA_HIDDEN_APPS.includes(packageName)) {
-          continue
-        }
+  private setupIosMiniappVisibility(): void {
+    if (Platform.OS !== "ios") return
+    for (const [packageName, settingKey, policyKey] of [
+      [mentraCallPackageName, "call_availability", "mentra_call_ios_last_enabled"],
+      [notifyPackageName, SETTINGS.show_notify_ios.key, "notify_ios_last_enabled"],
+    ]) {
+      const visibility = new IosMiniappVisibility({
+        isEnabled: () => !shouldHideMiniapp(packageName),
+        wasEnabled: () => {
+          const result = storage.load<boolean>(policyKey)
+          return result.is_ok() && result.value === true
+        },
+        saveEnabled: (enabled) => {
+          const result = storage.save(policyKey, enabled)
+          if (result.is_error()) throw result.error
+        },
+        setHidden: (hidden) => engine.miniapps.setHiddenStatus(packageName, hidden),
+        clearRunningState: () => saveLocalAppRunningState(packageName, false),
+        install: async () => {
+          if (packageName === mentraCallPackageName) await this.prepareIosCall()
+          else builtInMiniappCatalog.installNotify()
+        },
+        stop: async () => {
+          if (useAppStatusStore.getState().foregroundedPackage === packageName) {
+            engine.miniapps.clearForeground()
+          }
+          if (packageName === notifyPackageName) {
+            // Native built-ins have no JS context; stop their presentation owner.
+            engine.phoneNotifications.setPresentationActive(false)
+            this.stopPhoneNotificationPresentation()
+            if (engine.miniapps.list().some((app) => app.packageName === packageName)) {
+              await engine.miniapps.stop(packageName)
+            }
+          } else {
+            await miniappLauncher.stop(packageName)
+          }
+        },
+      })
+      this.miniappVisibility.set(settingKey, visibility)
+      visibility.applyRestriction()
+    }
+  }
 
-        if (appRegistry.getInstalledVersions(packageName).includes(version)) {
-          continue
-        }
+  private setupSuperModeMiniappVisibility(): void {
+    const packageName = linkLingoPackageName
+    const policyKey = "linklingo_last_enabled"
+    // Reuse the install/stop serialization used by iOS opt-ins on both platforms.
+    const visibility = new IosMiniappVisibility({
+      isEnabled: () => !shouldHideMiniapp(packageName),
+      wasEnabled: () => {
+        const result = storage.load<boolean>(policyKey)
+        return result.is_ok() && result.value === true
+      },
+      saveEnabled: (enabled) => {
+        const result = storage.save(policyKey, enabled)
+        if (result.is_error()) throw result.error
+      },
+      setHidden: (hidden) => engine.miniapps.setHiddenStatus(packageName, hidden),
+      clearRunningState: () => saveLocalAppRunningState(packageName, false),
+      install: () => this.installDefaultOrDevMiniapp(packageName),
+      stop: async () => {
+        if (useAppStatusStore.getState().foregroundedPackage === packageName) engine.miniapps.clearForeground()
+        await miniappLauncher.stop(packageName)
+      },
+    })
+    this.miniappVisibility.set(SETTINGS.super_mode.key, visibility)
+    visibility.applyRestriction()
+  }
 
-        let superMode = await engine.settings.get(SETTINGS.super_mode.key)
-        if (!superMode && packageName === "com.mentra.example") {
-          // skip installing the example miniapp if super mode is not enabled
-          continue
-        }
+  private reportMiniappVisibilityError(error: unknown): void {
+    console.warn("MANTLE: miniapp visibility reconciliation failed", error)
+    showAlert(translate("common:error"), translate("debugSettings:miniappVisibilityError"))
+  }
 
-        await asset.downloadAsync()
-        if (!asset.localUri) {
-          console.warn(`MANTLE: bundled miniapp ${packageName} has no localUri after download`)
-          continue
-        }
-
-        const res = await appRegistry.installFromLocalZip(asset.localUri)
-        if (res.is_error()) {
-          console.error(`MANTLE: failed to install bundled miniapp ${packageName}@${version}:`, res.error)
-          continue
-        }
-        console.log(`MANTLE: installed bundled miniapp ${res.value.packageName}@${res.value.version}`)
-      } catch (error) {
-        console.error(`MANTLE: error installing bundled miniapp:`, error)
-      }
+  /**
+   * Hide (and stop) miniapps this build must not surface, including leftover installs.
+   */
+  private hidePlatformBlockedMiniapps() {
+    for (const packageName of CHINA_HIDDEN_APPS) {
+      if (!shouldHideMiniapp(packageName)) continue
+      engine.miniapps.setHiddenStatus(packageName, true)
+      saveLocalAppRunningState(packageName, false)
+      void miniappLauncher.stop(packageName)
     }
   }
 
   private async setupPeriodicTasks() {
+    if (this.calendarSyncTimer) BgTimer.clearInterval(this.calendarSyncTimer)
     this.sendCalendarEvents()
     // Calendar sync every hour
-    this.calendarSyncTimer = BgTimer.setInterval(() => {
-      this.sendCalendarEvents()
-    }, 60 * 60 * 1000) // 1 hour
-
-    try {
-      // only start location updates if we have the location permission (host UI gate);
-      // the island PhoneLocationService owns the background task + accuracy at the saved tier.
-      const hasLocation = await checkFeaturePermissions(PermissionFeatures.LOCATION)
-      if (hasLocation) {
-        const savedTier = await engine.settings.get<string>(SETTINGS.location_tier.key)
-        await phoneLocationService.setLocationTier(savedTier as string)
-      }
-    } catch (error) {
-      console.error("MANTLE: Error starting location updates", error)
-    }
+    this.calendarSyncTimer = BgTimer.setInterval(
+      () => {
+        this.sendCalendarEvents()
+      },
+      60 * 60 * 1000,
+    ) // 1 hour
 
     // check for requirements immediately, but only if we've passed through onboarding:
     // const onboardingCompleted = await engine.settings.get(SETTINGS.onboarding_completed.key)
@@ -733,6 +1021,16 @@ class MantleManager {
     this.subs.forEach((sub) => sub.remove())
     this.subs = []
 
+    for (const [settingKey, visibility] of this.miniappVisibility) {
+      // Call follows deployment policy and is reconciled by initMiniapps.
+      if (settingKey === "call_availability") continue
+      this.subs.push({
+        remove: engine.settings.onChanged(settingKey, () => {
+          void visibility.reconcile().catch((error) => this.reportMiniappVisibilityError(error))
+        }),
+      })
+    }
+
     // LocalDisplayManager arbitrates foreground miniapp frames against
     // temporary background frames (notably phone notifications). Keep its
     // core owner projected from the app store so a notification can briefly
@@ -753,6 +1051,24 @@ class MantleManager {
     syncAppPresentationState()
     const unsubscribeAppPresentationState = useAppStatusStore.subscribe(syncAppPresentationState)
     this.subs.push({remove: unsubscribeAppPresentationState})
+    // A workspace update that waited for an open miniapp, or a removal of one,
+    // runs once that miniapp closes.
+    this.subs.push({
+      remove: engine.miniapps.onDeferredUpdateReady(() => {
+        if (deploymentStore.getActive().kind !== "workspace") return
+        void this.resyncMiniapps().catch((error) =>
+          console.warn("MANTLE: deferred workspace miniapp sync failed", error),
+        )
+      }),
+    })
+    // Keep checking the workspace's manifest while the app runs, as miniapp updates do.
+    const deployment = deploymentStore.getActive()
+    if (deployment.kind === "workspace") {
+      void workspaceManifestScheduler.start(deployment.workspaceOrigin, {
+        isRunning: () => this.isInitialized(),
+        reconcile: () => this.applyDeploymentUpdate(),
+      })
+    }
     this.subs.push({
       remove: engine.settings.onChanged(SETTINGS.native_notifications_enabled.key, () => {
         this.stopPhoneNotificationPresentation()
@@ -984,12 +1300,8 @@ class MantleManager {
         }),
       )
 
-      // this.subs.push(
-      //   BluetoothSdk.addListener("vad", (event) => {
-      //     localMiniappRuntime.forwardEvent("VAD", event)
-      //     localSttFallbackCoordinator.onVad(!!event?.status)
-      //   }),
-      // )
+      // vad: phone-side speech activity (native speech_activity) reaches local
+      // miniapps through the engine DeviceEventRouter.
 
       // miniapp_selected: moved to island DeviceEventRouter (started by engine.start())
 
@@ -1028,11 +1340,13 @@ class MantleManager {
             data: Buffer.from(event.pcm).toString("base64"),
             sampleRate: event.sampleRate,
             format: event.encoding,
+            ...(event.ownSpeechAudible === undefined ? {} : {ownSpeechAudible: event.ownSpeechAudible}),
+            ...(event.position === undefined ? {} : {position: event.position}),
           })
         }),
       )
 
-      // stream_status / keep_alive_ack: phone-owned streams are handled by the island
+      // stream_status: phone-owned streams are handled by the island
       // stream coordinator (DeviceEventRouter). The Cloud V1 relay for non-phone-owned
       // (cloud-SDK app) streams was removed with Cloud V1 app end-of-life.
 

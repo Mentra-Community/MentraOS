@@ -1,0 +1,24 @@
+diff --git a/src/components/index.ts b/src/components/index.ts
+index 6fcad21b91dae2d029671aca1a6588a031831236..64e1a8796a1795cc487e0cf1af14b19b8c467c47 100644
+--- a/src/components/index.ts
++++ b/src/components/index.ts
+@@ -308,3 +308,19 @@ module.exports = {
+         return require('react-native').XamlHost
+     },
+ }
++
++// Mentra patch: Uniwind's Metro resolver sends every app and library import of 'react-native'
++// here, so an export this list doesn't name is undefined to them. React Native 0.88 added
++// AssetRegistry (which expo-asset reads, so the app crashed loading its first image) and
++// others; whatever this list doesn't wrap comes from React Native itself.
++{
++    const reactNative = require('react-native')
++    for (const name of Object.keys(reactNative)) {
++        if (!Object.prototype.hasOwnProperty.call(module.exports, name)) {
++            Object.defineProperty(module.exports, name, {
++                enumerable: true,
++                get: () => require('react-native')[name],
++            })
++        }
++    }
++}

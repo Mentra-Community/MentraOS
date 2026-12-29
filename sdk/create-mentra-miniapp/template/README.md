@@ -26,12 +26,29 @@ The layers do not share memory. Exchange serializable data through the typed
 ## Commands
 
 ```bash
-bun run dev      # live, temporary; keep the computer and CLI running
-bun run release  # persistent local install that runs without the computer
-bun run build    # build both layers into dist/
+bun run dev             # develop: scan once, then every save reloads on the phone
+bun run dev:production  # try the production build, the one users will get
+bun run build           # build both layers into dist/
 ```
 
-The Mentra App keeps one dev entry per manifest package name, so you can scan and
-test multiple dev miniapps side by side. It also caches each entry's name and
-icon. Rescanning the same package updates that entry. Use `bun run release` when
-you want the miniapp to run without the computer.
+Use `bun run dev` while you build. Scan its QR code once; after that each saved
+change rebuilds and reloads on the phone, with no rescan. The Mentra App keeps
+one dev entry per manifest package name, so you can test several dev miniapps
+side by side.
+
+`bun run dev:production` serves the production build, the one `bun run pack`
+writes, from your computer in the same way. Nothing is watched: after a change,
+run it again, and the phone takes the new build the next time it opens the
+miniapp. Use it to try what users will get before you publish.
+
+## Before you share it
+
+- Replace `icon.png` with your own square icon (at least 512x512).
+- Set `name` and `description` in `miniapp.json`.
+
+## Share it
+
+Once it is [published](https://docs.mentraglass.com/app-devs/getting-started/publish),
+share your miniapp URL: anyone can paste it into the search bar on the Mentra
+App's Home to open it. To be found by name in that search, submit the URL at
+[console.mentraglass.com](https://console.mentraglass.com).

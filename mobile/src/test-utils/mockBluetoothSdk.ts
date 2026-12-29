@@ -6,6 +6,9 @@ import {
   isReadyGlassesConnectionStatus,
 } from "@mentra/bluetooth-sdk/types"
 
+import {isEnabledHotspotStatus} from "../../modules/bluetooth-sdk/src/BluetoothSdk.types"
+import type {NetworkDiagnostics} from "../../modules/bluetooth-sdk/src/ota-transport"
+
 type Listener = (payload: any) => void
 
 const listeners = new Map<string, Set<Listener>>()
@@ -30,6 +33,7 @@ export const emitLocalNetworkEvent = (eventName: string, payload: any) => {
 }
 
 export const mentraLocalNetworkMock = {
+  getNetworkDiagnostics: jest.fn((): NetworkDiagnostics | null => null),
   addListener: jest.fn((eventName: string, listener: Listener) => {
     if (!localNetworkListeners.has(eventName)) localNetworkListeners.set(eventName, new Set())
     localNetworkListeners.get(eventName)!.add(listener)
@@ -38,7 +42,6 @@ export const mentraLocalNetworkMock = {
   cancel: jest.fn(() => Promise.resolve()),
   connect: jest.fn((ssid: string) => Promise.resolve({connected: true, ssid})),
   disconnect: jest.fn(() => Promise.resolve()),
-  download: jest.fn(() => Promise.resolve({statusCode: 200, bytesWritten: 3, headers: {}})),
   request: jest.fn(() =>
     Promise.resolve({
       status: 200,
@@ -46,6 +49,38 @@ export const mentraLocalNetworkMock = {
       bodyBase64: Buffer.from('{"ok":true}').toString("base64"),
     }),
   ),
+}
+
+/** The Bluetooth SDK's glasses Wi-Fi service, from `@mentra/bluetooth-sdk/internal`. */
+class GlassesWifiError extends Error {
+  readonly code?: string
+  constructor(
+    readonly stage: "enable" | "join",
+    readonly cause: unknown,
+  ) {
+    super(cause instanceof Error ? cause.message : String(cause))
+    this.name = "GlassesWifiError"
+    const code = (cause as {code?: unknown} | null)?.code
+    if (typeof code === "string") this.code = code
+  }
+}
+export const glassesWifiMock = {
+  GlassesWifiError,
+  ensureGlassesWifiPermission: jest.fn(async () => true),
+  glassesWifiPermissionKind: jest.fn(() => "nearby_devices"),
+  openFastLink: jest.fn(),
+  glassesWifiLink: {
+    isScoped: jest.fn(() => false),
+    request: (...args: unknown[]) => (mentraLocalNetworkMock.request as (...a: unknown[]) => unknown)(...args),
+    cancel: (...args: unknown[]) => (mentraLocalNetworkMock.cancel as (...a: unknown[]) => unknown)(...args),
+  },
+  openCameraSession: jest.fn(() => ({
+    capture: jest.fn(async () => {
+      throw new Error("openCameraSession is not stubbed in this test")
+    }),
+    ready: jest.fn(async () => {}),
+    close: jest.fn(async () => {}),
+  })),
 }
 
 export const bluetoothSdkMock = {
@@ -56,6 +91,7 @@ export const bluetoothSdkMock = {
   isConnectedGlassesConnectionStatus,
   isReadyGlassesConnectionStatus,
   isBusyGlassesConnectionStatus,
+  isEnabledHotspotStatus,
   requestBluetoothPermissions: jest.fn(() => Promise.resolve(true)),
   getBluetoothStatus: jest.fn(() =>
     Promise.resolve({
@@ -96,6 +132,8 @@ export const bluetoothSdkMock = {
       caseCharging: false,
       caseOpen: false,
       caseRemoved: true,
+      heat: "ok",
+      wearState: "unknown",
       hotspot: {state: "disabled"},
       controllerConnected: false,
       controllerFullyBooted: false,
@@ -104,6 +142,16 @@ export const bluetoothSdkMock = {
       controllerSignalStrength: -1,
     }),
   ),
+  getWearStatus: jest.fn(() => Promise.resolve({state: "unknown"})),
+  getWearSettings: jest.fn(() =>
+    Promise.resolve({
+      wearDetectionEnabled: true,
+      unwornPowerOffEnabled: false,
+      unwornPowerOffTimeoutMs: null,
+      supported: {wearSensor: false, unwornPowerOffTimeout: false},
+    }),
+  ),
+  setUnwornPowerOffTimeout: jest.fn((ms: number) => Promise.resolve(ms)),
   update: jest.fn(() => Promise.resolve()),
   updateBluetoothSettings: jest.fn(() => Promise.resolve()),
   setCalendarEvents: jest.fn(() => Promise.resolve()),
@@ -118,7 +166,6 @@ export const bluetoothSdkMock = {
   requestStatus: jest.fn(() => Promise.resolve()),
   getDefaultDevice: jest.fn(() => null),
   setDefaultDevice: jest.fn(() => Promise.resolve()),
-  clearDefaultDevice: jest.fn(() => Promise.resolve()),
   startScan: jest.fn(() => Promise.resolve()),
   stopScan: jest.fn(() => Promise.resolve()),
   connect: jest.fn(() => Promise.resolve()),
@@ -128,11 +175,14 @@ export const bluetoothSdkMock = {
   connectSimulated: jest.fn(() => Promise.resolve()),
   disconnect: jest.fn(() => Promise.resolve()),
   forget: jest.fn(() => Promise.resolve()),
+  unpair: jest.fn(() => Promise.resolve()),
   forgetController: jest.fn(() => Promise.resolve()),
   showDashboard: jest.fn(() => Promise.resolve()),
   ping: jest.fn(() => Promise.resolve()),
   sendIncidentId: jest.fn(() => Promise.resolve()),
+  sendBesCrashReported: jest.fn(() => Promise.resolve()),
   requestWifiScan: jest.fn(() => Promise.resolve([])),
+  getSavedWifiNetworks: jest.fn(() => Promise.resolve([])),
   sendWifiCredentials: jest.fn((ssid: string) =>
     Promise.resolve({type: "wifi_status_change", state: "connected", ssid}),
   ),
@@ -154,7 +204,7 @@ export const bluetoothSdkMock = {
   setSystemTime: jest.fn(() => Promise.resolve()),
   logCurrentWifiFrequency: jest.fn(() => Promise.resolve()),
   queryGalleryStatus: jest.fn(() => Promise.resolve()),
-  requestPhoto: jest.fn(() => Promise.resolve()),
+  uploadPhoto: jest.fn(() => Promise.resolve()),
   startOtaUpdate: jest.fn(() => Promise.resolve()),
   sendOtaQueryStatus: jest.fn(() =>
     Promise.resolve({
@@ -214,10 +264,10 @@ export const bluetoothSdkMock = {
   startStream: jest.fn(() => Promise.resolve()),
   startExternallyManagedStream: jest.fn(() => Promise.resolve()),
   stopStream: jest.fn(() => Promise.resolve()),
-  sendExternallyManagedStreamKeepAlive: jest.fn(() => Promise.resolve()),
   setMicState: jest.fn(() => Promise.resolve()),
   restartTranscriber: jest.fn(() => Promise.resolve()),
   setOwnAppAudioPlaying: jest.fn(() => Promise.resolve()),
+  configureAudioSessionForPlayback: jest.fn(() => Promise.resolve(false)),
   getGlassesMediaVolume: jest.fn(() => Promise.resolve({level: 5, statusCode: 0})),
   setGlassesMediaVolume: jest.fn(() => Promise.resolve({statusCode: 0})),
   rgbLedControl: jest.fn(() => Promise.resolve()),

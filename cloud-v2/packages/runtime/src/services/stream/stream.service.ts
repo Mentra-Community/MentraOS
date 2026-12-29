@@ -17,6 +17,7 @@ import type { ManagedStream, StreamOptions, StreamStatusResult } from "@mentra/c
 import { createLogger } from "@mentra/cloud-shared";
 import { getRedis } from "../../clients/redis.client";
 import { createCloudflareStreamProvider } from "./providers/cloudflare-stream.provider";
+import { StreamRateLimitError } from "./stream-rate-limit.error";
 
 const logger = createLogger("audio").child({ service: "stream.service" });
 
@@ -30,18 +31,13 @@ export interface StreamProvider {
    * recording list is terminal because the queue's grace period has elapsed.
    */
   reclaim?(streamId: string): Promise<StreamCleanupResult>;
-  /** Seed the durable queue with inputs created before the queue existed. */
-  discover?(): Promise<StreamDiscoveryResult>;
 }
 
 export interface StreamCleanupResult {
   recordings: number;
   input: "deleted" | "retained" | "missing";
-}
-
-export interface StreamDiscoveryResult {
-  inputs: Array<{ streamId: string; createdAt: number }>;
-  truncated: boolean;
+  /** Retained because someone may still be publishing, so nothing was tried. */
+  live?: boolean;
 }
 
 let provider: StreamProvider | null = null;
@@ -64,12 +60,42 @@ export function resetStreamProvider(): void {
 
 // === Managed stream lifecycle ===
 
-const CLEANUP_QUEUE_KEY = "managed-stream:cleanup";
+/**
+ * Environments can share a Redis database and a Cloudflare account, and an
+ * input does not say which one made it. Each environment therefore keeps its
+ * own queue of the streams it provisioned, and cleanup touches nothing else.
+ * The unscoped `managed-stream:cleanup` of earlier builds mixes environments,
+ * so it is never read.
+ */
+function environmentKey(name: string): string {
+  const environment = process.env.CLOUD_CORE_ENVIRONMENT?.trim().toLowerCase() || "local";
+  return `managed-stream:${environment}:${name}`;
+}
+const cleanupQueueKey = () => environmentKey("cleanup");
+/** Hash of queue member -> tries that did not finish the job. */
+const attemptsKey = () => environmentKey("cleanup-attempts");
+/** Time until which the sweep makes no provider calls. Shared, so it survives a restart. */
+const pausedUntilKey = () => environmentKey("cleanup-paused-until");
 const ABANDONED_STREAM_GRACE_MS = 6 * 60 * 60 * 1000;
 const STOP_CLEANUP_RETRY_MS = 60 * 1000;
 const SWEEP_RETRY_MS = 15 * 60 * 1000;
-const LEGACY_DISCOVERY_INTERVAL_MS = 60 * 60 * 1000;
-const SWEEP_BATCH_SIZE = 100;
+/** How often to look again at an input someone may still be publishing to. */
+const LIVE_RECHECK_MS = 60 * 60 * 1000;
+/** Retries double up to this. */
+const MAX_RETRY_DELAY_MS = 6 * 60 * 60 * 1000;
+/** An input that is off with nothing to delete goes to `reclaim` after this many stops. */
+const MAX_EMPTY_STOP_ATTEMPTS = 5;
+/** Anything else is given up after this many tries, about two days. */
+const MAX_CLEANUP_ATTEMPTS = 12;
+/**
+ * An input takes about four Cloudflare requests. Ten a minute is 200 per five
+ * minutes, so three environments cleaning at once use at most about half of the
+ * account's 1,200 and leave the rest to people starting streams.
+ */
+const SWEEP_BATCH_SIZE = 10;
+/** Repeated 429s double the pause from one minute to an hour, or longer if Cloudflare says so. */
+const RATE_LIMIT_BASE_PAUSE_MS = 60 * 1000;
+const RATE_LIMIT_MAX_BACKOFF_MS = 60 * 60 * 1000;
 
 type CleanupAction = "reclaim" | "stop";
 
@@ -84,15 +110,54 @@ function parseCleanupQueueMember(member: string): {
   if (member.startsWith("stop:")) {
     return { action: "stop", streamId: member.slice("stop:".length) };
   }
-  if (member.startsWith("reclaim:")) {
-    return { action: "reclaim", streamId: member.slice("reclaim:".length) };
-  }
-  // Entries written by earlier builds used the bare stream id.
-  return { action: "reclaim", streamId: member };
+  return { action: "reclaim", streamId: member.slice("reclaim:".length) };
 }
 
-function cleanupQueueMembers(streamId: string): [string, string] {
-  return [cleanupQueueMember("reclaim", streamId), cleanupQueueMember("stop", streamId)];
+/** Forget a stream whose input is gone. */
+async function removeFromCleanupQueue(streamId: string): Promise<void> {
+  const redis = getRedis();
+  const members = [cleanupQueueMember("reclaim", streamId), cleanupQueueMember("stop", streamId)];
+  await redis.zrem(cleanupQueueKey(), ...members);
+  await redis.hdel(attemptsKey(), ...members);
+}
+
+/**
+ * Schedule the next try for an input that was not finished, waiting longer each
+ * time, or give up on it. An empty stop is not a failure: the input is already
+ * off, and its `reclaim` entry deletes it once the grace period has passed.
+ */
+async function retryLater(
+  action: CleanupAction,
+  streamId: string,
+  outcome: "unfinished" | "failed",
+): Promise<void> {
+  const redis = getRedis();
+  const member = cleanupQueueMember(action, streamId);
+  const attempts = await redis.hincrby(attemptsKey(), member, 1);
+  const handToReclaim =
+    action === "stop" && outcome === "unfinished" && attempts >= MAX_EMPTY_STOP_ATTEMPTS;
+  if (handToReclaim || attempts >= MAX_CLEANUP_ATTEMPTS) {
+    await redis.zrem(cleanupQueueKey(), member);
+    await redis.hdel(attemptsKey(), member);
+    if (!handToReclaim) logger.error({ streamId, action, attempts }, "stream cleanup gave up");
+    return;
+  }
+  const base = action === "stop" ? STOP_CLEANUP_RETRY_MS : SWEEP_RETRY_MS;
+  const delay = Math.min(base * 2 ** attempts, MAX_RETRY_DELAY_MS);
+  await redis.zadd(cleanupQueueKey(), "XX", Date.now() + delay, member);
+}
+
+/**
+ * Run a provider call made for a person. It never waits for cleanup, and if it
+ * meets the rate limit, cleanup stands aside so the next one gets through.
+ */
+async function callForUser<T>(call: () => Promise<T>): Promise<T> {
+  try {
+    return await call();
+  } catch (err) {
+    await pauseIfRateLimited(err);
+    throw err;
+  }
 }
 
 export async function provisionStream(
@@ -100,10 +165,10 @@ export async function provisionStream(
   opts: StreamOptions,
 ): Promise<ManagedStream> {
   const p = getStreamProvider();
-  const stream = await p.provision(mentraUserId, opts);
+  const stream = await callForUser(() => p.provision(mentraUserId, opts));
   try {
     await getRedis().zadd(
-      CLEANUP_QUEUE_KEY,
+      cleanupQueueKey(),
       Date.now() + ABANDONED_STREAM_GRACE_MS,
       cleanupQueueMember("reclaim", stream.streamId),
     );
@@ -117,14 +182,14 @@ export async function provisionStream(
 }
 
 export async function streamStatus(streamId: string): Promise<StreamStatusResult> {
-  const status = await getStreamProvider().status(streamId);
+  const status = await callForUser(() => getStreamProvider().status(streamId));
   // Status is polled throughout an active managed stream. Treat each successful
   // observation as activity so a long-running stream never becomes sweepable
   // merely because its original provision time is old. XX prevents a status
   // response that finishes after completed teardown from recreating the entry.
   await getRedis()
     .zadd(
-      CLEANUP_QUEUE_KEY,
+      cleanupQueueKey(),
       "XX",
       Date.now() + ABANDONED_STREAM_GRACE_MS,
       cleanupQueueMember("reclaim", streamId),
@@ -134,19 +199,30 @@ export async function streamStatus(streamId: string): Promise<StreamStatusResult
 }
 
 export async function stopStream(streamId: string): Promise<void> {
+  // A stream keeps its reclaim entry from provisioning until its input is gone.
+  // Without one it is already cleaned up, or not this environment's to touch.
   const redis = getRedis();
-  const stopMember = cleanupQueueMember("stop", streamId);
+  if ((await redis.zscore(cleanupQueueKey(), cleanupQueueMember("reclaim", streamId))) === null) {
+    logger.warn({ streamId }, "stop ignored for a stream this environment does not hold");
+    return;
+  }
 
   // Persist the finalization retry before touching Cloudflare. It is separate
   // from the inactivity deadline, so an in-flight status poll cannot postpone
   // an explicit stop and an empty recording list remains protected until a
-  // later stop retry observes the finalized recording.
-  await redis.zadd(CLEANUP_QUEUE_KEY, Date.now() + STOP_CLEANUP_RETRY_MS, stopMember);
+  // later stop retry observes the finalized recording. Reclaim accepts an empty
+  // list, so its grace period restarts here, however long the stream ran.
+  const now = Date.now();
+  await redis.zadd(
+    cleanupQueueKey(),
+    now + STOP_CLEANUP_RETRY_MS,
+    cleanupQueueMember("stop", streamId),
+    now + ABANDONED_STREAM_GRACE_MS,
+    cleanupQueueMember("reclaim", streamId),
+  );
 
-  const result = await getStreamProvider().stop(streamId);
-  if (result.input !== "retained") {
-    await redis.zrem(CLEANUP_QUEUE_KEY, ...cleanupQueueMembers(streamId));
-  }
+  const result = await callForUser(() => getStreamProvider().stop(streamId));
+  if (result.input !== "retained") await removeFromCleanupQueue(streamId);
 }
 
 // === Recording sweep loop ===
@@ -156,49 +232,42 @@ const SWEEP_INTERVAL_MS = STOP_CLEANUP_RETRY_MS;
 
 let sweepTimer: ReturnType<typeof setTimeout> | null = null;
 let sweepLoopStarted = false;
-let nextLegacyDiscoveryAt = 0;
+let rateLimitedUntil = 0;
+let rateLimitStreak = 0;
+
+/**
+ * On a 429, hold every Cloudflare call the sweep makes until the limit clears.
+ * Only the sweep reads this pause: starting a stream never checks it.
+ */
+async function pauseIfRateLimited(err: unknown): Promise<boolean> {
+  if (!(err instanceof StreamRateLimitError)) return false;
+  const now = Date.now();
+  // Requests already in flight fail together; count them as one refusal.
+  if (now >= rateLimitedUntil) rateLimitStreak += 1;
+  const backoff = Math.min(
+    RATE_LIMIT_BASE_PAUSE_MS * 2 ** (rateLimitStreak - 1),
+    RATE_LIMIT_MAX_BACKOFF_MS,
+  );
+  rateLimitedUntil = Math.max(rateLimitedUntil, now + Math.max(err.retryAfterMs, backoff));
+  const pauseMs = rateLimitedUntil - now;
+  logger.warn({ pauseMs }, "stream sweep paused by Cloudflare rate limit");
+  // Best effort: without it, this pod still keeps the pause in memory. Not
+  // awaited, so a slow Redis cannot delay the answer to a person.
+  void getRedis()
+    .set(pausedUntilKey(), String(rateLimitedUntil), "PX", pauseMs)
+    .catch((e) => logger.warn({ err: e }, "stream sweep pause was not shared"));
+  return true;
+}
 
 export async function sweepStreamsOnce(): Promise<{ recordings: number; inputs: number }> {
   const p = getStreamProvider();
   const redis = getRedis();
   const now = Date.now();
-
-  // Best-effort migration for inputs created before the durable registry.
-  // Cloudflare's endpoint exposes only its first window, so the registry is
-  // authoritative for all newly provisioned streams. Queue processing runs
-  // every minute, but account-wide discovery remains hourly.
-  let discovered: StreamDiscoveryResult | undefined;
-  if (now >= nextLegacyDiscoveryAt) {
-    nextLegacyDiscoveryAt = now + LEGACY_DISCOVERY_INTERVAL_MS;
-    try {
-      discovered = await p.discover?.();
-    } catch (err) {
-      // Migration is advisory. A list-endpoint failure must never block cleanup
-      // of inputs already present in the authoritative queue.
-      logger.warn({ err }, "Cloudflare legacy input discovery failed");
-    }
-  }
-  if (discovered) {
-    const pipeline = redis.pipeline();
-    for (const input of discovered.inputs) {
-      pipeline.zadd(
-        CLEANUP_QUEUE_KEY,
-        "NX",
-        input.createdAt + ABANDONED_STREAM_GRACE_MS,
-        cleanupQueueMember("reclaim", input.streamId),
-      );
-    }
-    await pipeline.exec();
-    if (discovered.truncated) {
-      logger.warn(
-        { discovered: discovered.inputs.length },
-        "Cloudflare legacy input discovery is truncated; durable registry remains authoritative",
-      );
-    }
-  }
+  if (now < rateLimitedUntil) return { recordings: 0, inputs: 0 };
+  if (now < Number(await redis.get(pausedUntilKey()))) return { recordings: 0, inputs: 0 };
 
   const claimed = await redis.zrangebyscore(
-    CLEANUP_QUEUE_KEY,
+    cleanupQueueKey(),
     "-inf",
     now,
     "LIMIT",
@@ -213,13 +282,14 @@ export async function sweepStreamsOnce(): Promise<{ recordings: number; inputs: 
     for (const member of claimed) {
       const { action } = parseCleanupQueueMember(member);
       const retryMs = action === "stop" ? STOP_CLEANUP_RETRY_MS : SWEEP_RETRY_MS;
-      pipeline.zadd(CLEANUP_QUEUE_KEY, now + retryMs, member);
+      pipeline.zadd(cleanupQueueKey(), now + retryMs, member);
     }
     await pipeline.exec();
   }
 
   let recordings = 0;
   let inputs = 0;
+  let limited = false;
   for (const member of claimed) {
     const { action, streamId } = parseCleanupQueueMember(member);
     try {
@@ -227,14 +297,24 @@ export async function sweepStreamsOnce(): Promise<{ recordings: number; inputs: 
       const result = action === "stop" ? await p.stop(streamId) : await p.reclaim!(streamId);
       recordings += result.recordings;
       if (result.input === "deleted" || result.input === "missing") {
-        await redis.zrem(CLEANUP_QUEUE_KEY, ...cleanupQueueMembers(streamId), streamId);
+        await removeFromCleanupQueue(streamId);
         if (result.input === "deleted") inputs += 1;
+      } else if (result.live) {
+        await redis.zadd(cleanupQueueKey(), "XX", Date.now() + LIVE_RECHECK_MS, member);
+      } else {
+        await retryLater(action, streamId, "unfinished");
       }
-      // Retained inputs already carry the claim's retry timestamp.
     } catch (err) {
+      // The rest of the batch keeps its claimed retry time.
+      if (await pauseIfRateLimited(err)) {
+        limited = true;
+        break;
+      }
+      await retryLater(action, streamId, "failed").catch(() => undefined);
       logger.warn({ err, streamId }, "stream cleanup retained input for retry");
     }
   }
+  if (claimed.length > 0 && !limited) rateLimitStreak = 0;
   return { recordings, inputs };
 }
 
@@ -279,7 +359,8 @@ export function startStreamSweepLoop(): void {
 /** Test/shutdown hook: stop the sweep loop. */
 export function stopStreamSweepLoop(): void {
   sweepLoopStarted = false;
-  nextLegacyDiscoveryAt = 0;
+  rateLimitedUntil = 0;
+  rateLimitStreak = 0;
   if (!sweepTimer) return;
   clearTimeout(sweepTimer);
   sweepTimer = null;

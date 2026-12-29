@@ -88,11 +88,33 @@ sdk_version="$(
 mkdir -p "$target_root"
 find "$target_root" -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf -- {} +
 
-mkdir -p "$target_root/ios/Source" "$target_root/ios/Packages/CoreObjC"
+mkdir -p "$target_root/ios/Source" "$target_root/ios/Packages/CoreObjC" "$target_root/ios/Packages/EchoCanceller"
 
 cat > "$target_root/Package.swift" <<'EOF'
 // swift-tools-version: 5.9
 import PackageDescription
+
+// The phone mic's echo canceller: WebRTC's AEC3 (ios/Packages/EchoCanceller, see its README).
+let echoCancellerHeaderPaths = ["third_party/webrtc", "third_party/abseil-cpp"]
+let echoCancellerDefines: [(name: String, value: String?, platforms: [Platform]?)] = [
+  ("WEBRTC_POSIX", nil, nil),
+  ("WEBRTC_MAC", nil, [.iOS, .macOS]),
+  ("WEBRTC_IOS", nil, [.iOS]),
+  ("WEBRTC_LINUX", nil, [.linux]),
+  ("WEBRTC_APM_DEBUG_DUMP", "0", nil),
+  ("RTC_DISABLE_LOGGING", nil, nil),
+  ("MENTRA_AEC_GENERIC_X86", nil, nil),
+]
+let echoCancellerCSettings: [CSetting] =
+  echoCancellerHeaderPaths.map { CSetting.headerSearchPath($0) }
+    + echoCancellerDefines.map { define -> CSetting in
+      CSetting.define(define.name, to: define.value, define.platforms.map { BuildSettingCondition.when(platforms: $0) })
+    }
+let echoCancellerCxxSettings: [CXXSetting] =
+  echoCancellerHeaderPaths.map { CXXSetting.headerSearchPath($0) }
+    + echoCancellerDefines.map { define -> CXXSetting in
+      CXXSetting.define(define.name, to: define.value, define.platforms.map { BuildSettingCondition.when(platforms: $0) })
+    }
 
 let package = Package(
   name: "MentraBluetoothSDK",
@@ -110,7 +132,8 @@ let package = Package(
     .target(
       name: "MentraBluetoothSDK",
       dependencies: [
-        "MentraBluetoothSDKCoreObjC"
+        "MentraBluetoothSDKCoreObjC",
+        "MentraEchoCanceller"
       ],
       path: "ios/Source",
       resources: [
@@ -124,8 +147,25 @@ let package = Package(
       cSettings: [
         .headerSearchPath(".")
       ]
+    ),
+    .target(
+      name: "MentraEchoCanceller",
+      path: "ios/Packages/EchoCanceller",
+      exclude: [
+        "README.md",
+        "third_party/webrtc/LICENSE",
+        "third_party/webrtc/PATENTS",
+        "third_party/abseil-cpp/LICENSE",
+        "third_party/abseil-cpp/absl/numeric/int128_have_intrinsic.inc",
+        "third_party/abseil-cpp/absl/numeric/int128_no_intrinsic.inc",
+      ],
+      sources: ["src", "third_party/webrtc", "third_party/abseil-cpp"],
+      publicHeadersPath: "include",
+      cSettings: echoCancellerCSettings,
+      cxxSettings: echoCancellerCxxSettings
     )
-  ]
+  ],
+  cxxLanguageStandard: .cxx17
 )
 EOF
 
@@ -241,6 +281,8 @@ On iOS, to keep the BLE link alive while the app is backgrounded, enable Core Bl
 
 Sandboxed macOS apps need the `com.apple.security.device.bluetooth` entitlement. Enable `com.apple.security.network.client` for uploads/OTA and `com.apple.security.device.audio-input` when capturing the Mac microphone. macOS does not use `UIBackgroundModes` or `AVAudioSession`; audio follows the Mac's selected output. ANCS notification relay is iOS-only.
 
+The phone mic's echo canceller is WebRTC's AEC3 (BSD-3-Clause) with parts of Abseil (Apache-2.0), in `ios/Packages/EchoCanceller` with their licenses.
+
 This Swift package contains the core Apple-platform Bluetooth SDK. It intentionally excludes optional MentraOS-internal code paths for local STT, offline TTS, Nex/SwiftProtobuf, Vuzix/Ultralite, and tar.bz2 extraction.
 EOF
 perl -0pi -e "s/__SDK_VERSION__/${sdk_version}/g" "$target_root/README.md"
@@ -283,6 +325,15 @@ rsync -a \
   "$sdk_root/ios/Packages/CoreObjC/" \
   "$target_root/ios/Packages/CoreObjC/"
 
+# The echo canceller's sources, headers, licenses and README; its tests, CMake
+# build (Android's) and vendoring script stay in MentraOS.
+rsync -a \
+  --exclude='/tests/***' \
+  --exclude='/CMakeLists.txt' \
+  --exclude='/third_party/vendor.py' \
+  "$sdk_root/ios/Packages/EchoCanceller/" \
+  "$target_root/ios/Packages/EchoCanceller/"
+
 find "$target_root" -name '.DS_Store' -delete
 
 if [[ "$verify" -eq 1 ]]; then
@@ -290,12 +341,26 @@ if [[ "$verify" -eq 1 ]]; then
     cd "$target_root"
     xcrun swift package describe >/dev/null
     xcrun swift build >/dev/null
-    xcodebuild \
+    # Quiet on success; on failure, show the compiler errors and the end of
+    # the log, which "The following build commands failed" alone doesn't say.
+    build_log=$(mktemp)
+    # Its own DerivedData: the default folder is keyed by this path, which is
+    # the same for every run on a CI Mac, so builds with another Xcode (dev and
+    # staging pin different ones) leave precompiled modules this one can't use.
+    derived_data=$(mktemp -d)
+    if ! xcodebuild \
       -scheme MentraBluetoothSDK \
+      -derivedDataPath "$derived_data" \
       -destination 'generic/platform=iOS' \
       -sdk iphoneos \
       CODE_SIGNING_ALLOWED=NO \
-      build >/dev/null
+      build >"$build_log" 2>&1; then
+      grep -E ' error: |fatal error' "$build_log" | sort -u | head -n 40 >&2 || true
+      tail -n 60 "$build_log" >&2
+      rm -rf "$build_log" "$derived_data"
+      exit 1
+    fi
+    rm -rf "$build_log" "$derived_data"
   )
 fi
 

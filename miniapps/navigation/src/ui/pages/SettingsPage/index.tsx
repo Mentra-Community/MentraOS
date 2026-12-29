@@ -1,12 +1,11 @@
 import type {ReactNode} from "react"
+import {MiniappColumn, MiniappHeader, useSafeArea} from "@mentra/miniapp/ui"
 import {motion} from "motion/react"
 
 import "@/shared/channels"
 import type {UnitSystem, VoiceGuidanceMode} from "@/shared/types"
 import {useNavStore} from "@/ui/store/navStore"
 import {appVersion} from "@/ui/lib/env"
-import {safeHeadingAddPlaces} from "@/ui/components/SafeHeading/SafeHeading"
-import {BackChevronIcon} from "@/ui/components/icons"
 import {toggleDevOverride} from "@/ui/lib/devOverride"
 import {useToast} from "@/ui/components/Toast/Toast"
 
@@ -16,7 +15,7 @@ type Props = {
 
 /**
  * Settings page. Full-screen slide-in panel mirroring AddPlacePage's
- * chrome (back chevron header, native-back-swipe friendly entry
+ * chrome (the header with Back, native-back-swipe friendly entry
  * animation).
  */
 export function SettingsPage({onClose}: Props) {
@@ -24,6 +23,7 @@ export function SettingsPage({onClose}: Props) {
   const voiceGuidanceMode = useNavStore((s) => s.voiceGuidanceMode)
   const capabilities = useNavStore((s) => s.capabilities)
   const toast = useToast()
+  const {insets} = useSafeArea()
 
   // Tap the version number to toggle the dev override (reveals the
   // FloatingDevPanel). Mirrors the classic "tap the build number" gesture.
@@ -55,60 +55,62 @@ export function SettingsPage({onClose}: Props) {
       initial={{x: "100%"}}
       animate={{x: 0}}
       transition={{type: "spring", stiffness: 300, damping: 34, mass: 0.85}}
-      className="[font-synthesis:none] fixed inset-0 z-50 flex flex-col bg-white dark:bg-zinc-950 antialiased overflow-hidden">
-
-      {/* Header */}
-      <div className={`flex items-center gap-3 px-5 ${safeHeadingAddPlaces} pb-5.5`}>
-        <button
-          type="button"
-          onClick={onClose}
-          className="flex items-center justify-center size-9 rounded-full bg-[#0000000A] dark:bg-[#FFFFFF14] shrink-0">
-          <BackChevronIcon />
-        </button>
-        <div className="tracking-[-0.02em] font-sans font-bold text-[#1A1A1A] dark:text-zinc-50 text-3xl/9">Settings</div>
-      </div>
+      className="[font-synthesis:none] fixed inset-0 z-50 flex flex-col bg-white dark:bg-zinc-950 font-sans text-[#1A1A1A] dark:text-zinc-50 antialiased overflow-hidden"
+      style={{
+        paddingTop: insets.top,
+        paddingRight: insets.right,
+        paddingBottom: insets.bottom,
+        paddingLeft: insets.left,
+      }}>
+      <MiniappHeader title="Settings" onBack={onClose} />
 
       <div className="flex-1 overflow-y-auto pb-10">
-        {/* UNITS */}
-        <Section title="UNITS">
-          <div className="flex items-center h-13 px-4 gap-3">
-            <div className="grow tracking-[-0.01em] font-sans text-[#1A1A1A] dark:text-zinc-50 text-sm/4.5">Distance</div>
-            <UnitsToggle value={unitSystem} onChange={setUnits} />
-          </div>
-        </Section>
-
-        <Section title="VOICE GUIDANCE">
-          <div className="flex flex-col px-4 py-3 gap-2.5">
-            <div className="flex items-center gap-3">
+        <MiniappColumn className="pt-2">
+          {/* UNITS */}
+          <Section title="UNITS">
+            <div className="flex items-center h-13 px-4 gap-3">
               <div className="grow tracking-[-0.01em] font-sans text-[#1A1A1A] dark:text-zinc-50 text-sm/4.5">
-                Spoken directions
+                Distance
               </div>
-              <VoiceGuidanceToggle
-                value={voiceGuidanceMode}
-                disabled={!capabilities.hasSpeaker}
-                onChange={setVoiceGuidance}
-              />
+              <UnitsToggle value={unitSystem} onChange={setUnits} />
             </div>
-            <div className="font-sans text-[#0000008C] dark:text-zinc-400 text-xs/4.5">
-              {capabilities.hasSpeaker
-                ? "Essential announces turns, rerouting, and arrival. Full also gives advance notice. Tap Repeat or short-press the glasses button during a trip."
-                : "The connected glasses do not have a speaker."}
-            </div>
-          </div>
-        </Section>
+          </Section>
 
-        {/* ABOUT */}
-        <Section title="ABOUT">
-          <button
-            type="button"
-            onClick={onTapVersion}
-            className="flex items-center h-13 px-4 gap-3 w-full text-left active:bg-[#00000008] dark:active:bg-[#FFFFFF0F]">
-            <div className="grow tracking-[-0.01em] font-sans text-[#1A1A1A] dark:text-zinc-50 text-sm/4.5">Version</div>
-            <div className="tracking-[-0.01em] shrink-0 font-sans text-[#0000008C] dark:text-zinc-400 text-sm/4.5">
-              {appVersion ? `v${appVersion}` : "—"}
+          <Section title="VOICE GUIDANCE">
+            <div className="flex flex-col px-4 py-3 gap-2.5">
+              <div className="flex items-center gap-3">
+                <div className="grow tracking-[-0.01em] font-sans text-[#1A1A1A] dark:text-zinc-50 text-sm/4.5">
+                  Spoken directions
+                </div>
+                <VoiceGuidanceToggle
+                  value={voiceGuidanceMode}
+                  disabled={!capabilities.hasSpeaker}
+                  onChange={setVoiceGuidance}
+                />
+              </div>
+              <div className="font-sans text-[#0000008C] dark:text-zinc-400 text-xs/4.5">
+                {capabilities.hasSpeaker
+                  ? "Essential announces turns, rerouting, and arrival. Full also gives advance notice. Tap Repeat or short-press the glasses button during a trip."
+                  : "The connected glasses do not have a speaker."}
+              </div>
             </div>
-          </button>
-        </Section>
+          </Section>
+
+          {/* ABOUT */}
+          <Section title="ABOUT">
+            <button
+              type="button"
+              onClick={onTapVersion}
+              className="flex items-center h-13 px-4 gap-3 w-full text-left active:bg-[#00000008] dark:active:bg-[#FFFFFF0F]">
+              <div className="grow tracking-[-0.01em] font-sans text-[#1A1A1A] dark:text-zinc-50 text-sm/4.5">
+                Version
+              </div>
+              <div className="tracking-[-0.01em] shrink-0 font-sans text-[#0000008C] dark:text-zinc-400 text-sm/4.5">
+                {appVersion ? `v${appVersion}` : "—"}
+              </div>
+            </button>
+          </Section>
+        </MiniappColumn>
       </div>
     </motion.div>
   )
@@ -119,7 +121,9 @@ function Section({title, children}: {title: string; children: ReactNode}) {
   return (
     <div className="flex flex-col pt-2 gap-2.25 px-5">
       <div className="pl-1">
-        <div className="tracking-[0.06em] font-sans font-semibold text-[#0000008C] dark:text-zinc-400 text-xs/4">{title}</div>
+        <div className="tracking-[0.06em] font-sans font-semibold text-[#0000008C] dark:text-zinc-400 text-xs/4">
+          {title}
+        </div>
       </div>
       <div className="flex flex-col rounded-2xl overflow-clip [box-shadow:#0000000D_0px_0px_0px_1px_inset] bg-[#F6F6F7] dark:bg-zinc-900">
         {children}

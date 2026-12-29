@@ -1,16 +1,17 @@
-import {useScrollToTop} from "@react-navigation/native"
+import {NavigationContext, useScrollToTop} from "expo-router/react-navigation"
 import {StatusBar, StatusBarProps, StatusBarStyle} from "expo-status-bar"
-import {ReactNode, useRef, useState} from "react"
+import {createContext, ReactNode, useContext, useEffect, useMemo, useRef, useState} from "react"
 import {
   KeyboardAvoidingView,
   KeyboardAvoidingViewProps,
   LayoutChangeEvent,
   Platform,
-  ScrollView,
   ScrollViewProps,
   StyleProp,
   View,
   ViewStyle,
+  useWindowDimensions,
+  type ScrollViewInstance,
 } from "react-native"
 import {KeyboardAwareScrollView} from "react-native-keyboard-controller"
 
@@ -19,7 +20,15 @@ import {$styles} from "@/theme"
 import {ExtendedEdge, useSafeAreaInsetsStyle} from "@/utils/useSafeAreaInsetsStyle"
 import {useSaferAreaInsets} from "@/contexts/SaferAreaContext"
 
+import {ColumnBackContext, OverAppContext} from "./columnBack"
+
 export const DEFAULT_BOTTOM_OFFSET = 50
+
+/** The widest a Screen's content gets on a wide window, unless it passes readableWidth={false}. */
+export const READABLE_WIDTH = 672
+
+/** True inside a Screen that already keeps its content clear of the screen's sides. */
+const SidesInsetContext = createContext(false)
 
 interface BaseScreenProps {
   /**
@@ -44,6 +53,18 @@ interface BaseScreenProps {
    * Override the default edges for the safe area.
    */
   safeAreaEdges?: ExtendedEdge[]
+  /**
+   * Keep the content clear of the screen's side insets: a notch in landscape, or a foldable's cover screen with its
+   * status area at the side. Defaults to true. Pass false when the content handles them itself, like a miniapp that
+   * fills the screen and gets the insets. A Screen inside one that already applied them doesn't apply them again.
+   */
+  sideInsets?: boolean
+  /**
+   * On a wide window, like a foldable open or a phone in landscape, keep the content in a centered column of
+   * READABLE_WIDTH points rather than stretching it edge to edge. Defaults to true. Pass false for a screen whose
+   * content uses the whole width itself: the home grid, a camera, a gallery, a video or a miniapp.
+   */
+  readableWidth?: boolean
   /**
    * Skip the automatic Android 3-button nav bar bottom inset.
    * Use when a parent (e.g. tab bar) already handles bottom spacing.
@@ -207,7 +228,7 @@ function ScreenWithScrolling(props: ScreenProps) {
     style,
   } = props as ScrollScreenProps
 
-  const ref = useRef<ScrollView>(null)
+  const ref = useRef<ScrollViewInstance>(null)
 
   const {scrollEnabled, onContentSizeChange, onLayout} = useAutoPreset(props as AutoScreenProps)
 
@@ -244,6 +265,23 @@ function ScreenWithScrolling(props: ScreenProps) {
  * @param {ScreenProps} props - The props for the `Screen` component.
  * @returns {JSX.Element} The rendered `Screen` component.
  */
+/** Whether the screen this is on is the navigator's focused one; true outside a navigator. */
+function useScreenFocused(): boolean {
+  const navigation = useContext(NavigationContext)
+  const [focused, setFocused] = useState(() => navigation?.isFocused() ?? true)
+  useEffect(() => {
+    if (!navigation) return undefined
+    setFocused(navigation.isFocused())
+    const offFocus = navigation.addListener("focus", () => setFocused(true))
+    const offBlur = navigation.addListener("blur", () => setFocused(false))
+    return () => {
+      offFocus()
+      offBlur()
+    }
+  }, [navigation])
+  return focused
+}
+
 export function Screen(props: ScreenProps & {ref?: any; className?: string}) {
   const {
     theme: {colors},
@@ -254,6 +292,8 @@ export function Screen(props: ScreenProps & {ref?: any; className?: string}) {
     KeyboardAvoidingViewProps,
     keyboardOffset = 0,
     safeAreaEdges,
+    sideInsets = true,
+    readableWidth = true,
     extraAndroidInsets,
     StatusBarProps,
     statusBarStyle,
@@ -266,6 +306,24 @@ export function Screen(props: ScreenProps & {ref?: any; className?: string}) {
 
   // on some screens, we need some extra bottom padding on android so buttons look nice:
   const insets = useSaferAreaInsets()
+  const sidesInsetAbove = useContext(SidesInsetContext)
+  const insetSides = sideInsets && !sidesInsetAbove
+  // Tells its Header whether its Back is the side column's now: while this screen, and any around it, is focused.
+  const columnAbove = useContext(ColumnBackContext)
+  const overApp = useContext(OverAppContext)
+  const focused = useScreenFocused()
+  const columnScreen = useMemo(
+    () => ({focused: (columnAbove?.focused ?? true) && focused, over: (columnAbove?.over ?? false) || overApp}),
+    [columnAbove, focused, overApp],
+  )
+  // Only a top-level Screen narrows the content: one inside it is already within the column. The Screen keeps the
+  // full width and its background, and pads its sides instead: a narrower view would let whatever is behind it show.
+  const {width: windowWidth} = useWindowDimensions()
+  const available = windowWidth - (insetSides ? insets.left + insets.right : 0)
+  const columnPadding =
+    readableWidth && !sidesInsetAbove && available > READABLE_WIDTH
+      ? (available - READABLE_WIDTH) / 2 + theme.spacing.s6
+      : 0
   if (Platform.OS === "android" && extraAndroidInsets) {
     // this additional s6 padding is intentional and is what the extraAndroidInsets prop is for
     $containerInsets = {...$containerInsets, paddingBottom: insets.bottom + theme.spacing.s6}
@@ -273,11 +331,21 @@ export function Screen(props: ScreenProps & {ref?: any; className?: string}) {
 
   return (
     // separate view for screenshots:
-    <View className="flex-1" style={[{...$containerInsets}, {backgroundColor: backgroundColor || colors.background}]}>
+    <View
+      className="flex-1"
+      style={[
+        // They're 0 on a phone in portrait.
+        insetSides && {paddingLeft: insets.left, paddingRight: insets.right},
+        {...$containerInsets},
+        {backgroundColor: backgroundColor || colors.background},
+      ]}>
       <View
         ref={ref}
-        className={`flex-1 px-6 ${className ?? ""}`}
-        style={{backgroundColor: backgroundColor || colors.background}}
+        className={`flex-1 ${columnPadding ? "" : "px-6"} ${className ?? ""}`}
+        style={[
+          {backgroundColor: backgroundColor || colors.background},
+          columnPadding > 0 && {paddingHorizontal: columnPadding},
+        ]}
         collapsable={false}
         collapsableChildren={false}>
         <StatusBar style={statusBarStyle || (themeContext === "dark" ? "light" : "dark")} {...StatusBarProps} />
@@ -286,7 +354,15 @@ export function Screen(props: ScreenProps & {ref?: any; className?: string}) {
           keyboardVerticalOffset={keyboardOffset}
           {...KeyboardAvoidingViewProps}
           style={[$styles.flex1, KeyboardAvoidingViewProps?.style]}>
-          {isNonScrolling(props.preset) ? <ScreenWithoutScrolling {...props} /> : <ScreenWithScrolling {...props} />}
+          <SidesInsetContext.Provider value={sidesInsetAbove || insetSides}>
+            <ColumnBackContext.Provider value={columnScreen}>
+              {isNonScrolling(props.preset) ? (
+                <ScreenWithoutScrolling {...props} />
+              ) : (
+                <ScreenWithScrolling {...props} />
+              )}
+            </ColumnBackContext.Provider>
+          </SidesInsetContext.Provider>
         </KeyboardAvoidingView>
         {/* {debugCoreStatusBarEnabled && <CoreStatusBar />} */}
       </View>

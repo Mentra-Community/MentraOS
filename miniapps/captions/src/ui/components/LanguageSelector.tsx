@@ -1,8 +1,9 @@
 import {Search, X, Check} from "lucide-react"
 import type {CSSProperties} from "react"
-import {useState, useEffect} from "react"
+import {useState} from "react"
+import {MiniappColumn} from "@mentra/miniapp/ui"
 
-import {AVAILABLE_LANGUAGES, getLanguageName, getFlagEmoji} from "../lib/languages"
+import {AUTO_DETECT, AVAILABLE_LANGUAGES, getFlagEmoji, getLanguageName} from "../lib/languages"
 
 interface LanguageSelectorProps {
   currentLanguage: string
@@ -21,17 +22,12 @@ export function LanguageSelector({
   onSave,
   onCancel,
 }: LanguageSelectorProps) {
+  // The picker is a draft, seeded once when it opens: the background resends the saved settings whenever the
+  // host re-announces its UI, and those must not undo a pick before Save.
   const [tempLanguage, setTempLanguage] = useState(currentLanguage)
   const [tempHints, setTempHints] = useState<string[]>(currentHints)
   const [searchQuery, setSearchQuery] = useState("")
   const [saving, setSaving] = useState(false)
-
-  // Reset temp state when props change (though this component will likely be mounted/unmounted)
-  useEffect(() => {
-    setTempLanguage(currentLanguage)
-    setTempHints(currentHints)
-    setSearchQuery("")
-  }, [currentLanguage, currentHints])
 
   const handleLanguageClick = (code: string) => {
     if (tempLanguage === code) {
@@ -42,7 +38,7 @@ export function LanguageSelector({
         setTempLanguage(newPrimary)
         setTempHints((prev) => prev.slice(1))
       } else {
-        // Deselecting the last language - go back to Auto mode
+        // Deselecting the last language - back to Auto detect
         setTempLanguage("auto")
       }
     } else if (tempHints.includes(code)) {
@@ -55,6 +51,11 @@ export function LanguageSelector({
       // Selecting new language (as hint)
       setTempHints((prev) => [...prev, code])
     }
+  }
+
+  const autoDetect = () => {
+    setTempLanguage("auto")
+    setTempHints([])
   }
 
   const isSelected = (code: string) => tempLanguage === code || tempHints.includes(code)
@@ -80,7 +81,7 @@ export function LanguageSelector({
   return (
     <div className="flex flex-col h-full bg-zinc-100 dark:bg-zinc-950">
       {/* Header / Selected Chips */}
-      <div className="px-6 py-4 flex flex-col gap-4 shrink-0">
+      <MiniappColumn className="px-6 py-4 flex flex-col gap-4 shrink-0">
         <div className="flex flex-wrap gap-3">
           {/* Primary Language Chip - only show if not auto */}
           {tempLanguage !== "auto" ? (
@@ -88,9 +89,7 @@ export function LanguageSelector({
               className="px-3 py-1.5 rounded-full flex items-center gap-2 shadow-sm"
               style={{backgroundColor: accentColor, color: accentForeground}}>
               <span className="text-lg">{getFlagEmoji(tempLanguage)}</span>
-              <span className="text-sm font-semibold font-['Red_Hat_Display']">
-                {getLanguageName(tempLanguage)}
-              </span>
+              <span className="text-sm font-semibold font-['Inter']">{getLanguageName(tempLanguage)}</span>
               <button
                 onClick={() => handleLanguageClick(tempLanguage)}
                 className="ml-1 p-0.5 rounded-full hover:bg-white/20">
@@ -101,8 +100,8 @@ export function LanguageSelector({
             <div
               className="px-3 py-1.5 rounded-full flex items-center gap-2 shadow-sm"
               style={{backgroundColor: accentColor, color: accentForeground}}>
-              <span className="text-lg">🏳️</span>
-              <span className="text-sm font-semibold font-['Red_Hat_Display']">Auto</span>
+              <span className="text-lg">{AUTO_DETECT.flag}</span>
+              <span className="text-sm font-semibold font-['Inter']">{AUTO_DETECT.label}</span>
             </div>
           )}
 
@@ -113,7 +112,7 @@ export function LanguageSelector({
               className="px-3 py-1.5 rounded-full flex items-center gap-2 shadow-sm"
               style={{backgroundColor: accentColor, color: accentForeground}}>
               <span className="text-lg">{getFlagEmoji(code)}</span>
-              <span className="text-sm font-semibold font-['Red_Hat_Display']">{getLanguageName(code)}</span>
+              <span className="text-sm font-semibold font-['Inter']">{getLanguageName(code)}</span>
               <button onClick={() => handleLanguageClick(code)} className="ml-1 p-0.5 rounded-full hover:bg-white/20">
                 <X className="w-3 h-3" />
               </button>
@@ -131,55 +130,75 @@ export function LanguageSelector({
             placeholder="Search languages"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full py-3 pl-10 pr-4 bg-white dark:bg-zinc-900 rounded-xl text-base text-gray-900 dark:text-zinc-50 placeholder-gray-400 dark:placeholder-zinc-500 focus:outline-none focus:ring-2 font-['Red_Hat_Display'] shadow-sm"
+            className="w-full py-3 pl-10 pr-4 bg-white dark:bg-zinc-900 rounded-xl text-base text-gray-900 dark:text-zinc-50 placeholder-gray-400 dark:placeholder-zinc-500 focus:outline-none focus:ring-2 font-['Inter'] shadow-sm"
             style={{"--tw-ring-color": `${accentColor}80`} as CSSProperties}
           />
         </div>
-      </div>
+      </MiniappColumn>
 
       {/* Language List */}
-      <div className="flex-1 overflow-y-auto min-h-0 px-6 pb-4">
-        <div className="bg-white dark:bg-zinc-900 rounded-2xl shadow-sm overflow-hidden">
-          {filteredLanguages.map((lang) => {
-            const selected = isSelected(lang.code)
-            return (
-              <button
-                key={lang.code}
-                onClick={() => handleLanguageClick(lang.code)}
-                className="w-full px-5 py-4 flex items-center justify-between hover:bg-gray-50 dark:hover:bg-zinc-800 transition-colors border-b border-gray-100 dark:border-zinc-800 last:border-0">
-                <div className="flex items-center gap-4">
-                  <span className="text-2xl overflow-hidden">{getFlagEmoji(lang.code)}</span>
-                  <div className="flex flex-col items-start">
-                    <span className="text-base font-bold text-gray-900 dark:text-zinc-50 font-['Red_Hat_Display']">{lang.name}</span>
-                    {lang.nativeName && (
-                      <span className="text-sm text-gray-500 dark:text-zinc-400 font-['Red_Hat_Display']">{lang.nativeName}</span>
-                    )}
+      <div className="flex-1 overflow-y-auto min-h-0">
+        <MiniappColumn className="px-6 pb-4">
+          <button
+            onClick={autoDetect}
+            className="w-full mb-3 px-5 py-4 flex items-center justify-between bg-white dark:bg-zinc-900 rounded-2xl shadow-sm hover:bg-gray-50 dark:hover:bg-zinc-800 transition-colors">
+            <div className="flex items-center gap-4">
+              <span className="text-2xl overflow-hidden">{AUTO_DETECT.flag}</span>
+              <div className="flex flex-col items-start">
+                <span className="text-base font-bold text-gray-900 dark:text-zinc-50 font-['Inter']">
+                  {AUTO_DETECT.label}
+                </span>
+                <span className="text-sm text-gray-500 dark:text-zinc-400 font-['Inter']">{AUTO_DETECT.detail}</span>
+              </div>
+            </div>
+            {tempLanguage === "auto" && <Check className="w-5 h-5" style={{color: accentColor}} />}
+          </button>
+          <div className="bg-white dark:bg-zinc-900 rounded-2xl shadow-sm overflow-hidden">
+            {filteredLanguages.map((lang) => {
+              const selected = isSelected(lang.code)
+              return (
+                <button
+                  key={lang.code}
+                  onClick={() => handleLanguageClick(lang.code)}
+                  className="w-full px-5 py-4 flex items-center justify-between hover:bg-gray-50 dark:hover:bg-zinc-800 transition-colors border-b border-gray-100 dark:border-zinc-800 last:border-0">
+                  <div className="flex items-center gap-4">
+                    <span className="text-2xl overflow-hidden">{getFlagEmoji(lang.code)}</span>
+                    <div className="flex flex-col items-start">
+                      <span className="text-base font-bold text-gray-900 dark:text-zinc-50 font-['Inter']">
+                        {lang.name}
+                      </span>
+                      {lang.nativeName && (
+                        <span className="text-sm text-gray-500 dark:text-zinc-400 font-['Inter']">
+                          {lang.nativeName}
+                        </span>
+                      )}
+                    </div>
                   </div>
-                </div>
-                {selected && <Check className="w-5 h-5" style={{color: accentColor}} />}
-              </button>
-            )
-          })}
-        </div>
+                  {selected && <Check className="w-5 h-5" style={{color: accentColor}} />}
+                </button>
+              )
+            })}
+          </div>
+        </MiniappColumn>
       </div>
 
       {/* Footer Actions */}
-      <div className="p-6 bg-zinc-100 dark:bg-zinc-950 shrink-0">
-        <div className="flex gap-4">
+      <div className="bg-zinc-100 dark:bg-zinc-950 shrink-0">
+        <MiniappColumn width="button" className="p-6 flex gap-4">
           <button
             onClick={onCancel}
             disabled={saving}
-            className="flex-1 py-3.5 bg-white dark:bg-zinc-900 text-gray-900 dark:text-zinc-50 border border-gray-200 dark:border-zinc-800 rounded-full font-bold text-lg font-['Red_Hat_Display'] shadow-sm hover:bg-gray-50 dark:hover:bg-zinc-800 transition-colors">
+            className="flex-1 py-3.5 bg-white dark:bg-zinc-900 text-gray-900 dark:text-zinc-50 border border-gray-200 dark:border-zinc-800 rounded-full font-bold text-lg font-['Inter'] shadow-sm hover:bg-gray-50 dark:hover:bg-zinc-800 transition-colors">
             Cancel
           </button>
           <button
             onClick={handleSave}
             disabled={saving}
-            className="flex-1 py-3.5 rounded-full font-bold text-lg font-['Red_Hat_Display'] shadow-sm transition-colors disabled:opacity-50"
+            className="flex-1 py-3.5 rounded-full font-bold text-lg font-['Inter'] shadow-sm transition-colors disabled:opacity-50"
             style={{backgroundColor: accentColor, color: accentForeground}}>
             {saving ? "Saving..." : "Save"}
           </button>
-        </div>
+        </MiniappColumn>
       </div>
     </div>
   )

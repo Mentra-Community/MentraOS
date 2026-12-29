@@ -20,6 +20,7 @@ import androidx.core.content.ContextCompat
 import com.mentra.bluetoothsdk.Bridge
 import com.mentra.bluetoothsdk.DeviceManager
 import com.mentra.bluetoothsdk.utils.MicTypes
+import com.mentra.bluetoothsdk.utils.audio.PhoneEchoCanceller
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicBoolean
@@ -50,6 +51,9 @@ class PhoneMic private constructor(private val context: Context) {
         private const val SAMSUNG_MIC_TEST_DELAY_MS = 500L
         private const val MIC_SWITCH_DELAY_MS = 300L // Time for DeviceManager to switch mics
         private const val AUDIO_SOURCE_HOTWORD = 1999
+
+        /** How often the echo canceller's state is logged while it works. */
+        private const val ECHO_STATS_LOG_INTERVAL_MS = 10_000L
     }
 
     // Audio recording components
@@ -241,6 +245,12 @@ class PhoneMic private constructor(private val context: Context) {
             return true
         }
 
+        // Reject unavailable candidates before disturbing the active recorder. DeviceManager
+        // tries these in one ranked pass, so an unsupported HQ profile must not stop HFP.
+        if (mode == MicTypes.BLUETOOTH && !isHighQualityBluetoothAvailable()) return false
+        if (mode == MicTypes.BLUETOOTH_CLASSIC && !audioManager.isBluetoothScoAvailableOffCall) return false
+        if (mode !in listOf(MicTypes.PHONE_INTERNAL, MicTypes.BLUETOOTH_CLASSIC, MicTypes.BLUETOOTH)) return false
+
         // recording with a different mode, so stop recording and start recording with the new mode:
         if (isRecording.get()) {
             Bridge.log(
@@ -256,14 +266,10 @@ class PhoneMic private constructor(private val context: Context) {
             return false
         }
 
-        // Smart debouncing
-        val now = System.currentTimeMillis()
-        if (now - lastModeChangeTime < MODE_CHANGE_DEBOUNCE_MS) {
-            Bridge.log("MIC: Debouncing rapid recording request")
-            return false
-        }
-
-        lastModeChangeTime = System.currentTimeMillis()
+        // Do not debounce ranked candidates: failure must allow the next source to
+        // start immediately. isRecordingWithMode above already makes repeated starts
+        // of the selected source idempotent. The legacy startRecording entry retains
+        // its own debounce for independent recording requests.
 
         // Check for conflicts
         if (isPhoneCallActive) {
@@ -291,20 +297,10 @@ class PhoneMic private constructor(private val context: Context) {
             }
             MicTypes.BLUETOOTH_CLASSIC -> {
                 Bridge.log("MIC: Starting Bluetooth Classic (SCO)")
-                if (!audioManager.isBluetoothScoAvailableOffCall) {
-                    Bridge.log("MIC: Bluetooth SCO not available")
-                    notifyDeviceManager("bt_classic_unavailable", emptyList())
-                    return false
-                }
                 return startRecordingBtClassic()
             }
             MicTypes.BLUETOOTH -> {
                 Bridge.log("MIC: Starting high-quality Bluetooth mic")
-                if (!isHighQualityBluetoothAvailable()) {
-                    Bridge.log("MIC: High-quality Bluetooth not available")
-                    notifyDeviceManager("bt_hq_unavailable", emptyList())
-                    return false
-                }
                 return startRecordingBtHighQuality()
             }
             else -> {
@@ -353,7 +349,9 @@ class PhoneMic private constructor(private val context: Context) {
             // This allows YouTube/Spotify to play normally through speakers
             Bridge.log("MIC: Skipping audio focus request for phone internal mic")
 
-            val success = createAndStartAudioRecord(MediaRecorder.AudioSource.MIC)
+            // The app's own speech from the phone speaker is cancelled in the app (see
+            // PhoneEchoCanceller): no call mode, so other apps' audio is undisturbed.
+            val success = createAndStartAudioRecord(MediaRecorder.AudioSource.MIC, cancelEcho = true)
             if (success) {
                 currentMicMode = MicTypes.PHONE_INTERNAL
                 Bridge.log("MIC: Phone internal mic started successfully")
@@ -540,7 +538,11 @@ class PhoneMic private constructor(private val context: Context) {
         }
     }
 
-    private fun createAndStartAudioRecord(audioSource: Int): Boolean {
+    /**
+     * [cancelEcho]: pass the audio through [PhoneEchoCanceller], for the phone's own mic only; the
+     * glasses' and Bluetooth headsets' mics don't hear the phone speaker.
+     */
+    private fun createAndStartAudioRecord(audioSource: Int, cancelEcho: Boolean = false): Boolean {
         // Calculate buffer size
         val minBufferSize = AudioRecord.getMinBufferSize(SAMPLE_RATE, CHANNEL_CONFIG, AUDIO_FORMAT)
 
@@ -599,8 +601,10 @@ class PhoneMic private constructor(private val context: Context) {
 
         isRecording.set(true)
 
+        if (cancelEcho) PhoneEchoCanceller.setEnabled(true)
+
         // Start recording thread
-        startRecordingThread(bufferSize)
+        startRecordingThread(bufferSize, cancelEcho)
 
         // Notify DeviceManager
         val activeDevice = getActiveInputDevice() ?: "Unknown"
@@ -622,12 +626,18 @@ class PhoneMic private constructor(private val context: Context) {
         return true
     }
 
-    private fun startRecordingThread(bufferSize: Int) {
+    private fun startRecordingThread(bufferSize: Int, cancelEcho: Boolean) {
         recordingThread =
                 Thread {
                     android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO)
 
                     val audioBuffer = ShortArray(bufferSize / 2)
+                    // What the wake-word detector hears: the canceller's output before its suppressor.
+                    val wakeBuffer = if (cancelEcho) ShortArray(audioBuffer.size) else null
+                    // Frames read so far, the position of the next read's first frame.
+                    var framesRead = 0L
+                    val captureTimestamp = AudioTimestamp()
+                    var lastEchoStatsLog = System.currentTimeMillis()
 
                     var unexpectedStopReason: String? = null
 
@@ -649,16 +659,26 @@ class PhoneMic private constructor(private val context: Context) {
                         }
 
                         if (readResult > 0) {
-                            // Convert short array to byte array (16-bit PCM)
-                            val pcmData = ByteArray(readResult * 2)
-                            val byteBuffer = ByteBuffer.wrap(pcmData).order(ByteOrder.LITTLE_ENDIAN)
-
-                            for (i in 0 until readResult) {
-                                byteBuffer.putShort(audioBuffer[i])
+                            if (cancelEcho) {
+                                val captureTimeUs =
+                                        PhoneEchoCanceller.captureTimeUs(
+                                                record,
+                                                framesRead,
+                                                framesRead + readResult,
+                                                captureTimestamp,
+                                        )
+                                PhoneEchoCanceller.processCapture(audioBuffer, readResult, captureTimeUs, wakeBuffer)
+                                val now = System.currentTimeMillis()
+                                if (now - lastEchoStatsLog >= ECHO_STATS_LOG_INTERVAL_MS) {
+                                    lastEchoStatsLog = now
+                                    PhoneEchoCanceller.stats()?.let { Bridge.log("MIC: echo canceller $it") }
+                                }
                             }
+                            framesRead += readResult
 
-                            // Send PCM data to DeviceManager
-                            DeviceManager.getInstance().handlePcm(pcmData)
+                            val pcmData = littleEndianPcm(audioBuffer, readResult)
+                            val wakePcm = wakeBuffer?.let { littleEndianPcm(it, readResult) } ?: pcmData
+                            DeviceManager.getInstance().handlePcm(pcmData, wakePcm)
                         } else if (readResult < 0) {
                             // AudioRecord error (ERROR, ERROR_INVALID_OPERATION, ERROR_BAD_VALUE, ERROR_DEAD_OBJECT)
                             Bridge.log("MIC: AudioRecord.read() returned error: $readResult")
@@ -677,6 +697,14 @@ class PhoneMic private constructor(private val context: Context) {
                             name = "AudioRecordingThread"
                             start()
                         }
+    }
+
+    /** The first [frames] samples as 16-bit little-endian PCM. */
+    private fun littleEndianPcm(samples: ShortArray, frames: Int): ByteArray {
+        val pcm = ByteArray(frames * 2)
+        val buffer = ByteBuffer.wrap(pcm).order(ByteOrder.LITTLE_ENDIAN)
+        for (i in 0 until frames) buffer.putShort(samples[i])
+        return pcm
     }
 
     private fun handleUnexpectedRecordingStop(reason: String) {
@@ -713,6 +741,8 @@ class PhoneMic private constructor(private val context: Context) {
             }
         }
         recordingThread = null
+
+        if (PhoneEchoCanceller.isEnabled) PhoneEchoCanceller.setEnabled(false)
 
         // NOW safe to stop and release - recording thread is no longer reading
         audioRecord?.let { record ->

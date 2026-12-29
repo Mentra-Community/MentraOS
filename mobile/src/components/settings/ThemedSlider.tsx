@@ -1,4 +1,4 @@
-import {useEffect, useRef, useState, useCallback, cloneElement, isValidElement} from "react"
+import {useEffect, useRef, useState, useCallback, cloneElement, isValidElement, type ComponentRef} from "react"
 import {View, ViewStyle, LayoutChangeEvent, TextStyle} from "react-native"
 import {Gesture, GestureDetector} from "react-native-gesture-handler"
 import {runOnJS} from "react-native-reanimated"
@@ -32,7 +32,7 @@ export const ThemedSlider: React.FC<ThemedSliderProps> = ({
   const [sliderWidth, setSliderWidth] = useState(0)
   const [internalValue, setInternalValue] = useState(value)
   const sliderPositionRef = useRef({x: 0, y: 0})
-  const containerRef = useRef<View>(null)
+  const containerRef = useRef<ComponentRef<typeof View>>(null)
 
   const onValueChangeRef = useRef(onValueChange)
   const onSlidingCompleteRef = useRef(onSlidingComplete)

@@ -51,8 +51,14 @@ export function deriveDisplayState(args: {
   besRestartRecovery?: "awaiting" | "complete" | null
   /** Downgrade detour: the reconnected glasses reported exactly the pinned target version. */
   versionChangeConverged?: boolean
+  /** Live 2: the reconnected glasses already run every firmware version this update targets. */
+  targetsReached?: boolean
+  /** Live 2: a step reported finished, but the glasses do not report its target version yet. */
+  versionUnverified?: boolean
   /** True for the whole downgrade (version-change) session. */
   versionChangeSession?: boolean
+  /** Detour wait that began at the firmware's completion, before the glasses' own handoff. */
+  versionChangeAfterReboot?: boolean
 }): DisplayState {
   const {
     otaStatus,
@@ -63,7 +69,10 @@ export function deriveDisplayState(args: {
     apkCompletedViaBuildIncrease,
     besRestartRecovery,
     versionChangeConverged,
+    targetsReached,
+    versionUnverified,
     versionChangeSession,
+    versionChangeAfterReboot,
   } = args
 
   if (errorMsg) return "failed"
@@ -73,6 +82,19 @@ export function deriveDisplayState(args: {
   // a LOWER build so no build-number increase fires). Outranks the stale install
   // status still sitting in the store from before the handoff.
   if (versionChangeConverged) return "complete"
+  // A Live 2 system update reboots into a new image whose ASG may not remember the session, so
+  // the reported versions are the completion signal there, ahead of any stale or idle status.
+  if (targetsReached) return "complete"
+  // A Live 2 completion is the reported version, not the status or the reboot edge: until the
+  // glasses report the target, the step's "complete" means they are still coming back.
+  if (versionUnverified) return otaStatus?.status === "failed" ? "failed" : "restarting"
+
+  // The firmware's terminal status stays in the store across the reboot that applies it; it is
+  // the start of the glasses' own downgrade, not a result.
+  if (versionChangeAfterReboot) {
+    if (otaStatus?.status === "failed") return "failed"
+    return connected ? "updating" : "restarting"
+  }
 
   // A BES reboot destroys or strands the glasses-side OTA session on older
   // clients. Once the phone observed that reboot, stale pre-reboot progress must
@@ -90,6 +112,13 @@ export function deriveDisplayState(args: {
   if (versionChangeSession && otaStatus?.status === "complete" && !isFirmwareComplete) {
     return connected ? "updating" : "disconnected"
   }
+
+  // Download completion is never proof that the BES flash ran or rebooted.
+  const besDownloadComplete =
+    otaStatus?.stepType === "bes" &&
+    otaStatus.phase === "download" &&
+    (otaStatus.status === "complete" || otaStatus.status === "step_complete")
+  if (besDownloadComplete) return connected ? "updating" : "disconnected"
 
   const besTerminal = isBesTerminal(otaStatus, otaProgress)
   if (besTerminal) return "restarting"
@@ -123,10 +152,8 @@ export function deriveDisplayState(args: {
       otaStatus?.stepType === "apk" && (otaStatus?.totalSteps ?? 0) > 1 && otaStatus.status === "step_complete"
     if (apkRebootExpected) return "starting"
 
-    // Legacy-shaped BES download events do not mean a reboot is coming (the flash
-    // has not started); the legacy screen treated that drop as a plain disconnect.
-    const besStatusInFlight =
-      otaStatus?.stepType === "bes" && !(isLegacyShapedOtaStatus(otaStatus) && otaStatus.phase === "download")
+    // A BES download has not started the flash and cannot establish an expected reboot.
+    const besStatusInFlight = otaStatus?.stepType === "bes" && otaStatus.phase === "install"
     const besInFlight = besStatusInFlight || (otaProgress?.currentUpdate === "bes" && otaProgress?.stage === "install")
     if (besInFlight) return "restarting"
 
@@ -141,12 +168,11 @@ export function deriveDisplayState(args: {
 }
 
 function isBesTerminal(otaStatus: OtaStatus | null, otaProgress: OtaProgress | null): boolean {
-  if (otaStatus?.stepType === "bes" && (otaStatus.status === "step_complete" || otaStatus.status === "complete")) {
-    // Legacy-shaped statuses map download FINISHED to "complete" too; only an
-    // install-phase terminal means the BES flash actually ran (WP 8C).
-    if (isLegacyShapedOtaStatus(otaStatus) && otaStatus.phase !== "install") {
-      return false
-    }
+  if (
+    otaStatus?.stepType === "bes" &&
+    otaStatus.phase === "install" &&
+    (otaStatus.status === "step_complete" || otaStatus.status === "complete")
+  ) {
     return true
   }
   if (otaProgress?.currentUpdate === "bes" && otaProgress.stage === "install" && otaProgress.status === "FINISHED") {

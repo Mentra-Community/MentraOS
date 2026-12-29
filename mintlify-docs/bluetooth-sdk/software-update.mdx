@@ -7,7 +7,8 @@ icon: "download"
 Each Bluetooth SDK release has a matching Mentra Live glasses software release. Your mobile app and glasses must use the same release version.
 
 For coordinated releases, the completed release record correlates the exact SDK
-packages, hosted OTA manifest, and portable OTA bundle selected for one release.
+packages and hosted OTA manifest selected for one release. Beta and production
+releases also publish a portable OTA bundle for self-hosted updates.
 
 The latest matching pair is:
 
@@ -55,7 +56,7 @@ iPhone and iPad app.
 
 [{{example-app-download-label}}]({{example-app-url}}).
 
-For another SDK version, open the [Starter Kit releases page](https://github.com/Mentra-Community/Mentra-Bluetooth-SDK-Starter-Kit/releases). Coordinated APKs are grouped by base version; select `mentra-example-react-native-<version>.apk` for the exact SDK version you need.
+For another SDK version, open that version's release on the [MentraOS releases page](https://github.com/Mentra-Community/MentraOS/releases) (`mentra-v<version>`) and select `mentra-example-react-native-<version>.apk` under **Bluetooth example apps**.
 
 ### Complete The Android Installation
 
@@ -129,8 +130,9 @@ Do not reproduce that sequencing with `checkForOtaUpdate()`,
 than 3.1 does not support hotspot OTA. Factory-stock glasses are delivered in
 this state, so their first update must use a Wi-Fi network configured on the
 glasses. After that update installs Mentra Live software 3.1 or newer,
-subsequent updates can use hotspot OTA and the flow should not require glasses
-Wi-Fi.
+subsequent updates use hotspot OTA whenever the glasses advertise the supported
+hotspot OTA capability, even when glasses Wi-Fi is connected. Glasses without
+that capability keep the Wi-Fi update path.
 </Warning>
 
 ## Use The Exact Mentra App OTA Pages
@@ -166,8 +168,11 @@ app already called `engine.start()`, pass `initializeRuntime={false}`.
 The flow checks again after every install pass. It does not finish until the
 ASG client, MTK system software, and BES firmware all match the release
 manifest. On Android, hotspot OTA requires Android 13 or newer. On iOS, it uses
-the app's existing Bluetooth background execution while Mentra Live remains
-connected; it does not add a second keep-alive mechanism.
+the app's Bluetooth background execution and does not add a second keep-alive
+mechanism, so updates continue while the phone is locked. That requires the
+`bluetooth-central` background mode: the SDK's Expo config plugin adds it to
+React Native apps, and native iOS apps declare it as described in
+[Background Operation](/bluetooth-sdk/ios#background-operation).
 
 ## Customize The OTA Pages
 
@@ -202,7 +207,7 @@ export function CustomMentraLiveUpdate({onDone, onSetupWifi}: CustomMentraLiveUp
       <View>
         {state.releaseTransition && (
           <Text>
-            {state.releaseTransition.fromVersion ?? "Current version unknown"} → {state.releaseTransition.toVersion}
+            Version {state.releaseTransition.toVersion}
           </Text>
         )}
         <Button title="Update now" onPress={ota.install} />
@@ -217,6 +222,7 @@ export function CustomMentraLiveUpdate({onDone, onSetupWifi}: CustomMentraLiveUp
       <View>
         <Text>{state.error?.message}</Text>
         {state.canRetry && <Button title="Retry" onPress={ota.retryInstall} />}
+        {state.canDismiss && <Button title="Later" onPress={ota.dismiss} />}
       </View>
     )
   }
@@ -235,12 +241,16 @@ export function CustomMentraLiveUpdate({onDone, onSetupWifi}: CustomMentraLiveUp
 
 `state.releaseTransition` is present when the checked OTA manifest belongs to a
 coordinated Mentra release. `toVersion` is that exact release identity. The
-current `fromVersion` is the ASG client version reported by the glasses and may
-be `null` on older installations, so custom pages should keep an honest unknown
-fallback. When glasses report their coordinated release identity directly,
-Engine can replace this one source-version lookup without changing customer UI
-code. Engine captures the pair before installation and retains it through
-restarts and final verification.
+glasses don't know which release they run (Mentra Live 2 reports each part's
+build, Mentra Live its client's family version), so show `toVersion` alone.
+`fromVersion` is that client version, or `null`; Engine uses it only to pick
+release notes. Engine captures the pair before installation and retains it
+through restarts and final verification.
+
+`state.chainsUpdates` is true only for Mentra Live glasses whose client predates
+the pinned manifest (before 39): one approval can install several updates in
+turn, with restarts between them, so tell the person to keep the glasses
+nearby. Every other update installs once.
 
 The `finishing` screen means the approved session is checking for additional
 required passes. Do not render terminal success or release notes until the

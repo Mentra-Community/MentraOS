@@ -1,0 +1,19 @@
+<!doctype html>
+<html>
+  <body>
+    <button id="hold" type="button">Hold me</button>
+    <p id="said"></p>
+    <script>
+      // Held for half a second, then lifted: a long press. A tap says so instead.
+      const button = document.getElementById("hold")
+      const said = document.getElementById("said")
+      let downAt = 0
+      button.addEventListener("pointerdown", () => (downAt = Date.now()))
+      button.addEventListener("pointerup", () => {
+        said.textContent = Date.now() - downAt >= 500 ? "Held" : "Tapped"
+      })
+      button.addEventListener("click", () => (said.textContent += ", then let go"))
+      mentra.ready()
+    </script>
+  </body>
+</html>

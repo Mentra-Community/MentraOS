@@ -3,6 +3,7 @@ package com.mentra.bluetoothsdk
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
+import java.security.MessageDigest
 import org.json.JSONObject
 
 internal object OtaManifestDefaults {
@@ -21,6 +22,8 @@ internal object OtaManifestDefaults {
         return manifestUrl
     }
 }
+
+internal class ResolvedOtaManifest(val url: String, val manifest: JSONObject)
 
 internal object OtaManifestChecker {
     /**
@@ -51,35 +54,63 @@ internal object OtaManifestChecker {
         return uri.toString()
     }
 
-    fun fetch(otaVersionUrl: String): JSONObject {
-        val connection = URL(otaVersionUrl).openConnection() as HttpURLConnection
+    private fun fetchBytes(url: String): ByteArray {
+        val connection = URL(url).openConnection() as HttpURLConnection
         connection.connectTimeout = 15_000
         connection.readTimeout = 15_000
         connection.requestMethod = "GET"
         return try {
             val status = connection.responseCode
             if (status !in 200..299) {
-                throw BluetoothSdkException("ota_manifest_request_failed", "OTA manifest request failed with HTTP $status for $otaVersionUrl.")
+                throw BluetoothSdkException("ota_manifest_request_failed", "OTA manifest request failed with HTTP $status for $url.")
             }
-            JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
+            connection.inputStream.use { it.readBytes() }
         } finally {
             connection.disconnect()
         }
     }
+
+    /**
+     * Mentra Live's manifest from [otaVersionUrl], and the URL the glasses must get in ota_start,
+     * or null when it names none. Releases pin an OTA index, `{mentra_live: {url, sha256},
+     * mentra_live_2: {...}}`: the manifest is Mentra Live's entry, checked against its sha256.
+     * An index names one model or both and holds nothing else (a PR build's may name Mentra Live 2
+     * alone for a while: no update). Any other file is a manifest itself (an older release, including its
+     * nested mentra_live_2 pointer, a self-hosted bundle, an
+     * override); Mentra Live 2's (`product: "mentra-live-2"`) is not Mentra Live's. The SDK only
+     * updates Mentra Live: its checker reads Mentra Live's keys (ASG APK, MTK, BES).
+     */
+    fun resolve(otaVersionUrl: String, fetch: (String) -> ByteArray = ::fetchBytes): ResolvedOtaManifest? {
+        val file = JSONObject(String(fetch(otaVersionUrl), Charsets.UTF_8))
+        val keys = file.keys().asSequence().toList()
+        val isIndex = keys.any { it in INDEX_MODELS } && keys.all { it == "releaseVersion" || it in INDEX_MODELS }
+        if (!isIndex) {
+            return if (file.optString("product") == "mentra-live-2") null else ResolvedOtaManifest(otaVersionUrl, file)
+        }
+        val entry = file.opt(MODEL_KEY) ?: return null
+        val url = (entry as? JSONObject)?.opt("url") as? String
+        val sha256 = (entry as? JSONObject)?.opt("sha256") as? String
+        if (url == null || !url.startsWith("https://") || sha256 == null || !Regex("[0-9a-f]{64}").matches(sha256)) {
+            throw BluetoothSdkException("invalid_ota_manifest", "OTA index $otaVersionUrl has an invalid $MODEL_KEY entry.")
+        }
+        val bytes = fetch(url)
+        val actual = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        if (actual != sha256) {
+            throw BluetoothSdkException("invalid_ota_manifest", "OTA manifest $url has sha256 $actual, not $sha256.")
+        }
+        return ResolvedOtaManifest(url, JSONObject(String(bytes, Charsets.UTF_8)))
+    }
+
+    private const val MODEL_KEY = "mentra_live"
+    private val INDEX_MODELS = setOf(MODEL_KEY, "mentra_live_2")
 
     fun hasUpdate(
         currentBuildNumber: String,
         currentMtkVersion: String,
         currentBesVersion: String,
         manifest: JSONObject,
-        // Mentra 3.0 is the oldest downgrade-safe target, matching Engine, ASG, and recovery.
-        // Coordinated releases guarantee higher supported ASG builds can downgrade; no source gate is needed.
-        // The shipped floor may increase, never decrease, and must stay aligned across all checkers.
-        // See asg_client/docs/mentra-live-spec.md#ota-and-updates.
-        // An explicit non-positive override still disables downgrades.
-        downgradeFloorVersionCode: Long = 51518114L,
     ): Boolean =
-        hasApkUpdate(currentBuildNumber, manifest, downgradeFloorVersionCode) ||
+        hasApkUpdate(currentBuildNumber, manifest) ||
             hasMtkUpdate(manifest, currentMtkVersion) ||
             hasBesUpdate(manifest.optJSONObject("bes_firmware"), currentBesVersion)
 
@@ -106,7 +137,6 @@ internal object OtaManifestChecker {
     private fun hasApkUpdate(
         currentBuildNumber: String,
         manifest: JSONObject,
-        downgradeFloorVersionCode: Long,
     ): Boolean {
         val currentVersion =
             currentBuildNumber.toLongOrNull()
@@ -137,40 +167,33 @@ internal object OtaManifestChecker {
             }
             return false
         }
-        if (serverVersion > currentVersion) {
-            return true
-        }
         // Exact match: already on the pin, no update.
-        if (serverVersion == currentVersion) {
-            return false
-        }
-        // Downgrade: only actionable at/above the enabled floor; a non-positive floor disables
-        // downgrades (fail closed, matching ASG and the engine).
-        return downgradeFloorVersionCode > 0 && serverVersion >= downgradeFloorVersionCode
+        return serverVersion != currentVersion
     }
 
-    private fun hasMtkUpdate(manifest: JSONObject, currentVersion: String): Boolean {
-        if (currentVersion.isBlank()) return false
-        val current = currentVersion.trim().substringAfterLast('_')
+    private fun normalizeMtk(version: String): String = version.trim().substringAfterLast('_')
+
+    /** The MTK this manifest pins: its full OTA's version, or else the one version its patches all end at. */
+    internal fun mtkTarget(manifest: JSONObject): String? {
+        (manifest.optJSONObject("mtk_full_ota")?.opt("end_firmware") as? String)?.let { return normalizeMtk(it) }
+        var target: String? = null
         val patches = manifest.optJSONArray("mtk_patches")
         for (index in 0 until (patches?.length() ?: 0)) {
-            val patch = patches?.optJSONObject(index) ?: continue
-            val startFirmware = patch.optString("start_firmware", "")
-            if (startFirmware.trim().substringAfterLast('_') == current) return true
+            val end = normalizeMtk(patches?.optJSONObject(index)?.optString("end_firmware", "") ?: "")
+            if (target != null && target != end) return null
+            target = end
         }
-        val full = manifest.optJSONObject("mtk_full_ota") ?: return false
-        val target = (full.opt("end_firmware") as? String)?.trim()?.substringAfterLast('_') ?: return false
-        val pattern = Regex("[0-9]{8}(\\.[0-9]{1,9})?")
-        if (!pattern.matches(current) || !pattern.matches(target)) return false
-        val currentParts = current.split('.').map { it.toLong() }
-        val targetParts = target.split('.').map { it.toLong() }
-        val newer = targetParts[0] > currentParts[0] ||
-            (targetParts[0] == currentParts[0] && targetParts.getOrElse(1) { 0 } > currentParts.getOrElse(1) { 0 })
-        return newer && !full.has("start_firmware") &&
-            Regex("https?://[^/\\s]+/.*").matches(full.optString("url", "")) &&
-            Regex("[a-fA-F0-9]{64}").matches(full.optString("sha256", "")) &&
-            (full.opt("size") is Int || full.opt("size") is Long) &&
-            full.optLong("size", 0) in 1..(1024L * 1024 * 1024)
+        return target
+    }
+
+    /**
+     * Whether the glasses would install the manifest's MTK: it differs from theirs, in either
+     * direction. They take the patch from theirs, or else the full OTA, which installs over any build.
+     */
+    internal fun hasMtkUpdate(manifest: JSONObject, currentVersion: String): Boolean {
+        val current = normalizeMtk(currentVersion)
+        val target = mtkTarget(manifest) ?: return false
+        return Regex("[0-9]{8}(\\.[0-9]{1,9})?").matches(current) && current != target
     }
 
     private fun hasBesUpdate(besFirmware: JSONObject?, currentVersion: String): Boolean {
@@ -180,22 +203,7 @@ internal object OtaManifestChecker {
             throw BluetoothSdkException("invalid_ota_manifest", "OTA manifest bes_firmware.version is missing.")
         }
         if (currentVersion.isBlank()) return true
-        return compareVersions(serverVersion, currentVersion) > 0
-    }
-
-    private fun compareVersions(version1: String, version2: String): Int {
-        if (version1.contains(".") && version2.contains(".")) {
-            val parts1 = version1.split(".")
-            val parts2 = version2.split(".")
-            val maxLength = maxOf(parts1.size, parts2.size)
-            for (index in 0 until maxLength) {
-                val value1 = parts1.getOrNull(index)?.toIntOrNull() ?: 0
-                val value2 = parts2.getOrNull(index)?.toIntOrNull() ?: 0
-                if (value1 != value2) return value1 - value2
-            }
-            return 0
-        }
-        return version1.compareTo(version2)
+        return serverVersion != currentVersion
     }
 
     private fun JSONObject.hasNumber(key: String): Boolean = !isNull(key) && opt(key) is Number

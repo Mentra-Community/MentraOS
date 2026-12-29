@@ -11,11 +11,19 @@ import {
 } from "expo/config-plugins"
 
 import {type BluetoothSdkPluginProps} from "./index"
+import {resolveAnalyticsProps} from "./analyticsProps"
+import {withKotlinVersion} from "./withKotlinVersion"
 
 const META_ANALYTICS_DISABLED = "com.mentra.bluetoothsdk.analytics.disabled"
+const META_ANALYTICS_ENVIRONMENT = "com.mentra.bluetoothsdk.analytics.environment"
 const STALE_META_POSTHOG_API_KEY = "com.mentra.bluetoothsdk.analytics.posthog_api_key"
 const STALE_META_POSTHOG_HOST = "com.mentra.bluetoothsdk.analytics.posthog_host"
-const ANALYTICS_META_NAMES = [META_ANALYTICS_DISABLED, STALE_META_POSTHOG_API_KEY, STALE_META_POSTHOG_HOST]
+const ANALYTICS_META_NAMES = [
+  META_ANALYTICS_DISABLED,
+  META_ANALYTICS_ENVIRONMENT,
+  STALE_META_POSTHOG_API_KEY,
+  STALE_META_POSTHOG_HOST,
+]
 
 function getBluetoothSdkRoot(): string {
   return path.dirname(require.resolve("../../package.json"))
@@ -26,13 +34,15 @@ function toGroovyString(value: string): string {
 }
 
 /**
- * Modify settings.gradle to include lc3Lib and silero modules
+ * Modify settings.gradle to include the lc3Lib module
  */
 function withSettingsGradleModifications(config: any) {
   return withSettingsGradle(config, (config) => {
     let settingsGradle = config.modResults.contents
     const bluetoothSdkRoot = getBluetoothSdkRoot()
-    const bluetoothSdkRootExpression = `System.getenv("MENTRA_BLUETOOTH_SDK_PACKAGE_PATH") ?: ${toGroovyString(bluetoothSdkRoot)}`
+    const bluetoothSdkRootExpression = `System.getenv("MENTRA_BLUETOOTH_SDK_PACKAGE_PATH") ?: ${toGroovyString(
+      bluetoothSdkRoot,
+    )}`
 
     if (!settingsGradle.includes("project(':mentra-bluetooth-sdk').projectDir")) {
       const bluetoothSdkProjectBlock = `
@@ -58,17 +68,19 @@ function withSettingsGradleModifications(config: any) {
   `
     }
 
-    if (!settingsGradle.includes("include ':silero'")) {
+    if (!settingsGradle.includes("include ':glassesMessages'")) {
       settingsGradle += `
-  include ':silero'
+  include ':glassesMessages'
+  project(':glassesMessages').projectDir = new File(${bluetoothSdkRootExpression}, 'android/glassesMessages')
   `
     }
 
-    if (!settingsGradle.includes("project(':silero').projectDir")) {
-      settingsGradle += `
-  project(':silero').projectDir = new File(${bluetoothSdkRootExpression}, 'android/silero')
-  `
-    }
+    // Earlier versions of this plugin added a `:silero` module, which no longer exists. Prebuild
+    // runs without --clean, so remove those lines from an already generated settings.gradle.
+    settingsGradle = settingsGradle
+      .split("\n")
+      .filter((line) => !line.includes("include ':silero'") && !line.includes("project(':silero')"))
+      .join("\n")
 
     config.modResults.contents = settingsGradle
     return config
@@ -94,7 +106,7 @@ function withGradlePropertiesModifications(config: any) {
       if (jvmArgsIndex !== -1) {
         // Append nodePath to existing jvmargs if not already present
         const jvmArgsProp = props[jvmArgsIndex]
-        if (jvmArgsProp.type === "property" && "value" in jvmArgsProp) {
+        if (jvmArgsProp?.type === "property" && "value" in jvmArgsProp) {
           const currentValue = jvmArgsProp.value
           if (!currentValue.includes("-Dorg.gradle.project.nodePath=")) {
             jvmArgsProp.value = `${currentValue} -Dorg.gradle.project.nodePath=${nodePath}`
@@ -160,22 +172,6 @@ function withSherpaOnnxLocalMavenRepo(config: any) {
   })
 }
 
-function resolveAnalyticsProps(props: BluetoothSdkPluginProps | undefined) {
-  const analytics = props?.analytics
-  let disabled: boolean | undefined
-  if (analytics === false) {
-    disabled = true
-  } else if (analytics === true) {
-    disabled = false
-  } else if (typeof analytics === "object" && analytics.enabled !== undefined) {
-    disabled = !analytics.enabled
-  }
-
-  return {
-    disabled,
-  }
-}
-
 function upsertMetaData(application: any, name: string, value: string) {
   application["meta-data"] ??= []
   const existing = application["meta-data"].find((item: any) => item.$?.["android:name"] === name)
@@ -203,12 +199,16 @@ function withAnalyticsManifestMetadata(config: any, props: BluetoothSdkPluginPro
     if (analytics.disabled !== undefined) {
       upsertMetaData(application, META_ANALYTICS_DISABLED, analytics.disabled ? "true" : "false")
     }
+    if (analytics.environment !== undefined) {
+      upsertMetaData(application, META_ANALYTICS_ENVIRONMENT, analytics.environment)
+    }
 
     return config
   })
 }
 
 export const withAndroidConfiguration: ConfigPlugin<BluetoothSdkPluginProps> = (config, props) => {
+  config = withKotlinVersion(config)
   config = withSettingsGradleModifications(config)
   config = withSherpaOnnxLocalMavenRepo(config)
   config = withAnalyticsManifestMetadata(config, props)

@@ -2,10 +2,14 @@ import { ulid } from "ulid";
 import { EnterpriseOrgModel, type EnterpriseOrg } from "../../models/enterprise-org.model";
 import { OemModel } from "../../models/oem.model";
 import { TrustedIssuerModel, type TrustedIssuer } from "../../models/trusted-issuer.model";
+import { isConfiguredOidcTenant } from "../oem.service";
+import { revokePortalSessionsForSource } from "../signin/browser-session.service";
+import { trustedIssuersClosed } from "./trusted-issuers-closed";
 
+/** The Core user acting in the enterprise portal. Enterprise orgs are owned by Core users. */
 export interface EnterpriseUserIdentity {
-  id: string;
-  email: string;
+  mentraUserId: string;
+  email: string | null;
 }
 
 export interface UpsertEnterpriseOrgInput {
@@ -23,7 +27,7 @@ export interface UpsertTrustedIssuerInput {
 
 export class EnterpriseService {
   async getPrimaryOrgForUser(user: EnterpriseUserIdentity) {
-    const org = await EnterpriseOrgModel.findOne({ ownerUserId: user.id })
+    const org = await EnterpriseOrgModel.findOne({ ownerUserId: user.mentraUserId })
       .sort({ createdAt: 1 })
       .lean();
     return org ? serializeEnterpriseOrg(org) : null;
@@ -33,13 +37,13 @@ export class EnterpriseService {
     const displayName = normalizeDisplayName(input.displayName);
     const tenantId = normalizeTenantId(input.tenantId);
     const slug = slugify(displayName);
-    const existing = await EnterpriseOrgModel.findOne({ ownerUserId: user.id }).sort({ createdAt: 1 });
+    const existing = await EnterpriseOrgModel.findOne({ ownerUserId: user.mentraUserId }).sort({ createdAt: 1 });
 
     if (!existing) {
       await assertTenantIdAvailable(tenantId);
       const created = await EnterpriseOrgModel.create({
         enterpriseOrgId: `ent_${ulid()}`,
-        ownerUserId: user.id,
+        ownerUserId: user.mentraUserId,
         tenantId,
         displayName,
         slug: await uniqueSlug(slug),
@@ -70,6 +74,7 @@ export class EnterpriseService {
   }
 
   async upsertTrustedIssuer(user: EnterpriseUserIdentity, input: UpsertTrustedIssuerInput) {
+    assertTrustedIssuersOpen();
     const org = await this.requirePrimaryOrg(user);
     const environmentName = normalizeEnvironmentName(input.environmentName);
     const issuer = normalizeHttpsUrl(input.issuer, "issuer");
@@ -88,7 +93,7 @@ export class EnterpriseService {
     const target = existingEnvironment ?? new TrustedIssuerModel({
       trustedIssuerId: `ti_${ulid()}`,
       enterpriseOrgId: org.id,
-      createdBy: user.id,
+      createdBy: user.mentraUserId,
     });
 
     target.environmentName = environmentName;
@@ -96,18 +101,21 @@ export class EnterpriseService {
     target.jwksUrl = jwksUrl;
     target.subjectClaim = subjectClaim;
     target.enabled = input.enabled ?? true;
-    target.updatedBy = user.id;
+    target.updatedBy = user.mentraUserId;
     await target.save();
     return serializeTrustedIssuer(target.toObject());
   }
 
   async setTrustedIssuerEnabled(user: EnterpriseUserIdentity, trustedIssuerId: string, enabled: boolean) {
+    assertTrustedIssuersOpen();
     const org = await this.requirePrimaryOrg(user);
     const issuer = await TrustedIssuerModel.findOne({ trustedIssuerId, enterpriseOrgId: org.id });
     if (!issuer) throw new EnterpriseServiceError("not_found", "trusted issuer not found", 404);
     issuer.enabled = enabled;
-    issuer.updatedBy = user.id;
+    issuer.updatedBy = user.mentraUserId;
     await issuer.save();
+    // A disabled sign-in source ends its portal sessions.
+    if (!enabled) await revokePortalSessionsForSource(org.tenantId, "trusted_issuer_disabled");
     return serializeTrustedIssuer(issuer.toObject());
   }
 
@@ -122,6 +130,7 @@ export class EnterpriseService {
     algorithms: string[];
     error?: string;
   }> {
+    assertTrustedIssuersOpen();
     const url = normalizeHttpsUrl(jwksUrl, "JWKS URL");
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 5000);
@@ -162,6 +171,11 @@ export class EnterpriseServiceError extends Error {
   }
 }
 
+function assertTrustedIssuersOpen(): void {
+  if (!trustedIssuersClosed()) return;
+  throw new EnterpriseServiceError("trusted_issuers_closed", "Trusted issuers are not available on this deployment", 410);
+}
+
 // Tenant IDs are a single namespace shared with OEMs and the built-in "mentra"
 // tenant. The refresh-time revocation check (assertTenantStillAuthorized in
 // session.service) resolves a tenantId against "mentra" -> OEM -> enterprise in
@@ -173,6 +187,10 @@ const RESERVED_TENANT_IDS = new Set(["mentra"]);
 async function assertTenantIdAvailable(tenantId: string): Promise<void> {
   if (RESERVED_TENANT_IDS.has(tenantId)) {
     throw new EnterpriseServiceError("tenant_id_reserved", "Tenant ID is reserved", 409);
+  }
+  // A deployment OIDC provider's tenant is a sign-in source of its own.
+  if (isConfiguredOidcTenant(tenantId)) {
+    throw new EnterpriseServiceError("tenant_id_taken", "Tenant ID is already registered", 409);
   }
   const [enterprise, oem] = await Promise.all([
     EnterpriseOrgModel.findOne({ tenantId }).lean(),
@@ -246,7 +264,6 @@ function serializeEnterpriseOrg(org: EnterpriseOrg & { createdAt?: Date; updated
   return {
     id: org.enterpriseOrgId,
     ownerUserId: org.ownerUserId,
-    workosOrgId: org.workosOrgId ?? null,
     tenantId: org.tenantId,
     name: org.displayName,
     slug: org.slug,

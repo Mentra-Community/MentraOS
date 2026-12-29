@@ -1,13 +1,11 @@
 {
   "$schema": "./node_modules/@mentra/miniapp-cli/schema/miniapp.schema.json",
   "packageName": "com.mentra.recorder",
-  "version": "1.0.8",
+  "version": "1.3.0",
   "name": "Recorder",
-  "description": "Capture the glasses microphone to a real audio file on your phone — record, play back, and export WAV. A debugging tool for the audio system, built on session.recorder + session.blob.",
+  "description": "Audio recordings using the glasses microphone, backed up to your Mentra account.",
   "icon": "icon.png",
   "type": "background",
-  "sdkVersion": "0.3.0",
-  "minHostVersion": "1.42.0",
   "port": 3170,
   "entry": {
     "background": "background/index.js",
@@ -26,23 +24,63 @@
       "description": "Captures audio from the glasses to record"
     }
   ],
+  "configuration": [
+    {
+      "key": "backendUrl",
+      "type": "url",
+      "label": "Backend",
+      "description": "The Recorder backend, which keeps recordings in the person's Mentra account: a build ships its own as the default, where Mentra's Core reads it to reach Recorder's routed actions.",
+      "default": "${MENTRA_PUBLIC_RECORDER_BACKEND_URL}"
+    },
+    {
+      "key": "backupRecordings",
+      "type": "boolean",
+      "label": "Backup Recordings",
+      "description": "Back up recordings to each person's Mentra account, where they can play them on another phone and their AI clients can read them through the Mentra MCP. Off, recordings stay on the phone.",
+      "default": true,
+      "setBy": [
+        "workspace"
+      ]
+    }
+  ],
   "actions": [
     {
       "id": "start_recording",
-      "description": "Start recording audio from the connected glasses microphone. Use when the user asks to record, capture audio, or begin a voice recording. The recording also captures a live transcript when transcription is available.",
+      "description": "Start recording audio from the connected glasses microphone. Use when the user asks to record, capture audio, or begin a voice recording, and pass title when they name it (\"record this as Standup\"). The recording also captures a live transcript, with when each phrase was said, when transcription is available.",
       "parameters": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "The recording's title, at most 200 characters. Without one it is titled with its start time, e.g. \"Recording — Dec 17, 3:30 PM\"."
+          }
+        }
       },
       "outputSchema": {
         "type": "object",
         "properties": {
-          "status": {"type": "string"},
-          "recordingId": {"type": "string"},
-          "startedAt": {"type": "number"},
-          "paused": {"type": "boolean"}
+          "status": {
+            "type": "string"
+          },
+          "recordingId": {
+            "type": "string"
+          },
+          "startedAt": {
+            "type": "number"
+          },
+          "paused": {
+            "type": "boolean"
+          },
+          "title": {
+            "type": "string"
+          }
         },
-        "required": ["status", "recordingId", "startedAt", "paused"]
+        "required": [
+          "status",
+          "recordingId",
+          "startedAt",
+          "paused"
+        ]
       }
     },
     {
@@ -55,10 +93,181 @@
       "outputSchema": {
         "type": "object",
         "properties": {
-          "status": {"type": "string"},
-          "recording": {"type": ["object", "null"]}
+          "status": {
+            "type": "string"
+          },
+          "recording": {
+            "type": [
+              "object",
+              "null"
+            ]
+          }
         },
-        "required": ["status", "recording"]
+        "required": [
+          "status",
+          "recording"
+        ]
+      }
+    },
+    {
+      "id": "rename_recording",
+      "description": "Give a Recorder recording a new title, the one being recorded included. Use when the user asks to name, rename or retitle a recording. The new title reaches their other phones and AI clients at the next backup.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "recording_id": {
+            "type": "string",
+            "description": "The recording's ID, from start_recording, list_recordings or search_recordings."
+          },
+          "title": {
+            "type": "string",
+            "description": "The new title, at most 200 characters."
+          }
+        },
+        "required": [
+          "recording_id",
+          "title"
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "recording": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "recording"
+        ]
+      }
+    },
+    {
+      "id": "list_recordings",
+      "description": "List the user's Recorder recordings, newest first, with each one's title, start time, duration and the start of its transcript. Use to find a recording, or to see what was recorded in a time range.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "since": {
+            "type": "string",
+            "description": "ISO time: only recordings started at or after it."
+          },
+          "until": {
+            "type": "string",
+            "description": "ISO time: only recordings started before it."
+          },
+          "cursor": {
+            "type": "string",
+            "description": "nextCursor from the previous page."
+          },
+          "limit": {
+            "type": "number",
+            "description": "Recordings per page, at most 50 (default 20)."
+          }
+        }
+      },
+      "outputSchema": {
+        "type": "object",
+        "description": "recordings: [{recordingId, title, startedAt, duration, durationMs, hasTranscript, transcriptPreview}], and nextCursor when there are more."
+      },
+      "route": "/mcp/list_recordings",
+      "access": "read"
+    },
+    {
+      "id": "get_recording",
+      "description": "Get one Recorder recording by its ID: its full transcript and a link to download its audio (a WAV file, good for 15 minutes). Use after list_recordings or search_recordings when the user wants what was said, or the audio itself. Pass timestamps to get the transcript as phrases with when each was said, to answer when something was said or to quote a moment.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "recording_id": {
+            "type": "string",
+            "description": "The recordingId returned by list_recordings or search_recordings."
+          },
+          "timestamps": {
+            "type": "boolean",
+            "description": "Return the transcript as segments [{at, startMs, endMs, text}], at the time into the recording each phrase starts, in place of one text. Recordings made before Recorder kept times have only the text."
+          }
+        },
+        "required": [
+          "recording_id"
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "description": "recordingId, title, startedAt, duration, transcript (cut at 150,000 characters, with transcriptCut) or, with timestamps, segments: [{at, startMs, endMs, text}], and audio: {url, mimeType, bytes, expiresAt}."
+      },
+      "route": "/mcp/get_recording",
+      "access": "read"
+    },
+    {
+      "id": "search_recordings",
+      "description": "Search the user's Recorder recordings for words in their titles and transcripts, newest first, with a snippet of each match. Use when the user asks what was said about something in a recording.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "The words to find; a recording matches when its title or transcript holds every one."
+          },
+          "limit": {
+            "type": "number",
+            "description": "At most 50 (default 10)."
+          }
+        },
+        "required": [
+          "query"
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "description": "recordings: [{recordingId, title, startedAt, duration, snippet, and at and atMs: when in the recording the match is said, if known}], and total."
+      },
+      "route": "/mcp/search_recordings",
+      "access": "read"
+    },
+    {
+      "id": "ui_navigate",
+      "description": "Show one page of Recorder's phone screen, by route. Use when the user asks to see, go to, or change something on a Recorder page, e.g. its settings. Open Recorder first; the page shows once its screen is up. Routes: / recordings (main, home, list, my recordings, all recordings, library, history, saved recordings); /search search (search recordings, find a recording, search my recordings); /recording recording (live recording, current recording, audio, waveform, recording screen); /recording/transcript live transcript (transcript, recording transcript, transcription).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "route": {
+            "type": "string",
+            "enum": [
+              "/",
+              "/search",
+              "/recording",
+              "/recording/transcript"
+            ],
+            "description": "The page's route, from this app's pages."
+          }
+        },
+        "required": [
+          "route"
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "page": {
+            "type": "string"
+          },
+          "route": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "shown",
+              "queued"
+            ],
+            "description": "shown: on screen now; queued: shows when the app's screen opens."
+          }
+        },
+        "required": [
+          "page",
+          "route",
+          "status"
+        ]
       }
     }
   ]

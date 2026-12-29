@@ -1,19 +1,20 @@
 import {Image} from "expo-image"
 import {SquircleView} from "expo-squircle-view"
-import {memo, useEffect, useState} from "react"
+import React, {memo, useEffect, useState} from "react"
 import {ActivityIndicator, StyleProp, StyleSheet, Text, TouchableOpacity, View, ViewStyle} from "react-native"
 import {withUniwind} from "uniwind"
 
 import {Icon} from "@/components/ignite"
 import {DevIcon, DevMiniappBadge} from "@/components/miniapps/DevIcons"
 import {useAppTheme} from "@/contexts/ThemeContext"
+import {translate} from "@/i18n"
+import {blockUpdatingMiniapp} from "@/utils/miniappUpdatingAlert"
 import {
   isRemoteImageSourceFailed,
   markRemoteImageSourceFailed,
   useCachedRemoteImageSource,
 } from "@/hooks/useCachedRemoteImageSource"
 import type {ClientApp} from "@mentra/engine"
-import React from "react"
 
 // Helper to extract style properties for width/height override
 const extractStyleProps = (style: StyleProp<ViewStyle>): Partial<ViewStyle> => {
@@ -47,7 +48,8 @@ const AppIcon = ({app, onClick, style, disableLoader, instant, resolveCachedSour
   const [iconFailed, setIconFailed] = useState(() => isRemoteImageSourceFailed(app.logoUrl))
   const isRemoteLogo =
     typeof app.logoUrl === "string" && (app.logoUrl.startsWith("http://") || app.logoUrl.startsWith("https://"))
-  const imageUri = typeof imageSource === "object" && imageSource !== null && "uri" in imageSource ? imageSource.uri : null
+  const imageUri =
+    typeof imageSource === "object" && imageSource !== null && "uri" in imageSource ? imageSource.uri : null
   const remoteUnavailable = isRemoteLogo && !imageUri
 
   useEffect(() => {
@@ -61,12 +63,30 @@ const AppIcon = ({app, onClick, style, disableLoader, instant, resolveCachedSour
   }
 
   return (
-    <View className={`items-center justify-center ${app.compatibility?.isCompatible ? "" : "opacity-15"}`}>
+    <View
+      // Pairing changes compatibility while Home may be leaving the native
+      // stack. Keep the opacity owner native so dimming does not reparent the
+      // existing icon during that transition (Android Fabric addViewAt).
+      collapsable={false}
+      className={`items-center justify-center ${app.compatibility?.isCompatible ? "" : "opacity-15"}`}>
       <WrapperComponent
-        onPress={onClick}
+        onPress={
+          onClick
+            ? () => {
+                if (!blockUpdatingMiniapp(app.packageName)) onClick()
+              }
+            : undefined
+        }
         activeOpacity={onClick ? 0.7 : undefined}
         style={style}
-        accessibilityLabel={onClick ? `Launch ${app.name}` : undefined}
+        accessibilityLabel={
+          app.updating
+            ? translate("home:miniappUpdatingLabel", {app: app.name})
+            : onClick
+              ? `Launch ${app.name}${app.isMiniappDev ? `, ${translate("home:developmentBuild")}` : ""}`
+              : undefined
+        }
+        accessibilityState={{busy: Boolean(app.updating)}}
         accessibilityRole={onClick ? "button" : undefined}
         className="overflow-hidden">
         <SquircleView
@@ -78,8 +98,12 @@ const AppIcon = ({app, onClick, style, disableLoader, instant, resolveCachedSour
             justifyContent: "center",
             ...iconSize,
           }}>
-          {app.loading && !disableLoader && (
-            <View className="absolute inset-0 justify-center items-center z-10 bg-black/40">
+          {(app.updating || (app.loading && !disableLoader)) && (
+            <View
+              pointerEvents="none"
+              className="absolute inset-0 justify-center items-center z-10 bg-black/40"
+              accessibilityRole="progressbar"
+              accessibilityLabel={app.updating ? translate("home:miniappUpdating") : undefined}>
               <ActivityIndicator size="large" color={theme.colors.palette.white} />
             </View>
           )}
@@ -139,7 +163,7 @@ const AppIcon = ({app, onClick, style, disableLoader, instant, resolveCachedSour
       </WrapperComponent>
       {!app.healthy && (
         <View className="absolute -right-1 -top-1 bg-primary-foreground border-primary-foreground border-1 rounded-full">
-          <Icon name="alert" size={theme.spacing.s4} color={theme.colors.error} />
+          <Icon name="alert-triangle" size={theme.spacing.s4} color={theme.colors.error} />
         </View>
       )}
       {app.isMiniappDev && <DevMiniappBadge />}

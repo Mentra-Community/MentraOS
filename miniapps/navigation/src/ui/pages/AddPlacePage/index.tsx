@@ -1,6 +1,6 @@
 import {useEffect, useRef, useState} from "react"
 import {motion} from "motion/react"
-import {useRpc} from "@mentra/miniapp/ui"
+import {MiniappColumn, MiniappHeader, useRpc, useSafeArea} from "@mentra/miniapp/ui"
 
 import "@/shared/channels"
 import type {Channels} from "@/shared/channels"
@@ -10,8 +10,7 @@ import {registerBackInterceptor, suppressNextRouterPopOnce, clearSuppressNextRou
 import {reverseGeocode} from "@/ui/lib/reverseGeocode"
 import {LocationInput} from "./components/LocationInput/LocationInput"
 import {SuggestionsList} from "./components/SuggestionsList/SuggestionsList"
-import { safeHeadingAddPlaces } from "@/ui/components/SafeHeading/SafeHeading"
-import {BackChevronIcon, HomeIconOutline, WorkIconOutline} from "@/ui/components/icons"
+import {HomeIconOutline, WorkIconOutline} from "@/ui/components/icons"
 
 type Props = {
   /**
@@ -30,6 +29,7 @@ export function AddPlacePage({presetType, onSave, onClose}: Props) {
   const coords = useNavStore((s) => s.coords)
   const autocomplete = useRpc<Channels, "places:autocomplete">("places:autocomplete")
   const details = useRpc<Channels, "places:details">("places:details")
+  const {insets} = useSafeArea()
 
   const presetName = presetType === "home" ? "Home" : presetType === "work" ? "Work" : ""
   const [customName, setCustomName] = useState(presetName)
@@ -335,127 +335,154 @@ export function AddPlacePage({presetType, onSave, onClose}: Props) {
       initial={{x: "100%"}}
       animate={{x: 0}}
       transition={{type: "spring", stiffness: 300, damping: 34, mass: 0.85}}
-      className="[font-synthesis:none] fixed inset-0 z-50 flex flex-col bg-white dark:bg-zinc-950 antialiased overflow-hidden">
+      className="[font-synthesis:none] fixed inset-0 z-50 flex flex-col bg-white dark:bg-zinc-950 font-sans text-[#1A1A1A] dark:text-zinc-50 antialiased overflow-hidden"
+      style={{
+        paddingTop: insets.top,
+        paddingRight: insets.right,
+        paddingBottom: insets.bottom,
+        paddingLeft: insets.left,
+      }}>
+      <MiniappHeader title="Add a place" onBack={onClose} />
 
-      {/* Header */}
-      <div className={`flex items-center gap-3 px-4 ${safeHeadingAddPlaces} pb-4`}>
-        <button
-          type="button"
-          onClick={onClose}
-          className="flex items-center justify-center size-9 rounded-full bg-[#0000000A] dark:bg-[#FFFFFF14] shrink-0">
-          <BackChevronIcon />
-        </button>
-        <div className="text-[32px] tracking-tight leading-none font-sans font-bold text-black dark:text-zinc-50">Add a place</div>
-      </div>    
-
-      <div className="flex-1 overflow-y-auto px-4 pb-28">
-        <LocationInput
-          inputRef={inputRef}
-          query={query}
-          loading={loading}
-          onChange={(v) => { if (selectedPlace) setSelectedPlace(null); setQuery(v) }}
-          onFocus={() => { setFocused(true); if (suggestions.length > 0) setSearchOpen(true) }}
-          onBlur={() => setTimeout(() => { setSearchOpen(false); setFocused(false) }, 150)}
-          onCurrentLocation={useCurrentLocation}
-        />
-        {/* Name (optional) */}
-        <div className="mt-5">
-          <div className="pb-2.5 px-1">
-            <div className="tracking-[0.16em] uppercase font-sans font-semibold text-[#0000008C] dark:text-zinc-400 text-[11px]/3.5">Name (optional)</div>
-          </div>
-          <div className="flex items-center rounded-[18px] py-3.5 px-4 [backdrop-filter:blur(30px)_saturate(180%)] [box-shadow:#FFFFFF80_0px_1px_0px_inset,#00000014_0px_4px_16px] bg-[#FFFFFFA6] dark:bg-[#161619CC] border border-solid border-[#FFFFFF99] dark:border-[#FFFFFF1A]">
-            <input
-              ref={nameInputRef}
-              className="grow shrink basis-0 bg-transparent font-sans text-[#000000E6] dark:text-zinc-50 text-base/5 placeholder-[#0000008C] dark:placeholder-[#FFFFFF8C] focus:outline-none border-none"
-              value={customName}
-              onChange={(e) => {
-                // Auto-capitalize the first letter so "work" → "Work"
-                // and "Home" stays "Home". Saved label and slot
-                // detection both read this value, so capitalizing
-                // here keeps storage + UI consistent.
-                const raw = e.target.value
-                const next = raw.length > 0 ? raw[0].toUpperCase() + raw.slice(1) : raw
-                setCustomName(next)
+      {/* The form, with the suggestions and the Save button over it. */}
+      <div className="relative flex-1 min-h-0">
+        <div className="h-full overflow-y-auto pb-28">
+          <MiniappColumn className="px-4 pt-2">
+            <LocationInput
+              inputRef={inputRef}
+              query={query}
+              loading={loading}
+              onChange={(v) => {
+                if (selectedPlace) setSelectedPlace(null)
+                setQuery(v)
               }}
-              onFocus={() => setNameFocused(true)}
-              // 150ms blur delay mirrors LocationInput: lets a tap on a
-              // dropdown row register as a click before the dropdown
-              // unmounts on blur.
-              onBlur={() => setTimeout(() => setNameFocused(false), 150)}
-              placeholder={presetName || "Place name"}
-              autoComplete="off"
+              onFocus={() => {
+                setFocused(true)
+                if (suggestions.length > 0) setSearchOpen(true)
+              }}
+              onBlur={() =>
+                setTimeout(() => {
+                  setSearchOpen(false)
+                  setFocused(false)
+                }, 150)
+              }
+              onCurrentLocation={useCurrentLocation}
             />
-          </div>
-          {/* Edit-slot dropdown. Only shown on the generic Add-Place
+            {/* Name (optional) */}
+            <div className="mt-5">
+              <div className="pb-2.5 px-1">
+                <div className="tracking-[0.16em] uppercase font-sans font-semibold text-[#0000008C] dark:text-zinc-400 text-[11px]/3.5">
+                  Name (optional)
+                </div>
+              </div>
+              <div className="flex items-center rounded-[18px] py-3.5 px-4 [backdrop-filter:blur(30px)_saturate(180%)] [box-shadow:#FFFFFF80_0px_1px_0px_inset,#00000014_0px_4px_16px] bg-[#FFFFFFA6] dark:bg-[#161619CC] border border-solid border-[#FFFFFF99] dark:border-[#FFFFFF1A]">
+                <input
+                  ref={nameInputRef}
+                  className="grow shrink basis-0 bg-transparent font-sans text-[#000000E6] dark:text-zinc-50 text-base/5 placeholder-[#0000008C] dark:placeholder-[#FFFFFF8C] focus:outline-none border-none"
+                  value={customName}
+                  onChange={(e) => {
+                    // Auto-capitalize the first letter so "work" → "Work"
+                    // and "Home" stays "Home". Saved label and slot
+                    // detection both read this value, so capitalizing
+                    // here keeps storage + UI consistent.
+                    const raw = e.target.value
+                    const next = raw.length > 0 ? raw[0].toUpperCase() + raw.slice(1) : raw
+                    setCustomName(next)
+                  }}
+                  onFocus={() => setNameFocused(true)}
+                  // 150ms blur delay mirrors LocationInput: lets a tap on a
+                  // dropdown row register as a click before the dropdown
+                  // unmounts on blur.
+                  onBlur={() => setTimeout(() => setNameFocused(false), 150)}
+                  placeholder={presetName || "Place name"}
+                  autoComplete="off"
+                />
+              </div>
+              {/* Edit-slot dropdown. Only shown on the generic Add-Place
               flow (no presetType) when the Name input is focused AND
               at least one slot is saved — picking a slot loads its
               address into the location search above so the user can
               edit it. */}
-          {!presetType && nameFocused && (savedHome || savedWork) && (
-            <div className="mt-2 rounded-[18px] bg-white dark:bg-zinc-900 [box-shadow:#00000014_0px_6px_18px,#0000000A_0px_-3px_6px_-3px] overflow-hidden">
-              {savedHome && (
-                <button
-                  type="button"
-                  // onMouseDown fires before the input's blur, so we get
-                  // the click even though blur queues the dropdown to
-                  // close. Same trick the SuggestionsList uses.
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => pickSlot("home")}
-                  className="w-full flex items-center gap-3 px-4 py-3.5 text-left active:bg-[#0000000A] dark:active:bg-[#FFFFFF0F]">
-                  <div className="size-7 rounded-full bg-[#0000000A] dark:bg-[#FFFFFF14] flex items-center justify-center shrink-0">
-                    <HomeIconOutline />
-                  </div>
-                  <div className="grow min-w-0">
-                    <div className="font-sans font-semibold text-[#000000E6] dark:text-zinc-50 text-[15px]/4">Home</div>
-                    <div className="font-sans text-[#0000008C] dark:text-zinc-400 text-[13px]/4 truncate mt-0.5">{savedHome.address || savedHome.name}</div>
-                  </div>
-                </button>
-              )}
-              {savedHome && savedWork && <div className="h-px bg-[#00000014] dark:bg-[#FFFFFF1F] mx-4" />}
-              {savedWork && (
-                <button
-                  type="button"
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => pickSlot("work")}
-                  className="w-full flex items-center gap-3 px-4 py-3.5 text-left active:bg-[#0000000A] dark:active:bg-[#FFFFFF0F]">
-                  <div className="size-7 rounded-full bg-[#0000000A] dark:bg-[#FFFFFF14] flex items-center justify-center shrink-0">
-                    <WorkIconOutline />
-                  </div>
-                  <div className="grow min-w-0">
-                    <div className="font-sans font-semibold text-[#000000E6] dark:text-zinc-50 text-[15px]/4">Work</div>
-                    <div className="font-sans text-[#0000008C] dark:text-zinc-400 text-[13px]/4 truncate mt-0.5">{savedWork.address || savedWork.name}</div>
-                  </div>
-                </button>
+              {!presetType && nameFocused && (savedHome || savedWork) && (
+                <div className="mt-2 rounded-[18px] bg-white dark:bg-zinc-900 [box-shadow:#00000014_0px_6px_18px,#0000000A_0px_-3px_6px_-3px] overflow-hidden">
+                  {savedHome && (
+                    <button
+                      type="button"
+                      // onMouseDown fires before the input's blur, so we get
+                      // the click even though blur queues the dropdown to
+                      // close. Same trick the SuggestionsList uses.
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => pickSlot("home")}
+                      className="w-full flex items-center gap-3 px-4 py-3.5 text-left active:bg-[#0000000A] dark:active:bg-[#FFFFFF0F]">
+                      <div className="size-7 rounded-full bg-[#0000000A] dark:bg-[#FFFFFF14] flex items-center justify-center shrink-0">
+                        <HomeIconOutline />
+                      </div>
+                      <div className="grow min-w-0">
+                        <div className="font-sans font-semibold text-[#000000E6] dark:text-zinc-50 text-[15px]/4">
+                          Home
+                        </div>
+                        <div className="font-sans text-[#0000008C] dark:text-zinc-400 text-[13px]/4 truncate mt-0.5">
+                          {savedHome.address || savedHome.name}
+                        </div>
+                      </div>
+                    </button>
+                  )}
+                  {savedHome && savedWork && <div className="h-px bg-[#00000014] dark:bg-[#FFFFFF1F] mx-4" />}
+                  {savedWork && (
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => pickSlot("work")}
+                      className="w-full flex items-center gap-3 px-4 py-3.5 text-left active:bg-[#0000000A] dark:active:bg-[#FFFFFF0F]">
+                      <div className="size-7 rounded-full bg-[#0000000A] dark:bg-[#FFFFFF14] flex items-center justify-center shrink-0">
+                        <WorkIconOutline />
+                      </div>
+                      <div className="grow min-w-0">
+                        <div className="font-sans font-semibold text-[#000000E6] dark:text-zinc-50 text-[15px]/4">
+                          Work
+                        </div>
+                        <div className="font-sans text-[#0000008C] dark:text-zinc-400 text-[13px]/4 truncate mt-0.5">
+                          {savedWork.address || savedWork.name}
+                        </div>
+                      </div>
+                    </button>
+                  )}
+                </div>
               )}
             </div>
-          )}
+          </MiniappColumn>
         </div>
-      </div>
 
-      <SuggestionsList open={searchOpen} suggestions={suggestions} onPick={pick} />
+        <SuggestionsList open={searchOpen} suggestions={suggestions} onPick={pick} />
 
-      {/* Save button */}
-      <div className="absolute bottom-8 inset-x-4">
-        <button
-          type="button"
-          onClick={() => {
-            if (!selectedPlace) return
-            const trimmedName = customName.trim()
-            // Slot is determined by the final label the user chose, not
-            // by which preset opened the page. Lets the user start in
-            // the "Home" flow and end up saving as "Work" (or vice
-            // versa) by renaming the label. Falls back to the explicit
-            // editingType (when they picked a slot from the dropdown)
-            // so the dedup logic keeps overwriting the right entry.
-            const lower = trimmedName.toLowerCase()
-            const resolvedType: "home" | "work" | undefined =
-              lower === "home" ? "home" : lower === "work" ? "work" : (editingType ?? undefined)
-            onSave(selectedPlace, trimmedName, resolvedType)
-          }}
-          disabled={!selectedPlace}
-          className="h-14 w-full flex items-center justify-center rounded-[28px] px-4 [box-shadow:#00000033_0px_6px_22px] bg-[#1A1A1A] dark:bg-zinc-100 disabled:opacity-40 transition-opacity">
-          <div className="tracking-[-0.005em] font-sans font-semibold text-white dark:text-zinc-900 text-base/5">Save place</div>
-        </button>
+        {/* Save button: 32 points from the foot of the screen, and clear of the home indicator's area. */}
+        <MiniappColumn
+          width="button"
+          className="absolute inset-x-0 px-4"
+          style={{bottom: Math.max(12, 32 - insets.bottom)}}>
+          <button
+            type="button"
+            onClick={() => {
+              if (!selectedPlace) return
+              const trimmedName = customName.trim()
+              // Slot is determined by the final label the user chose, not
+              // by which preset opened the page. Lets the user start in
+              // the "Home" flow and end up saving as "Work" (or vice
+              // versa) by renaming the label. Falls back to the explicit
+              // editingType (when they picked a slot from the dropdown)
+              // so the dedup logic keeps overwriting the right entry.
+              const lower = trimmedName.toLowerCase()
+              const resolvedType: "home" | "work" | undefined =
+                lower === "home" ? "home" : lower === "work" ? "work" : (editingType ?? undefined)
+              onSave(selectedPlace, trimmedName, resolvedType)
+            }}
+            disabled={!selectedPlace}
+            className="h-14 w-full flex items-center justify-center rounded-[28px] px-4 [box-shadow:#00000033_0px_6px_22px] bg-[#1A1A1A] dark:bg-zinc-100 disabled:opacity-40 transition-opacity">
+            <div className="tracking-[-0.005em] font-sans font-semibold text-white dark:text-zinc-900 text-base/5">
+              Save place
+            </div>
+          </button>
+        </MiniappColumn>
       </div>
     </motion.div>
   )

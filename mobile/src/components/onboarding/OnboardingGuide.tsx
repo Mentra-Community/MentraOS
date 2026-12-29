@@ -82,6 +82,13 @@ interface OnboardingGuideProps {
   requiresGlassesConnection?: boolean
 }
 
+/** The step's title block's bottom margin (`mb-4`). */
+const STEP_CONTENT_MARGIN = 16
+/** The row under the media for the step's check (`h-12`). */
+const STEP_CHECK_HEIGHT = 48
+/** The smallest the media gets to fit a short window: past it, the page scrolls. */
+const MIN_MEDIA_SIZE = 160
+
 // Find next video step's source for preloading
 const findNextVideoSource = (steps: OnboardingStep[], fromIndex: number): VideoSource | null => {
   for (let i = fromIndex; i < steps.length; i++) {
@@ -152,6 +159,20 @@ export function OnboardingGuide({
   const nonTransitionVideoFiles = steps.filter((step) => !step.transition)
   const counter = translate("onboarding:stepCounter", {index: uiIndex, total: nonTransitionVideoFiles.length})
   const step = steps[currentIndex]
+
+  // On a short window (iPhone Duo folded, a phone in landscape) a full-width square would push the page past the
+  // screen, and its title would scroll up under the header. A step with nothing under its media sizes the square to
+  // the room left under its title, so the page fits; a step with more to read below it still scrolls.
+  const [scrollHeight, setScrollHeight] = useState(0)
+  const [stepContentHeight, setStepContentHeight] = useState(0)
+  const [mediaWidth, setMediaWidth] = useState(0)
+  const fitsMedia = !step.details && !step.action && !step.bullets && !step.numberedBullets
+  const titleHeight = step.title || step.subtitle || step.info ? stepContentHeight + STEP_CONTENT_MARGIN : 0
+  const mediaRoom = scrollHeight - titleHeight - (step.compactBody ? 0 : STEP_CHECK_HEIGHT)
+  const mediaSize =
+    fitsMedia && scrollHeight > 0 && mediaWidth > 0 && mediaRoom < mediaWidth
+      ? Math.max(MIN_MEDIA_SIZE, mediaRoom)
+      : null
   const isCurrentStepImage = step.type === "image"
   const isCurrentStepVideo = step.type === "video"
 
@@ -617,7 +638,10 @@ export function OnboardingGuide({
     let showPlayer2 = activePlayer === 2 && !showPoster && !exitRequested
     return (
       <>
-        <View className={`absolute top-0 left-0 right-0 bottom-0 ${s.containerClassName}`}>
+        {/* The videos never take touches: on Android, expo-video's VideoView re-sends touches to JS in its own
+            coordinates, so a button drawn over it (the start button on wide screens like a Fold) sees the press
+            leave its bounds and never fires onPress. */}
+        <View pointerEvents="none" className={`absolute top-0 left-0 right-0 bottom-0 ${s.containerClassName}`}>
           <VideoView
             player={player1}
             style={{
@@ -630,7 +654,7 @@ export function OnboardingGuide({
             onFirstFrameRender={() => {}}
           />
         </View>
-        <View className={`absolute top-0 left-0 right-0 bottom-0 ${s.containerClassName}`}>
+        <View pointerEvents="none" className={`absolute top-0 left-0 right-0 bottom-0 ${s.containerClassName}`}>
           <VideoView
             player={player2}
             style={{
@@ -675,6 +699,7 @@ export function OnboardingGuide({
       <>
         <View className="relative flex-col w-full">
           <View
+            pointerEvents="none"
             className={`flex flex-row w-full z-100 px-20 bg-chart-4/20 rounded-lg ${
               Platform.OS === "ios" ? "absolute" : ""
             }`}>
@@ -920,6 +945,8 @@ export function OnboardingGuide({
     return (
       <View
         id="step-content"
+        testID="onboarding-step-content"
+        onLayout={(event) => setStepContentHeight(event.nativeEvent.layout.height)}
         className={`flex mb-4 pt-3 gap-3 w-full justify-start ${step.compactHeader ? "" : "h-34"}`}>
         {step.title && (
           <Text
@@ -1038,16 +1065,26 @@ export function OnboardingGuide({
             onLeftPress={handleClose}
           />
         )}
-        <ScrollView id="top" className="flex-1 -mx-6 px-6">
+        <ScrollView
+          id="top"
+          testID="onboarding-scroll"
+          className="flex-1 -mx-6 px-6"
+          onLayout={(event) => setScrollHeight(event.nativeEvent.layout.height)}>
           {showContent && renderStepContent()}
-          <View className={step.compactBody ? "" : "-mx-6"}>
+          <View
+            className={step.compactBody ? "" : "-mx-6"}
+            testID="onboarding-media-row"
+            onLayout={(event) => setMediaWidth(event.nativeEvent.layout.width)}>
+            {/* The media clips what it draws: the video player that isn't showing waits one width to the right
+                (renderComposedVideo), and where the square is narrower than the page (a short window, an iPad) it
+                would otherwise show beside it. */}
             <Animated.View
               className="relative"
-              style={{
-                width: "100%",
-                aspectRatio: 1,
-                opacity: fadeOpacity,
-              }}>
+              testID="onboarding-media"
+              style={[
+                {width: "100%", aspectRatio: 1, opacity: fadeOpacity, overflow: "hidden"},
+                mediaSize !== null && {width: mediaSize, alignSelf: "center"},
+              ]}>
               {renderContent()}
             </Animated.View>
             {showReplayButton && isCurrentStepVideo && (

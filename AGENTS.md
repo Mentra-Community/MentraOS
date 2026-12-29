@@ -10,9 +10,22 @@ MentraOS is an open source operating system, app store, and development framewor
 - Mobile app: `mobile` (React Native with native modules)
 - Android logic: `android_core`
 - iOS native module: `mobile/ios`
-- Backend & web portals: `cloud-v2` (Core, Runtime, Cloud Client, CLI, admin, console, and portal)
+- Backend & web portals: `cloud-v2` (Core, Runtime, Cloud Client, CLI, admin portal and sign-in site)
 - Android-based smart glasses client: `asg_client` (uses `android_core` as a library)
-- Mentra Miniapp Store and Developer Console: `cloud-v2/websites/`
+- Websites: `cloud-v2/websites/` (admin portal, sign-in site). The workspace portal (Mentra Portal), the Mentra Miniapp Store and Mentra Console are separate, closed-source sites; Core serves the workspace portal's API (`/api/portal/*`).
+
+### Established iOS behavior
+
+- The Mentra App already supports screen-off and background operation using its
+  Bluetooth background mode infrastructure. See `UIBackgroundModes` in
+  `mobile/app.config.ts`.
+- Bulk gallery transfers over the glasses' SoftAP already work in the background
+  on iOS. Reuse the existing gallery and local network transport paths, including
+  `mobile/modules/engine/src/services/asg/localNetworkTransport.ts`.
+- Treat these as established product behavior when planning streaming features.
+  Do not infer that iOS SoftAP or background operation is structurally impossible
+  from generic platform restrictions or older spike notes. Investigate the new
+  media pipeline and its routing requirements against the existing implementation.
 
 ## Monorepo Structure
 
@@ -24,7 +37,18 @@ Consult module-specific AGENTS.md when working within that module.
 
 ## Project Structure & Module Organization
 
-Core client app lives in `mobile/` (Expo React Native). Backend services, the Cloud Client, protocol package, CLI, web portals, and cloud tests live in `cloud-v2/`. The local Mentra Miniapp SDK is `mobile/modules/miniapp/`; developer tooling is in `sdk/`. Platform SDKs are in `mobile/modules/bluetooth-sdk/` and `sdk_ios/`; hardware tooling lives in `mcu_client/`. Public Mintlify docs live in `mintlify-docs/`; notes and plans live in `agents/` and `notes/` — see [`notes/README.md`](notes/README.md) for the specs/plans convention.
+Core client app lives in `mobile/` (Expo React Native). Backend services, the Cloud Client, protocol package, CLI, web portals, and cloud tests live in `cloud-v2/`. The local Mentra Miniapp SDK is `mobile/modules/miniapp/`; developer tooling is in `sdk/`. Platform SDKs are in `mobile/modules/bluetooth-sdk/` and `sdk_ios/`; hardware tooling lives in `mcu_client/`. Example apps for integrators embedding `@mentra/bluetooth-sdk` and `@mentra/engine`, and the reference miniapp built with the Mentra Miniapp SDK (`examples/miniapp/`), live in `examples/` (see [`examples/README.md`](examples/README.md)). Public Mintlify docs live in `mintlify-docs/`; notes and plans live in `agents/` and `notes/` — see [`notes/README.md`](notes/README.md) for the specs/plans convention.
+
+Changing a Miniapp SDK request (`mobile/modules/miniapp/src/protocol.ts`): a request whose arguments, fields or answer change gets a new name (`..._v2`), because the Mentra App lists the names it implements and the SDK refuses any other. There are no API levels, but there is a minimum version: `mentra-miniapp` writes the SDK's release into each build as `minHostVersion`, and the Mentra App checks it at install, update and launch. A new request type also needs an entry in `REQUEST_LIMITS` (`mobile/modules/engine/src/services/MiniappRequests.ts`), which says how long the app may take to answer it. See "Compatibility" in [`sdk/README.md`](sdk/README.md).
+
+First-party miniapps and their backends also live in `miniapps/`. All of those
+miniapps are part of this repository's source scope, for example
+`com.mentra.captions` in `miniapps/captions/`.
+Package identifiers can be found in `miniapps/**/miniapp.json`; the surrounding
+component directories contain backend and deployment files. A separate backend
+hostname does not imply a separate repository or third-party ownership.
+The external first-party miniapp repositories are listed under
+"Related Miniapp Repositories" below; their source can be private.
 
 ## Build Commands
 
@@ -58,7 +82,7 @@ validates the public Maven artifact dependency shape.
 - Dev: `bun run dev`
 - Type check: `bun run typecheck`
 - Test: `bun run test`
-- Web portals: `bun run dev:console`, `bun run dev:admin`, or `bun run dev:portal`
+- Web portals: `bun run dev:admin` or `bun run dev:portal`
 
 ## Prerequisites
 
@@ -66,11 +90,11 @@ validates the public Maven artifact dependency shape.
 
 - **macOS or Linux** (recommended for mobile development) - Windows has known issues with this project
 - Use **nvm** (Node Version Manager) to manage Node.js versions
-- **Node.js 20.x** (recommended version)
+- **Node.js 22.x** (recommended version)
 
 ### Required Software
 
-- Node.js ^18.18.0 || >=20.0.0 (20.x recommended)
+- Node.js ^22.13.0 || ^24.3.0 || >=26.0.0 (22.x recommended; Expo SDK 58 requires it)
 - nvm (Node Version Manager - highly recommended)
 - npm/yarn/bun (bun preferred)
 - Android Studio (for Android development)
@@ -130,7 +154,17 @@ validates the public Maven artifact dependency shape.
 
 ## Testing Guidelines
 
-Cloud V2 services use Bun tests via `cd cloud-v2 && bun run test`; add suites in `cloud-v2/tests/` or beside the relevant package code and mock external providers. Mobile UI logic uses Jest (`bun test`, `bun test:watch`) with files colocated in `mobile/test/` and snapshots beside components. Device flows rely on Maestro (`bun test:maestro`), so update scripts whenever navigation or pairing shifts. Features touching pairing, BLE, or transcription need unit coverage plus an end-to-end path.
+Cloud V2 services use Bun tests via `cd cloud-v2 && bun run test`; add suites in `cloud-v2/tests/` or beside the relevant package code and mock external providers. Mobile UI logic uses Jest (`bun test`, `bun test:watch`) with files colocated in `mobile/test/` and snapshots beside components. Features touching pairing, BLE, or transcription need unit coverage plus an end-to-end path.
+
+## GitHub Actions runners
+
+When adding or editing GitHub Actions workflows, use the
+[`configure-workflow-runners` skill](.agents/skills/configure-workflow-runners/SKILL.md).
+In the Mentra monorepo, Linux jobs run on its own EC2 runners; in this
+repository's own workflows, on GitHub-hosted `ubuntu-latest`, never on
+Mentra's own runners; macOS jobs run on the office Mac mini's self-hosted
+runners. In the monorepo, do not add GitHub-hosted Linux runners unless the
+user explicitly requests an exception. Apply this to reusable workflows and runner matrices too.
 
 ## Commit & Pull Request Guidelines
 
@@ -141,6 +175,16 @@ Write imperative, present-tense commit subjects (e.g., "Add BLE retry delay") an
 Do not add `Co-Authored-By:` trailers that name AI assistants (Claude, Codex, Copilot, etc.) to commit messages. Do not include "Generated with" or similar attribution lines (e.g., `🤖 Generated with [Claude Code]`) in commit messages or PR descriptions. Commits and PRs should reflect the human author responsible for the change; the tools used to produce it are not part of the durable record.
 
 ## Environment & Security Notes
+
+When a feature or deployment needs a new or changed backend environment variable,
+use [manage-cloud-env](.agents/skills/manage-cloud-env/SKILL.md), including for
+first-party miniapps and their external repositories. Doppler is the source of
+truth. Put environment-independent settings in a shared inheritable config;
+keep environment-specific values in child configs. Check or establish the native
+Doppler-to-Porter connection before writing settings. Porter application overrides
+are a last resort, never the default workaround for a missing key or broken sync.
+Create a Doppler project and a shared parent when onboarding a deployment that
+has neither, even if it initially has only one deployment environment.
 
 Cloud V2 services require local environment configuration; use `cloud-v2/scripts/setup.ts` and keep secrets out of the repository. Mobile secrets belong in `mobile/app.config.ts` or the secure config service—avoid committing device-specific tokens. Rebuild native projects after modifying BLE or camera modules to keep generated code in sync, and install Java 17, Android Studio, Xcode, Docker, and Bun/Node before the first build.
 
@@ -164,9 +208,11 @@ Automated ransomware scanners actively target exposed MongoDB instances. Use Mon
 ### Related Miniapp Repositories
 
 - [Mentra Notes Miniapp](https://github.com/Mentra-Community/Mentra-Notes-Miniapp)
+- [Mentra Call Miniapp](https://github.com/Mentra-Community/Mentra-Call)
 - [Livestreamer Miniapp](https://github.com/Mentra-Community/Livestreamer-Miniapp)
 - [Mentra AI Miniapp](https://github.com/Mentra-Community/Mentra-AI-Miniapp)
 - [Mentra Enterprise Miniapp](https://github.com/Mentra-Community/Mentra-Enterprise-Miniapp)
+- [Merge Miniapp](https://github.com/Mentra-Community/Merge-Miniapp) (`com.mentra.merge`)
 
 If a MentraOS PR also requires changes to one of the external miniapps above, or
 you are otherwise asked to change one of those miniapps:
@@ -175,34 +221,23 @@ you are otherwise asked to change one of those miniapps:
    branch if it is already available locally.
 2. Make the changes in the external miniapp repository, bump its version, and
    push the changes directly to that repository's `main` branch.
-3. Package the updated miniapp as a ZIP archive.
-4. Add the new ZIP archive to `mobile/assets/miniapps/` in the MentraOS
-   monorepo so the external miniapp update is included in the MentraOS mobile
-   PR.
+3. Publish the new version to Mentra's miniapp hosts. The Mentra App bundles
+   no miniapps: it installs and updates them from its deployment's host.
 
 ## Bug Report Logs
 
-Bug reports and feedback filed from the Mentra App land in the Cloud V2 reports system. Report ids look like `rep_01...` and appear in the reports Slack notifications and in the admin console's Incident system page (admin.mentraglass.com).
+Use [the investigate-incident skill](.agents/skills/investigate-incident/SKILL.md)
+for report IDs and incident Slack links. In the Mentra monorepo,
+`scripts/get-logs report <rep_id>` wraps the script below and gathers the
+glasses', phones' and lab runs' logs too.
 
-1. Get the report id (from Slack, the admin console, or the user)
-2. Fetch it: `./scripts/fetch-incident-logs.sh {reportId}` — downloads `report.json` plus every artifact into `./incident-logs/{reportId}/`
-3. Requires `MENTRA_ADMIN_TOKEN` in your environment: an org API key (`msk_...`) whose synthetic email is allowlisted via `CLOUD_CORE_ADMIN_EMAILS`, or a WorkOS access token of an admin user
-4. Without an environment override, the script tries prod, dev, then staging and reports which backend succeeded. Use `--env prod|dev|staging` or `MENTRA_CORE_URL` to target one backend explicitly.
-
-What you get:
-
-- `report.json` - Full report document: `kind` (bug/feedback/automatic), `trigger`, `report` (actual/expected behavior, severity, contact email), `feedback`, `context` (phone/glasses/app state snapshot), artifact metadata, and asset rows
-- `NN-logs-{source}.json` - Log bundles uploaded by the devices (e.g. phone, glasses), each `{entries: [{timestamp, level, message, source?}]}`
-- `NN-screenshot-phone-*.{png,jpg}` - Screenshots attached by the user
-
-Other modes: `--json` prints the raw report JSON to stdout (no downloads); `--list [--kind ...] [--status ...] [--limit N]` lists recent reports.
-
-Example:
+Bug reports, feedback and automatic reports land in the Cloud V2 reports system, with ids like `rep_01...`.
 
 ```bash
-export MENTRA_ADMIN_TOKEN=msk_your-admin-key
-./scripts/fetch-incident-logs.sh rep_01JZWY3V8N0F2E9GQ4T6KXH5RD
+./scripts/fetch-incident-logs.sh rep_01JZWY3V8N0F2E9GQ4T6KXH5RD --env staging
 ```
+
+It saves `report.json` and every artifact (`NN-logs-<source>.json`, each `{entries: [{timestamp, level, message, source?}]}`, and screenshots) in `./incident-logs/<reportId>/`. Each environment has its own operator key with incident read, from its admin dashboard: `MENTRA_PROD_ADMIN_TOKEN` (admin.mentraglass.com), `MENTRA_STAGING_ADMIN_TOKEN` (admin.staging.mentraglass.com), `MENTRA_DEV_ADMIN_TOKEN` (admin.dev.mentraglass.com); `MENTRA_ADMIN_TOKEN` is the fallback. Without `--env` it tries every environment it has a key for. A failure prints the exact fix: a 404 means the report is on another environment. `--json` prints the report only; `--list` lists recent reports.
 
 ## Mentra Live BES firmware (sibling repo)
 
@@ -215,3 +250,4 @@ After **every** BES firmware source change, run the OTA sanity gates in that rep
 - Mintlify docs: `/mintlify-docs/`
 - Architecture specs, design docs, and working notes: `/notes/` (convention: [`notes/README.md`](notes/README.md))
 - Module-specific implementation details: See module-specific `AGENTS.md` files
+- Teams calling (ACS) native pipeline, end to end: [`mobile/modules/acs-meeting/README.md`](mobile/modules/acs-meeting/README.md), with the shared transport in [`mobile/modules/glasses-media/README.md`](mobile/modules/glasses-media/README.md)

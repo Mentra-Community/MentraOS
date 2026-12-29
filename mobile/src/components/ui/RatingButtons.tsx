@@ -12,6 +12,8 @@ export interface RatingButtonsProps {
   style?: ViewStyle
 }
 
+const RATING_BUTTON_HEIGHT = 56
+
 export function RatingButtons({value, onValueChange, min = 1, max = 5, style}: RatingButtonsProps) {
   const {themed} = useAppTheme()
 
@@ -42,9 +44,10 @@ const $button: (selected: boolean) => ThemedStyle<ViewStyle> =
   (selected) =>
   ({colors}) => ({
     flex: 1,
-    aspectRatio: 1,
+    // A fixed height, not a square: on a wide window five squares would each be as tall as they are wide.
+    height: RATING_BUTTON_HEIGHT,
     minWidth: 44,
-    borderRadius: 22,
+    borderRadius: RATING_BUTTON_HEIGHT / 2,
     alignItems: "center",
     justifyContent: "center",
     backgroundColor: selected ? colors.primary : colors.background,

@@ -1,4 +1,4 @@
-import {Capabilities, DeviceTypes, HardwareRequirement, HardwareRequirementLevel, HardwareType, simulatedGlasses} from "../../types"
+import {type Capabilities, DeviceTypes, type HardwareRequirement, HardwareRequirementLevel, HardwareType, simulatedGlasses} from "../../types"
 
 /**
  * Result of a hardware compatibility check
@@ -8,6 +8,26 @@ export interface CompatibilityResult {
   missingRequired: HardwareRequirement[]
   missingOptional: HardwareRequirement[]
   warnings: string[]
+}
+
+/** What a miniapp brings to the check beyond its requirements. */
+export interface CompatibilityOptions {
+  /**
+   * It declares `PHONE_CAMERA`: its photos come from the phone's camera when the glasses have none, so a camera
+   * requirement doesn't keep it off them.
+   */
+  phoneCamera?: boolean
+}
+
+/** Whether a manifest's `permissions` (strings or `{type}` entries) declare `PHONE_CAMERA`. */
+export function declaresPhoneCamera(permissions: unknown): boolean {
+  return (
+    Array.isArray(permissions) &&
+    permissions.some(
+      (permission) =>
+        permission === "PHONE_CAMERA" || (permission as {type?: unknown} | null)?.type === "PHONE_CAMERA",
+    )
+  )
 }
 
 /**
@@ -23,6 +43,7 @@ export class HardwareCompatibility {
   static checkCompatibility(
     hardwareRequirements: HardwareRequirement[],
     capabilities: Capabilities | null,
+    options: CompatibilityOptions = {},
   ): CompatibilityResult {
     const result: CompatibilityResult = {
       isCompatible: true,
@@ -43,7 +64,9 @@ export class HardwareCompatibility {
 
     // Check each hardware requirement
     for (const requirement of hardwareRequirements) {
-      const hasHardware = this.checkHardwareAvailable(requirement.type, capabilities!)
+      const hasHardware =
+        (requirement.type === HardwareType.CAMERA && options.phoneCamera === true) ||
+        this.checkHardwareAvailable(requirement.type, capabilities!)
       if (!hasHardware) {
         if (requirement.level === HardwareRequirementLevel.REQUIRED) {
           result.missingRequired.push(requirement)

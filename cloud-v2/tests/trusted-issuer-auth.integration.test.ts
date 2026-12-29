@@ -7,19 +7,25 @@
  *     (enterpriseOrgId, env), fetches the JWKS, and pins iss before minting
  *   - lookup misses, env mismatches, and iss mismatches are rejected
  *   - a token with no tenantId claim falls through to the legacy OEM path
+ *   - hosted Core has no trusted issuers
  *
  * A local HTTP server serves the issuer's JWKS so Core's remote-JWKS fetcher has
  * a real endpoint. Signing uses node:crypto Ed25519 directly (the root tests dir
- * can't resolve jose). Prereq: a running Mongo (override via MONGO_URL). The test
- * wipes its own collections — do NOT point it at a real database.
+ * can't resolve jose).
  *
- * Run: `bun test tests/trusted-issuer-auth.integration.test.ts`
+ * Safety: the test connects through `localTestMongoUrl` (loopback only, random
+ * database name, ignores `MONGO_URL`) and asserts the live connection is on
+ * that database before any destructive call. It clears its collections before
+ * each case and drops the database in `afterAll`, only if the check passed.
+ *
+ * Run: `CLOUD_V2_TEST_MONGO_URL=mongodb://127.0.0.1:27017 bun test tests/trusted-issuer-auth.integration.test.ts`
  */
 
 import crypto from "node:crypto";
 import http from "node:http";
 import {
   afterAll,
+  afterEach,
   beforeAll,
   beforeEach,
   describe,
@@ -41,7 +47,6 @@ import {
     nodePub.export({ type: "spki", format: "pem" }).toString(),
   );
   process.env.REFRESH_TOKEN_PEPPER ??= "test-pepper-not-for-production";
-  process.env.MONGO_URL ??= "mongodb://127.0.0.1:27017/mentra-cloud-v2-test";
 }
 
 // eslint-disable-next-line import/first
@@ -57,22 +62,34 @@ import { UserModel } from "../packages/core/src/models/user.model";
 import { RefreshTokenModel } from "../packages/core/src/models/refresh-token.model";
 import { SeenJtiModel } from "../packages/core/src/models/seen-jti.model";
 import { RevokedJtiModel } from "../packages/core/src/models/revoked-jti.model";
+import { resetCoreKeyCaches } from "./support/key-caches";
+import { assertConnectedTo, localTestMongoUrl } from "./support/local-mongo";
+import { applyEnv } from "./support/signin-harness";
 
 const TENANT_ID = "acme";
 const ENV = "sandbox";
 const ISSUER = "https://auth.acme.example/sandbox";
 const KID = "acme-key-1";
 
+const databaseUrl = localTestMongoUrl("trusted-issuer-auth");
+// Set only once the live connection is confirmed to be our random database;
+// every destructive call is gated on it.
+let verified = false;
 let coreApp: ReturnType<typeof createApp>;
 let issuerPrivateKey: crypto.KeyObject;
 let issuerPublicJwk: Record<string, unknown>;
 let jwksServer: http.Server;
 let jwksUrl: string;
+let restoreEnv: () => void = () => {};
 
 const b64url = (input: Buffer | string) => Buffer.from(input).toString("base64url");
 
 beforeAll(async () => {
-  await connectMongo(process.env.MONGO_URL!);
+  // This suite's keys were set when the file loaded; a suite before it may have cached its own.
+  resetCoreKeyCaches();
+  await connectMongo(databaseUrl);
+  assertConnectedTo(databaseUrl, UserModel.db.name);
+  verified = true;
   await Promise.all([
     EnterpriseOrgModel.syncIndexes(),
     TrustedIssuerModel.syncIndexes(),
@@ -106,10 +123,18 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await new Promise<void>(resolve => jwksServer.close(() => resolve()));
+  if (verified && UserModel.db.readyState === 1) {
+    assertConnectedTo(databaseUrl, UserModel.db.name);
+    await UserModel.db.dropDatabase();
+  }
   await disconnectMongo();
+  resetCoreKeyCaches();
 });
 
 beforeEach(async () => {
+  // These run as a Private Cloud.
+  restoreEnv = applyEnv({ CLOUD_CORE_SUPABASE_ISSUER: undefined });
+  assertConnectedTo(databaseUrl, UserModel.db.name);
   await Promise.all([
     EnterpriseOrgModel.deleteMany({ tenantId: /^acme/ }),
     TrustedIssuerModel.deleteMany({ issuer: /^https:\/\/auth\.acme\.example/ }),
@@ -141,6 +166,8 @@ beforeEach(async () => {
     createdBy: "user_acme_owner",
   });
 });
+
+afterEach(() => restoreEnv());
 
 describe("enterprise trusted-issuer token exchange", () => {
   test("happy path: tenantId + env routes, iss pinned, tokens minted", async () => {
@@ -204,6 +231,34 @@ describe("enterprise trusted-issuer token exchange", () => {
 
     const res = await refresh(exchanged.refresh_token);
     expect(res.status).toBe(401);
+  });
+});
+
+describe("hosted Core, without trusted issuers", () => {
+  const close = () => {
+    process.env.CLOUD_CORE_SUPABASE_ISSUER = "https://hosted.supabase.example/auth/v1";
+  };
+
+  test("the token exchange answers 401", async () => {
+    close();
+    const res = await exchange(mintEnterpriseJwt({}));
+    expect(res.status).toBe(401);
+    expect(await UserModel.countDocuments({})).toBe(0);
+    expect(await RefreshTokenModel.countDocuments({})).toBe(0);
+  });
+
+  test("a refresh answers 401", async () => {
+    const { refresh_token } = (await (await exchange(mintEnterpriseJwt({}))).json()) as { refresh_token: string };
+    expect(refresh_token).toBeTruthy();
+    close();
+    expect((await refresh(refresh_token)).status).toBe(401);
+  });
+
+  test("the org and the issuer stay as they were", async () => {
+    close();
+    await exchange(mintEnterpriseJwt({}));
+    expect((await EnterpriseOrgModel.findOne({ tenantId: TENANT_ID }).lean())?.status).toBe("active");
+    expect((await TrustedIssuerModel.findOne({ issuer: ISSUER }).lean())?.enabled).toBe(true);
   });
 });
 

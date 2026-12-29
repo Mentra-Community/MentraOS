@@ -7,7 +7,7 @@ class DashboardContentFormatterTest {
     @Test
     fun emptyContentReturnsStatusHeaderOnly() {
         assertEquals(
-            "\$TIME12$ \$DATE$ \$GBATT$ \$CONNECTION_STATUS$",
+            "\$TIME12$ \$DATE$ \$GBATT$",
             DashboardContentFormatter.template(""),
         )
     }
@@ -15,7 +15,7 @@ class DashboardContentFormatterTest {
     @Test
     fun nonEmptyContentIsAppendedExactlyOnNextLine() {
         assertEquals(
-            "\$TIME12$ \$DATE$ \$GBATT$ \$CONNECTION_STATUS$\n  Next meeting\nRoom 2  ",
+            "\$TIME12$ \$DATE$ \$GBATT$\n  Next meeting\nRoom 2  ",
             DashboardContentFormatter.template("  Next meeting\nRoom 2  "),
         )
     }
@@ -23,7 +23,7 @@ class DashboardContentFormatterTest {
     @Test
     fun leadingNewlineKeepsOptionalBlankRow() {
         assertEquals(
-            "\$TIME12$ \$DATE$ \$GBATT$ \$CONNECTION_STATUS$\n\nNext meeting",
+            "\$TIME12$ \$DATE$ \$GBATT$\n\nNext meeting",
             DashboardContentFormatter.template("\nNext meeting"),
         )
     }

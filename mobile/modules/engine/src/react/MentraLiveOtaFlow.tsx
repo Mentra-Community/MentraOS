@@ -1,7 +1,9 @@
 /* eslint-disable react-native/no-raw-text -- BodyText and PercentText are local Text wrappers. */
-import React, {useMemo} from "react"
+import React, {useEffect, useMemo, useRef} from "react"
 import {
   ActivityIndicator,
+  BackHandler,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -14,11 +16,15 @@ import {useMarkdown, type MarkedStyles, type useMarkdownHookOptions} from "react
 import {SafeAreaView} from "react-native-safe-area-context"
 import Svg, {Path, Rect} from "react-native-svg"
 
+import type {OtaInstallPart} from "../services/OtaInstallCoordinator"
+import {OTA_ERROR_ENGLISH_COPY} from "../services/OtaErrorMapping"
 import {
   MINIMUM_OTA_BATTERY_LEVEL,
   useMentraLiveOta,
   type MentraLiveOtaController,
+  type MentraLiveOtaError,
   type MentraLiveOtaFlowPage,
+  type MentraLiveOtaState,
 } from "./useMentraLiveOta"
 
 export type {MentraLiveOtaFlowPage} from "./useMentraLiveOta"
@@ -42,12 +48,17 @@ export type MentraLiveOtaFlowProps = {
   initialPage?: MentraLiveOtaFlowPage
   /** Start the OTA-only projections. Full Engine hosts should pass false. */
   initializeRuntime?: boolean
-  /** Called after the final check or when the user leaves an optional update. */
+  /** Called after the final check or when the user leaves an update, or its failure. */
   onFinished: () => void
   /** Host-owned Wi-Fi setup for glasses that do not support hotspot OTA. */
   onOpenWifiSetup: () => void
   /** Lets a host coordinate its global connection overlay with OTA progress and firmware restarts. */
   onFirmwareRestartingChange?: (restarting: boolean, progressActive: boolean) => void
+  /**
+   * Whether Android Back is this flow's own: on Update Failed it leaves, as Later does. A host that
+   * shows other screens over the flow, such as its Wi-Fi setup, passes false while they cover it.
+   */
+  handlesBack?: boolean
   /** Enables the existing developer-only escape hatches. */
   allowDevSkip?: boolean
   /** Enables the existing super-mode interrupted-session escape hatch. */
@@ -70,53 +81,56 @@ const DEFAULT_THEME: MentraLiveOtaFlowTheme = {
 }
 
 const ENGLISH_COPY: Record<string, string> = {
-  "ota:downloadingToPhone": "Downloading update to phone...",
-  "ota:startingGlassesHotspot": "Starting glasses hotspot...",
-  "ota:connectingPhoneToGlasses": "Connecting phone to glasses...",
-  "ota:startingHotspotUpdate": "Starting update...",
-  "ota:transferringToGlasses": "Transferring update to glasses...",
-  "ota:installingOnGlasses": "Installing update on glasses...",
+  "ota:downloadingToPhone": "Downloading update to phone…",
+  "ota:startingGlassesHotspot": "Starting glasses hotspot…",
+  "ota:connectingPhoneToGlasses": "Connecting phone to glasses…",
+  "ota:connectingPhoneWifiHint": "Make sure your phone’s Wi-Fi is on.",
+  "ota:startingHotspotUpdate": "Starting update…",
+  "ota:transferringToGlasses": "Transferring update to glasses…",
+  "ota:installingOnGlasses": "Installing update on glasses…",
   "ota:componentApk": "Glasses software",
   "ota:componentMtk": "System firmware",
   "ota:componentBes": "Bluetooth firmware",
   "ota:updateFile": "File {{current}} of {{total}} · {{component}}",
-  "ota:updatePart": "Update {{current}} of {{total}} · {{component}}",
-  "ota:phoneFileProgress": "Each file downloads separately. Progress is for the current file.",
-  "ota:transferFileProgress": "Progress is for this file’s transfer from your phone.",
+  "ota:partWaiting": "Waiting",
+  "ota:partPreparing": "Getting ready…",
+  "ota:partDownloadingToPhone": "To phone: {{done}}/{{total}} MB",
+  "ota:partInstalling": "Installing…",
+  "ota:partDone": "Done",
+  "ota:partFailed": "Failed",
 
   "common:continue": "Continue",
   "common:done": "Done",
   "ota:checkingForUpdates": "Checking for updates",
   "ota:checkingForUpdatesMessage":
-    "Connected devices will perform automatic updates. Automatic updates can be disabled in Device Settings",
+    "Connected devices will perform automatic updates. Automatic updates can be disabled in Device Settings.",
   "ota:finishingUpdate": "Finishing your update",
   "ota:checkingAdditionalUpdates": "Checking whether your glasses need any additional updates.",
   "ota:updateAvailable": "{{deviceName}} Update Available",
   "ota:batteryRequiredTitle": "Charge {{deviceName}} to Update",
   "ota:batteryRequiredMessage":
-    "{{deviceName}} is currently at {{batteryLevel}}%. Charge it to at least {{minimumBatteryLevel}}% before updating.",
+    "{{deviceName}} is currently at {{batteryLevel}}% battery. Charge it to at least {{minimumBatteryLevel}}% before updating.",
   "ota:batteryRequiredLiveUpdate": "This screen will update automatically as the battery charges.",
-  "ota:updateConnectWifi": "Connect your {{deviceName}} to WiFi to install the update.",
-  "ota:wifiRequiredTitle": "WiFi Needed for Update",
-  "ota:updateDescription":
-    "A new update is available for your glasses. We recommend updating now for the best experience.",
+  "ota:updateConnectWifi": "Connect your {{deviceName}} to Wi-Fi to install the update.",
+  "ota:wifiRequiredTitle": "Wi-Fi Needed for Update",
   "ota:updateSequenceMessage":
     "Your glasses may install more than one update and restart several times. Keep them nearby until finished.",
-  "ota:releaseTransition": "{{fromVersion}} → {{toVersion}}",
-  "ota:releaseTransitionUnknown": "Current version unknown → {{toVersion}}",
+  "ota:offeredVersion": "Version {{version}}",
   "ota:updatedToVersion": "Updated to {{version}}",
   "ota:downgradeAvailable": "{{deviceName}} Version Change Required",
   "ota:downgradeDescription":
     "This app requires an earlier glasses software version. Your photos and videos will be preserved, but glasses settings will be reset and restored automatically after the change.",
   "ota:updateNow": "Update Now",
-  "ota:setupWifi": "Setup WiFi",
+  "ota:setupWifi": "Set up Wi-Fi",
   "ota:updateLater": "Later",
   "ota:updateComplete": "Update complete",
   "ota:whatsNew": "What's new",
-  "ota:upToDate": "Up To Date",
+  "ota:upToDate": "Up to Date",
   "ota:devBuild": "Development Build",
   "ota:devBuildNoOta":
     "This mobile app is a development build, so automatic glasses updates are disabled. Use the developer settings manifest override to update them manually.",
+  "ota:unsupportedModel": "Updates Not Supported Yet",
+  "ota:unsupportedModelNoOta": "Updates for this glasses model are not supported in this app version yet.",
   "ota:unofficialClient": "Updates Blocked",
   "ota:unofficialClientNoOta":
     "Your glasses are running a sideloaded client, so updates are blocked. Restore the stock client to update them.",
@@ -125,10 +139,13 @@ const ENGLISH_COPY: Record<string, string> = {
   "ota:noUpdatesAvailable": "Your glasses are running the latest version.",
   "ota:checkFailed": "Check Failed",
   "ota:checkFailedMessage": "Couldn't check for updates. Please check your connection and try again.",
+  "ota:versionInfoFailedMessage":
+    "Couldn't read the glasses software versions. Keep the glasses connected and try again.",
   "ota:updateInfoUnavailable": "Update Info Unavailable",
   "ota:updateInfoUnavailableMessage":
     "Update information for this version of the app is unavailable. Please check the app store for a newer version of the Mentra App.",
-  "ota:downgradeDuration": "Your glasses will restart twice — this may take up to 2 minutes.",
+  "ota:downgradeDuration":
+    "Changing versions can take several minutes. Keep your glasses nearby while they install and reconnect.",
   "ota:versionChangeRestarting": "Installing a different version…",
   "ota:versionChangeVerifying": "Verifying your glasses…",
   "ota:versionChangeKeepNearby": "Keep your glasses nearby and connected. They will restart on their own.",
@@ -142,6 +159,8 @@ const ENGLISH_COPY: Record<string, string> = {
   "ota:versionChangeFirmwarePassComplete": "Firmware updated",
   "ota:versionChangeFirmwarePassCompleteMessage":
     "Your glasses restarted with new firmware. One more step: they'll now continue to the required version.",
+  "ota:updateFailed": "Update Failed",
+  ...OTA_ERROR_ENGLISH_COPY,
 }
 
 const componentCopyKey = {
@@ -150,8 +169,17 @@ const componentCopyKey = {
   bes: "ota:componentBes",
 } as const
 
+/**
+ * Copy for the failed screen: the translated copy key when the failure maps to one,
+ * otherwise the engine's English message (phone-side watchdog and preflight text).
+ */
+function failureMessage(error: MentraLiveOtaError | null, translate: MentraLiveOtaFlowTranslate): string {
+  if (!error) return translate("ota:errorGeneric")
+  return error.copyKey ? translate(error.copyKey) : error.message
+}
+
 function defaultTranslate(key: string, options?: Record<string, string>): string {
-  let value = ENGLISH_COPY[key] ?? key
+  let value = Object.prototype.hasOwnProperty.call(ENGLISH_COPY, key) ? ENGLISH_COPY[key] : key
   for (const [name, replacement] of Object.entries(options ?? {})) {
     value = value.replaceAll(`{{${name}}}`, replacement)
   }
@@ -161,6 +189,7 @@ function defaultTranslate(key: string, options?: Record<string, string>): string
 export function MentraLiveOtaFlow({
   allowDevSkip = typeof __DEV__ !== "undefined" && __DEV__,
   deviceName = "Mentra Live",
+  handlesBack = true,
   initialPage = "check",
   initializeRuntime = true,
   onFinished,
@@ -173,13 +202,71 @@ export function MentraLiveOtaFlow({
 }: MentraLiveOtaFlowProps) {
   const colors = useMemo(() => ({...DEFAULT_THEME, ...theme}), [theme])
   const controller = useMentraLiveOta({
+    allowDevSkip,
     initialPage,
     initializeRuntime,
     onFinished,
     onFirmwareRestartingChange,
     onOpenWifiSetup,
   })
+  const leavesOnBack = handlesBack && controller.state.screen === "failed" && controller.state.canDismiss
+  const dismissRef = useRef(controller.dismiss)
+  dismissRef.current = controller.dismiss
+  useEffect(() => {
+    if (!leavesOnBack) return
+    // Android Back leaves a failed update as its Later does; the app's host otherwise locks Back here.
+    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+      dismissRef.current()
+      return true
+    })
+    return () => subscription.remove()
+  }, [leavesOnBack])
 
+  return <OtaFlowFrame {...{allowDevSkip, colors, controller, deviceName, style, superMode, translate}} />
+}
+
+type OtaFlowFrameProps = {
+  allowDevSkip: boolean
+  colors: MentraLiveOtaFlowTheme
+  controller: MentraLiveOtaController
+  deviceName: string
+  style?: StyleProp<ViewStyle>
+  superMode: boolean
+  translate: MentraLiveOtaFlowTranslate
+}
+
+const previewAction = () => {}
+
+/** Renders the real OTA pages without mounting the runtime hook or performing any actions. */
+export function MentraLiveOtaPreview({
+  state,
+  deviceName = "Mentra Live",
+  theme,
+  translate = defaultTranslate,
+}: Pick<MentraLiveOtaFlowProps, "deviceName" | "theme" | "translate"> & {state: MentraLiveOtaState}) {
+  return (
+    <OtaFlowFrame
+      allowDevSkip={false}
+      colors={{...DEFAULT_THEME, ...theme}}
+      controller={{
+        state,
+        check: previewAction,
+        retryCheck: previewAction,
+        install: previewAction,
+        retryInstall: previewAction,
+        finish: previewAction,
+        dismiss: previewAction,
+        discard: previewAction,
+        openWifiSetup: previewAction,
+      }}
+      deviceName={deviceName}
+      superMode={false}
+      translate={translate}
+    />
+  )
+}
+
+function OtaFlowFrame({allowDevSkip, colors, controller, deviceName, style, superMode, translate}: OtaFlowFrameProps) {
   return (
     <SafeAreaView style={[styles.safeArea, {backgroundColor: colors.background}, style]}>
       <View style={styles.header}>
@@ -283,7 +370,7 @@ function OtaFlowContent({
           <>
             <FlowButton
               colors={colors}
-              disabled={!state.wifiStatusKnown}
+              disabled={state.screen === "wifi_required" ? !state.wifiStatusKnown : !state.canInstall}
               label={translate(state.screen === "wifi_required" ? "ota:setupWifi" : "ota:updateNow")}
               onPress={state.screen === "wifi_required" ? controller.openWifiSetup : controller.install}
             />
@@ -296,21 +383,18 @@ function OtaFlowContent({
           </>
         }>
         {state.releaseTransition ? (
+          // The target release only: the glasses don't know which release they run (Mentra Live 2
+          // reports per-part builds, Mentra Live its client's family version), so there is no "from".
           <BodyText colors={colors}>
-            {state.releaseTransition.fromVersion
-              ? translate("ota:releaseTransition", {
-                  fromVersion: state.releaseTransition.fromVersion,
-                  toVersion: state.releaseTransition.toVersion,
-                })
-              : translate("ota:releaseTransitionUnknown", {toVersion: state.releaseTransition.toVersion})}
+            {translate("ota:offeredVersion", {version: state.releaseTransition.toVersion})}
           </BodyText>
         ) : null}
-        <BodyText colors={colors}>
-          {state.screen === "wifi_required"
-            ? translate("ota:updateConnectWifi", {deviceName})
-            : translate(state.versionChange ? "ota:downgradeDescription" : "ota:updateDescription")}
-        </BodyText>
-        <BodyText colors={colors}>{translate("ota:updateSequenceMessage")}</BodyText>
+        {state.screen === "wifi_required" ? (
+          <BodyText colors={colors}>{translate("ota:updateConnectWifi", {deviceName})}</BodyText>
+        ) : state.versionChange ? (
+          <BodyText colors={colors}>{translate("ota:downgradeDescription")}</BodyText>
+        ) : null}
+        {state.chainsUpdates ? <BodyText colors={colors}>{translate("ota:updateSequenceMessage")}</BodyText> : null}
       </FlowPage>
     )
   }
@@ -323,6 +407,18 @@ function OtaFlowContent({
         icon="settings"
         title={translate("ota:devBuild")}>
         <BodyText colors={colors}>{translate("ota:devBuildNoOta")}</BodyText>
+      </FlowPage>
+    )
+  }
+
+  if (state.screen === "unsupported_model") {
+    return (
+      <FlowPage
+        actions={<FlowButton colors={colors} label={translate("common:continue")} onPress={controller.finish} />}
+        colors={colors}
+        icon="settings"
+        title={translate("ota:unsupportedModel")}>
+        <BodyText colors={colors}>{translate("ota:unsupportedModelNoOta")}</BodyText>
       </FlowPage>
     )
   }
@@ -394,7 +490,7 @@ function OtaFlowContent({
         colors={colors}
         icon="alert"
         title={translate("ota:checkFailed")}>
-        <BodyText colors={colors}>{translate("ota:checkFailedMessage")}</BodyText>
+        <BodyText colors={colors}>{failureMessage(state.error, translate)}</BodyText>
       </FlowPage>
     )
   }
@@ -440,10 +536,11 @@ function OtaFlowContent({
           <PercentText colors={colors} percent={state.hotspotArtifactPercent} />
         ) : null}
         <ActivityIndicator size="large" color={colors.foreground} />
-        {state.hotspotPhase === "downloading" ? (
-          <BodyText colors={colors}>{translate("ota:phoneFileProgress")}</BodyText>
+        {/* iOS cannot read the Wi-Fi radio, and a join with Wi-Fi off can wait without failing. */}
+        {state.hotspotPhase === "joining_hotspot" && Platform.OS === "ios" ? (
+          <BodyText colors={colors}>{translate("ota:connectingPhoneWifiHint")}</BodyText>
         ) : null}
-        <BodyText colors={colors}>Do not disconnect your glasses</BodyText>
+        <BodyText colors={colors}>Do not disconnect your glasses.</BodyText>
       </FlowPage>
     )
   }
@@ -453,43 +550,13 @@ function OtaFlowContent({
     const title = hotspot
       ? translate(state.phase === "download" ? "ota:transferringToGlasses" : "ota:installingOnGlasses")
       : state.phase === "download"
-        ? "Downloading..."
-        : "Installing..."
-    const component = state.step ? translate(componentCopyKey[state.step]) : null
-    const hasStepCount =
-      state.currentStep !== null &&
-      state.totalSteps !== null &&
-      state.currentStep > 0 &&
-      state.currentStep <= state.totalSteps
+        ? "Downloading…"
+        : "Installing…"
     return (
       <FlowPage colors={colors} icon="download" title={title}>
-        {hotspot && component ? (
-          <BodyText colors={colors}>
-            {hasStepCount
-              ? translate("ota:updatePart", {
-                  current: String(state.currentStep),
-                  total: String(state.totalSteps),
-                  component,
-                })
-              : component}
-          </BodyText>
-        ) : null}
-        {state.installingApkOnly ? (
-          <ActivityIndicator size="large" color={colors.foreground} />
-        ) : (
-          <>
-            <PercentText colors={colors} percent={state.progress ?? 0} />
-            <View style={[styles.progressTrack, {backgroundColor: colors.border}]}>
-              <View
-                style={[styles.progressFill, {backgroundColor: colors.primary, width: `${state.progress ?? 0}%`}]}
-              />
-            </View>
-          </>
-        )}
-        <BodyText colors={colors}>Do not disconnect your glasses</BodyText>
-        {hotspot && state.phase === "download" ? (
-          <BodyText colors={colors}>{translate("ota:transferFileProgress")}</BodyText>
-        ) : null}
+        {state.installingApkOnly ? <ActivityIndicator size="large" color={colors.foreground} /> : null}
+        <PartList colors={colors} parts={state.parts} translate={translate} />
+        <BodyText colors={colors}>Do not disconnect your glasses.</BodyText>
         {state.versionChange && state.phase === "install" ? (
           <BodyText colors={colors}>{translate("ota:downgradeDuration")}</BodyText>
         ) : null}
@@ -501,6 +568,7 @@ function OtaFlowContent({
     return (
       <FlowPage colors={colors} icon="download" title={translate("ota:restartingGlasses", {deviceName})}>
         <ActivityIndicator size="large" color={colors.foreground} />
+        <PartList colors={colors} parts={state.parts} translate={translate} />
         <BodyText colors={colors}>{translate("ota:restartingGlassesMessage")}</BodyText>
         <BodyText colors={colors}>{translate("ota:restartingGlassesAutomatic")}</BodyText>
       </FlowPage>
@@ -553,14 +621,19 @@ function OtaFlowContent({
               onPress={state.canRetry ? controller.retryInstall : controller.finish}
             />
             {state.canOpenWifiSetup ? (
-              <FlowButton colors={colors} label="Change WiFi" onPress={controller.openWifiSetup} secondary />
+              <FlowButton colors={colors} label="Change Wi-Fi" onPress={controller.openWifiSetup} secondary />
+            ) : null}
+            {/* Later leaves for Home, as the offer's Later does: for an optional update, or any in a developer build. */}
+            {state.canDismiss ? (
+              <FlowButton colors={colors} label={translate("ota:updateLater")} onPress={controller.dismiss} secondary />
             ) : null}
           </>
         }
         colors={colors}
         icon="alert"
-        title="Update Failed">
-        <BodyText colors={colors}>{state.error?.message}</BodyText>
+        title={translate("ota:updateFailed")}>
+        <BodyText colors={colors}>{failureMessage(state.error, translate)}</BodyText>
+        <PartList colors={colors} parts={state.parts} translate={translate} />
       </FlowPage>
     )
   }
@@ -575,8 +648,9 @@ function OtaFlowContent({
       colors={colors}
       icon="bluetooth"
       title="Glasses disconnected">
-      <BodyText colors={colors}>Reconnecting...</BodyText>
+      <BodyText colors={colors}>Reconnecting…</BodyText>
       <ActivityIndicator size="large" color={colors.foreground} />
+      <PartList colors={colors} parts={state.parts} translate={translate} />
     </FlowPage>
   )
 }
@@ -613,6 +687,68 @@ function BodyText({children, colors}: {children: React.ReactNode; colors: Mentra
 
 function PercentText({colors, percent}: {colors: MentraLiveOtaFlowTheme; percent: number}) {
   return <Text style={[styles.percent, {color: colors.primary}]}>{Math.round(percent)}%</Text>
+}
+
+function ProgressBar({colors, percent, testID}: {colors: MentraLiveOtaFlowTheme; percent: number; testID?: string}) {
+  return (
+    <View style={[styles.progressTrack, {backgroundColor: colors.border}]} testID={testID}>
+      <View style={[styles.progressFill, {backgroundColor: colors.primary, width: `${percent}%`}]} />
+    </View>
+  )
+}
+
+function partStatus(part: OtaInstallPart, translate: MentraLiveOtaFlowTranslate): string {
+  if (part.state === "waiting") return translate("ota:partWaiting")
+  if (part.state === "done") return `✓ ${translate("ota:partDone")}`
+  if (part.state === "failed") return translate("ota:partFailed")
+  if (part.phoneDownload) {
+    const megabytes = (bytes: number) => (bytes / 1_000_000).toFixed(0)
+    return translate("ota:partDownloadingToPhone", {
+      done: megabytes(part.phoneDownload.bytesWritten),
+      total: megabytes(part.phoneDownload.contentLength),
+    })
+  }
+  if (part.percent !== null) return `${part.percent}%`
+  return translate(part.phase === "prepare" ? "ota:partPreparing" : "ota:partInstalling")
+}
+
+/** One row per part of the update, each with its own state; Mentra Live 2's move together. */
+function PartList({
+  colors,
+  parts,
+  translate,
+}: {
+  colors: MentraLiveOtaFlowTheme
+  parts: OtaInstallPart[] | undefined
+  translate: MentraLiveOtaFlowTranslate
+}) {
+  if (!parts?.length) return null
+  return (
+    <View style={[styles.parts, {borderColor: colors.border}]} testID="ota-parts">
+      {parts.map((part) => (
+        <View key={part.kind} style={styles.part} testID={`ota-part-${part.kind}`}>
+          <View style={styles.partHeader}>
+            <Text style={[styles.partName, {color: colors.foreground}]}>{translate(componentCopyKey[part.kind])}</Text>
+            <Text
+              style={[
+                styles.partStatus,
+                {
+                  color:
+                    part.state === "failed"
+                      ? colors.error
+                      : part.state === "done" || part.state === "active"
+                        ? colors.primary
+                        : colors.textDim,
+                },
+              ]}>
+              {partStatus(part, translate)}
+            </Text>
+          </View>
+          {part.state === "active" ? <ProgressBar colors={colors} percent={part.percent ?? 0} /> : null}
+        </View>
+      ))}
+    </View>
+  )
 }
 
 function ChangelogMarkdown({colors, markdown}: {colors: MentraLiveOtaFlowTheme; markdown: string}) {
@@ -760,12 +896,14 @@ function FlowButton({
     <Pressable
       accessibilityRole="button"
       disabled={disabled}
+      // Android otherwise fades the border and the fill separately, so the border reads darker.
+      needsOffscreenAlphaCompositing={disabled}
       onPress={onPress}
       style={({pressed}) => [
         styles.button,
         {
           backgroundColor: secondary ? colors.background : colors.foreground,
-          borderColor: secondary ? colors.border : colors.foreground,
+          borderColor: secondary ? colors.border : disabled ? "transparent" : colors.foreground,
           opacity: disabled ? 0.45 : pressed ? 0.75 : 1,
         },
       ]}
@@ -787,8 +925,33 @@ function MentraMark({color}: {color: string}) {
 
 function FlowIcon({colors, name}: {colors: MentraLiveOtaFlowTheme; name: FlowPageProps["icon"]}) {
   const color = name === "alert" || name === "bluetooth" ? colors.error : colors.primary
-  const glyph =
-    name === "check" ? "✓" : name === "alert" ? "!" : name === "settings" ? "⚙" : name === "bluetooth" ? "⌁" : "↓"
+  if (name === "download" || name === "check") {
+    // Lucide arrow-down-to-line and check; see ./lucide-LICENSE.txt.
+    return (
+      <View style={styles.svgIcon}>
+        <Svg
+          width={64}
+          height={64}
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke={color}
+          strokeWidth={2}
+          strokeLinecap="round"
+          strokeLinejoin="round">
+          {name === "download" ? (
+            <>
+              <Path d="M12 17V3" />
+              <Path d="m6 11 6 6 6-6" />
+              <Path d="M19 21H5" />
+            </>
+          ) : (
+            <Path d="M20 6 9 17l-5-5" />
+          )}
+        </Svg>
+      </View>
+    )
+  }
+  const glyph = name === "alert" ? "!" : name === "settings" ? "⚙" : "⌁"
   return <Text style={[styles.icon, {color}]}>{glyph}</Text>
 }
 
@@ -808,11 +971,17 @@ const styles = StyleSheet.create({
   actionSpacer: {height: 48},
   actions: {gap: 12},
   icon: {fontSize: 64, fontWeight: "500", lineHeight: 72, textAlign: "center"},
+  svgIcon: {alignItems: "center", height: 72, justifyContent: "center", width: 72},
   title: {fontSize: 20, fontWeight: "600", textAlign: "center"},
   body: {fontSize: 14, lineHeight: 20, maxWidth: 420, textAlign: "center"},
   percent: {fontSize: 30, fontVariant: ["tabular-nums"], fontWeight: "700"},
   progressTrack: {borderRadius: 4, height: 8, maxWidth: 420, overflow: "hidden", width: "100%"},
   progressFill: {borderRadius: 4, height: 8},
+  parts: {borderRadius: 16, borderWidth: 1, gap: 16, maxWidth: 420, padding: 16, width: "100%"},
+  part: {gap: 8},
+  partHeader: {alignItems: "center", flexDirection: "row", justifyContent: "space-between"},
+  partName: {fontSize: 15, fontWeight: "600"},
+  partStatus: {fontSize: 14, fontVariant: ["tabular-nums"], fontWeight: "600"},
   changelogCard: {
     borderRadius: 16,
     borderWidth: 1,

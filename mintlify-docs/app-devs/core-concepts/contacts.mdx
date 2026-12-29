@@ -1,0 +1,163 @@
+---
+title: "Contacts"
+description: "Search the person's work directory, see who's available, and call them in Teams."
+icon: "address-book"
+---
+
+import BetaNote from '/snippets/beta-note.mdx'
+
+<BetaNote />
+
+`session.contacts` searches the work directory of the account the person signed
+in with. For a company that signs in with Microsoft, that's their Microsoft 365
+directory: colleagues by name or email, with job title and Teams presence. A Mentra
+account has no work directory, and a search says so.
+
+Declare `CONTACTS` in your [manifest](/app-devs/core-concepts/miniapp-manifest).
+It asks the person nothing: their company's admin approves the directory for
+Mentra.
+
+```typescript src/background/index.ts
+const {directory, contacts} = await session.contacts.search("alex")
+if (!directory) {
+  // A Mentra account: nobody to search.
+} else {
+  for (const contact of contacts) console.log(contact.name, contact.detail, contact.presence)
+}
+```
+
+## Searching
+
+`search(query)` returns up to 20 people whose name or email address starts
+with the query, word by word: "ale" finds Alex Kim, and so does "alex.kim@"
+or "akim" when that's the start of their address. An empty query returns the
+people the person works with most, who belong at the top of a first screen. The
+query is at most 100 characters.
+
+| Field | Type | Notes |
+|---|---|---|
+| `directory` | `{source: "work", name: string}` or `null` | The directory searched, by the company's name. `null` for a Mentra account. |
+| `contacts[].id` | `string` | Opaque. Valid for your miniapp and this sign-in only: pass it back, never store it. |
+| `contacts[].name` | `string` | Display name. |
+| `contacts[].detail` | `string`, optional | Job title, department and office. |
+| `contacts[].kind` | `"person"` or `"role"` | A role is answered by whoever is on duty, such as a Teams call queue. |
+| `contacts[].presence` | `"available"`, `"away"`, `"busy"` or `"offline"`, optional | Teams presence when known. |
+
+Your miniapp never sees an email address, a directory ID or a Microsoft token:
+the Mentra App searches with the person's own access, so they see exactly who
+they would see in Teams.
+
+## Listing everyone
+
+`list()` returns everyone in the directory who can be called, by name, 50 at a
+time. Load the next page as the person scrolls, never the whole directory: a
+company can have a hundred thousand people.
+
+```typescript
+const {directory, contacts, next} = await session.contacts.list()
+// When the person nears the end of the list:
+if (next) {
+  const page = await session.contacts.list({cursor: next})
+}
+```
+
+`next` is `null` after the last page. It's opaque, for your miniapp and this
+sign-in only, like a contact's `id`. A page can hold fewer than 50 people, even
+none, while `next` isn't `null`. A contact has the same `id` in a list, a search
+and the people the person works with, so you can leave out someone you already
+show.
+
+The list leaves out the person themself, disabled accounts, guests, and accounts
+without a Teams license.
+
+## Whether there are contacts
+
+`getSources()` answers at once, from the phone alone, even offline: use it to
+decide whether your screen offers calling someone.
+
+```typescript
+const {sources} = await session.contacts.getSources()
+const canCallSomeone = sources.includes("work") // empty for a Mentra account
+```
+
+`list()` and `getSources()` reject with `NEEDS_NEWER_APP` on a Mentra App from
+before it had them. `search()` works there.
+
+## Presence
+
+`getPresence(ids)` reads presence again for up to 50 contacts. Ask for the ones
+on screen when results arrive and every 30 seconds while they stay.
+
+```typescript
+const {presence} = await session.contacts.getPresence(contacts.map((c) => c.id))
+```
+
+## Calling a contact
+
+`session.meeting.call()` rings a contact in their own Teams, from the person's
+own Teams account. It needs `CONTACTS`, plus what a meeting needs (`CAMERA`,
+`MICROPHONE`, `PHONE_CAMERA`).
+
+```typescript
+await session.meeting.call({provider: "acs-teams", contactId: contact.id, videoSource: {type: "softap"}})
+session.meeting.onState((state) => {
+  // connecting → ringing → connected, or disconnected with state.unanswered
+})
+```
+
+When the call ends without being answered, the `disconnected` state's
+`unanswered` says why: `declined`, `no-answer`, `busy`, `unavailable`, or
+`blocked` (a Teams policy doesn't allow the call). A call Teams ends at once,
+as a policy does, can resolve `call()` already `disconnected`, with its
+`unanswered`. Once answered, it's a call like any meeting: mute, video and
+`leave()` work the same.
+
+### Adding people to the call
+
+While a call to a contact is `connected`, `session.meeting.addContact()` rings
+another contact's Teams and brings them into the same call. Offer it only when
+the state has `canAddContact`: older Mentra Apps, and phones that can't do it
+yet, leave it out.
+
+```typescript
+const result = await session.meeting.addContact({contactId: contact.id})
+if (!result.joined) {
+  // result.unanswered: "declined", "no-answer", "busy", … when Teams says why
+}
+```
+
+It resolves once they join or don't, which takes as long as their Teams rings.
+The call goes on either way. In a call to a contact, each of the state's
+`participants` who is a contact has their `contactId`, so you can leave out the
+people already in the call. `addContact()` rejects with `CALL_REFUSED` and
+`unknown-contact` as `call()` does, and with `NOT_IMPLEMENTED` on a Mentra App
+that can't add people.
+
+### When a call can't be placed
+
+A call has no guest version. When none can be placed, `call()` rejects with
+`CALL_REFUSED` and a `reason`:
+
+| `reason` | Meaning |
+|---|---|
+| `no-teams-identity` | The person isn't signed in with a work account that has Teams. |
+| `no-teams-license` | Microsoft says their account has no Teams license. |
+| `unknown-contact` | The ID isn't from this sign-in (they signed in again since). |
+
+A search, list or presence request rejects with `CONTACTS_UNAVAILABLE` when the
+directory can't answer. Its `reason` says why:
+
+| `reason` | What it means |
+|---|---|
+| `not-approved` | The company's IT admin has yet to approve Mentra's access to its directory. Say so: signing in still works, and the search answers once they approve. |
+| `unavailable` | The directory can't be reached now: the phone is offline, or Microsoft isn't answering. Try again later. |
+
+```typescript
+try {
+  await session.contacts.search("alex")
+} catch (error) {
+  if ((error as ContactsUnavailableError).reason === "not-approved") {
+    // "Your company's IT admin needs to approve Mentra's access to your company directory."
+  }
+}
+```

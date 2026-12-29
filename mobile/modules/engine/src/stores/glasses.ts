@@ -1,10 +1,11 @@
+import type {HotspotStatus} from "@mentra/bluetooth-sdk/glasses-wifi"
 import type {
   GlassesConnectionStatus,
-  HotspotStatus,
   OtaProgress,
   OtaStatus,
   OtaUpdateInfo,
   PublicGlassesStatus,
+  WearSettings,
   WifiStatus,
 } from "@mentra/bluetooth-sdk"
 import {isGlassesConnected, isGlassesLinkLayerBusy, isGlassesReady} from "../services/GlassesReadiness"
@@ -20,11 +21,27 @@ export const selectGlassesConnected = (state: {connection: GlassesConnectionStat
 
 export const selectGlassesReady = (state: {connection: GlassesConnectionStatus}) => isGlassesReady(state.connection)
 
+/**
+ * The SDK-owned Mentra Live pairing state (`normal`, `pairing_mode`, `pairing_rejected`).
+ * The engine mirrors it from `glasses_status` and `pairing_state_changed`; it never derives it.
+ */
+export type LivePairingState = NonNullable<PublicGlassesStatus["pairingState"]>
+
+/**
+ * The SDK-owned audio setup state (`idle`, `not_applicable`, `connecting`, `connected`,
+ * `needs_user`). The engine mirrors it from `glasses_status` and `audio_setup_changed`.
+ */
+export type GlassesAudioSetup = NonNullable<PublicGlassesStatus["audioSetup"]>
+
 type EngineGlassesStatus = PublicGlassesStatus & {
+  /** The glasses Wi-Fi link's hotspot, as the glasses report it; the Bluetooth SDK's service owns it. */
+  hotspot: HotspotStatus
   otaUpdateAvailable: OtaUpdateInfo | null
   otaProgress: OtaProgress | null
   otaInProgress: boolean
   otaVersionUrl: string
+  /** The Bluetooth SDK's `wear_settings`; null until it first reports them. */
+  wearSettings: WearSettings | null
 }
 
 export interface GlassesState extends EngineGlassesStatus {
@@ -58,6 +75,7 @@ type LegacyHotspotFields = {
   hotspotPassword?: string
   hotspotGatewayIp?: string
   hotspotLocalIp?: string
+  hotspotFrequency?: number
 }
 
 type GlassesInfoUpdate = Partial<EngineGlassesStatus> & LegacyWifiFields & LegacyHotspotFields
@@ -79,7 +97,10 @@ function hotspotFromLegacyFields(info: LegacyHotspotFields): HotspotStatus | nul
     const ssid = info.hotspotSsid?.trim()
     const password = info.hotspotPassword?.trim()
     const localIp = (info.hotspotGatewayIp ?? info.hotspotLocalIp)?.trim()
-    return ssid && password && localIp ? {state: "enabled", ssid, password, localIp} : null
+    const frequency = info.hotspotFrequency
+    return ssid && password && localIp
+      ? {state: "enabled", ssid, password, localIp, ...(frequency ? {frequency} : {})}
+      : null
   }
   if (info.hotspotEnabled === false) {
     return {state: "disabled"}
@@ -115,8 +136,11 @@ interface GlassesStore extends EngineGlassesStatus {
 const initialState: GlassesStore = {
   // state:
   connection: {state: "disconnected"},
+  g2MissingArm: null,
   micEnabled: false,
   bluetoothClassicConnected: false,
+  bluetoothClassicProfilesConnected: false,
+  bluetoothAudioRouted: false,
   signalStrength: -1,
   signalStrengthUpdatedAt: 0,
   voiceActivityDetectionEnabled: true,
@@ -129,6 +153,8 @@ const initialState: GlassesStore = {
   leftMacAddress: "",
   rightMacAddress: "",
   buildNumber: "",
+  pairingState: {state: "normal"},
+  audioSetup: {state: "idle"},
   systemTimeMs: 0,
   otaVersionUrl: "",
   appVersion: "",
@@ -140,6 +166,7 @@ const initialState: GlassesStore = {
   mtkFirmwareVersion: "",
   besFirmwareVersion: "",
   hotspotOtaVersion: 0,
+  deferredPhotosVersion: 0,
   // wifi info
   wifi: {state: "disconnected"},
   wifiStatusKnown: false,
@@ -150,6 +177,9 @@ const initialState: GlassesStore = {
   caseCharging: false,
   caseOpen: false,
   caseRemoved: true,
+  heat: "ok",
+  wearState: "unknown",
+  wearSettings: null,
   // hotspot info
   hotspot: {state: "disabled"},
   // OTA update info
@@ -181,6 +211,7 @@ export const useGlassesStore = create<GlassesState>()(
           hotspotPassword,
           hotspotGatewayIp,
           hotspotLocalIp,
+          hotspotFrequency,
           wifi,
           hotspot,
           ...sdkInfo
@@ -188,7 +219,14 @@ export const useGlassesStore = create<GlassesState>()(
         const wifiUpdate = wifi ?? wifiFromLegacyFields({wifiConnected, wifiSsid, wifiLocalIp})
         const hotspotUpdate =
           hotspot ??
-          hotspotFromLegacyFields({hotspotEnabled, hotspotSsid, hotspotPassword, hotspotGatewayIp, hotspotLocalIp})
+          hotspotFromLegacyFields({
+            hotspotEnabled,
+            hotspotSsid,
+            hotspotPassword,
+            hotspotGatewayIp,
+            hotspotLocalIp,
+            hotspotFrequency,
+          })
         const hasWifiInfoUpdate =
           Object.prototype.hasOwnProperty.call(info, "wifi") ||
           Object.prototype.hasOwnProperty.call(info, "wifiConnected") ||
@@ -204,6 +242,11 @@ export const useGlassesStore = create<GlassesState>()(
         if (!isGlassesConnected(next.connection)) {
           next.wifiStatusKnown = false
           next.hotspotOtaVersion = 0
+          next.deferredPhotosVersion = 0
+          // The BES's battery reading belongs to the link, as the native store has it; snapshots only merge.
+          next.chargerConnected = undefined
+          // Nobody is known to wear glasses that aren't connected.
+          next.wearState = "unknown"
           // packageName is deliberately NOT cleared here. It is only ever safe to clear together
           // with buildNumber, which the native session boundary does atomically (both arrive in
           // version_info_1). Clearing identity alone would leave a stale sideloaded buildNumber

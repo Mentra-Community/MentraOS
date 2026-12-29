@@ -61,9 +61,25 @@ private struct PhotoLibrarySaveResult {
     let timedOut: Bool
 }
 
+/// MentraJS calls get their own serial queue. Expo runs every module's default-queue
+/// AsyncFunction on one shared serial queue, so a blocking call in another module held every
+/// host→miniapp message behind it: the ~25s offline STT model extraction after login kept
+/// miniapps from spawning and starved running ones of PINGs until the host respawned them.
+/// Serial, so spawn, dispatch and kill still run in the order JS issued them.
+private let mentraJsQueue = DispatchQueue(label: "com.mentra.mentrajs-bridge", qos: .userInitiated)
+
 public class CrustModule: Module {
     public func definition() -> ModuleDefinition {
         Name("Crust")
+
+        Constant("isIOSAppOnMac") {
+            ProcessInfo.processInfo.isiOSAppOnMac
+        }
+
+        AsyncFunction("getPermissionStatus") { (requestId: String?) -> [String: Any] in
+            if let requestId { return try await PermissionStatusReceipt.publish(requestId: requestId) }
+            return await PermissionStatusReceipt.current()
+        }
 
         Constant("PI") {
             Double.pi
@@ -73,7 +89,6 @@ public class CrustModule: Module {
             "onChange",
             "phone_notification",
             "phone_notification_dismissed",
-            "captions_tester_incident",
             "onNavManeuver",
             "onNavRerouting",
             "onNavArrived",
@@ -104,6 +119,11 @@ public class CrustModule: Module {
 
         Function("hello") {
             "Hello world! 👋"
+        }
+
+        // Where a path really is, symlinks resolved; the engine checks miniapp-named paths with it.
+        Function("canonicalFilePath") { (path: String) -> String? in
+            CanonicalFilePath.of(path)
         }
 
         AsyncFunction("setValueAsync") { (value: String) in
@@ -279,7 +299,7 @@ public class CrustModule: Module {
                 polyfillBundle: polyfillBundle,
                 miniappJs: miniappJs
             )
-        }
+        }.runOnQueue(mentraJsQueue)
 
         /// Evaluate an arbitrary script inside the named context. Returns
         /// the JS return value bridged to a JSON-friendly Swift type, or
@@ -287,19 +307,19 @@ public class CrustModule: Module {
         /// + tests; production code paths use mentraJsDispatchToJs.
         AsyncFunction("mentraJsEvaluate") { (packageName: String, source: String) -> Any? in
             return JSCRuntime.shared.evaluate(packageName: packageName, source: source)
-        }
+        }.runOnQueue(mentraJsQueue)
 
         /// Tear down a JS context. Cancels timers, drops refs, forces GC.
         AsyncFunction("mentraJsKill") { (packageName: String) -> Void in
             JSCRuntime.shared.kill(packageName: packageName)
-        }
+        }.runOnQueue(mentraJsQueue)
 
         /// Push an event / response envelope into the named context's
         /// globalThis.__deliver. Used by MentraJSRouter for
         /// glasses-status broadcasts and request/response correlation.
         AsyncFunction("mentraJsDispatchToJs") { (packageName: String, envelope: [String: Any]) -> Void in
             JSCRuntime.shared.dispatchToJs(packageName: packageName, envelope: envelope)
-        }
+        }.runOnQueue(mentraJsQueue)
 
         /// Set the installed manifest for a miniapp so the dispatcher's
         /// permission gate can authorize sensitive `__dispatch` calls.
@@ -308,7 +328,7 @@ public class CrustModule: Module {
                 packageName: packageName,
                 manifest: InstalledMiniappManifest(permissions: Set(permissions))
             )
-        }
+        }.runOnQueue(mentraJsQueue)
 
         /// Diagnostic: list all live packageNames.
         Function("mentraJsAlivePackages") { () -> [String] in
@@ -320,7 +340,7 @@ public class CrustModule: Module {
         /// the context is dead.
         AsyncFunction("mentraJsDebugForceGC") { (packageName: String) -> Bool in
             return JSCRuntime.shared.debugForceGC(packageName: packageName)
-        }
+        }.runOnQueue(mentraJsQueue)
 
         /// Read the bundled MentraJS polyfill (startup.js) from the iOS
         /// pod's resource bundle. The host calls this once on app boot,
@@ -338,6 +358,18 @@ public class CrustModule: Module {
             #else
                 return Bundle.main.appStoreReceiptURL?.lastPathComponent == "sandboxReceipt"
             #endif
+        }
+
+        // Whether the app's screen is being recorded, mirrored (AirPlay,
+        // iPhone Mirroring) or otherwise captured right now.
+        AsyncFunction("isScreenCaptured") { () async -> Bool in
+            await MainActor.run {
+                let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+                if #available(iOS 17.0, *) {
+                    return scenes.contains { $0.traitCollection.sceneCaptureState == .active }
+                }
+                return scenes.contains { $0.screen.isCaptured }
+            }
         }
 
         // Configure which screen edges defer iOS system gestures
@@ -384,6 +416,13 @@ public class CrustModule: Module {
             }
 
             Events("onLoad")
+        }
+
+        // The app's own controls in the status column at the side of the screen (iPhone Duo), as the system's bar.
+        View(SideColumnBarView.self) {
+            Events("onPressItem", "onBarEdge")
+            Prop("back") { (view: SideColumnBarView, back: SideColumnItem?) in view.back = back }
+            Prop("groups") { (view: SideColumnBarView, groups: [SideColumnGroup]) in view.groups = groups }
         }
 
         // MARK: - Image Processing Commands

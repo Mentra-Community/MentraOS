@@ -21,9 +21,16 @@ object BleTraceLogger {
             return
         }
 
+        val type = extractType(payload)
+        if (isQuietType(type)) return
         val sanitized = sanitize(payload)
-        Log.i(TAG, format(direction, layer, caller(), extractType(payload), bytes, sanitized.toString()))
+        Log.i(TAG, format(direction, layer, caller(), type, bytes, sanitized.toString()))
     }
+
+    /** Returns a copy of [payload] with credential-looking fields redacted for logs. */
+    @JvmStatic
+    fun redactSecrets(payload: JSONObject?): String =
+        if (payload == null) "null" else sanitize(payload).toString()
 
     @JvmStatic
     fun logMap(direction: String, layer: String, type: String?, payload: Map<String, Any>) {
@@ -74,6 +81,13 @@ object BleTraceLogger {
         return "BLE_TRACE direction=$direction layer=$layer source=$source type=$type$bytesText payload=${truncate(payload)}"
     }
 
+    /**
+     * Messages sent every few seconds (the glasses' hotspot keepalive); tracing each would push
+     * everything else out of the logs attached to bug reports.
+     */
+    @JvmStatic
+    fun isQuietType(type: String?): Boolean = type == "hotspot_keepalive"
+
     private fun extractType(payload: JSONObject): String {
         payload.optString("type").takeIf { it.isNotBlank() }?.let { return it }
         payload.optString("C").takeIf { it.isNotBlank() }?.let { cValue ->
@@ -108,6 +122,9 @@ object BleTraceLogger {
     }
 
     private fun sanitizeValue(key: String?, value: Any?): Any? {
+        // Scan security metadata is a boolean, not a credential. Keep the exact
+        // typed field while still redacting string/unknown values under this key.
+        if (key == "requiresPassword" && value is Boolean) return value
         if (key != null && sensitiveKeyParts.any { key.contains(it, ignoreCase = true) }) {
             return "<redacted>"
         }

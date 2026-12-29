@@ -160,7 +160,8 @@ export function Card(props: CardProps) {
   const Wrapper = (isPressable ? TouchableOpacity : View) as ComponentType<TouchableOpacityProps | ViewProps>
   const HeaderContentWrapper = verticalAlignment === "force-footer-bottom" ? View : Fragment
 
-  const $containerStyle: StyleProp<ViewStyle> = [themed($containerPresets[preset]), $containerStyleOverride]
+  // TouchableOpacity types its style as animatable; the override is a plain view style.
+  const $containerStyle = [themed($containerPresets[preset]), $containerStyleOverride] as StyleProp<ViewStyle>
   const $headingStyle = [
     themed($headingPresets[preset]),
     (isFooterPresent || isContentPresent) && {marginBottom: spacing.s0_5},

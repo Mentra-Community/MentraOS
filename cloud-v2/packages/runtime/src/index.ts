@@ -64,6 +64,12 @@ import {
   parseDeploymentManifest,
 } from "./services/deployment-manifest";
 import { loadDeploymentMiniappBundles } from "./services/deployment-miniapps";
+import {
+  applyMiniappVariants,
+  parseMiniappVariants,
+  type MiniappVariants,
+} from "./services/miniapp-variant";
+import { parseWorkspaceAliases } from "./services/deployment-workspace-aliases";
 
 const logger = createLogger("runtime");
 
@@ -212,6 +218,8 @@ export interface StartRuntimeOptions {
   services?: ReadonlySet<RuntimeServiceName>;
   /** Exact JSON served at /.well-known/mentra-deployment.json. */
   deploymentManifest?: string;
+  /** Existing HTTPS workspace origins retained during hostname migrations. */
+  deploymentWorkspaceAliases?: string[];
   /** Optional customer-owned HTML served by this Runtime for manifest legal links. */
   legalDocuments?: {
     privacy?: string;
@@ -226,6 +234,8 @@ export interface StartRuntimeOptions {
   };
   /** Optional same-origin userland miniapp ZIPs declared by the deployment manifest. */
   deploymentMiniappBundles?: Array<{ path: string; body: Blob | ArrayBuffer }>;
+  /** Customer variants of managed miniapps. Defaults to DEPLOYMENT_MINIAPP_VARIANTS. */
+  miniappVariants?: MiniappVariants;
 }
 
 export interface RuntimeHandle {
@@ -251,6 +261,8 @@ export async function startRuntime(
     const meetingProviders = resolveMeetingProviders();
     if (meetingProviders.has("acs-teams")) assertAcsTeamsConfigured();
   }
+  // A Private Deployment's manifest must agree with its services. Hosted Mentra
+  // serves none: the Mentra App carries its manifest, so meetings need no file.
   const deploymentManifest =
     opts.deploymentManifest ?? (await loadDeploymentManifest());
   if (deploymentManifest) {
@@ -262,12 +274,17 @@ export async function startRuntime(
   const legalDocuments = opts.legalDocuments ?? (await loadLegalDocuments());
   const deploymentBranding =
     opts.deploymentBranding ?? (await loadDeploymentBranding());
-  const deploymentMiniappBundles =
+  // Source bundles are checked against the manifest as written, then each
+  // customer variant replaces its source in what Runtime serves.
+  const served = await applyMiniappVariants(
+    deploymentManifest ?? "",
     opts.deploymentMiniappBundles ??
-    (await loadDeploymentMiniappBundles(deploymentManifest));
-  if (services.has("meetings") && !deploymentManifest) {
-    throw new Error("meetings service requires a deployment manifest");
-  }
+      (await loadDeploymentMiniappBundles(deploymentManifest)),
+    opts.miniappVariants ??
+      parseMiniappVariants(process.env.DEPLOYMENT_MINIAPP_VARIANTS),
+  );
+  const servedManifest = deploymentManifest ? served.manifest : undefined;
+  const deploymentMiniappBundles = served.bundles;
 
   const httpPort =
     opts.httpPort ?? Number.parseInt(process.env.PORT ?? "3001", 10);
@@ -362,7 +379,8 @@ export async function startRuntime(
   const api = createApiApp({
     readinessChecks: realtimeAudio ? [redisReadinessCheck] : [],
     services,
-    deploymentManifest,
+    deploymentManifest: servedManifest,
+    deploymentWorkspaceAliases: opts.deploymentWorkspaceAliases ?? parseWorkspaceAliases(process.env.DEPLOYMENT_WORKSPACE_ALIASES),
     legalDocuments,
     deploymentBranding,
     deploymentMiniappBundles,

@@ -1,20 +1,26 @@
-import {useState, useEffect, useCallback, useMemo, useRef} from "react"
+import {useState, useEffect, useCallback, useMemo, useRef, type ComponentRef} from "react"
 import {View, Platform, TextInput, FlatList, ActivityIndicator, Image, ScrollView} from "react-native"
 import Toast from "react-native-toast-message"
 
 import NativeNotificationSettings from "@/components/settings/NativeNotificationSettings"
 import {Screen, Text, Header, Switch} from "@/components/ignite"
+import {PillButton} from "@/components/ignite/PillButton"
 import {useAppTheme} from "@/contexts/ThemeContext"
 import {translate} from "@/i18n"
 import {notifyPackageName} from "@/constants/miniapps"
-import {engine, SETTINGS, useSetting} from "@mentra/engine"
+import {engine, SETTINGS, useApps, useSetting} from "@mentra/engine"
 import {useRegisterCapsule} from "@/stores/capsule"
+import {checkAndRequestNotificationAccessSpecialPermission} from "@/utils/NotificationServiceUtils"
+import {setPackagesBlocked} from "@/utils/notificationBlocklist"
 
 interface InstalledApp {
   packageName: string
   appName: string
-  isBlocked: boolean
   icon: string | null
+}
+
+interface AppRow extends InstalledApp {
+  isBlocked: boolean
 }
 
 // Fixed item height for consistent scrolling
@@ -22,7 +28,7 @@ const ITEM_HEIGHT = 64
 
 export default function NotificationSettingsScreen() {
   const {theme} = useAppTheme()
-  const viewShotRef = useRef<View>(null)
+  const viewShotRef = useRef<ComponentRef<typeof View>>(null)
 
   // Render the global capsule (minimize / close) button over this screen, like
   // the other miniapp screens. The import + viewShotRef were already here but the
@@ -32,6 +38,29 @@ export default function NotificationSettingsScreen() {
     viewShotRef,
     visibleOnRoutes: ["/miniapps/settings/notifications"],
   })
+
+  // Notify shows phone notifications on the glasses while it runs. It has no Home tile: this switch starts and stops
+  // it, asking for Android's notification access first.
+  const notify = useApps().find((app) => app.packageName === notifyPackageName)
+  const showOnGlasses = notify?.running === true
+  const [switching, setSwitching] = useState(false)
+  const setShowOnGlasses = useCallback(
+    async (on: boolean) => {
+      if (!notify || switching) return
+      setSwitching(true)
+      try {
+        if (!on) {
+          await engine.miniapps.stop(notifyPackageName)
+          return
+        }
+        if ((await checkAndRequestNotificationAccessSpecialPermission()) !== "granted") return
+        await engine.miniapps.start(notify)
+      } finally {
+        setSwitching(false)
+      }
+    },
+    [notify, switching],
+  )
 
   const [apps, setApps] = useState<InstalledApp[]>([])
   const [blocklist, setBlocklist] = useSetting(SETTINGS.notifications_blocklist.key)
@@ -53,19 +82,7 @@ export default function NotificationSettingsScreen() {
       const installedApps = await engine.phoneNotifications.installedApps()
 
       // Sort alphabetically by app name
-      const sortedApps = installedApps
-        .map((app) => ({...app, isBlocked: blocklist.includes(app.packageName)}))
-        .sort((a, b) => a.appName.localeCompare(b.appName))
-
-      // set any apps in the blocklist to be disabled
-      // TODO: fix this
-      sortedApps.forEach((app) => {
-        if (blocklist.includes(app.packageName)) {
-          app.isBlocked = true
-        }
-      })
-
-      setApps(sortedApps)
+      setApps([...installedApps].sort((a, b) => a.appName.localeCompare(b.appName)))
     } catch (error) {
       console.error("Error loading apps:", error)
       Toast.show({
@@ -78,10 +95,6 @@ export default function NotificationSettingsScreen() {
       setRefreshing(false)
     }
   }
-
-  useEffect(() => {
-    loadInstalledApps()
-  }, [blocklist])
 
   const toggleApp = useCallback(
     async (packageName: string, currentlyBlocked: boolean) => {
@@ -123,7 +136,7 @@ export default function NotificationSettingsScreen() {
 
   // Define renderAppItem here, before any conditional returns
   const renderAppItem = useCallback(
-    ({item}: {item: InstalledApp}) => (
+    ({item}: {item: AppRow}) => (
       <View
         style={{
           flexDirection: "row",
@@ -179,19 +192,38 @@ export default function NotificationSettingsScreen() {
     [theme, toggleApp],
   )
 
-  // Memoize filtered apps to prevent recalculation
-  const filteredApps = useMemo(
-    () =>
-      apps.filter(
+  // Memoize filtered apps to prevent recalculation. Blocked state comes from the
+  // setting so switches update as soon as it changes, without reloading apps.
+  const filteredApps = useMemo(() => {
+    const blocked = new Set(Array.isArray(blocklist) ? blocklist : [])
+    return apps
+      .filter(
         (app) =>
           app.appName.toLowerCase().includes(searchQuery.toLowerCase()) ||
           app.packageName.toLowerCase().includes(searchQuery.toLowerCase()),
-      ),
-    [apps, searchQuery],
+      )
+      .map((app): AppRow => ({...app, isBlocked: blocked.has(app.packageName)}))
+  }, [apps, blocklist, searchQuery])
+
+  const enabledCount = filteredApps.filter((app) => !app.isBlocked).length
+
+  // Enable or disable every app currently listed (all apps, or the search results)
+  const setListedAppsBlocked = useCallback(
+    (blocked: boolean) => {
+      const currentBlocklist = Array.isArray(blocklist) ? blocklist : []
+      setBlocklist(
+        setPackagesBlocked(
+          currentBlocklist,
+          filteredApps.map((app) => app.packageName),
+          blocked,
+        ),
+      )
+    },
+    [blocklist, filteredApps, setBlocklist],
   )
 
   // Extract keyExtractor to prevent recreation
-  const keyExtractor = useCallback((item: InstalledApp) => item.packageName, [])
+  const keyExtractor = useCallback((item: AppRow) => item.packageName, [])
 
   if (loading) {
     return (
@@ -240,6 +272,31 @@ export default function NotificationSettingsScreen() {
         </Text>
       </View>
 
+      {notify && (
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "space-between",
+            paddingHorizontal: theme.spacing.s4,
+            paddingBottom: theme.spacing.s3,
+          }}>
+          <View style={{flex: 1, paddingRight: theme.spacing.s3}}>
+            <Text tx="settings:notificationsShowOnGlasses" style={{fontSize: 16, color: theme.colors.text}} />
+            <Text
+              tx="settings:notificationsShowOnGlassesHint"
+              style={{fontSize: 13, color: theme.colors.textDim, lineHeight: 18}}
+            />
+          </View>
+          <Switch
+            value={showOnGlasses}
+            disabled={switching}
+            onValueChange={(on) => void setShowOnGlasses(on)}
+            testID="notifications.showOnGlasses"
+          />
+        </View>
+      )}
+
       {/* Search Bar */}
       <View
         style={{
@@ -263,20 +320,43 @@ export default function NotificationSettingsScreen() {
         />
       </View>
 
-      {/* Stats */}
+      {/* Stats and bulk actions */}
       <View
         style={{
+          flexDirection: "row",
+          alignItems: "center",
           paddingHorizontal: theme.spacing.s4,
           paddingVertical: theme.spacing.s2,
           borderBottomWidth: 1,
           borderBottomColor: theme.colors.border,
         }}>
-        <Text style={{fontSize: 12, color: theme.colors.textDim, fontWeight: "500"}}>
+        <Text style={{flex: 1, fontSize: 12, color: theme.colors.textDim, fontWeight: "500"}}>
           {translate("settings:notificationsAppsEnabled", {
-            enabled: filteredApps.filter((app) => !app.isBlocked).length,
+            enabled: enabledCount,
             total: filteredApps.length,
           })}
         </Text>
+        <PillButton
+          tx="settings:notificationsEnableAll"
+          variant="secondary"
+          buttonStyle={{height: 30, paddingVertical: 4, paddingHorizontal: theme.spacing.s3}}
+          textStyle={{fontSize: 13}}
+          disabled={enabledCount === filteredApps.length}
+          onPress={() => setListedAppsBlocked(false)}
+        />
+        <PillButton
+          tx="settings:notificationsDisableAll"
+          variant="secondary"
+          buttonStyle={{
+            height: 30,
+            paddingVertical: 4,
+            paddingHorizontal: theme.spacing.s3,
+            marginLeft: theme.spacing.s2,
+          }}
+          textStyle={{fontSize: 13}}
+          disabled={enabledCount === 0}
+          onPress={() => setListedAppsBlocked(true)}
+        />
       </View>
 
       {/* Apps List */}

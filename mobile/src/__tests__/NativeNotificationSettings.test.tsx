@@ -77,7 +77,7 @@ describe("native notification settings", () => {
     try {
       let foreground: (state: AppStateStatus) => void = () => {}
       AppState.addEventListener = jest.fn((_event, listener) => {
-        foreground = listener
+        foreground = listener as (state: AppStateStatus) => void
         return {remove: jest.fn()}
       })
       let resolveOld: (granted: boolean) => void = () => {}

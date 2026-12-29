@@ -1,0 +1,9 @@
+/android/.gradle/
+/android/build/
+/ios/build/
+/ios/Pods/
+/ios/CoreKit/.build/
+/ios/CoreKit/.swiftpm/
+/ios/Tests/Repackaging/.build/
+/ios/Tests/Repackaging/.swiftpm/
+/ios/Tests/Repackaging/Package.resolved

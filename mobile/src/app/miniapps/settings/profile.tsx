@@ -1,5 +1,6 @@
+import {engine, SETTINGS} from "@mentra/engine"
 import {useState} from "react"
-import {View, Image, ActivityIndicator, ScrollView, ImageStyle, ViewStyle, Modal} from "react-native"
+import {View, Image, ActivityIndicator, ScrollView, ImageStyle, ViewStyle, Modal, Platform} from "react-native"
 import Svg, {Path} from "react-native-svg"
 
 import {WorkspaceBrand} from "@/components/auth/WorkspaceBrand"
@@ -15,8 +16,11 @@ import {translate} from "@/i18n"
 import {useDeployment} from "@/services/deployment"
 import {ThemedStyle} from "@/theme"
 import showAlert from "@/utils/AlertUtils"
+import {profileAccountActions} from "@/utils/auth/accountActions"
 import mentraAuth from "@/utils/auth/authClient"
 import {mapAuthError} from "@/utils/auth/authErrors"
+import {deleteCompanyAccountData, deletionRefusal, runCompanyDeletion} from "@/utils/auth/companyAccountDeletion"
+import {askToForgetIosPairing} from "@/utils/pairing/iosStaleBond"
 import {settleFrame} from "@/utils/settleFrame"
 
 // Default user icon component for profile pictures
@@ -48,7 +52,9 @@ export default function ProfileSettingsPage() {
       }
     : null
 
+  const companySignIn = activeDeployment.kind === "consumer" && Boolean(activeDeployment.companySignIn)
   const workspaceName = activeDeployment.manifest.displayName
+  const accountActions = profileAccountActions(activeDeployment, userData?.provider)
 
   const handleRequestDataExport = () => {
     console.log("Profile: Navigating to data export screen")
@@ -71,7 +77,11 @@ export default function ProfileSettingsPage() {
     // Step 1: Initial warning
     showAlert(
       translate("profileSettings:deleteAccountWarning1Title"),
-      translate("profileSettings:deleteAccountWarning1Message"),
+      translate(
+        companySignIn
+          ? "profileSettings:deleteCompanyAccountWarning1Message"
+          : "profileSettings:deleteAccountWarning1Message",
+      ),
       [
         {text: translate("common:cancel"), style: "cancel"},
         {
@@ -82,8 +92,14 @@ export default function ProfileSettingsPage() {
             // Step 2: Generic confirmation - delay to let first modal close
             setTimeout(() => {
               showAlert(
-                translate("profileSettings:deleteAccountTitle"),
-                translate("profileSettings:deleteAccountMessage"),
+                translate(
+                  companySignIn ? "profileSettings:deleteCompanyAccount" : "profileSettings:deleteAccountTitle",
+                ),
+                translate(
+                  companySignIn
+                    ? "profileSettings:deleteCompanyAccountMessage"
+                    : "profileSettings:deleteAccountMessage",
+                ),
                 [
                   {text: translate("common:cancel"), style: "cancel"},
                   {
@@ -95,14 +111,18 @@ export default function ProfileSettingsPage() {
                       setTimeout(() => {
                         showAlert(
                           translate("profileSettings:deleteAccountWarning2Title"),
-                          translate("profileSettings:deleteAccountWarning2Message") +
+                          translate(
+                            companySignIn
+                              ? "profileSettings:deleteCompanyAccountWarning2Message"
+                              : "profileSettings:deleteAccountWarning2Message",
+                          ) +
                             "\n\n" +
                             "⚠️ THIS IS YOUR FINAL CHANCE TO CANCEL ⚠️",
                           [
                             {text: translate("common:cancel"), style: "cancel"},
                             {
                               text: "DELETE PERMANENTLY",
-                              onPress: proceedWithAccountDeletion,
+                              onPress: companySignIn ? proceedWithCompanyDeletion : proceedWithAccountDeletion,
                             },
                           ],
                           {cancelable: false},
@@ -137,10 +157,88 @@ export default function ProfileSettingsPage() {
     push("/miniapps/settings/confirm-deletion")
   }
 
+  /**
+   * A company account: no emailed code. Microsoft confirms it's the person (`deleteCompanyAccountData`), then the
+   * phone leaves the miniapp surface and signs out as Sign out does, erasing the account's data here too.
+   */
+  const proceedWithCompanyDeletion = () => runCompanyDeletion(deleteCompanyData)
+
+  /** Resolves with whether it signed the person out. */
+  const deleteCompanyData = async (): Promise<boolean> => {
+    console.log("Profile: User confirmed the deletion of their Mentra data - proceeding")
+    setIsSigningOut(true)
+    let outcome: Awaited<ReturnType<typeof deleteCompanyAccountData>>
+    try {
+      outcome = await deleteCompanyAccountData()
+    } catch (error) {
+      const refusal = deletionRefusal(error)
+      console.error(`Profile: The company account's Mentra data wasn't deleted (${refusal}):`, error)
+      if (refusal === "sign_in_changed") {
+        // Another Microsoft account replaced the person's on this phone: sign out, keeping their data here.
+        await signOutAfterCompanyDeletion({deleteAccount: false})
+      }
+      setIsSigningOut(false)
+      // Cancelling Microsoft's page is the person's answer: nothing to say.
+      if (refusal === "cancelled") return false
+      const message = {
+        sign_in_changed: "profileSettings:deleteCompanyAccountSignInChanged",
+        last_owner: "profileSettings:deleteCompanyAccountLastOwner",
+        failed: "profileSettings:deleteCompanyAccountError",
+      } as const
+      showAlert(translate("common:error"), translate(message[refusal]), [{text: translate("common:ok")}])
+      return refusal === "sign_in_changed"
+    }
+    if (outcome === "unknown") {
+      // Core's answer was lost and the phone couldn't find out: say so, and leave the account as it is here.
+      setIsSigningOut(false)
+      showAlert(translate("common:error"), translate("profileSettings:deleteCompanyAccountUnknown"), [
+        {text: translate("common:ok")},
+      ])
+      return false
+    }
+    await signOutAfterCompanyDeletion({deleteAccount: true})
+    setIsSigningOut(false)
+    if (outcome === "ended") {
+      // The session is over, so the phone is cleared, but Core's answer didn't prove the data was deleted.
+      showAlert(translate("common:error"), translate("profileSettings:deleteCompanyAccountEnded"), [
+        {text: translate("common:ok")},
+      ])
+      return true
+    }
+    showAlert(
+      translate("profileSettings:deleteCompanyAccountSuccessTitle"),
+      translate("profileSettings:deleteCompanyAccountSuccessMessage"),
+      [{text: translate("common:ok")}],
+      {cancelable: false},
+    )
+    return true
+  }
+
+  /** The same order as Sign out (below): leave the miniapp surface, then tear down. */
+  const signOutAfterCompanyDeletion = async (options: {deleteAccount: boolean}) => {
+    try {
+      await useCapsuleStore.getState().active?.handleRightPress(true)
+      await settleFrame()
+      replaceAll("/auth/start")
+      await settleFrame()
+      await logout(options)
+    } catch (error) {
+      console.error("Profile: Sign-out after the deletion failed:", error)
+    }
+  }
+
   const handleSignOut = async () => {
     try {
       console.log("Profile: Starting sign-out process")
       setIsSigningOut(true)
+      // Sign-out unpairs the glasses; on iOS and the Mac the person then forgets them in Settings.
+      const forget = askToForgetIosPairing(
+        Platform.OS,
+        engine.settings.get<string>(SETTINGS.default_wearable.key) ?? "",
+        engine.settings.get<string>(SETTINGS.device_name.key) ?? "",
+        "sign-in",
+        engine.settings.get<boolean>(SETTINGS.mentra_live_former_owner_keys.key) === true,
+      )
 
       // Leave the miniapp surface BEFORE logging out, not after.
       //
@@ -181,6 +279,7 @@ export default function ProfileSettingsPage() {
       await settleFrame()
 
       await logout()
+      if (forget) push(forget.route, forget.params)
 
       console.log("Profile: Logout completed")
       setIsSigningOut(false)
@@ -243,7 +342,7 @@ export default function ProfileSettingsPage() {
             <Group>
               <RouteButton label={translate("profileSettings:name")} text={userData.fullName || "N/A"} />
               <RouteButton label={translate("profileSettings:email")} text={userData.email || "N/A"} />
-              {activeDeployment.kind === "consumer" && (
+              {accountActions.createdAt && (
                 <RouteButton
                   label={translate("profileSettings:createdAt")}
                   text={userData.createdAt ? new Date(userData.createdAt).toLocaleString() : "N/A"}
@@ -254,25 +353,23 @@ export default function ProfileSettingsPage() {
             <Spacer height={theme.spacing.s6} />
 
             <Group title={translate("account:appSettings")}>
-              {activeDeployment.kind === "consumer" && (
-                <>
-                  {/* Show password/email options only for email/password users (not OAuth) */}
-                  {userData.provider !== "google" && userData.provider !== "apple" && (
-                    <RouteButton label={translate("profileSettings:changePassword")} onPress={handleChangePassword} />
+              {accountActions.changePassword && (
+                <RouteButton label={translate("profileSettings:changePassword")} onPress={handleChangePassword} />
+              )}
+              {accountActions.changeEmail && (
+                <RouteButton label={translate("profileSettings:changeEmail")} onPress={handleChangeEmail} />
+              )}
+              {accountActions.requestDataExport && (
+                <RouteButton label={translate("profileSettings:requestDataExport")} onPress={handleRequestDataExport} />
+              )}
+              {accountActions.deleteAccount && (
+                <RouteButton
+                  label={translate(
+                    companySignIn ? "profileSettings:deleteCompanyAccount" : "profileSettings:deleteAccount",
                   )}
-                  {userData.provider !== "google" && userData.provider !== "apple" && (
-                    <RouteButton label={translate("profileSettings:changeEmail")} onPress={handleChangeEmail} />
-                  )}
-                  <RouteButton
-                    label={translate("profileSettings:requestDataExport")}
-                    onPress={handleRequestDataExport}
-                  />
-                  <RouteButton
-                    label={translate("profileSettings:deleteAccount")}
-                    onPress={handleDeleteAccount}
-                    preset="destructive"
-                  />
-                </>
+                  onPress={handleDeleteAccount}
+                  preset="destructive"
+                />
               )}
               <RouteButton label={translate("common:logOut")} onPress={confirmSignOut} preset="destructive" />
             </Group>
@@ -285,14 +382,16 @@ export default function ProfileSettingsPage() {
           </>
         )}
 
-        <Spacer height={theme.spacing.s6} />
-
-        <Group title={translate("workspace:workspaceLabel")}>
-          <RouteButton label={translate("profileSettings:workspaceName")} text={workspaceName} />
-          {activeDeployment.kind === "workspace" && (
-            <RouteButton label={translate("profileSettings:workspaceUrl")} text={activeDeployment.workspaceOrigin} />
-          )}
-        </Group>
+        {activeDeployment.kind === "workspace" && (
+          <>
+            <Spacer height={theme.spacing.s6} />
+            <Group title={translate("workspace:workspaceLabel")}>
+              <RouteButton label={translate("profileSettings:workspaceName")} text={workspaceName} />
+              <RouteButton label={translate("profileSettings:workspaceUrl")} text={activeDeployment.workspaceOrigin} />
+            </Group>
+          </>
+        )}
+        <Spacer height={theme.spacing.s16} />
       </ScrollView>
 
       {/* Loading overlay for sign out */}
