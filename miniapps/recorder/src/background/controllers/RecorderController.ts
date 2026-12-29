@@ -646,10 +646,17 @@ export class RecorderController {
           date: startedAt ? new Date(startedAt).toISOString().slice(0, 10) : undefined,
           comment: transcript ? transcript.slice(0, 256) : undefined,
         })
-        if (info.length > 0) await writer.write(info)
+        // With storage full the tags don't fit either: save the audio without them.
+        let infoBytes = 0
+        try {
+          if (info.length > 0) await writer.write(info)
+          infoBytes = info.length
+        } catch (err) {
+          console.log("Recorder: title tags not written", err)
+        }
         // Patch the real WAV header now that the sizes are known (data size is
         // pcmBytes; RIFF size also covers the appended INFO trailer).
-        await writer.writeAt(0, buildWavHeader(this.sampleRate, this.pcmBytes, 1, 16, info.length))
+        await writer.writeAt(0, buildWavHeader(this.sampleRate, this.pcmBytes, 1, 16, infoBytes))
         const meta: Record<string, string | number | boolean> = {
           durationMs: pcmDurationMs(this.pcmBytes, this.sampleRate),
           sampleRate: this.sampleRate,

@@ -396,6 +396,27 @@ describe("RecorderController recording edges", () => {
     ])
   })
 
+  it("keeps the recording when storage is full, down to its title tags", async () => {
+    const h = makeHarness()
+    await h.controller.startRecording()
+    const audio = h.getAudioHandler()!
+    audio({data: Buffer.alloc(49152).toString("base64"), sampleRate: 16000})
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    h.writer.write.mockImplementation(async () => {
+      throw new Error("Blob quota exceeded")
+    })
+    audio({data: Buffer.alloc(49152).toString("base64"), sampleRate: 16000})
+    await h.controller.stopRecording()
+
+    expect(h.writer.abort).not.toHaveBeenCalled()
+    expect(h.writer.close).toHaveBeenCalledWith(expect.objectContaining({durationMs: 1536, truncated: true}))
+    // The header covers what was stored: the audio, without the tags.
+    const header = h.writer.writeAt.mock.calls[0][1] as Uint8Array
+    const sizes = new DataView(header.buffer, header.byteOffset)
+    expect(sizes.getUint32(4, true)).toBe(36 + 49152)
+    expect(sizes.getUint32(40, true)).toBe(49152)
+  })
+
   it("stops a recording action after saving the capture", async () => {
     const h = makeHarness()
     await h.controller.startRecordingAction()
